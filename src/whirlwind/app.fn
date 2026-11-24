@@ -1,0 +1,44 @@
+// The application loop: opens a window, then calls `update` with the
+// frame's elapsed seconds and `draw` once per frame until the window is
+// asked to close.
+
+use ..raylib.raylib;
+use std.string;
+
+// What the window looks like and how fast it runs.
+pub compound AppConfig {
+  i32 width;
+  i32 height;
+  str title;
+  i32 fps;
+  Color background;
+  // Stop after this many frames when above zero, for a run with nobody
+  // watching (a smoke test, a capture).
+  num max_frames;
+  // Saved as a PNG of the last frame drawn, when not empty.
+  str screenshot;
+}
+
+// Runs until the window closes or `cfg.max_frames` frames have drawn,
+// then closes the window. Returns how many frames ran.
+pub fun run(AppConfig cfg, closure(f32) void update, closure() void draw) num {
+  InitWindow(cfg.width, cfg.height, cfg.title);
+  SetTargetFPS(cfg.fps);
+  num frames = 0;
+  for !WindowShouldClose() {
+    if cfg.max_frames > 0 && frames >= cfg.max_frames {
+      break;
+    }
+    update(GetFrameTime());
+    BeginDrawing();
+    ClearBackground(cfg.background);
+    draw();
+    EndDrawing();
+    frames = frames + 1;
+  }
+  if len(cfg.screenshot) > 0 {
+    TakeScreenshot(cfg.screenshot);
+  }
+  CloseWindow();
+  ret frames;
+}
