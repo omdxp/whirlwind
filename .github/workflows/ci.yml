@@ -1,0 +1,67 @@
+name: ci
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+jobs:
+  build:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-24.04, macos-latest, windows-latest]
+    runs-on: ${{ matrix.os }}
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Set up fun
+        uses: omdxp/setup-fun@v1
+        with:
+          version: latest
+          token: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Set up MSVC
+        if: runner.os == 'Windows'
+        uses: omdxp/msvc-dev-cmd@v1
+
+      - name: Install Linux libraries and a virtual display
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update -y
+          sudo apt-get install -y xvfb libx11-dev libgl1-mesa-dev libgl1-mesa-dri \
+            libxrandr-dev libxinerama-dev libxcursor-dev libxi-dev
+
+      - name: Fetch raylib
+        run: bash scripts/fetch-raylib.sh
+
+      - name: Build
+        run: fun build
+
+      - name: Lint
+        run: fun lint .
+
+      - name: Test
+        run: fun test .
+
+      - name: Run the demo for 60 frames
+        run: |
+          if [ "$RUNNER_OS" = "Linux" ]; then
+            xvfb-run -a -s "-screen 0 1280x720x24" ./fun-out/bin/ww demo -frames 60 -shot frame.png
+          elif [ "$RUNNER_OS" = "Windows" ]; then
+            ./fun-out/bin/ww.exe demo -frames 60 -shot frame.png
+          else
+            ./fun-out/bin/ww demo -frames 60 -shot frame.png
+          fi
+          test -s frame.png
+
+      - name: Upload the last frame
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: frame-${{ matrix.os }}
+          path: frame.png
+          if-no-files-found: ignore
