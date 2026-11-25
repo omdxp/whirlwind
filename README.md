@@ -32,6 +32,8 @@ one, which is how CI runs it.
   `-count N` sets how many critters, `-zoom 0.19` shows the whole map, and
   `-uncapped` lifts the 60 fps cap so the closing line reports the real
   average frame rate.
+- `ww gl`: a spinning triangle drawn through Whirlwind's own window and
+  OpenGL layer, with no raylib on the drawing path.
 
 ## What's in the engine
 
@@ -51,6 +53,12 @@ one, which is how CI runs it.
   that draw only what the camera sees, and text in the built-in font.
 - `input`: named actions bound to keys, mouse buttons and gamepad controls.
 - `audio`: sound effects and music, plus tones generated in code.
+- `platform`: a GLFW window with an OpenGL 3.3 core context, input and
+  time, and `png` writes frames to disk, both without raylib.
+
+`src/gpu/` is the start of Whirlwind's own renderer: `gl` loads the OpenGL
+functions it calls at run time, and `shader` compiles GLSL programs.
+`src/glfw/` and `src/raylib/` hold the C library bindings.
 
 ## License
 

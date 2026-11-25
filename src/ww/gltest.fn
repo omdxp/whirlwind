@@ -1,0 +1,138 @@
+// The `ww gl` scene: a spinning triangle drawn through Whirlwind's own
+// platform layer and OpenGL loader, with no raylib on the drawing path. It
+// proves a window, a 3.3 core context, the loader, a shader and a vertex
+// buffer all work on this machine.
+
+use ..whirlwind.platform;
+use ..whirlwind.png;
+use ..whirlwind.vmath;
+use ..gpu.gl;
+use ..gpu.shader;
+use std.io;
+use std.c.mem;
+use std.math;
+use std.string;
+
+const str VERTEX = `#version 330 core
+`layout(location = 0) in vec2 pos;
+`layout(location = 1) in vec3 color;
+`uniform mat4 transform;
+`out vec3 v_color;
+`void main() {
+`  v_color = color;
+`  gl_Position = transform * vec4(pos, 0.0, 1.0);
+`}
+``;
+
+const str FRAGMENT = `#version 330 core
+`in vec3 v_color;
+`out vec4 frag;
+`void main() {
+`  frag = vec4(v_color, 1.0);
+`}
+``;
+
+// What `run_gl` reports back.
+pub compound GlStats {
+  // Frames drawn, or -1 when no window could open.
+  num frames;
+  str renderer;
+  str version;
+  // Set when something failed after the window opened.
+  str error;
+}
+
+// Reads the frame just drawn and writes it to `path` as a PNG.
+pub fun save_frame(Window* w, str path) flag {
+  num width = w.pixel_width() as num;
+  num height = w.pixel_height() as num;
+  u8* px = malloc(width * height * 4);
+  defer free(px);
+  w.gl.PixelStorei(GL_PACK_ALIGNMENT, 1);
+  w.gl.ReadPixels(0, 0, width as i32, height as i32, GL_RGBA, GL_UNSIGNED_BYTE, px);
+  // OpenGL's rows run bottom to top; PNG's run top to bottom.
+  u8* flipped = malloc(width * height * 4);
+  defer free(flipped);
+  num y = 0;
+  for y < height {
+    memcpy(&flipped[y * width * 4], &px[(height - 1 - y) * width * 4], width * 4);
+    y += 1;
+  }
+  ret png_write(path, flipped, width, height);
+}
+
+// Opens a window and spins a triangle for `frames` frames, or until the
+// window closes when `frames` is 0, saving the last frame to `shot` when
+// it isn't empty.
+pub fun run_gl(num frames, str shot) GlStats {
+  GlStats stats = GlStats{frames = -1, renderer = "", version = "", error = ""};
+  let opened = window_open(960, 540, "Whirlwind OpenGL", true);
+  if opened.is_err() {
+    ret stats;
+  }
+  Window w = opened.unwrap();
+  stats.renderer = w.gl.GetString(GL_RENDERER);
+  stats.version = w.gl.GetString(GL_VERSION);
+  let prog_r = compile_program(&w.gl, VERTEX, FRAGMENT);
+  if prog_r.is_err() {
+    stats.error = prog_r.unwrap_err();
+    w.close();
+    ret stats;
+  }
+  u32 prog = prog_r.unwrap();
+  // x, y, r, g, b for each corner.
+  f32[15] verts = [0.0, 0.6, 1.0, 0.8, 0.0, -0.55, -0.45, 0.0, 0.7, 1.0, 0.55, -0.45, 0.9, 0.2, 0.6];
+  u32 vao = 0;
+  u32 vbo = 0;
+  w.gl.GenVertexArrays(1, &vao);
+  w.gl.BindVertexArray(vao);
+  w.gl.GenBuffers(1, &vbo);
+  w.gl.BindBuffer(GL_ARRAY_BUFFER, vbo);
+  w.gl.BufferData(GL_ARRAY_BUFFER, 60, &verts[0], GL_STATIC_DRAW);
+  w.gl.VertexAttribPointer(0, 2, GL_FLOAT, 0, 20, nil);
+  w.gl.EnableVertexAttribArray(0);
+  w.gl.VertexAttribPointer(1, 3, GL_FLOAT, 0, 20, 8 as raw*);
+  w.gl.EnableVertexAttribArray(1);
+  i32 transform_at = w.gl.GetUniformLocation(prog, "transform");
+  f64 start = now();
+  num drawn = 0;
+  for !w.should_close() {
+    if frames > 0 && drawn >= frames {
+      break;
+    }
+    w.poll();
+    f32 t = (now() - start) as f32;
+    f32 aspect = (w.pixel_width() as f32) / (w.pixel_height() as f32);
+    Mat4 m = mat4_ortho(0 - aspect, aspect, -1, 1, -1, 1) *
+    quat_axis_angle(vec3(0, 0, 1), t * 0.8).to_mat4();
+    f32[16] cols;
+    m.c0.store(&cols[0]);
+    m.c1.store(&cols[4]);
+    m.c2.store(&cols[8]);
+    m.c3.store(&cols[12]);
+    w.gl.Viewport(0, 0, w.pixel_width(), w.pixel_height());
+    w.gl.ClearColor(0.094, 0.094, 0.125, 1);
+    w.gl.Clear(GL_COLOR_BUFFER_BIT);
+    w.gl.UseProgram(prog);
+    w.gl.UniformMatrix4fv(transform_at, 1, 0, &cols[0]);
+    w.gl.BindVertexArray(vao);
+    w.gl.DrawArrays(GL_TRIANGLES, 0, 3);
+    drawn += 1;
+    if frames > 0 && drawn == frames && len(shot) > 0 {
+      if !save_frame(&w, shot) {
+        stats.error = format("could not write {str}", shot);
+      }
+    }
+    w.present();
+  }
+  u32 err = w.gl.GetError();
+  if err != GL_NO_ERROR && len(stats.error) == 0 {
+    stats.error = format("OpenGL error 0x{str}", to_hex_upper(err as num, 4));
+  }
+  w.gl.DeleteBuffers(1, &vbo);
+  w.gl.DeleteVertexArrays(1, &vao);
+  w.gl.DeleteProgram(prog);
+  w.close();
+  stats.frames = drawn;
+  ret stats;
+}

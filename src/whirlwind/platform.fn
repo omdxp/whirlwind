@@ -1,0 +1,170 @@
+// The platform layer on GLFW: a window with an OpenGL 3.3 core context,
+// input, and time, with no raylib involved.
+
+use ..glfw.glfw;
+use ..gpu.gl;
+
+// Wheel movement since the last `Window.poll`, from GLFW's scroll callback,
+// which has no user data of its own to carry it.
+f64 scroll_pending = 0;
+
+fun on_scroll(raw* window, f64 dx, f64 dy) {
+  _ = window;
+  _ = dx;
+  scroll_pending += dy;
+}
+
+// An open window and its OpenGL context.
+pub compound Window {
+  raw* handle;
+  GL gl;
+  // Wheel movement during the last `poll`.
+  f64 scroll;
+}
+
+// Why a window could not open.
+pub enum OpenError {
+  // GLFW itself failed to start, as with no display at all.
+  NoPlatform,
+  // The machine offers no OpenGL 3.3 core context.
+  NoContext,
+  // The context lacks OpenGL functions Whirlwind calls.
+  MissingFunctions,
+}
+
+// Opens a `width` by `height` window titled `title` with an OpenGL 3.3 core
+// context current on this thread. `vsync` waits for the display between
+// frames.
+pub fun window_open(i32 width, i32 height, str title, flag vsync) Result<Window, OpenError> {
+  if glfwInit() == GLFW_FALSE {
+    ret .Err(.NoPlatform);
+  }
+  glfwWindowHint(GLFW_CONTEXT_VERSION_MAJOR, 3);
+  glfwWindowHint(GLFW_CONTEXT_VERSION_MINOR, 3);
+  glfwWindowHint(GLFW_OPENGL_PROFILE, GLFW_OPENGL_CORE_PROFILE);
+  // macOS only hands out core contexts that drop the old API entirely.
+  glfwWindowHint(GLFW_OPENGL_FORWARD_COMPAT, GLFW_TRUE);
+  glfwWindowHint(GLFW_RESIZABLE, GLFW_TRUE);
+  raw* handle = glfwCreateWindow(width, height, title, nil, nil);
+  if handle == nil {
+    glfwTerminate();
+    ret .Err(.NoContext);
+  }
+  glfwMakeContextCurrent(handle);
+  glfwSwapInterval(vsync ? 1 : 0);
+  _ = glfwSetScrollCallback(handle, on_scroll);
+  Window w;
+  w.handle = handle;
+  w.scroll = 0;
+  if gl_load(&w.gl) > 0 {
+    glfwDestroyWindow(handle);
+    glfwTerminate();
+    ret .Err(.MissingFunctions);
+  }
+  ret .Ok(w);
+}
+
+impl Window {
+  // True once the user has asked the window to close.
+  pub should_close() flag {
+    ret glfwWindowShouldClose(self.handle) != 0;
+  }
+
+  pub request_close() {
+    glfwSetWindowShouldClose(self.handle, GLFW_TRUE);
+  }
+
+  // Shows the frame just drawn.
+  pub present() {
+    glfwSwapBuffers(self.handle);
+  }
+
+  // Takes in window and input events.
+  pub poll() {
+    scroll_pending = 0;
+    glfwPollEvents();
+    self.scroll = scroll_pending;
+  }
+
+  // The drawable size in pixels, which a high-density display makes larger
+  // than the window's size in screen units.
+  pub pixel_width() i32 {
+    i32 w = 0;
+    i32 h = 0;
+    glfwGetFramebufferSize(self.handle, &w, &h);
+    ret w;
+  }
+
+  pub pixel_height() i32 {
+    i32 w = 0;
+    i32 h = 0;
+    glfwGetFramebufferSize(self.handle, &w, &h);
+    ret h;
+  }
+
+  // The window's size in screen units, the space mouse positions use.
+  pub width() i32 {
+    i32 w = 0;
+    i32 h = 0;
+    glfwGetWindowSize(self.handle, &w, &h);
+    ret w;
+  }
+
+  pub height() i32 {
+    i32 w = 0;
+    i32 h = 0;
+    glfwGetWindowSize(self.handle, &w, &h);
+    ret h;
+  }
+
+  pub key_down(i32 key) flag {
+    ret glfwGetKey(self.handle, key) == GLFW_PRESS;
+  }
+
+  pub mouse_down(i32 button) flag {
+    ret glfwGetMouseButton(self.handle, button) == GLFW_PRESS;
+  }
+
+  pub mouse_x() f32 {
+    f64 x = 0;
+    f64 y = 0;
+    glfwGetCursorPos(self.handle, &x, &y);
+    ret x as f32;
+  }
+
+  pub mouse_y() f32 {
+    f64 x = 0;
+    f64 y = 0;
+    glfwGetCursorPos(self.handle, &x, &y);
+    ret y as f32;
+  }
+
+  // True while button `button` of gamepad `pad` is held.
+  pub pad_down(i32 pad, i32 button) flag {
+    GamepadState s;
+    if glfwJoystickIsGamepad(pad) == 0 || glfwGetGamepadState(pad, &s) == 0 {
+      ret false;
+    }
+    ret s.buttons[button] == 1;
+  }
+
+  // Gamepad `pad`'s axis `axis`, from -1 to 1, or 0 with no gamepad.
+  pub pad_axis(i32 pad, i32 axis) f32 {
+    GamepadState s;
+    if glfwJoystickIsGamepad(pad) == 0 || glfwGetGamepadState(pad, &s) == 0 {
+      ret 0;
+    }
+    ret s.axes[axis];
+  }
+
+  // Closes the window and shuts GLFW down.
+  pub close() {
+    glfwDestroyWindow(self.handle);
+    glfwTerminate();
+  }
+}
+
+// Seconds since GLFW started.
+pub fun now() f64 {
+  ret glfwGetTime();
+}

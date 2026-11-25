@@ -1,0 +1,159 @@
+// The OpenGL 3.3 core functions Whirlwind uses, loaded at run time. Every
+// platform hands out OpenGL entry points as addresses once a context is
+// current, so each one is looked up by name and kept as a function value.
+
+use ..glfw.glfw;
+use std.string;
+
+pub const u32 GL_COLOR_BUFFER_BIT = 0x00004000;
+pub const u32 GL_DEPTH_BUFFER_BIT = 0x00000100;
+pub const u32 GL_TRIANGLES = 0x0004;
+pub const u32 GL_BLEND = 0x0BE2;
+pub const u32 GL_DEPTH_TEST = 0x0B71;
+pub const u32 GL_CULL_FACE = 0x0B44;
+pub const u32 GL_SCISSOR_TEST = 0x0C11;
+pub const u32 GL_SRC_ALPHA = 0x0302;
+pub const u32 GL_ONE_MINUS_SRC_ALPHA = 0x0303;
+pub const u32 GL_ONE = 1;
+pub const u32 GL_ARRAY_BUFFER = 0x8892;
+pub const u32 GL_ELEMENT_ARRAY_BUFFER = 0x8893;
+pub const u32 GL_STATIC_DRAW = 0x88E4;
+pub const u32 GL_DYNAMIC_DRAW = 0x88E8;
+pub const u32 GL_STREAM_DRAW = 0x88E0;
+pub const u32 GL_FLOAT = 0x1406;
+pub const u32 GL_UNSIGNED_BYTE = 0x1401;
+pub const u32 GL_UNSIGNED_SHORT = 0x1403;
+pub const u32 GL_UNSIGNED_INT = 0x1405;
+pub const u32 GL_VERTEX_SHADER = 0x8B31;
+pub const u32 GL_FRAGMENT_SHADER = 0x8B30;
+pub const u32 GL_COMPILE_STATUS = 0x8B81;
+pub const u32 GL_LINK_STATUS = 0x8B82;
+pub const u32 GL_INFO_LOG_LENGTH = 0x8B84;
+pub const u32 GL_TEXTURE_2D = 0x0DE1;
+pub const u32 GL_TEXTURE0 = 0x84C0;
+pub const u32 GL_TEXTURE_MIN_FILTER = 0x2801;
+pub const u32 GL_TEXTURE_MAG_FILTER = 0x2800;
+pub const u32 GL_TEXTURE_WRAP_S = 0x2802;
+pub const u32 GL_TEXTURE_WRAP_T = 0x2803;
+pub const i32 GL_NEAREST = 0x2600;
+pub const i32 GL_LINEAR = 0x2601;
+pub const i32 GL_CLAMP_TO_EDGE = 0x812F;
+pub const u32 GL_RGBA = 0x1908;
+pub const i32 GL_RGBA8 = 0x8058;
+pub const u32 GL_UNPACK_ALIGNMENT = 0x0CF5;
+pub const u32 GL_PACK_ALIGNMENT = 0x0D05;
+pub const u32 GL_VERSION = 0x1F02;
+pub const u32 GL_RENDERER = 0x1F01;
+pub const u32 GL_NO_ERROR = 0;
+
+// The loaded entry points, named as OpenGL names them without the `gl`.
+pub compound GL {
+  fun(i32, i32, i32, i32) void Viewport;
+  fun(f32, f32, f32, f32) void ClearColor;
+  fun(u32) void Clear;
+  fun(u32) void Enable;
+  fun(u32) void Disable;
+  fun(u32, u32) void BlendFunc;
+  fun(i32, i32, i32, i32) void Scissor;
+  fun() u32 GetError;
+  fun(u32) str GetString;
+  fun(u32, i32) void PixelStorei;
+  fun(i32, i32, i32, i32, u32, u32, raw*) void ReadPixels;
+  fun(u32) u32 CreateShader;
+  fun(u32, i32, str*, i32*) void ShaderSource;
+  fun(u32) void CompileShader;
+  fun(u32, u32, i32*) void GetShaderiv;
+  fun(u32, i32, i32*, u8*) void GetShaderInfoLog;
+  fun(u32) void DeleteShader;
+  fun() u32 CreateProgram;
+  fun(u32, u32) void AttachShader;
+  fun(u32) void LinkProgram;
+  fun(u32, u32, i32*) void GetProgramiv;
+  fun(u32, i32, i32*, u8*) void GetProgramInfoLog;
+  fun(u32) void DeleteProgram;
+  fun(u32) void UseProgram;
+  fun(u32, str) i32 GetUniformLocation;
+  fun(i32, i32, u8, f32*) void UniformMatrix4fv;
+  fun(i32, i32) void Uniform1i;
+  fun(i32, f32, f32, f32, f32) void Uniform4f;
+  fun(i32, u32*) void GenVertexArrays;
+  fun(u32) void BindVertexArray;
+  fun(i32, u32*) void DeleteVertexArrays;
+  fun(i32, u32*) void GenBuffers;
+  fun(u32, u32) void BindBuffer;
+  fun(u32, i64, raw*, u32) void BufferData;
+  fun(u32, i64, i64, raw*) void BufferSubData;
+  fun(i32, u32*) void DeleteBuffers;
+  fun(u32, i32, u32, u8, i32, raw*) void VertexAttribPointer;
+  fun(u32) void EnableVertexAttribArray;
+  fun(u32, i32, i32) void DrawArrays;
+  fun(u32, i32, u32, raw*) void DrawElements;
+  fun(i32, u32*) void GenTextures;
+  fun(u32, u32) void BindTexture;
+  fun(u32, i32, i32, i32, i32, i32, u32, u32, raw*) void TexImage2D;
+  fun(u32, u32, i32) void TexParameteri;
+  fun(i32, u32*) void DeleteTextures;
+  fun(u32) void ActiveTexture;
+}
+
+// The address of OpenGL function `name`, or nil when the context lacks it.
+fun proc(str name, num* missing) raw* {
+  raw* p = glfwGetProcAddress(name);
+  if p == nil {
+    *missing += 1;
+  }
+  ret p;
+}
+
+// Looks up every entry point in `GL` for the context current on this thread.
+// Returns how many were missing, so 0 means the context can run Whirlwind.
+pub fun gl_load(GL* gl) num {
+  num m = 0;
+  gl.Viewport = proc("glViewport", &m) as fun(i32, i32, i32, i32) void;
+  gl.ClearColor = proc("glClearColor", &m) as fun(f32, f32, f32, f32) void;
+  gl.Clear = proc("glClear", &m) as fun(u32) void;
+  gl.Enable = proc("glEnable", &m) as fun(u32) void;
+  gl.Disable = proc("glDisable", &m) as fun(u32) void;
+  gl.BlendFunc = proc("glBlendFunc", &m) as fun(u32, u32) void;
+  gl.Scissor = proc("glScissor", &m) as fun(i32, i32, i32, i32) void;
+  gl.GetError = proc("glGetError", &m) as fun() u32;
+  gl.GetString = proc("glGetString", &m) as fun(u32) str;
+  gl.PixelStorei = proc("glPixelStorei", &m) as fun(u32, i32) void;
+  gl.ReadPixels = proc("glReadPixels", &m) as fun(i32, i32, i32, i32, u32, u32, raw*) void;
+  gl.CreateShader = proc("glCreateShader", &m) as fun(u32) u32;
+  gl.ShaderSource = proc("glShaderSource", &m) as fun(u32, i32, str*, i32*) void;
+  gl.CompileShader = proc("glCompileShader", &m) as fun(u32) void;
+  gl.GetShaderiv = proc("glGetShaderiv", &m) as fun(u32, u32, i32*) void;
+  gl.GetShaderInfoLog = proc("glGetShaderInfoLog", &m) as fun(u32, i32, i32*, u8*) void;
+  gl.DeleteShader = proc("glDeleteShader", &m) as fun(u32) void;
+  gl.CreateProgram = proc("glCreateProgram", &m) as fun() u32;
+  gl.AttachShader = proc("glAttachShader", &m) as fun(u32, u32) void;
+  gl.LinkProgram = proc("glLinkProgram", &m) as fun(u32) void;
+  gl.GetProgramiv = proc("glGetProgramiv", &m) as fun(u32, u32, i32*) void;
+  gl.GetProgramInfoLog = proc("glGetProgramInfoLog", &m) as fun(u32, i32, i32*, u8*) void;
+  gl.DeleteProgram = proc("glDeleteProgram", &m) as fun(u32) void;
+  gl.UseProgram = proc("glUseProgram", &m) as fun(u32) void;
+  gl.GetUniformLocation = proc("glGetUniformLocation", &m) as fun(u32, str) i32;
+  gl.UniformMatrix4fv = proc("glUniformMatrix4fv", &m) as fun(i32, i32, u8, f32*) void;
+  gl.Uniform1i = proc("glUniform1i", &m) as fun(i32, i32) void;
+  gl.Uniform4f = proc("glUniform4f", &m) as fun(i32, f32, f32, f32, f32) void;
+  gl.GenVertexArrays = proc("glGenVertexArrays", &m) as fun(i32, u32*) void;
+  gl.BindVertexArray = proc("glBindVertexArray", &m) as fun(u32) void;
+  gl.DeleteVertexArrays = proc("glDeleteVertexArrays", &m) as fun(i32, u32*) void;
+  gl.GenBuffers = proc("glGenBuffers", &m) as fun(i32, u32*) void;
+  gl.BindBuffer = proc("glBindBuffer", &m) as fun(u32, u32) void;
+  gl.BufferData = proc("glBufferData", &m) as fun(u32, i64, raw*, u32) void;
+  gl.BufferSubData = proc("glBufferSubData", &m) as fun(u32, i64, i64, raw*) void;
+  gl.DeleteBuffers = proc("glDeleteBuffers", &m) as fun(i32, u32*) void;
+  gl.VertexAttribPointer = proc("glVertexAttribPointer", &m) as fun(u32, i32, u32, u8, i32, raw*) void;
+  gl.EnableVertexAttribArray = proc("glEnableVertexAttribArray", &m) as fun(u32) void;
+  gl.DrawArrays = proc("glDrawArrays", &m) as fun(u32, i32, i32) void;
+  gl.DrawElements = proc("glDrawElements", &m) as fun(u32, i32, u32, raw*) void;
+  gl.GenTextures = proc("glGenTextures", &m) as fun(i32, u32*) void;
+  gl.BindTexture = proc("glBindTexture", &m) as fun(u32, u32) void;
+  gl.TexImage2D = proc("glTexImage2D", &m) as fun(u32, i32, i32, i32, i32, i32, u32, u32, raw*) void;
+  gl.TexParameteri = proc("glTexParameteri", &m) as fun(u32, u32, i32) void;
+  gl.DeleteTextures = proc("glDeleteTextures", &m) as fun(i32, u32*) void;
+  gl.ActiveTexture = proc("glActiveTexture", &m) as fun(u32) void;
+  ret m;
+}

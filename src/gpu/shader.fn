@@ -1,0 +1,69 @@
+// Compiling and linking GLSL programs, with the driver's own error text
+// when one fails.
+
+use gl;
+use std.c.mem;
+use std.string;
+
+fun shader_log(GL* gl, u32 id, flag program) str {
+  i32 n = 0;
+  if program {
+    gl.GetProgramiv(id, GL_INFO_LOG_LENGTH, &n);
+  } else {
+    gl.GetShaderiv(id, GL_INFO_LOG_LENGTH, &n);
+  }
+  if n <= 0 {
+    ret "no log";
+  }
+  u8* buf = malloc((n as num) + 1);
+  i32 got = 0;
+  if program {
+    gl.GetProgramInfoLog(id, n, &got, buf);
+  } else {
+    gl.GetShaderInfoLog(id, n, &got, buf);
+  }
+  buf[got as num] = 0;
+  ret buf as str;
+}
+
+fun compile_stage(GL* gl, u32 kind, str source) Result<u32, str> {
+  u32 id = gl.CreateShader(kind);
+  str src = source;
+  gl.ShaderSource(id, 1, &src, nil);
+  gl.CompileShader(id);
+  i32 ok = 0;
+  gl.GetShaderiv(id, GL_COMPILE_STATUS, &ok);
+  if ok == 0 {
+    str log = shader_log(gl, id, false);
+    gl.DeleteShader(id);
+    ret .Err(
+      format("{str} shader: {str}", kind == GL_VERTEX_SHADER ? "vertex" : "fragment", log)
+    );
+  }
+  ret .Ok(id);
+}
+
+// Compiles `vertex` and `fragment` GLSL and links them into a program.
+pub fun compile_program(GL* gl, str vertex, str fragment) Result<u32, str> {
+  u32 vs = compile_stage(gl, GL_VERTEX_SHADER, vertex)!;
+  let fs_r = compile_stage(gl, GL_FRAGMENT_SHADER, fragment);
+  if fs_r.is_err() {
+    gl.DeleteShader(vs);
+    ret .Err(fs_r.unwrap_err());
+  }
+  u32 fs = fs_r.unwrap();
+  u32 prog = gl.CreateProgram();
+  gl.AttachShader(prog, vs);
+  gl.AttachShader(prog, fs);
+  gl.LinkProgram(prog);
+  gl.DeleteShader(vs);
+  gl.DeleteShader(fs);
+  i32 ok = 0;
+  gl.GetProgramiv(prog, GL_LINK_STATUS, &ok);
+  if ok == 0 {
+    str log = shader_log(gl, prog, true);
+    gl.DeleteProgram(prog);
+    ret .Err(format("link: {str}", log));
+  }
+  ret .Ok(prog);
+}
