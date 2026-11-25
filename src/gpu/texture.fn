@@ -1,0 +1,54 @@
+// Textures in GPU memory, uploaded from RGBA pixels.
+
+use gl;
+
+// An RGBA color, one byte per channel.
+pub compound Rgba {
+  u8 r;
+  u8 g;
+  u8 b;
+  u8 a;
+}
+
+pub fun rgba8(u8 r, u8 g, u8 b, u8 a) Rgba {
+  ret Rgba{r = r, g = g, b = b, a = a};
+}
+
+// A 2D texture and its size in pixels.
+pub compound GpuTexture {
+  u32 id;
+  i32 width;
+  i32 height;
+}
+
+// Uploads `width` by `height` RGBA pixels, top row first. `smooth` blends
+// between texels when scaled; otherwise each texel stays a sharp square,
+// as pixel art wants.
+pub fun texture_from_rgba(GL* gl, u8* pixels, i32 width, i32 height, flag smooth) GpuTexture {
+  u32 id = 0;
+  gl.GenTextures(1, &id);
+  gl.BindTexture(GL_TEXTURE_2D, id);
+  gl.PixelStorei(GL_UNPACK_ALIGNMENT, 1);
+  gl.TexImage2D(
+    GL_TEXTURE_2D,
+    0,
+    GL_RGBA8,
+    width,
+    height,
+    0,
+    GL_RGBA,
+    GL_UNSIGNED_BYTE,
+    pixels
+  );
+  i32 filter = smooth ? GL_LINEAR : GL_NEAREST;
+  gl.TexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, filter);
+  gl.TexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, filter);
+  gl.TexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
+  gl.TexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
+  ret GpuTexture{id = id, width = width, height = height};
+}
+
+pub fun texture_free(GL* gl, GpuTexture* t) {
+  gl.DeleteTextures(1, &t.id);
+  t.id = 0;
+}

@@ -1,0 +1,169 @@
+// The `ww batch` scene: thousands of sprites bouncing around the window,
+// drawn by Whirlwind's own sprite batcher with text in its own font. It
+// proves textures, the batcher and text all work without raylib.
+
+use ..whirlwind.platform;
+use ..whirlwind.vmath;
+use ..whirlwind.sprite;
+use ..whirlwind.color;
+use ..gpu.gl;
+use ..gpu.texture;
+use ..gpu.batch;
+use gltest;
+use std.rand;
+use std.c.mem;
+use std.io;
+use std.string;
+
+// What `run_batch` reports back.
+pub compound BatchStats {
+  // Frames drawn, or -1 when no window could open.
+  num frames;
+  f64 seconds;
+  num sprites;
+  num draw_calls;
+  str error;
+}
+
+compound Bouncer {
+  f32 x;
+  f32 y;
+  f32 vx;
+  f32 vy;
+  f32 spin;
+  num cell;
+}
+
+// Four 16 by 16 sprites drawn in code, side by side.
+fun sprite_sheet(GL* gl) GpuTexture {
+  Canvas c = canvas_new(64, 16);
+  defer c.free();
+  c.fill_circle(8, 8, 7, rgba(245, 245, 245, 255));
+  c.fill_circle(8, 8, 5, rgba(102, 191, 255, 255));
+  c.fill_circle(24, 8, 6, rgba(230, 120, 60, 255));
+  c.fill_rect(21, 6, 2, 2, rgba(20, 20, 20, 255));
+  c.fill_rect(26, 6, 2, 2, rgba(20, 20, 20, 255));
+  c.fill_circle(40, 8, 6, rgba(255, 203, 0, 255));
+  c.fill_circle(40, 8, 3, rgba(255, 230, 120, 255));
+  c.fill_rect(50, 2, 12, 12, rgba(0, 158, 47, 255));
+  c.fill_rect(52, 4, 8, 8, rgba(80, 200, 110, 255));
+  ret texture_from_rgba(gl, c.pixels, 64, 16, false);
+}
+
+// Bounces `count` sprites for `frames` frames, or until the window closes
+// when `frames` is 0. `uncapped` turns vsync off to measure; a non-empty
+// `shot` saves the last frame.
+pub fun run_batch(num count, num frames, flag uncapped, str shot) BatchStats {
+  BatchStats stats = BatchStats{
+    frames = -1,
+    seconds = 0,
+    sprites = count,
+    draw_calls = 0,
+    error = ""
+  };
+  let opened = window_open(1280, 720, "Whirlwind batcher", !uncapped);
+  if opened.is_err() {
+    ret stats;
+  }
+  Window w = opened.unwrap();
+  let made = batch_new(&w.gl, 16384);
+  if made.is_err() {
+    stats.error = made.unwrap_err();
+    w.close();
+    ret stats;
+  }
+  SpriteBatch b = made.unwrap();
+  GpuTexture sheet = sprite_sheet(&w.gl);
+  Rand rng = rand_init(7);
+  f32 width = w.width() as f32;
+  f32 height = w.height() as f32;
+  Bouncer* all = malloc(count * sizeof(Bouncer));
+  defer free(all);
+  num i = 0;
+  for i < count {
+    all[i] = Bouncer{
+      x = rng.range(0, width as num) as f32,
+      y = rng.range(0, height as num) as f32,
+      vx = (rng.range(-200, 200)) as f32,
+      vy = (rng.range(-200, 200)) as f32,
+      spin = (rng.range(-180, 180)) as f32,
+      cell = i % 4
+    };
+    i += 1;
+  }
+  Rgba white = rgba8(255, 255, 255, 255);
+  f64 start = now();
+  f64 last = start;
+  num drawn = 0;
+  f32 angle = 0;
+  for !w.should_close() {
+    if frames > 0 && drawn >= frames {
+      break;
+    }
+    w.poll();
+    f64 t = now();
+    f32 dt = (t - last) as f32;
+    last = t;
+    if dt > 0.1 {
+      dt = 0.1;
+    }
+    width = w.width() as f32;
+    height = w.height() as f32;
+    angle += dt;
+    i = 0;
+    for i < count {
+      Bouncer* s = &all[i];
+      s.x += s.vx * dt;
+      s.y += s.vy * dt;
+      if s.x < 0 || s.x > width {
+        s.vx = 0 - s.vx;
+      }
+      if s.y < 0 || s.y > height {
+        s.vy = 0 - s.vy;
+      }
+      i += 1;
+    }
+    w.gl.Viewport(0, 0, w.pixel_width(), w.pixel_height());
+    w.gl.ClearColor(0.094, 0.094, 0.125, 1);
+    w.gl.Clear(GL_COLOR_BUFFER_BIT);
+    // Screen units, origin top-left, y down; the framebuffer may be denser.
+    b.begin(mat4_ortho(0, width, height, 0, -1, 1));
+    i = 0;
+    for i < count {
+      Bouncer* s = &all[i];
+      f32 sx = (s.cell * 16) as f32;
+      b.sprite(sheet, sx, 0, 16, 16, s.x, s.y, 16, 16, s.spin * angle, white);
+      i += 1;
+    }
+    f64 elapsed = now() - start;
+    num fps = elapsed > 0 ? ((drawn as f64) / elapsed) as num : 0;
+    b.rect(8, 8, 360, 52, rgba8(0, 0, 0, 170));
+    b.text(format("{num} fps", fps), 16, 16, 16, rgba8(245, 245, 245, 255));
+    b.text(
+      format("{num} sprites, {num} draw calls", count, b.draw_calls + 1),
+      16,
+      40,
+      8,
+      rgba8(255, 203, 0, 255)
+    );
+    b.end();
+    stats.draw_calls = b.draw_calls;
+    drawn += 1;
+    if frames > 0 && drawn == frames && len(shot) > 0 {
+      if !save_frame(&w, shot) {
+        stats.error = format("could not write {str}", shot);
+      }
+    }
+    w.present();
+  }
+  stats.seconds = now() - start;
+  u32 err = w.gl.GetError();
+  if err != GL_NO_ERROR && len(stats.error) == 0 {
+    stats.error = format("OpenGL error 0x{str}", to_hex_upper(err as num, 4));
+  }
+  texture_free(&w.gl, &sheet);
+  b.free();
+  w.close();
+  stats.frames = drawn;
+  ret stats;
+}

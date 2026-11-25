@@ -34,6 +34,9 @@ one, which is how CI runs it.
   average frame rate.
 - `ww gl`: a spinning triangle drawn through Whirlwind's own window and
   OpenGL layer, with no raylib on the drawing path.
+- `ww batch`: 20,000 bouncing sprites through Whirlwind's own sprite
+  batcher, with text in its built-in font. `-count N` and `-uncapped` work
+  as in `swarm`.
 
 ## What's in the engine
 
@@ -57,7 +60,10 @@ one, which is how CI runs it.
   time, and `png` writes frames to disk, both without raylib.
 
 `src/gpu/` is the start of Whirlwind's own renderer: `gl` loads the OpenGL
-functions it calls at run time, and `shader` compiles GLSL programs.
+functions it calls at run time, `shader` compiles GLSL programs, `texture`
+uploads images, and `batch` draws sprites, rectangles and text from one
+vertex buffer, a draw call per texture. `font8x8` holds the built-in font,
+public domain 8 by 8 glyphs.
 `src/glfw/` and `src/raylib/` hold the C library bindings.
 
 ## License

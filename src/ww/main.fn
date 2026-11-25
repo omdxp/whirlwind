@@ -3,6 +3,7 @@
 use demo;
 use swarm;
 use gltest;
+use batchtest;
 use ..whirlwind.app;
 use std.io;
 use std.cli;
@@ -32,6 +33,10 @@ fun _usage() {
   println(
     "  gl [-frames N] [-shot FILE]   a triangle through Whirlwind's own window and OpenGL loader"
   );
+  println(
+    "  batch [-count N] [-frames N] [-uncapped] [-shot FILE]   bouncing sprites through Whirlwind's"
+  );
+  println("                                 own sprite batcher and font");
   println("  version            print the Whirlwind version");
   println("  help               show this message");
 }
@@ -94,6 +99,33 @@ fun main(str[] args) num {
       ret 1;
     }
     println_fmt("ran {num} frames", stats.frames);
+    ret 0;
+  }
+  if equals(command, "batch") {
+    num count = parse_int(cli.get_or("count", "20000"));
+    num frames = parse_int(cli.get_or("frames", "0"));
+    let stats = run_batch(
+      count,
+      frames,
+      cli.has("uncapped"),
+      cli.get_or("shot", "")
+    );
+    if stats.frames < 0 {
+      println("ww: could not open a window (no display or no OpenGL 3.3 core context)");
+      ret EXIT_NO_WINDOW;
+    }
+    if len(stats.error) > 0 {
+      println_fmt("ww: {str}", stats.error);
+      ret 1;
+    }
+    f64 fps = stats.seconds > 0 ? (stats.frames as f64) / stats.seconds : 0;
+    println_fmt(
+      "ran {num} frames with {num} sprites in {num} draw calls, {dec} fps on average",
+      stats.frames,
+      stats.sprites,
+      stats.draw_calls,
+      fps
+    );
     ret 0;
   }
   if equals(command, "version") {

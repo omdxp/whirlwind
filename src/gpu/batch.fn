@@ -1,0 +1,314 @@
+// A 2D sprite batcher. Quads collect in one vertex buffer and go to the GPU
+// in a single draw call each time the texture changes or the buffer fills,
+// so thousands of sprites from one atlas cost a handful of draw calls.
+
+use gl;
+use shader;
+use texture;
+use ..whirlwind.vmath;
+use ..whirlwind.font8x8;
+use std.c.mem;
+use std.math;
+use std.string;
+
+const str BATCH_VERTEX = `#version 330 core
+`layout(location = 0) in vec2 pos;
+`layout(location = 1) in vec2 uv;
+`layout(location = 2) in vec4 color;
+`uniform mat4 projection;
+`out vec2 v_uv;
+`out vec4 v_color;
+`void main() {
+`  v_uv = uv;
+`  v_color = color;
+`  gl_Position = projection * vec4(pos, 0.0, 1.0);
+`}
+``;
+
+const str BATCH_FRAGMENT = `#version 330 core
+`in vec2 v_uv;
+`in vec4 v_color;
+`uniform sampler2D tex;
+`out vec4 frag;
+`void main() {
+`  frag = texture(tex, v_uv) * v_color;
+`}
+``;
+
+// Floats per vertex: position, texture coordinate, color.
+const num FLOATS_PER_VERTEX = 8;
+const num BYTES_PER_VERTEX = 32;
+
+pub compound SpriteBatch {
+  GL* gl;
+  u32 program;
+  u32 vao;
+  u32 vbo;
+  u32 ibo;
+  i32 projection_at;
+  i32 texture_at;
+  f32* verts;
+  // Quads waiting in `verts`, and how many fit.
+  num count;
+  num capacity;
+  u32 texture;
+  // A single white texel, so plain rectangles share the sprite path.
+  GpuTexture white;
+  // The font's glyph atlas, 16 by 8 glyphs of 8 by 8 pixels.
+  GpuTexture font;
+  // Draw calls and quads since `begin`.
+  num draw_calls;
+  num quads;
+}
+
+// Builds the font atlas from the built-in 8 by 8 glyphs: white where a
+// glyph has ink, transparent elsewhere.
+fun font_atlas(GL* gl) GpuTexture {
+  num w = 128;
+  num h = 64;
+  u8* px = malloc(w * h * 4);
+  defer free(px);
+  memset(px, 0, w * h * 4);
+  num c = 0;
+  for c < 128 {
+    num gx = (c % 16) * 8;
+    num gy = (c / 16) * 8;
+    num row = 0;
+    for row < 8 {
+      u8 bits = font8x8[c * 8 + row];
+      num col = 0;
+      for col < 8 {
+        if ((bits >>(col as u8)) & 1) != 0 {
+          num at = ((gy + row) * w + gx + col) * 4;
+          px[at] = 255;
+          px[at + 1] = 255;
+          px[at + 2] = 255;
+          px[at + 3] = 255;
+        }
+        col += 1;
+      }
+      row += 1;
+    }
+    c += 1;
+  }
+  ret texture_from_rgba(gl, px, w as i32, h as i32, false);
+}
+
+// A batcher drawing up to `capacity` quads per draw call.
+pub fun batch_new(GL* gl, num capacity) Result<SpriteBatch, str> {
+  u32 prog = compile_program(gl, BATCH_VERTEX, BATCH_FRAGMENT)!;
+  SpriteBatch b;
+  b.gl = gl;
+  b.program = prog;
+  b.projection_at = gl.GetUniformLocation(prog, "projection");
+  b.texture_at = gl.GetUniformLocation(prog, "tex");
+  b.capacity = capacity;
+  b.count = 0;
+  b.texture = 0;
+  b.draw_calls = 0;
+  b.quads = 0;
+  b.verts = malloc(capacity * 4 * BYTES_PER_VERTEX);
+  gl.GenVertexArrays(1, &b.vao);
+  gl.BindVertexArray(b.vao);
+  gl.GenBuffers(1, &b.vbo);
+  gl.BindBuffer(GL_ARRAY_BUFFER, b.vbo);
+  gl.BufferData(
+    GL_ARRAY_BUFFER,
+    (capacity * 4 * BYTES_PER_VERTEX) as i64,
+    nil,
+    GL_DYNAMIC_DRAW
+  );
+  gl.VertexAttribPointer(0, 2, GL_FLOAT, 0, BYTES_PER_VERTEX as i32, nil);
+  gl.EnableVertexAttribArray(0);
+  gl.VertexAttribPointer(1, 2, GL_FLOAT, 0, BYTES_PER_VERTEX as i32, 8 as raw*);
+  gl.EnableVertexAttribArray(1);
+  gl.VertexAttribPointer(2, 4, GL_FLOAT, 0, BYTES_PER_VERTEX as i32, 16 as raw*);
+  gl.EnableVertexAttribArray(2);
+  // Every quad is two triangles over its four corners.
+  u32* idx = malloc(capacity * 6 * 4);
+  defer free(idx);
+  num q = 0;
+  for q < capacity {
+    u32 base = (q * 4) as u32;
+    idx[q * 6] = base;
+    idx[q * 6 + 1] = base + 1;
+    idx[q * 6 + 2] = base + 2;
+    idx[q * 6 + 3] = base;
+    idx[q * 6 + 4] = base + 2;
+    idx[q * 6 + 5] = base + 3;
+    q += 1;
+  }
+  gl.GenBuffers(1, &b.ibo);
+  gl.BindBuffer(GL_ELEMENT_ARRAY_BUFFER, b.ibo);
+  gl.BufferData(GL_ELEMENT_ARRAY_BUFFER, (capacity * 6 * 4) as i64, idx, GL_STATIC_DRAW);
+  u8[4] white_px = [255, 255, 255, 255];
+  b.white = texture_from_rgba(gl, &white_px[0], 1, 1, false);
+  b.font = font_atlas(gl);
+  ret .Ok(b);
+}
+
+impl SpriteBatch {
+  // Starts a frame drawn through `projection`, with alpha blending on.
+  pub begin(Mat4 projection) {
+    f32[16] cols;
+    projection.c0.store(&cols[0]);
+    projection.c1.store(&cols[4]);
+    projection.c2.store(&cols[8]);
+    projection.c3.store(&cols[12]);
+    self.gl.Enable(GL_BLEND);
+    self.gl.BlendFunc(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA);
+    self.gl.UseProgram(self.program);
+    self.gl.UniformMatrix4fv(self.projection_at, 1, 0, &cols[0]);
+    self.gl.Uniform1i(self.texture_at, 0);
+    self.gl.ActiveTexture(GL_TEXTURE0);
+    self.draw_calls = 0;
+    self.quads = 0;
+    self.count = 0;
+    self.texture = 0;
+  }
+
+  // Sends every waiting quad to the GPU.
+  pub flush() {
+    if self.count == 0 {
+      ret;
+    }
+    self.gl.BindVertexArray(self.vao);
+    self.gl.BindBuffer(GL_ARRAY_BUFFER, self.vbo);
+    self.gl.BufferSubData(
+      GL_ARRAY_BUFFER,
+      0,
+      (self.count * 4 * BYTES_PER_VERTEX) as i64,
+      self.verts
+    );
+    self.gl.BindTexture(GL_TEXTURE_2D, self.texture);
+    self.gl.DrawElements(GL_TRIANGLES, (self.count * 6) as i32, GL_UNSIGNED_INT, nil);
+    self.draw_calls += 1;
+    self.count = 0;
+  }
+
+  // Ends the frame.
+  pub end() {
+    self.flush();
+  }
+
+  vertex(num at, f32 x, f32 y, f32 u, f32 v, Rgba c) {
+    f32* p = &self.verts[at * FLOATS_PER_VERTEX];
+    p[0] = x;
+    p[1] = y;
+    p[2] = u;
+    p[3] = v;
+    p[4] = (c.r as f32) / 255;
+    p[5] = (c.g as f32) / 255;
+    p[6] = (c.b as f32) / 255;
+    p[7] = (c.a as f32) / 255;
+  }
+
+  // Draws the `sw` by `sh` pixel region of `tex` at `sx, sy` as a `w` by
+  // `h` quad centered on `x, y`, turned by `degrees`.
+  pub sprite(
+    GpuTexture tex,
+    f32 sx,
+    f32 sy,
+    f32 sw,
+    f32 sh,
+    f32 x,
+    f32 y,
+    f32 w,
+    f32 h,
+    f32 degrees,
+    Rgba tint
+  ) {
+    if self.texture != tex.id || self.count == self.capacity {
+      self.flush();
+      self.texture = tex.id;
+    }
+    f32 u0 = sx / (tex.width as f32);
+    f32 v0 = sy / (tex.height as f32);
+    f32 u1 = (sx + sw) / (tex.width as f32);
+    f32 v1 = (sy + sh) / (tex.height as f32);
+    f32 hw = w * 0.5;
+    f32 hh = h * 0.5;
+    num at = self.count * 4;
+    if degrees == 0 {
+      self.vertex(at, x - hw, y - hh, u0, v0, tint);
+      self.vertex(at + 1, x + hw, y - hh, u1, v0, tint);
+      self.vertex(at + 2, x + hw, y + hh, u1, v1, tint);
+      self.vertex(at + 3, x - hw, y + hh, u0, v1, tint);
+    } else {
+      f32 r = degrees * 0.017453292;
+      f32 c = cos_f32(r);
+      f32 s = sin_f32(r);
+      self.vertex(at, x - hw * c + hh * s, y - hw * s - hh * c, u0, v0, tint);
+      self.vertex(at + 1, x + hw * c + hh * s, y + hw * s - hh * c, u1, v0, tint);
+      self.vertex(at + 2, x + hw * c - hh * s, y + hw * s + hh * c, u1, v1, tint);
+      self.vertex(at + 3, x - hw * c - hh * s, y - hw * s + hh * c, u0, v1, tint);
+    }
+    self.count += 1;
+    self.quads += 1;
+  }
+
+  // A filled rectangle with its top-left corner at `x, y`.
+  pub rect(f32 x, f32 y, f32 w, f32 h, Rgba color) {
+    self.sprite(
+      self.white,
+      0,
+      0,
+      1,
+      1,
+      x + w * 0.5,
+      y + h * 0.5,
+      w,
+      h,
+      0,
+      color
+    );
+  }
+
+  // Draws `s` in the built-in 8 by 8 font, top-left at `x, y`, each glyph
+  // `size` pixels square.
+  pub text(str s, f32 x, f32 y, f32 size, Rgba color) {
+    f32 pen = x;
+    num i = 0;
+    for i < len(s) {
+      num c = s[i] as num;
+      if c > 32 && c < 128 {
+        f32 gx = ((c % 16) * 8) as f32;
+        f32 gy = ((c / 16) * 8) as f32;
+        self.sprite(
+          self.font,
+          gx,
+          gy,
+          8,
+          8,
+          pen + size * 0.5,
+          y + size * 0.5,
+          size,
+          size,
+          0,
+          color
+        );
+      }
+      pen += size;
+      i += 1;
+    }
+  }
+
+  pub free() {
+    texture_free(self.gl, &self.white);
+    texture_free(self.gl, &self.font);
+    self.gl.DeleteBuffers(1, &self.vbo);
+    self.gl.DeleteBuffers(1, &self.ibo);
+    self.gl.DeleteVertexArrays(1, &self.vao);
+    self.gl.DeleteProgram(self.program);
+    free(self.verts);
+  }
+}
+
+// The width `s` draws at in `text` with glyphs `size` pixels square.
+pub fun text_width_px(str s, f32 size) f32 {
+  ret (len(s) as f32) * size;
+}
+
+test "text width is one glyph per character" {
+  assert text_width_px("fps", 8) == 24 && text_width_px("", 8) == 0, "expected 8 pixels a glyph";
+}
