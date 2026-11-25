@@ -54,7 +54,15 @@ jobs:
           elif [ "$RUNNER_OS" = "Windows" ]; then
             ./fun-out/bin/ww.exe demo -frames 60 -shot frame.png
           else
-            ./fun-out/bin/ww demo -frames 60 -shot frame.png
+            # Hosted macOS runners have no GPU that OpenGL can use, so a
+            # window can't open there; ww exits 3 for exactly that case.
+            status=0
+            ./fun-out/bin/ww demo -frames 60 -shot frame.png || status=$?
+            if [ "$status" = 3 ]; then
+              echo "::notice::no usable GPU on this runner, the demo window was skipped"
+              exit 0
+            fi
+            [ "$status" = 0 ] || exit "$status"
           fi
           test -s frame.png
 
