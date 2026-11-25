@@ -1,0 +1,68 @@
+// A fixed-timestep clock. Simulation advances in equal steps however fast
+// frames arrive, and drawing blends the last two steps by `alpha` so motion
+// stays smooth on any display rate.
+
+// Splits frame time into fixed simulation steps.
+pub compound FixedStep {
+  // Seconds per simulation step.
+  f32 step;
+  // Time not yet simulated, always below one step after `advance`.
+  f32 pending;
+  // The most steps one frame may run, so a long stall (a breakpoint, a
+  // window drag) doesn't make the next frame try to catch up all at once.
+  num max_steps;
+  // Every step run so far.
+  num total_steps;
+}
+
+// A clock running `hz` steps a second.
+pub fun fixed_step(f32 hz) FixedStep {
+  ret FixedStep{step = 1 / hz, pending = 0, max_steps = 8, total_steps = 0};
+}
+
+impl FixedStep {
+  // Adds a frame's elapsed seconds and returns how many steps to run now.
+  // Time beyond `max_steps` steps is dropped.
+  pub advance(f32 frame_seconds) num {
+    f32 dt = frame_seconds;
+    if dt < 0 {
+      dt = 0;
+    }
+    self.pending += dt;
+    num steps = 0;
+    for self.pending >= self.step && steps < self.max_steps {
+      self.pending -= self.step;
+      steps += 1;
+    }
+    if steps == self.max_steps && self.pending >= self.step {
+      self.pending = 0;
+    }
+    self.total_steps += steps;
+    ret steps;
+  }
+
+  // How far between the previous step and the next one this frame falls,
+  // from 0 to 1.
+  pub alpha() f32 {
+    ret self.pending / self.step;
+  }
+}
+
+fun near(f32 a, f32 b) flag {
+  f32 d = a - b;
+  ret d < 0.0001 && d > -0.0001;
+}
+
+test "frame time turns into whole steps with the rest carried over" {
+  FixedStep c = fixed_step(60);
+  assert c.advance(1.0 / 60) == 1 && near(c.alpha(), 0), "expected one step at the display rate";
+  assert c.advance(0.008) == 0 && near(c.alpha(), 0.48), "expected a short frame to carry over";
+  assert c.advance(0.03) == 2, "expected the carried time to complete steps";
+  assert c.total_steps == 3, "expected the total to add up";
+}
+
+test "a stall runs at most max_steps and drops the rest" {
+  FixedStep c = fixed_step(100);
+  assert c.advance(5) == 8 && near(c.alpha(), 0), "expected the backlog capped and dropped";
+  assert c.advance(-1) == 0, "expected negative time to count as none";
+}

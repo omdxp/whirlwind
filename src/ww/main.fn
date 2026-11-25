@@ -1,6 +1,7 @@
 // `ww`, Whirlwind's command-line tool.
 
 use demo;
+use swarm;
 use ..whirlwind.app;
 use std.io;
 use std.cli;
@@ -21,6 +22,12 @@ fun _usage() {
     "  demo [-frames N] [-shot FILE]   open the demo scene; -frames stops it after N frames,"
   );
   println("                                 -shot saves the last frame as a PNG");
+  println(
+    "  swarm [-count N] [-zoom Z] [-frames N] [-uncapped] [-shot FILE]   critters wander a tilemap"
+  );
+  println(
+    "                                 while you collect coins; -zoom 0.19 shows the whole map,\n                                 -uncapped lifts the 60 fps cap"
+  );
   println("  version            print the Whirlwind version");
   println("  help               show this message");
 }
@@ -30,6 +37,8 @@ fun main(str[] args) num {
   value_flags.init(1);
   value_flags.push("frames");
   value_flags.push("shot");
+  value_flags.push("count");
+  value_flags.push("zoom");
   let cli = cli_parse_flags(args, &value_flags);
   value_flags.free();
   str command = cli.at_positional(0).unwrap_or("help");
@@ -41,6 +50,31 @@ fun main(str[] args) num {
       ret EXIT_NO_WINDOW;
     }
     println_fmt("ran {num} frames", ran);
+    ret 0;
+  }
+  if equals(command, "swarm") {
+    num count = parse_int(cli.get_or("count", "10000"));
+    num frames = parse_int(cli.get_or("frames", "0"));
+    f32 zoom = parse_dec(cli.get_or("zoom", "2")) as f32;
+    let stats = run_swarm(
+      count,
+      zoom,
+      frames,
+      cli.has("uncapped"),
+      cli.get_or("shot", "")
+    );
+    if stats.frames == NO_WINDOW {
+      println("ww: could not open a window (no display or no usable GPU)");
+      ret EXIT_NO_WINDOW;
+    }
+    f64 fps = stats.seconds > 0 ? (stats.frames as f64) / stats.seconds : 0;
+    println_fmt(
+      "ran {num} frames with {num} critters, {dec} fps on average, {num} coins",
+      stats.frames,
+      stats.critters,
+      fps,
+      stats.score
+    );
     ret 0;
   }
   if equals(command, "version") {

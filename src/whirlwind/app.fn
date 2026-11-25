@@ -3,6 +3,7 @@
 // asked to close.
 
 use ..raylib.raylib;
+use clock;
 use std.string;
 
 // What the window looks like and how fast it runs.
@@ -26,11 +27,9 @@ pub const num NO_WINDOW = -1;
 // Runs until the window closes or `cfg.max_frames` frames have drawn,
 // then closes the window. Returns how many frames ran, or `NO_WINDOW`.
 pub fun run(AppConfig cfg, closure(f32) void update, closure() void draw) num {
-  InitWindow(cfg.width, cfg.height, cfg.title);
-  if !IsWindowReady() {
+  if !app_open(cfg) {
     ret NO_WINDOW;
   }
-  SetTargetFPS(cfg.fps);
   num frames = 0;
   for !WindowShouldClose() {
     if cfg.max_frames > 0 && frames >= cfg.max_frames {
@@ -43,9 +42,74 @@ pub fun run(AppConfig cfg, closure(f32) void update, closure() void draw) num {
     EndDrawing();
     frames = frames + 1;
   }
+  app_close(cfg);
+  ret frames;
+}
+
+// Opens the window `cfg` describes. Returns false when none could open.
+// Pair with `app_close`; between the two, textures and sounds can load.
+pub fun app_open(AppConfig cfg) flag {
+  InitWindow(cfg.width, cfg.height, cfg.title);
+  if !IsWindowReady() {
+    ret false;
+  }
+  SetTargetFPS(cfg.fps);
+  ret true;
+}
+
+// Saves `cfg.screenshot` if one was asked for, then closes the window.
+pub fun app_close(AppConfig cfg) {
   if len(cfg.screenshot) > 0 {
     TakeScreenshot(cfg.screenshot);
   }
   CloseWindow();
+}
+
+// Runs frames in an open window until it closes or `cfg.max_frames` have
+// drawn. Simulation advances in fixed steps of `1 / hz` seconds:
+// `fixed_update` runs zero or more times a frame with that step, then
+// `draw` runs once with how far the frame falls between the last step and
+// the next, from 0 to 1, for blending positions. Returns how many frames
+// ran.
+pub fun loop_fixed(
+  AppConfig cfg,
+  f32 hz,
+  closure(f32) void fixed_update,
+  closure(f32) void draw
+) num {
+  FixedStep clock = fixed_step(hz);
+  num frames = 0;
+  for !WindowShouldClose() {
+    if cfg.max_frames > 0 && frames >= cfg.max_frames {
+      break;
+    }
+    num steps = clock.advance(GetFrameTime());
+    num i = 0;
+    for i < steps {
+      fixed_update(clock.step);
+      i += 1;
+    }
+    BeginDrawing();
+    ClearBackground(cfg.background);
+    draw(clock.alpha());
+    EndDrawing();
+    frames = frames + 1;
+  }
+  ret frames;
+}
+
+// `app_open`, `loop_fixed`, then `app_close`. Returns how many frames ran,
+// or `NO_WINDOW`.
+pub fun run_fixed(
+  AppConfig cfg,
+  f32 hz,
+  closure(f32) void fixed_update,
+  closure(f32) void draw
+) num {
+  if !app_open(cfg) {
+    ret NO_WINDOW;
+  }
+  num frames = loop_fixed(cfg, hz, fixed_update, draw);
+  app_close(cfg);
   ret frames;
 }

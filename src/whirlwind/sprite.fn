@@ -1,0 +1,208 @@
+// Sprites drawn from texture atlases, frame animation, and a CPU-side
+// canvas for drawing atlas images in code. raylib batches every sprite
+// that shares a texture into one draw call, so one atlas per scene keeps
+// thousands of sprites cheap.
+
+use ..raylib.raylib;
+use std.c.mem;
+use std.c.string;
+use std.math;
+
+// A texture cut into a grid of equal cells.
+pub compound Atlas {
+  Texture texture;
+  num cols;
+  num rows;
+  f32 cell_w;
+  f32 cell_h;
+}
+
+// An atlas over `texture` with `cols` by `rows` cells.
+pub fun atlas_grid(Texture texture, num cols, num rows) Atlas {
+  ret Atlas{
+    texture = texture,
+    cols = cols,
+    rows = rows,
+    cell_w = (texture.width as f32) / (cols as f32),
+    cell_h = (texture.height as f32) / (rows as f32)
+  };
+}
+
+impl Atlas {
+  // How many cells there are.
+  pub count() num {
+    ret self.cols * self.rows;
+  }
+
+  // The rectangle of cell `i`, counting left to right then top to bottom.
+  // Wraps past the last cell.
+  pub frame(num i) Rectangle {
+    num n = i % self.count();
+    if n < 0 {
+      n += self.count();
+    }
+    ret Rectangle{
+      x = ((n % self.cols) as f32) * self.cell_w,
+      y = ((n / self.cols) as f32) * self.cell_h,
+      width = self.cell_w,
+      height = self.cell_h
+    };
+  }
+
+  // Draws cell `i` centered at `pos`, `scale` times its size, turned by
+  // `degrees`.
+  pub draw(num i, Vector2 pos, f32 scale, f32 degrees, Color tint) {
+    f32 w = self.cell_w * scale;
+    f32 h = self.cell_h * scale;
+    DrawTexturePro(
+      self.texture,
+      self.frame(i),
+      Rectangle{x = pos.x, y = pos.y, width = w, height = h},
+      Vector2{x = w * 0.5, y = h * 0.5},
+      degrees,
+      tint
+    );
+  }
+}
+
+// A run of atlas cells played as an animation.
+pub compound Anim {
+  num first;
+  num count;
+  f32 fps;
+  flag looping;
+}
+
+impl Anim {
+  // The atlas cell to show `seconds` into the animation. A one-shot
+  // animation holds its last cell.
+  pub frame_at(f32 seconds) num {
+    if self.count <= 1 || self.fps <= 0 {
+      ret self.first;
+    }
+    num step = floor_f32(seconds * self.fps) as num;
+    if step < 0 {
+      step = 0;
+    }
+    if self.looping {
+      ret self.first + step % self.count;
+    }
+    if step >= self.count {
+      ret self.first + self.count - 1;
+    }
+    ret self.first + step;
+  }
+}
+
+// RGBA pixels drawn in code, then uploaded as a texture.
+pub compound Canvas {
+  u8* pixels;
+  num width;
+  num height;
+}
+
+pub fun canvas_new(num width, num height) Canvas {
+  u8* pixels = malloc(width * height * 4);
+  memset(pixels, 0, width * height * 4);
+  ret Canvas{pixels = pixels, width = width, height = height};
+}
+
+impl Canvas {
+  // Sets one pixel; anything off the canvas is ignored.
+  pub put(num x, num y, Color c) {
+    if x < 0 || y < 0 || x >= self.width || y >= self.height {
+      ret;
+    }
+    num at = (y * self.width + x) * 4;
+    self.pixels[at] = c.r;
+    self.pixels[at + 1] = c.g;
+    self.pixels[at + 2] = c.b;
+    self.pixels[at + 3] = c.a;
+  }
+
+  // The pixel at `x, y`, or transparent black off the canvas.
+  pub get(num x, num y) Color {
+    if x < 0 || y < 0 || x >= self.width || y >= self.height {
+      ret Color{r = 0, g = 0, b = 0, a = 0};
+    }
+    num at = (y * self.width + x) * 4;
+    ret Color{
+      r = self.pixels[at],
+      g = self.pixels[at + 1],
+      b = self.pixels[at + 2],
+      a = self.pixels[at + 3]
+    };
+  }
+
+  pub fill_rect(num x, num y, num w, num h, Color c) {
+    num j = y;
+    for j < y + h {
+      num i = x;
+      for i < x + w {
+        self.put(i, j, c);
+        i += 1;
+      }
+      j += 1;
+    }
+  }
+
+  // A filled circle centered on pixel `cx, cy`.
+  pub fill_circle(num cx, num cy, num radius, Color c) {
+    num j = 0 - radius;
+    for j <= radius {
+      num i = 0 - radius;
+      for i <= radius {
+        if i * i + j * j <= radius * radius {
+          self.put(cx + i, cy + j, c);
+        }
+        i += 1;
+      }
+      j += 1;
+    }
+  }
+
+  // Uploads the pixels as a texture. The canvas stays valid.
+  pub to_texture() Texture {
+    Image img = Image{
+      data = self.pixels,
+      width = self.width as i32,
+      height = self.height as i32,
+      mipmaps = 1,
+      format = PIXELFORMAT_UNCOMPRESSED_R8G8B8A8
+    };
+    ret LoadTextureFromImage(img);
+  }
+
+  pub free() {
+    free(self.pixels);
+  }
+}
+
+test "atlas cells run left to right, then down, and wrap" {
+  Texture t = Texture{id = 0, width = 64, height = 32, mipmaps = 1, format = 7};
+  let a = atlas_grid(t, 4, 2);
+  assert a.count() == 8 && a.cell_w == 16 && a.cell_h == 16, "expected 16-pixel cells";
+  let r = a.frame(5);
+  assert r.x == 16 && r.y == 16 && r.width == 16, "expected cell 5 on the second row";
+  assert a.frame(8).x == 0 && a.frame(-1).x == 48, "expected cells to wrap both ways";
+}
+
+test "animations loop or hold their last frame" {
+  Anim walk = Anim{first = 4, count = 4, fps = 10, looping = true};
+  assert walk.frame_at(0) == 4 && walk.frame_at(0.25) == 6, "expected frames at 10 a second";
+  assert walk.frame_at(0.45) == 4, "expected the loop to come back around";
+  Anim hit = Anim{first = 0, count = 3, fps = 10, looping = false};
+  assert hit.frame_at(5) == 2, "expected a one-shot to hold its last frame";
+}
+
+test "a canvas draws rectangles and circles" {
+  Canvas c = canvas_new(8, 8);
+  defer c.free();
+  Color red = Color{r = 255, g = 0, b = 0, a = 255};
+  c.fill_rect(1, 1, 2, 2, red);
+  assert c.get(2, 2).r == 255 && c.get(3, 3).a == 0, "expected a 2 by 2 square";
+  c.fill_circle(5, 5, 2, red);
+  assert c.get(5, 3).a == 255 && c.get(3, 3).a == 0, "expected a circle, not its bounding box";
+  c.put(100, 100, red);
+  assert c.get(100, 100).a == 0, "expected off-canvas pixels ignored";
+}

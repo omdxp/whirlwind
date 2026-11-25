@@ -1,0 +1,87 @@
+// Sound effects and music. Sounds can come from files or be built in code
+// from a tone, which needs no asset files at all.
+
+use ..raylib.raylib;
+use std.c.mem;
+use std.math;
+
+// The shape of a generated tone.
+pub enum Waveform {
+  Sine,
+  Square,
+  Noise,
+}
+
+// Samples per second for generated sounds.
+pub const num TONE_RATE = 44100;
+
+// Opens the audio device. Returns false when there is none, in which case
+// every sound plays as silence.
+pub fun audio_open() flag {
+  InitAudioDevice();
+  ret IsAudioDeviceReady();
+}
+
+pub fun audio_close() {
+  if IsAudioDeviceReady() {
+    CloseAudioDevice();
+  }
+}
+
+// The 16-bit sample at frame `i` of a tone at `hz`, fading out over
+// `frames` frames.
+pub fun tone_sample(Waveform form, f32 hz, num i, num frames, u32* noise) i32 {
+  f32 t = (i as f32) / (TONE_RATE as f32);
+  f32 v = 0;
+  fit form {
+    .Sine -> { v = sin_f32(t * hz * 6.2831855); }
+    .Square -> {
+      if sin_f32(t * hz * 6.2831855) >= 0 {
+        v = 1;
+      } else {
+        v = -1;
+      }
+    }
+    .Noise -> {
+      *noise = *noise * 1664525 + 1013904223;
+      v = ((*noise >> 8) as f32) / 8388608.0 - 1;
+    }
+  }
+  f32 fade = 1 - (i as f32) / (frames as f32);
+  ret (v * fade * 0.4 * 32767) as i32;
+}
+
+// A sound `seconds` long of `form` at `hz`, fading out to silence.
+pub fun tone(Waveform form, f32 hz, f32 seconds) Sound {
+  num frames = (seconds * (TONE_RATE as f32)) as num;
+  if frames < 1 {
+    frames = 1;
+  }
+  i16* data = malloc(frames * 2);
+  u32 noise = 22222;
+  num i = 0;
+  for i < frames {
+    data[i] = tone_sample(form, hz, i, frames, &noise) as i16;
+    i += 1;
+  }
+  Wave w = Wave{
+    frame_count = frames as u32,
+    sample_rate = TONE_RATE as u32,
+    sample_size = 16,
+    channels = 1,
+    data = data
+  };
+  Sound s = LoadSoundFromWave(w);
+  free(data);
+  ret s;
+}
+
+test "generated tones start loud and fade to silence" {
+  u32 noise = 1;
+  i32 first = tone_sample(.Square, 440, 0, 100, &noise);
+  i32 last = tone_sample(.Square, 440, 99, 100, &noise);
+  assert first > 13000 && last < 200 && last > -200, "expected a full start and a near-silent end";
+  i32 n = tone_sample(.Noise, 0, 10, 100, &noise);
+  assert n < 13200 && n > -13200, "expected noise inside the volume";
+  assert tone_sample(.Sine, 440, 0, 100, &noise) == 0, "expected a sine to start at zero";
+}

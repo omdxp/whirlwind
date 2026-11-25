@@ -1,0 +1,337 @@
+// Entities and components. An `Entity` is an index plus a generation, so a
+// handle to a despawned entity never reaches whatever reuses its slot. Each
+// component type lives in its own `Store<T>`, a sparse set: the values sit
+// packed in one dense array that systems walk start to end, and a sparse
+// table maps an entity's index to its place there.
+
+use std.vec;
+use std.option;
+use std.c.mem;
+
+// A handle to an entity in a `World`.
+pub compound Entity {
+  num index;
+  num gen;
+}
+
+impl Entity {
+  op_eq(Entity o) flag {
+    ret self.index == o.index && self.gen == o.gen;
+  }
+
+  op_ne(Entity o) flag {
+    ret self.index != o.index || self.gen != o.gen;
+  }
+}
+
+// Hands out entities and tracks which are alive.
+pub compound World {
+  // The current generation of each slot; odd while the slot is in use.
+  Vec<num> gens;
+  // Slots free for reuse.
+  Vec<num> free_slots;
+  num live;
+}
+
+pub fun world_new() World {
+  World w;
+  w.gens.init(64);
+  w.free_slots.init(16);
+  w.live = 0;
+  ret w;
+}
+
+impl World {
+  // A new entity, reusing a despawned one's slot when there is one.
+  pub spawn() Entity {
+    num index = 0;
+    if self.free_slots.len() > 0 {
+      index = self.free_slots.pop();
+      self.gens.set(index, self.gens.get(index) + 1);
+    } else {
+      index = self.gens.len();
+      self.gens.push(1);
+    }
+    self.live += 1;
+    ret Entity{index = index, gen = self.gens.get(index)};
+  }
+
+  // True when `e` hasn't been despawned.
+  pub alive(Entity e) flag {
+    ret e.index >= 0 && e.index < self.gens.len() && self.gens.get(e.index) == e.gen;
+  }
+
+  // Ends `e`, returning false when it was already gone. Components stay in
+  // their stores until `Store.prune` or `Store.remove` drops them.
+  pub despawn(Entity e) flag {
+    if !self.alive(e) {
+      ret false;
+    }
+    self.gens.set(e.index, e.gen + 1);
+    self.free_slots.push(e.index);
+    self.live -= 1;
+    ret true;
+  }
+
+  // How many entities are alive.
+  pub count() num {
+    ret self.live;
+  }
+
+  pub free() {
+    self.gens.free();
+    self.free_slots.free();
+  }
+}
+
+// One component type's values, packed for iteration.
+pub compound Store<T> {
+  // Entity index to dense position, or -1.
+  Vec<num> sparse;
+  Vec<T> values;
+  Vec<Entity> owners;
+}
+
+pub fun store_new<T>() Store<T> {
+  Store<T> s;
+  s.sparse.init(64);
+  s.values.init(64);
+  s.owners.init(64);
+  ret s;
+}
+
+impl Store<T> {
+  // How many entities have this component.
+  pub len() num {
+    ret self.values.len();
+  }
+
+  // Where `e`'s value sits in the dense array, or -1.
+  pub slot(Entity e) num {
+    if e.index < 0 || e.index >= self.sparse.len() {
+      ret -1;
+    }
+    num at = self.sparse.get(e.index);
+    if at < 0 || self.owners.get(at) != e {
+      ret -1;
+    }
+    ret at;
+  }
+
+  pub has(Entity e) flag {
+    ret self.slot(e) >= 0;
+  }
+
+  // Gives `e` this component, replacing any value it already had.
+  pub insert(Entity e, T value) {
+    num at = self.slot(e);
+    if at >= 0 {
+      self.values.set(at, value);
+      ret;
+    }
+    for self.sparse.len() <= e.index {
+      self.sparse.push(-1);
+    }
+    self.sparse.set(e.index, self.values.len());
+    self.values.push(value);
+    self.owners.push(e);
+  }
+
+  // A copy of `e`'s value.
+  pub get(Entity e) Option<T> {
+    num at = self.slot(e);
+    if at < 0 {
+      ret .None;
+    }
+    ret .Some(self.values.get(at));
+  }
+
+  // `e`'s value in place, or nil. Valid until the store next grows or
+  // shrinks.
+  pub get_ptr(Entity e) T* {
+    num at = self.slot(e);
+    if at < 0 {
+      ret nil;
+    }
+    ret self.values.get_ptr(at);
+  }
+
+  // Drops `e`'s value, moving the last one into its place. Returns false
+  // when `e` had none.
+  pub remove(Entity e) flag {
+    num at = self.slot(e);
+    if at < 0 {
+      ret false;
+    }
+    num last = self.values.len() - 1;
+    if at != last {
+      Entity moved = self.owners.get(last);
+      self.values.set(at, self.values.get(last));
+      self.owners.set(at, moved);
+      self.sparse.set(moved.index, at);
+    }
+    _ = self.values.pop();
+    _ = self.owners.pop();
+    self.sparse.set(e.index, -1);
+    ret true;
+  }
+
+  // Drops the values of every entity `world` has despawned.
+  pub prune(World* world) {
+    num i = self.owners.len() - 1;
+    for i >= 0 {
+      Entity e = self.owners.get(i);
+      if !world.alive(e) {
+        _ = self.remove(e);
+      }
+      i -= 1;
+    }
+  }
+
+  // The dense value at `i`, from 0 to `len() - 1`, in place.
+  pub at(num i) T* {
+    ret self.values.get_ptr(i);
+  }
+
+  // The entity owning the dense value at `i`.
+  pub owner(num i) Entity {
+    ret self.owners.get(i);
+  }
+
+  // Calls `f` with every entity and its value in place.
+  pub each(closure(Entity, T*) void f) {
+    num i = 0;
+    for i < self.values.len() {
+      f(self.owners.get(i), self.values.get_ptr(i));
+      i += 1;
+    }
+  }
+
+  pub free() {
+    self.sparse.free();
+    self.values.free();
+    self.owners.free();
+  }
+}
+
+// Systems run in the order they were added, each given the step in seconds.
+pub compound Schedule {
+  Vec < closure(f32) void > systems;
+}
+
+pub fun schedule_new() Schedule {
+  Schedule s;
+  s.systems.init(8);
+  ret s;
+}
+
+impl Schedule {
+  pub add(closure(f32) void system) {
+    self.systems.push(system);
+  }
+
+  pub run(f32 dt) {
+    num i = 0;
+    for i < self.systems.len() {
+      let system = self.systems.get(i);
+      system(dt);
+      i += 1;
+    }
+  }
+
+  // Frees the schedule and every system closure in it.
+  pub free() {
+    num i = 0;
+    for i < self.systems.len() {
+      let system = self.systems.get(i);
+      system.free();
+      i += 1;
+    }
+    self.systems.free();
+  }
+}
+
+compound Pos {
+  f32 x;
+  f32 y;
+}
+
+test "entities are reused with a new generation" {
+  World w = world_new();
+  defer w.free();
+  let a = w.spawn();
+  let b = w.spawn();
+  assert w.count() == 2 && a != b, "expected two distinct entities";
+  assert w.despawn(a) && !w.alive(a) && !w.despawn(a), "expected a despawn to happen once";
+  let c = w.spawn();
+  assert c.index == a.index && c != a && w.alive(c), "expected the slot reused under a new generation";
+  assert w.count() == 2, "expected two entities alive";
+}
+
+test "a store inserts, finds, replaces and removes values" {
+  World w = world_new();
+  defer w.free();
+  Store<Pos> s = store_new<Pos>();
+  defer s.free();
+  let a = w.spawn();
+  let b = w.spawn();
+  let c = w.spawn();
+  s.insert(a, Pos{x = 1, y = 1});
+  s.insert(b, Pos{x = 2, y = 2});
+  s.insert(c, Pos{x = 3, y = 3});
+  assert s.len() == 3 && s.has(b), "expected three values";
+  s.insert(b, Pos{x = 20, y = 20});
+  assert s.get(b).unwrap().x == 20 && s.len() == 3, "expected a replace, not a second value";
+  s.get_ptr(c).y = 30;
+  assert s.get(c).unwrap().y == 30, "expected a write through the pointer";
+  assert s.remove(a) && !s.has(a) && !s.remove(a), "expected a remove to happen once";
+  assert s.len() == 2 && s.get(c).unwrap().x == 3, "expected the last value moved into the gap";
+  assert s.get_ptr(a) == nil && s.get(a).is_none(), "expected nothing for a removed entity";
+}
+
+test "prune drops despawned entities and stale handles find nothing" {
+  World w = world_new();
+  defer w.free();
+  Store<num> s = store_new<num>();
+  defer s.free();
+  let a = w.spawn();
+  let b = w.spawn();
+  s.insert(a, 10);
+  s.insert(b, 20);
+  _ = w.despawn(a);
+  s.prune(&w);
+  assert s.len() == 1 && s.get(b).unwrap() == 20, "expected only b left";
+  let reused = w.spawn();
+  assert !s.has(reused) && !s.has(a), "expected the reused slot to start empty";
+}
+
+test "each walks every value in place and a schedule runs systems in order" {
+  World w = world_new();
+  defer w.free();
+  Store<Pos>* s = malloc(sizeof(Store<Pos>));
+  *s = store_new<Pos>();
+  defer free(s);
+  defer s.free();
+  num i = 0;
+  for i < 5 {
+    s.insert(w.spawn(), Pos{x = i as f32, y = 0});
+    i += 1;
+  }
+  Schedule sched = schedule_new();
+  defer sched.free();
+  sched.add(fun(f32 dt) {
+    s.each(fun(Entity e, Pos* p) {
+      p.y = p.x * dt;
+      _ = e;
+    });
+  });
+  sched.add(fun(f32 dt) {
+    num j = 0;
+    for j < s.len() {
+      s.at(j).x += dt;
+      j += 1;
+    }
+  });
+  sched.run(2);
+  assert s.at(4).y == 8 && s.at(4).x == 6, "expected the first system to run before the second";
+}

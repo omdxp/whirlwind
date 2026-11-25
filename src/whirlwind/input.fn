@@ -1,0 +1,233 @@
+// Input actions: game code asks about "jump" or "move_x", and bindings map
+// those names to keys, mouse buttons and gamepad controls. Each frame takes
+// one snapshot of the hardware, so `pressed` and `released` see the same
+// state everywhere in that frame.
+
+use ..raylib.raylib;
+use std.vec;
+use std.string;
+
+// One physical control that can be held down.
+pub enum Source {
+  Key(i32),
+  Mouse(i32),
+  Pad(i32),
+}
+
+compound ButtonBinding {
+  num action;
+  Source source;
+}
+
+compound AxisBinding {
+  num action;
+  i32 neg_key;
+  i32 pos_key;
+  i32 pad_axis;
+}
+
+pub compound Input {
+  Vec<str> names;
+  Vec<flag> now;
+  Vec<flag> before;
+  Vec<f32> axes;
+  Vec<ButtonBinding> buttons;
+  Vec<AxisBinding> axis_bindings;
+  // Which gamepad to read.
+  i32 gamepad;
+  // Stick movement smaller than this reads as zero.
+  f32 deadzone;
+}
+
+pub fun input_new() Input {
+  Input in;
+  in.names.init(8);
+  in.now.init(8);
+  in.before.init(8);
+  in.axes.init(8);
+  in.buttons.init(8);
+  in.axis_bindings.init(4);
+  in.gamepad = 0;
+  in.deadzone = 0.2;
+  ret in;
+}
+
+impl Input {
+  // The id of `action`, adding it the first time it's named.
+  pub action_id(str action) num {
+    num i = 0;
+    for i < self.names.len() {
+      if equals(self.names.get(i), action) {
+        ret i;
+      }
+      i += 1;
+    }
+    self.names.push(action);
+    self.now.push(false);
+    self.before.push(false);
+    self.axes.push(0);
+    ret self.names.len() - 1;
+  }
+
+  // Holding `source` holds `action`. An action can have many bindings.
+  pub bind(str action, Source source) {
+    self.buttons.push(ButtonBinding{action = self.action_id(action), source = source});
+  }
+
+  pub bind_key(str action, i32 key) {
+    self.bind(action, .Key(key));
+  }
+
+  // `action` reads -1 while `neg_key` is held, 1 while `pos_key` is, and
+  // otherwise follows gamepad axis `pad_axis`.
+  pub bind_axis(str action, i32 neg_key, i32 pos_key, i32 pad_axis) {
+    self.axis_bindings.push(
+      AxisBinding{
+      action = self.action_id(action),
+      neg_key = neg_key,
+      pos_key = pos_key,
+      pad_axis = pad_axis
+      }
+    );
+  }
+
+  // Takes this frame's snapshot through `held`, which says whether a control
+  // is down, and `stick`, which reads a gamepad axis from -1 to 1.
+  pub update(closure(Source) flag held, closure(i32) f32 stick) {
+    num i = 0;
+    for i < self.now.len() {
+      self.before.set(i, self.now.get(i));
+      self.now.set(i, false);
+      self.axes.set(i, 0);
+      i += 1;
+    }
+    for b : self.buttons {
+      if held(b.source) {
+        self.now.set(b.action, true);
+      }
+    }
+    for a : self.axis_bindings {
+      f32 v = 0;
+      if held(.Key(a.neg_key)) {
+        v -= 1;
+      }
+      if held(.Key(a.pos_key)) {
+        v += 1;
+      }
+      if v == 0 && a.pad_axis >= 0 {
+        f32 s = stick(a.pad_axis);
+        if s > self.deadzone || s < 0 - self.deadzone {
+          v = s;
+        }
+      }
+      self.axes.set(a.action, v);
+    }
+  }
+
+  // Takes this frame's snapshot from the keyboard, mouse and gamepad.
+  pub poll() {
+    i32 pad = self.gamepad;
+    let held = fun(Source s) flag {
+      fit s {
+        .Key(k) -> { ret IsKeyDown(k); }
+        .Mouse(m) -> { ret IsMouseButtonDown(m); }
+        .Pad(p) -> { ret IsGamepadAvailable(pad) && IsGamepadButtonDown(pad, p); }
+      }
+    };
+    let stick = fun(i32 axis) f32 {
+      if !IsGamepadAvailable(pad) {
+        ret 0;
+      }
+      ret GetGamepadAxisMovement(pad, axis);
+    };
+    self.update(held, stick);
+    held.free();
+    stick.free();
+  }
+
+  // True while `action` is held.
+  pub down(str action) flag {
+    ret self.now.get(self.action_id(action));
+  }
+
+  // True on the frame `action` went down.
+  pub pressed(str action) flag {
+    num id = self.action_id(action);
+    ret self.now.get(id) && !self.before.get(id);
+  }
+
+  // True on the frame `action` came back up.
+  pub released(str action) flag {
+    num id = self.action_id(action);
+    ret !self.now.get(id) && self.before.get(id);
+  }
+
+  // `action`'s axis value, from -1 to 1.
+  pub axis(str action) f32 {
+    ret self.axes.get(self.action_id(action));
+  }
+
+  pub free() {
+    self.names.free();
+    self.now.free();
+    self.before.free();
+    self.axes.free();
+    self.buttons.free();
+    self.axis_bindings.free();
+  }
+}
+
+test "an action is pressed once, held, then released" {
+  Input in = input_new();
+  defer in.free();
+  in.bind_key("jump", KEY_SPACE);
+  in.bind("jump", .Pad(GAMEPAD_BUTTON_RIGHT_FACE_DOWN));
+  flag space = true;
+  let stick = fun(i32 axis) f32 {
+    _ = axis;
+    ret 0;
+  };
+  defer stick.free();
+  let held = fun[&space](Source s) flag {
+    fit s {
+      .Key(k) -> { ret space && k == KEY_SPACE; }
+      _ -> { ret false; }
+    }
+  };
+  defer held.free();
+  in.update(held, stick);
+  assert in.pressed("jump") && in.down("jump"), "expected a press on the first frame";
+  in.update(held, stick);
+  assert !in.pressed("jump") && in.down("jump"), "expected a hold after that";
+  space = false;
+  in.update(held, stick);
+  assert in.released("jump") && !in.down("jump"), "expected a release";
+}
+
+test "axes combine keys and a gamepad stick with a deadzone" {
+  Input in = input_new();
+  defer in.free();
+  in.bind_axis("move_x", KEY_LEFT, KEY_RIGHT, GAMEPAD_AXIS_LEFT_X);
+  flag right = true;
+  f32 pad = 0.1;
+  let held = fun[&right](Source s) flag {
+    fit s {
+      .Key(k) -> { ret right && k == KEY_RIGHT; }
+      _ -> { ret false; }
+    }
+  };
+  defer held.free();
+  let stick = fun[&pad](i32 axis) f32 {
+    _ = axis;
+    ret pad;
+  };
+  defer stick.free();
+  in.update(held, stick);
+  assert in.axis("move_x") == 1, "expected the key to win";
+  right = false;
+  in.update(held, stick);
+  assert in.axis("move_x") == 0, "expected a small stick movement ignored";
+  pad = -0.75;
+  in.update(held, stick);
+  assert in.axis("move_x") == -0.75, "expected the stick read past the deadzone";
+}

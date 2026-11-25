@@ -24,6 +24,34 @@ Per platform:
 `ww demo -frames 120 -shot frame.png` stops after 120 frames and saves the last
 one, which is how CI runs it.
 
+## Scenes
+
+- `ww demo`: balls bouncing around a window, and a paddle on the arrow keys.
+- `ww swarm`: 10,000 critters wander a walled tilemap while you collect coins
+  with WASD, the arrow keys or a gamepad stick; the mouse wheel zooms.
+  `-count N` sets how many critters, `-zoom 0.19` shows the whole map, and
+  `-uncapped` lifts the 60 fps cap so the closing line reports the real
+  average frame rate.
+
+## What's in the engine
+
+`src/whirlwind/` holds the engine, one module per system:
+
+- `app`: the window and frame loop, including a fixed-timestep loop that
+  blends drawing between simulation steps.
+- `clock`: the fixed-timestep clock behind that loop.
+- `vmath`: `Vec3`, `Vec4`, `Mat3`, `Mat4` and `Quat` on `std.simd`, with
+  projections and a view matrix. `math` keeps 2D helpers on raylib's
+  `Vector2`.
+- `ecs`: entities with generations, components in packed sparse-set
+  stores, and a schedule of systems.
+- `sprite`: texture atlases, frame animation, and a canvas for drawing
+  atlas images in code.
+- `camera`, `tilemap` and `text`: a following, zooming 2D camera, tilemaps
+  that draw only what the camera sees, and text in the built-in font.
+- `input`: named actions bound to keys, mouse buttons and gamepad controls.
+- `audio`: sound effects and music, plus tones generated in code.
+
 ## License
 
 MIT, see [LICENSE](LICENSE).

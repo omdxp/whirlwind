@@ -1,0 +1,583 @@
+// 3D and 4D math on `std.simd`: vectors, column-major matrices and
+// quaternions, each held in 128-bit registers so the arithmetic runs four
+// lanes at a time.
+
+use std.simd;
+use std.math;
+
+// A 3D vector. The fourth lane stays zero.
+pub compound Vec3 {
+  F32x4 v;
+}
+
+// A 4D vector, or a point with `w = 1`.
+pub compound Vec4 {
+  F32x4 v;
+}
+
+// A rotation as a unit quaternion, `x, y, z` the axis part and `w` the
+// scalar part.
+pub compound Quat {
+  F32x4 v;
+}
+
+// A 4x4 matrix stored as four columns, as OpenGL and Vulkan expect.
+pub compound Mat4 {
+  F32x4 c0;
+  F32x4 c1;
+  F32x4 c2;
+  F32x4 c3;
+}
+
+// A 3x3 matrix for 2D affine transforms, stored as three columns.
+pub compound Mat3 {
+  F32x4 c0;
+  F32x4 c1;
+  F32x4 c2;
+}
+
+// A 3D vector from its components.
+pub fun vec3(f32 x, f32 y, f32 z) Vec3 {
+  ret Vec3{v = f32x4(x, y, z, 0)};
+}
+
+// A 3D vector with every component set to `s`.
+pub fun vec3_splat(f32 s) Vec3 {
+  ret vec3(s, s, s);
+}
+
+// A 4D vector from its components.
+pub fun vec4(f32 x, f32 y, f32 z, f32 w) Vec4 {
+  ret Vec4{v = f32x4(x, y, z, w)};
+}
+
+impl Vec3 {
+  pub x() f32 {
+    ret self.v[0];
+  }
+  pub y() f32 {
+    ret self.v[1];
+  }
+  pub z() f32 {
+    ret self.v[2];
+  }
+
+  op_add(Vec3 o) Vec3 {
+    ret Vec3{v = self.v + o.v};
+  }
+  op_sub(Vec3 o) Vec3 {
+    ret Vec3{v = self.v - o.v};
+  }
+  // The component-wise product.
+  op_mul(Vec3 o) Vec3 {
+    ret Vec3{v = self.v * o.v};
+  }
+  op_neg() Vec3 {
+    ret Vec3{v = -self.v};
+  }
+  op_eq(Vec3 o) flag {
+    ret self.v == o.v;
+  }
+  op_ne(Vec3 o) flag {
+    ret self.v != o.v;
+  }
+
+  // Every component times `s`.
+  pub scale(f32 s) Vec3 {
+    ret Vec3{v = self.v.scale(s)};
+  }
+
+  pub dot(Vec3 o) f32 {
+    ret self.v.dot(o.v);
+  }
+
+  pub cross(Vec3 o) Vec3 {
+    ret vec3(
+      self.y() * o.z() - self.z() * o.y(),
+      self.z() * o.x() - self.x() * o.z(),
+      self.x() * o.y() - self.y() * o.x()
+    );
+  }
+
+  pub length() f32 {
+    ret sqrt_f32(self.dot(*self));
+  }
+
+  // A unit-length copy, or zero when the length is zero.
+  pub normalize() Vec3 {
+    f32 len = self.length();
+    if len == 0 {
+      ret vec3_splat(0);
+    }
+    ret self.scale(1 / len);
+  }
+
+  // The point `t` of the way from `self` to `o`.
+  pub lerp(Vec3 o, f32 t) Vec3 {
+    ret self + (o - self).scale(t);
+  }
+
+  // As a point, `w = 1`.
+  pub point() Vec4 {
+    ret vec4(self.x(), self.y(), self.z(), 1);
+  }
+}
+
+impl Vec4 {
+  pub x() f32 {
+    ret self.v[0];
+  }
+  pub y() f32 {
+    ret self.v[1];
+  }
+  pub z() f32 {
+    ret self.v[2];
+  }
+  pub w() f32 {
+    ret self.v[3];
+  }
+
+  op_add(Vec4 o) Vec4 {
+    ret Vec4{v = self.v + o.v};
+  }
+  op_sub(Vec4 o) Vec4 {
+    ret Vec4{v = self.v - o.v};
+  }
+  op_mul(Vec4 o) Vec4 {
+    ret Vec4{v = self.v * o.v};
+  }
+  op_eq(Vec4 o) flag {
+    ret self.v == o.v;
+  }
+  op_ne(Vec4 o) flag {
+    ret self.v != o.v;
+  }
+
+  pub scale(f32 s) Vec4 {
+    ret Vec4{v = self.v.scale(s)};
+  }
+
+  pub dot(Vec4 o) f32 {
+    ret self.v.dot(o.v);
+  }
+
+  // The `x, y, z` part divided by `w`.
+  pub xyz_over_w() Vec3 {
+    f32 inv = 1 / self.w();
+    ret vec3(self.x() * inv, self.y() * inv, self.z() * inv);
+  }
+}
+
+// The identity rotation.
+pub fun quat_identity() Quat {
+  ret Quat{v = f32x4(0, 0, 0, 1)};
+}
+
+// A rotation of `radians` around `axis`, which needs no normalizing first.
+pub fun quat_axis_angle(Vec3 axis, f32 radians) Quat {
+  Vec3 n = axis.normalize();
+  f32 s = sin_f32(radians * 0.5);
+  ret Quat{
+    v = f32x4(n.x() * s, n.y() * s, n.z() * s, cos_f32(radians * 0.5))
+  };
+}
+
+impl Quat {
+  // `self` applied after `o`.
+  op_mul(Quat o) Quat {
+    f32 ax = self.v[0];
+    f32 ay = self.v[1];
+    f32 az = self.v[2];
+    f32 aw = self.v[3];
+    f32 bx = o.v[0];
+    f32 by = o.v[1];
+    f32 bz = o.v[2];
+    f32 bw = o.v[3];
+    ret Quat{
+      v = f32x4(
+      aw * bx + ax * bw + ay * bz - az * by,
+      aw * by - ax * bz + ay * bw + az * bx,
+      aw * bz + ax * by - ay * bx + az * bw,
+      aw * bw - ax * bx - ay * by - az * bz
+      )
+    };
+  }
+
+  pub dot(Quat o) f32 {
+    ret self.v.dot(o.v);
+  }
+
+  pub normalize() Quat {
+    f32 len = sqrt_f32(self.dot(*self));
+    if len == 0 {
+      ret quat_identity();
+    }
+    ret Quat{v = self.v.scale(1 / len)};
+  }
+
+  // The inverse rotation, for a unit quaternion.
+  pub conjugate() Quat {
+    ret Quat{v = self.v * f32x4(-1, -1, -1, 1)};
+  }
+
+  // `p` rotated.
+  pub rotate(Vec3 p) Vec3 {
+    Vec3 u = vec3(self.v[0], self.v[1], self.v[2]);
+    f32 w = self.v[3];
+    Vec3 t = u.cross(p).scale(2);
+    ret p + t.scale(w) + u.cross(t);
+  }
+
+  // The rotation `t` of the way from `self` to `o`, along the shorter arc.
+  pub slerp(Quat o, f32 t) Quat {
+    f32 d = self.dot(o);
+    F32x4 target = o.v;
+    if d < 0 {
+      d = 0 - d;
+      target = -o.v;
+    }
+    if d > 0.9995 {
+      ret Quat{v = self.v + (target - self.v).scale(t)} .normalize();
+    }
+    f32 theta = acos_f32(d);
+    f32 s = sin_f32(theta);
+    f32 wa = sin_f32((1 - t) * theta) / s;
+    f32 wb = sin_f32(t * theta) / s;
+    ret Quat{v = self.v.scale(wa) + target.scale(wb)};
+  }
+
+  // The same rotation as a matrix.
+  pub to_mat4() Mat4 {
+    f32 x = self.v[0];
+    f32 y = self.v[1];
+    f32 z = self.v[2];
+    f32 w = self.v[3];
+    ret Mat4{
+      c0 = f32x4(1 - 2 * (y * y + z * z), 2 * (x * y + z * w), 2 * (x * z - y * w), 0),
+      c1 = f32x4(2 * (x * y - z * w), 1 - 2 * (x * x + z * z), 2 * (y * z + x * w), 0),
+      c2 = f32x4(2 * (x * z + y * w), 2 * (y * z - x * w), 1 - 2 * (x * x + y * y), 0),
+      c3 = f32x4(0, 0, 0, 1)
+    };
+  }
+}
+
+pub fun mat4_identity() Mat4 {
+  ret Mat4{
+    c0 = f32x4(1, 0, 0, 0),
+    c1 = f32x4(0, 1, 0, 0),
+    c2 = f32x4(0, 0, 1, 0),
+    c3 = f32x4(0, 0, 0, 1)
+  };
+}
+
+pub fun mat4_translation(Vec3 t) Mat4 {
+  Mat4 m = mat4_identity();
+  m.c3 = f32x4(t.x(), t.y(), t.z(), 1);
+  ret m;
+}
+
+pub fun mat4_scaling(Vec3 s) Mat4 {
+  ret Mat4{
+    c0 = f32x4(s.x(), 0, 0, 0),
+    c1 = f32x4(0, s.y(), 0, 0),
+    c2 = f32x4(0, 0, s.z(), 0),
+    c3 = f32x4(0, 0, 0, 1)
+  };
+}
+
+// Translation, then rotation, then scale, applied to a point right to left:
+// scaled first, then rotated, then moved.
+pub fun mat4_trs(Vec3 t, Quat r, Vec3 s) Mat4 {
+  ret mat4_translation(t) * r.to_mat4() * mat4_scaling(s);
+}
+
+// A right-handed perspective projection with depth mapped to 0..1, as
+// Vulkan and Direct3D expect.
+pub fun mat4_perspective(f32 fov_y, f32 aspect, f32 near, f32 far) Mat4 {
+  f32 f = 1 / tan_f32(fov_y * 0.5);
+  ret Mat4{
+    c0 = f32x4(f / aspect, 0, 0, 0),
+    c1 = f32x4(0, f, 0, 0),
+    c2 = f32x4(0, 0, far / (near - far), -1),
+    c3 = f32x4(0, 0, near * far / (near - far), 0)
+  };
+}
+
+// A right-handed orthographic projection with depth mapped to 0..1.
+pub fun mat4_ortho(f32 left, f32 right, f32 bottom, f32 top, f32 near, f32 far) Mat4 {
+  ret Mat4{
+    c0 = f32x4(2 / (right - left), 0, 0, 0),
+    c1 = f32x4(0, 2 / (top - bottom), 0, 0),
+    c2 = f32x4(0, 0, 1 / (near - far), 0),
+    c3 = f32x4(
+    (left + right) / (left - right),
+    (bottom + top) / (bottom - top),
+    near / (near - far),
+    1
+    )
+  };
+}
+
+// A right-handed view matrix looking from `eye` toward `target`.
+pub fun mat4_look_at(Vec3 eye, Vec3 target, Vec3 up) Mat4 {
+  Vec3 f = (target - eye).normalize();
+  Vec3 s = f.cross(up).normalize();
+  Vec3 u = s.cross(f);
+  ret Mat4{
+    c0 = f32x4(s.x(), u.x(), -f.x(), 0),
+    c1 = f32x4(s.y(), u.y(), -f.y(), 0),
+    c2 = f32x4(s.z(), u.z(), -f.z(), 0),
+    c3 = f32x4(-s.dot(eye), -u.dot(eye), f.dot(eye), 1)
+  };
+}
+
+impl Mat4 {
+  // `self` applied after `o`.
+  op_mul(Mat4 o) Mat4 {
+    ret Mat4{
+      c0 = self.mul_col(o.c0),
+      c1 = self.mul_col(o.c1),
+      c2 = self.mul_col(o.c2),
+      c3 = self.mul_col(o.c3)
+    };
+  }
+
+  op_eq(Mat4 o) flag {
+    ret self.c0 == o.c0 && self.c1 == o.c1 && self.c2 == o.c2 && self.c3 == o.c3;
+  }
+
+  op_ne(Mat4 o) flag {
+    ret !(self.c0 == o.c0 && self.c1 == o.c1 && self.c2 == o.c2 && self.c3 == o.c3);
+  }
+
+  // The matrix times one column vector: a sum of the columns weighted by
+  // its lanes.
+  pub mul_col(F32x4 v) F32x4 {
+    ret self.c0.scale(v[0]) + self.c1.scale(v[1]) + self.c2.scale(v[2]) +
+    self.c3.scale(v[3]);
+  }
+
+  pub transform(Vec4 v) Vec4 {
+    ret Vec4{v = self.mul_col(v.v)};
+  }
+
+  // `p` as a point, divided back down by `w`.
+  pub transform_point(Vec3 p) Vec3 {
+    ret self.transform(p.point()).xyz_over_w();
+  }
+
+  // `d` as a direction, so translation leaves it alone.
+  pub transform_dir(Vec3 d) Vec3 {
+    F32x4 r = self.mul_col(d.v);
+    ret vec3(r[0], r[1], r[2]);
+  }
+
+  // The element at `row`, `col`.
+  pub at(num row, num col) f32 {
+    if col == 0 {
+      ret self.c0[row];
+    }
+    if col == 1 {
+      ret self.c1[row];
+    }
+    if col == 2 {
+      ret self.c2[row];
+    }
+    ret self.c3[row];
+  }
+
+  pub transpose() Mat4 {
+    ret Mat4{
+      c0 = f32x4(self.c0[0], self.c1[0], self.c2[0], self.c3[0]),
+      c1 = f32x4(self.c0[1], self.c1[1], self.c2[1], self.c3[1]),
+      c2 = f32x4(self.c0[2], self.c1[2], self.c2[2], self.c3[2]),
+      c3 = f32x4(self.c0[3], self.c1[3], self.c2[3], self.c3[3])
+    };
+  }
+
+  // The inverse, or the identity when the matrix has none.
+  pub inverse() Mat4 {
+    f32 a00 = self.c0[0];
+    f32 a01 = self.c0[1];
+    f32 a02 = self.c0[2];
+    f32 a03 = self.c0[3];
+    f32 a10 = self.c1[0];
+    f32 a11 = self.c1[1];
+    f32 a12 = self.c1[2];
+    f32 a13 = self.c1[3];
+    f32 a20 = self.c2[0];
+    f32 a21 = self.c2[1];
+    f32 a22 = self.c2[2];
+    f32 a23 = self.c2[3];
+    f32 a30 = self.c3[0];
+    f32 a31 = self.c3[1];
+    f32 a32 = self.c3[2];
+    f32 a33 = self.c3[3];
+    f32 b00 = a00 * a11 - a01 * a10;
+    f32 b01 = a00 * a12 - a02 * a10;
+    f32 b02 = a00 * a13 - a03 * a10;
+    f32 b03 = a01 * a12 - a02 * a11;
+    f32 b04 = a01 * a13 - a03 * a11;
+    f32 b05 = a02 * a13 - a03 * a12;
+    f32 b06 = a20 * a31 - a21 * a30;
+    f32 b07 = a20 * a32 - a22 * a30;
+    f32 b08 = a20 * a33 - a23 * a30;
+    f32 b09 = a21 * a32 - a22 * a31;
+    f32 b10 = a21 * a33 - a23 * a31;
+    f32 b11 = a22 * a33 - a23 * a32;
+    f32 det = b00 * b11 - b01 * b10 + b02 * b09 + b03 * b08 - b04 * b07 + b05 * b06;
+    if det == 0 {
+      ret mat4_identity();
+    }
+    f32 inv = 1 / det;
+    Mat4 r = Mat4{
+      c0 = f32x4(
+      a11 * b11 - a12 * b10 + a13 * b09,
+      a02 * b10 - a01 * b11 - a03 * b09,
+      a31 * b05 - a32 * b04 + a33 * b03,
+      a22 * b04 - a21 * b05 - a23 * b03
+      ),
+      c1 = f32x4(
+      a12 * b08 - a10 * b11 - a13 * b07,
+      a00 * b11 - a02 * b08 + a03 * b07,
+      a32 * b02 - a30 * b05 - a33 * b01,
+      a20 * b05 - a22 * b02 + a23 * b01
+      ),
+      c2 = f32x4(
+      a10 * b10 - a11 * b08 + a13 * b06,
+      a01 * b08 - a00 * b10 - a03 * b06,
+      a30 * b04 - a31 * b02 + a33 * b00,
+      a21 * b02 - a20 * b04 - a23 * b00
+      ),
+      c3 = f32x4(
+      a11 * b07 - a10 * b09 - a12 * b06,
+      a00 * b09 - a01 * b07 + a02 * b06,
+      a31 * b01 - a30 * b03 - a32 * b00,
+      a20 * b03 - a21 * b01 + a22 * b00
+      )
+    };
+    ret Mat4{
+      c0 = r.c0.scale(inv),
+      c1 = r.c1.scale(inv),
+      c2 = r.c2.scale(inv),
+      c3 = r.c3.scale(inv)
+    };
+  }
+}
+
+pub fun mat3_identity() Mat3 {
+  ret Mat3{
+    c0 = f32x4(1, 0, 0, 0),
+    c1 = f32x4(0, 1, 0, 0),
+    c2 = f32x4(0, 0, 1, 0)
+  };
+}
+
+// A 2D transform that scales by `sx, sy`, rotates by `radians`, then moves
+// by `tx, ty`.
+pub fun mat3_transform2d(f32 tx, f32 ty, f32 radians, f32 sx, f32 sy) Mat3 {
+  f32 c = cos_f32(radians);
+  f32 s = sin_f32(radians);
+  ret Mat3{
+    c0 = f32x4(c * sx, s * sx, 0, 0),
+    c1 = f32x4(0 - s * sy, c * sy, 0, 0),
+    c2 = f32x4(tx, ty, 1, 0)
+  };
+}
+
+impl Mat3 {
+  // `self` applied after `o`.
+  op_mul(Mat3 o) Mat3 {
+    ret Mat3{
+      c0 = self.mul_col(o.c0),
+      c1 = self.mul_col(o.c1),
+      c2 = self.mul_col(o.c2)
+    };
+  }
+
+  op_eq(Mat3 o) flag {
+    ret self.c0 == o.c0 && self.c1 == o.c1 && self.c2 == o.c2;
+  }
+
+  op_ne(Mat3 o) flag {
+    ret !(self.c0 == o.c0 && self.c1 == o.c1 && self.c2 == o.c2);
+  }
+
+  pub mul_col(F32x4 v) F32x4 {
+    ret self.c0.scale(v[0]) + self.c1.scale(v[1]) + self.c2.scale(v[2]);
+  }
+
+  // The 2D point `x, y` transformed, as `x, y` in lanes 0 and 1.
+  pub transform_point(f32 x, f32 y) F32x4 {
+    ret self.mul_col(f32x4(x, y, 1, 0));
+  }
+}
+
+fun near(f32 a, f32 b) flag {
+  f32 d = a - b;
+  ret d < 0.0001 && d > -0.0001;
+}
+
+fun near3(Vec3 a, Vec3 b) flag {
+  ret near(a.x(), b.x()) && near(a.y(), b.y()) && near(a.z(), b.z());
+}
+
+test "Vec3 arithmetic, dot, cross and length" {
+  let a = vec3(1, 2, 3);
+  let b = vec3(4, 5, 6);
+  assert a + b == vec3(5, 7, 9) && b - a == vec3_splat(3), "expected + and -";
+  assert a * b == vec3(4, 10, 18) && -a == vec3(-1, -2, -3), "expected * and negation";
+  assert a.dot(b) == 32, "expected the dot product";
+  assert vec3(1, 0, 0).cross(vec3(0, 1, 0)) == vec3(0, 0, 1), "expected x cross y to be z";
+  assert vec3(3, 4, 0).length() == 5, "expected a 3-4-5 length";
+  assert near3(vec3(0, 0, 9).normalize(), vec3(0, 0, 1)), "expected a unit vector";
+  assert a.lerp(b, 0.5) == vec3(2.5, 3.5, 4.5), "expected the midpoint";
+}
+
+test "Mat4 products, transforms and inverse" {
+  let t = mat4_translation(vec3(1, 2, 3));
+  let s = mat4_scaling(vec3(2, 2, 2));
+  assert (t * s).transform_point(vec3(1, 1, 1)) == vec3(3, 4, 5), "expected scale then move";
+  assert (s * t).transform_point(vec3(1, 1, 1)) == vec3(4, 6, 8), "expected move then scale";
+  assert t.transform_dir(vec3(1, 0, 0)) == vec3(1, 0, 0), "expected a direction to ignore translation";
+  assert mat4_identity() * t == t, "expected the identity to change nothing";
+  let m = mat4_trs(
+    vec3(5, -2, 1),
+    quat_axis_angle(vec3(0, 1, 0), 0.7),
+    vec3(1, 3, 2)
+  );
+  let back = (m * m.inverse()).transform_point(vec3(7, 8, 9));
+  assert near3(back, vec3(7, 8, 9)), "expected a matrix times its inverse to be the identity";
+  assert t.transpose().transpose() == t && t.at(0, 3) == 1, "expected transpose and element access";
+}
+
+test "Quat rotation, composition and slerp" {
+  let q = quat_axis_angle(vec3(0, 0, 1), 1.5707964);
+  assert near3(q.rotate(vec3(1, 0, 0)), vec3(0, 1, 0)), "expected a quarter turn around z";
+  assert near3(q.to_mat4().transform_point(vec3(1, 0, 0)), vec3(0, 1, 0)), "expected the matrix to agree";
+  assert near3((q * q).rotate(vec3(1, 0, 0)), vec3(-1, 0, 0)), "expected two quarter turns to make a half";
+  assert near3(
+    q.conjugate().rotate(q.rotate(vec3(3, 4, 5))),
+    vec3(3, 4, 5)
+  ), "expected the conjugate to undo it";
+  let half = quat_identity().slerp(q, 0.5);
+  assert near3(half.rotate(vec3(1, 0, 0)), vec3(0.70710677, 0.70710677, 0)), "expected an eighth turn";
+}
+
+test "projections and the view matrix" {
+  let p = mat4_perspective(1.5707964, 1, 1, 100);
+  assert near(p.transform_point(vec3(0, 0, -1)).z(), 0), "expected the near plane at depth 0";
+  assert near(p.transform_point(vec3(0, 0, -100)).z(), 1), "expected the far plane at depth 1";
+  let o = mat4_ortho(0, 800, 600, 0, -1, 1);
+  assert near3(o.transform_point(vec3(400, 300, 0)), vec3(0, 0, 0.5)), "expected the screen center at the origin";
+  let v = mat4_look_at(vec3(0, 0, 5), vec3(0, 0, 0), vec3(0, 1, 0));
+  assert near3(v.transform_point(vec3(0, 0, 0)), vec3(0, 0, -5)), "expected the target straight ahead";
+}
+
+test "Mat3 2D transforms" {
+  let m = mat3_transform2d(10, 20, 1.5707964, 2, 2);
+  let p = m.transform_point(1, 0);
+  assert near(p[0], 10) && near(p[1], 22), "expected scale, quarter turn, then move";
+  let id = mat3_identity();
+  assert id * m == m, "expected the identity to change nothing";
+}

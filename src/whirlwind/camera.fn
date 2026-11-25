@@ -1,0 +1,119 @@
+// A 2D camera: what part of the world shows on screen, how zoomed, and
+// smoothly following a target.
+
+use ..raylib.raylib;
+use std.math;
+
+// A camera centered on `center` in world space.
+pub compound Cam2D {
+  Vector2 center;
+  f32 zoom;
+  f32 screen_w;
+  f32 screen_h;
+}
+
+// A camera for a `screen_w` by `screen_h` view, looking at the origin.
+pub fun cam2d(f32 screen_w, f32 screen_h) Cam2D {
+  ret Cam2D{
+    center = Vector2{x = 0, y = 0},
+    zoom = 1,
+    screen_w = screen_w,
+    screen_h = screen_h
+  };
+}
+
+impl Cam2D {
+  // The same camera in raylib's form, for `BeginMode2D`.
+  pub to_raylib() Camera2D {
+    ret Camera2D{
+      offset = Vector2{x = self.screen_w * 0.5, y = self.screen_h * 0.5},
+      target = self.center,
+      rotation = 0,
+      zoom = self.zoom
+    };
+  }
+
+  // Draws everything between `begin` and `end` through this camera.
+  pub begin() {
+    BeginMode2D(self.to_raylib());
+  }
+
+  pub end() {
+    EndMode2D();
+  }
+
+  // Moves `rate` of the way toward `target` per second, frame rate aside.
+  pub follow(Vector2 target, f32 rate, f32 dt) {
+    f32 t = 1 - exp_f32(0 - rate * dt);
+    self.center.x += (target.x - self.center.x) * t;
+    self.center.y += (target.y - self.center.y) * t;
+  }
+
+  // Zooms by `factor`, kept between `lo` and `hi`.
+  pub zoom_by(f32 factor, f32 lo, f32 hi) {
+    f32 z = self.zoom * factor;
+    if z < lo {
+      z = lo;
+    }
+    if z > hi {
+      z = hi;
+    }
+    self.zoom = z;
+  }
+
+  // The world point under screen point `p`.
+  pub screen_to_world(Vector2 p) Vector2 {
+    ret Vector2{
+      x = (p.x - self.screen_w * 0.5) / self.zoom + self.center.x,
+      y = (p.y - self.screen_h * 0.5) / self.zoom + self.center.y
+    };
+  }
+
+  // Where world point `p` lands on screen.
+  pub world_to_screen(Vector2 p) Vector2 {
+    ret Vector2{
+      x = (p.x - self.center.x) * self.zoom + self.screen_w * 0.5,
+      y = (p.y - self.center.y) * self.zoom + self.screen_h * 0.5
+    };
+  }
+
+  // The part of the world on screen.
+  pub view() Rectangle {
+    f32 w = self.screen_w / self.zoom;
+    f32 h = self.screen_h / self.zoom;
+    ret Rectangle{
+      x = self.center.x - w * 0.5,
+      y = self.center.y - h * 0.5,
+      width = w,
+      height = h
+    };
+  }
+
+  // True when a circle at `p` with `radius` is at least partly on screen.
+  pub sees(Vector2 p, f32 radius) flag {
+    let v = self.view();
+    ret p.x + radius >= v.x && p.x - radius <= v.x + v.width && p.y + radius >= v.y &&
+      p.y - radius <= v.y + v.height;
+  }
+}
+
+test "screen and world points convert both ways" {
+  Cam2D c = cam2d(800, 600);
+  c.center = Vector2{x = 100, y = 50};
+  c.zoom = 2;
+  let w = c.screen_to_world(Vector2{x = 400, y = 300});
+  assert w.x == 100 && w.y == 50, "expected the screen center over the camera center";
+  let s = c.world_to_screen(Vector2{x = 110, y = 50});
+  assert s.x == 420 && s.y == 300, "expected 10 world units to be 20 pixels at zoom 2";
+  let v = c.view();
+  assert v.width == 400 && v.x == -100, "expected half the screen's worth of world";
+  assert c.sees(Vector2{x = 299, y = 50}, 2) && !c.sees(Vector2{x = 400, y = 50}, 2), "expected culling at the view edge";
+}
+
+test "follow and zoom" {
+  Cam2D c = cam2d(800, 600);
+  c.follow(Vector2{x = 100, y = 0}, 1000, 1);
+  assert c.center.x > 99.9, "expected a fast follow to arrive";
+  c.zoom_by(10, 0.5, 4);
+  assert c.zoom == 4, "expected the zoom capped";
+}

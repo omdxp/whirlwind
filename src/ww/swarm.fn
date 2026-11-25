@@ -1,0 +1,411 @@
+// The `ww swarm` scene, Milestone 1's proof: thousands of critters wander a
+// walled tilemap while the player collects coins. It runs every 2D core
+// system at once: the fixed-step loop with interpolated drawing, entities
+// and components, an atlas drawn in code, the camera, the tilemap, input
+// actions, generated sounds and text.
+
+use ..raylib.raylib;
+use ..whirlwind.app;
+use ..whirlwind.color;
+use ..whirlwind.ecs;
+use ..whirlwind.sprite;
+use ..whirlwind.camera;
+use ..whirlwind.tilemap;
+use ..whirlwind.input;
+use ..whirlwind.audio;
+use ..whirlwind.text;
+use std.rand;
+use std.math;
+use std.string;
+use std.c.mem;
+
+const f32 TILE = 16;
+const num MAP_W = 240;
+const num MAP_H = 240;
+const num COINS = 40;
+const f32 PLAYER_SPEED = 180;
+const f32 PLAYER_RADIUS = 5;
+
+// Atlas cells.
+const num GRASS = 0;
+const num GRASS_DARK = 1;
+const num WALL = 2;
+const num PLAYER = 3;
+const num CRITTER = 4;
+const num COIN = 6;
+
+// Something that moves, remembering where it was a step ago so drawing can
+// blend between the two.
+compound Mover {
+  Vector2 pos;
+  Vector2 prev;
+  Vector2 vel;
+  f32 phase;
+}
+
+// What one run measured.
+pub compound SwarmStats {
+  num frames;
+  f64 seconds;
+  num score;
+  num critters;
+}
+
+compound Game {
+  World world;
+  Store<Mover> movers;
+  Store<num> coins;
+  Entity player;
+  Tilemap map;
+  Atlas atlas;
+  Cam2D cam;
+  Input input;
+  Rand rng;
+  Sound pickup;
+  flag sound_on;
+  num score;
+  f32 time;
+  num drawn;
+}
+
+fun paint_atlas() Texture {
+  Canvas c = canvas_new(128, 16);
+  defer c.free();
+  c.fill_rect(0, 0, 16, 16, rgba(58, 110, 64, 255));
+  c.fill_rect(16, 0, 16, 16, rgba(50, 98, 57, 255));
+  c.fill_rect(3, 4, 1, 1, rgba(80, 140, 82, 255));
+  c.fill_rect(10, 11, 1, 1, rgba(80, 140, 82, 255));
+  c.fill_rect(32, 0, 16, 16, rgba(92, 88, 104, 255));
+  c.fill_rect(33, 1, 14, 6, rgba(120, 116, 132, 255));
+  c.fill_rect(33, 9, 14, 6, rgba(120, 116, 132, 255));
+  c.fill_circle(56, 8, 6, rgba(245, 245, 245, 255));
+  c.fill_circle(56, 8, 4, rgba(102, 191, 255, 255));
+  c.fill_circle(72, 8, 5, rgba(230, 120, 60, 255));
+  c.fill_rect(69, 6, 2, 2, rgba(20, 20, 20, 255));
+  c.fill_rect(74, 6, 2, 2, rgba(20, 20, 20, 255));
+  c.fill_circle(88, 9, 5, rgba(230, 120, 60, 255));
+  c.fill_rect(85, 7, 2, 2, rgba(20, 20, 20, 255));
+  c.fill_rect(90, 7, 2, 2, rgba(20, 20, 20, 255));
+  c.fill_circle(104, 8, 5, rgba(255, 203, 0, 255));
+  c.fill_circle(104, 8, 3, rgba(255, 230, 120, 255));
+  Texture t = c.to_texture();
+  SetTextureFilter(t, TEXTURE_FILTER_POINT);
+  ret t;
+}
+
+fun build_map(Rand* rng) Tilemap {
+  Tilemap m = tilemap_new(MAP_W, MAP_H, TILE);
+  m.set_solid(WALL, true);
+  num y = 0;
+  for y < MAP_H {
+    num x = 0;
+    for x < MAP_W {
+      num cell = (x * 7 + y * 13) % 5 == 0 ? GRASS_DARK : GRASS;
+      if x == 0 || y == 0 || x == MAP_W - 1 || y == MAP_H - 1 {
+        cell = WALL;
+      }
+      m.set(x, y, cell);
+      x += 1;
+    }
+    y += 1;
+  }
+  // Short wall runs scattered around, leaving the middle open for the start.
+  num runs = 0;
+  for runs < 260 {
+    num x = rng.range(2, MAP_W - 12);
+    num y2 = rng.range(2, MAP_H - 12);
+    num len = rng.range(3, 10);
+    flag across = rng.range(0, 2) == 0;
+    num far_x = x - MAP_W / 2;
+    num far_y = y2 - MAP_H / 2;
+    if far_x * far_x + far_y * far_y > 64 {
+      num i = 0;
+      for i < len {
+        if across {
+          m.set(x + i, y2, WALL);
+        } else {
+          m.set(x, y2 + i, WALL);
+        }
+        i += 1;
+      }
+    }
+    runs += 1;
+  }
+  ret m;
+}
+
+// A random open spot on the map.
+fun open_spot(Game* g) Vector2 {
+  for true {
+    num tx = g.rng.range(1, MAP_W - 1);
+    num ty = g.rng.range(1, MAP_H - 1);
+    if !g.map.solid_at(tx, ty) {
+      ret Vector2{
+        x = ((tx as f32) + 0.5) * TILE,
+        y = ((ty as f32) + 0.5) * TILE
+      };
+    }
+  }
+  ret Vector2{x = 0, y = 0};
+}
+
+fun spawn_coin(Game* g) {
+  Entity e = g.world.spawn();
+  Vector2 p = open_spot(g);
+  g.movers.insert(e, Mover{pos = p, prev = p, vel = Vector2{x = 0, y = 0}, phase = 0});
+  g.coins.insert(e, COIN);
+}
+
+fun new_game(num critters, f32 zoom) Game* {
+  Game* g = malloc(sizeof(Game));
+  g.world = world_new();
+  g.movers = store_new<Mover>();
+  g.coins = store_new<num>();
+  g.rng = rand_init(1234);
+  g.map = build_map(&g.rng);
+  g.atlas = atlas_grid(paint_atlas(), 8, 1);
+  g.cam = cam2d(GetScreenWidth() as f32, GetScreenHeight() as f32);
+  g.cam.zoom = zoom;
+  g.input = input_new();
+  g.input.bind_axis("move_x", KEY_A, KEY_D, GAMEPAD_AXIS_LEFT_X);
+  g.input.bind_axis("move_y", KEY_W, KEY_S, GAMEPAD_AXIS_LEFT_Y);
+  g.input.bind_axis("arrows_x", KEY_LEFT, KEY_RIGHT, -1);
+  g.input.bind_axis("arrows_y", KEY_UP, KEY_DOWN, -1);
+  g.input.bind_key("zoom_in", KEY_UP);
+  g.sound_on = audio_open();
+  g.pickup = tone(.Square, 880, 0.08);
+  g.score = 0;
+  g.time = 0;
+  g.drawn = 0;
+  Vector2 center = Vector2{
+    x = (MAP_W as f32) * TILE * 0.5,
+    y = (MAP_H as f32) * TILE * 0.5
+  };
+  g.player = g.world.spawn();
+  g.movers.insert(
+    g.player,
+    Mover{pos = center, prev = center, vel = Vector2{x = 0, y = 0}, phase = 0}
+  );
+  g.cam.center = center;
+  num i = 0;
+  for i < critters {
+    Entity e = g.world.spawn();
+    Vector2 p = open_spot(g);
+    f32 angle = (g.rng.range(0, 6283) as f32) / 1000;
+    f32 speed = (g.rng.range(20, 70) as f32);
+    g.movers.insert(
+      e,
+      Mover{
+      pos = p,
+      prev = p,
+      vel = Vector2{x = cos_f32(angle) * speed, y = sin_f32(angle) * speed},
+      phase = (g.rng.range(0, 1000) as f32) / 1000
+      }
+    );
+    i += 1;
+  }
+  i = 0;
+  for i < COINS {
+    spawn_coin(g);
+    i += 1;
+  }
+  ret g;
+}
+
+fun free_game(Game* g) {
+  UnloadSound(g.pickup);
+  audio_close();
+  UnloadTexture(g.atlas.texture);
+  g.input.free();
+  g.map.free();
+  g.coins.free();
+  g.movers.free();
+  g.world.free();
+  free(g);
+}
+
+// True when a box `r` wide around `p` overlaps a solid tile.
+fun hits_wall(Tilemap* map, Vector2 p, f32 r) flag {
+  ret map.blocks(Vector2{x = p.x - r, y = p.y - r}) ||
+    map.blocks(Vector2{x = p.x + r, y = p.y - r}) ||
+    map.blocks(Vector2{x = p.x - r, y = p.y + r}) ||
+    map.blocks(Vector2{x = p.x + r, y = p.y + r});
+}
+
+fun step_player(Game* g, f32 dt) {
+  Mover* p = g.movers.get_ptr(g.player);
+  f32 mx = g.input.axis("move_x") + g.input.axis("arrows_x");
+  f32 my = g.input.axis("move_y") + g.input.axis("arrows_y");
+  f32 len = sqrt_f32(mx * mx + my * my);
+  if len > 1 {
+    mx = mx / len;
+    my = my / len;
+  }
+  Vector2 next = Vector2{x = p.pos.x + mx * PLAYER_SPEED* dt, y = p.pos.y};
+  if !hits_wall(&g.map, next, PLAYER_RADIUS) {
+    p.pos.x = next.x;
+  }
+  next = Vector2{x = p.pos.x, y = p.pos.y + my * PLAYER_SPEED * dt};
+  if !hits_wall(&g.map, next, PLAYER_RADIUS) {
+    p.pos.y = next.y;
+  }
+}
+
+fun step_critters(Game* g, f32 dt) {
+  num n = g.movers.len();
+  num i = 0;
+  for i < n {
+    Mover* m = g.movers.at(i);
+    m.prev = m.pos;
+    m.phase += dt;
+    f32 nx = m.pos.x + m.vel.x * dt;
+    f32 ny = m.pos.y + m.vel.y * dt;
+    if g.map.blocks(Vector2 {
+      x = nx, y = m.pos.y
+    }) {
+      m.vel.x = 0 - m.vel.x;
+      nx = m.pos.x;
+    }
+    if g.map.blocks(Vector2 {
+      x = m.pos.x, y = ny
+    }) {
+      m.vel.y = 0 - m.vel.y;
+      ny = m.pos.y;
+    }
+    m.pos.x = nx;
+    m.pos.y = ny;
+    i += 1;
+  }
+}
+
+fun collect_coins(Game* g) {
+  Vector2 pp = g.movers.get_ptr(g.player).pos;
+  num i = g.coins.len() - 1;
+  for i >= 0 {
+    Entity e = g.coins.owner(i);
+    Vector2 cp = g.movers.get_ptr(e).pos;
+    f32 dx = cp.x - pp.x;
+    f32 dy = cp.y - pp.y;
+    if dx * dx + dy * dy < 144 {
+      _ = g.world.despawn(e);
+      g.score += 1;
+      if g.sound_on {
+        PlaySound(g.pickup);
+      }
+    }
+    i -= 1;
+  }
+  num before = g.coins.len();
+  g.coins.prune(&g.world);
+  g.movers.prune(&g.world);
+  num taken = before - g.coins.len();
+  for taken > 0 {
+    spawn_coin(g);
+    taken -= 1;
+  }
+}
+
+fun fixed_update(Game* g, f32 dt) {
+  g.input.poll();
+  g.time += dt;
+  step_critters(g, dt);
+  step_player(g, dt);
+  collect_coins(g);
+  Mover* p = g.movers.get_ptr(g.player);
+  g.cam.screen_w = GetScreenWidth() as f32;
+  g.cam.screen_h = GetScreenHeight() as f32;
+  g.cam.follow(p.pos, 6, dt);
+  f32 wheel = GetMouseWheelMove();
+  if wheel != 0 {
+    g.cam.zoom_by(wheel > 0 ? 1.1 : 0.9, 0.15, 6);
+  }
+}
+
+fun blend(Mover* m, f32 alpha) Vector2 {
+  ret Vector2{
+    x = m.prev.x + (m.pos.x - m.prev.x) * alpha,
+    y = m.prev.y + (m.pos.y - m.prev.y) * alpha
+  };
+}
+
+fun draw(Game* g, f32 alpha) {
+  g.cam.begin();
+  num tiles = g.map.draw(&g.atlas, g.cam);
+  Color white = rgba(255, 255, 255, 255);
+  num sprites = 0;
+  num n = g.movers.len();
+  num i = 0;
+  for i < n {
+    Mover* m = g.movers.at(i);
+    Entity e = g.movers.owner(i);
+    Vector2 at = blend(m, alpha);
+    if g.cam.sees(at, TILE) {
+      num cell = CRITTER + (floor_f32((m.phase + g.time) * 6) as num) % 2;
+      if g.coins.has(e) {
+        cell = COIN;
+      } elif e == g.player {
+        cell = PLAYER;
+      }
+      g.atlas.draw(cell, at, 1, 0, white);
+      sprites += 1;
+    }
+    i += 1;
+  }
+  g.cam.end();
+  g.drawn = sprites;
+  Color ink = rgba(245, 245, 245, 255);
+  DrawRectangleRec(
+    Rectangle{x = 8, y = 8, width = 330, height = 92},
+    rgba(0, 0, 0, 160)
+  );
+  draw_text(format("{num} fps", GetFPS() as num), Vector2{x = 16, y = 14}, 20, ink);
+  draw_text(
+    format(
+    "{num} entities, {num} sprites and {num} tiles drawn",
+    g.world.count(),
+    sprites,
+    tiles
+    ),
+    Vector2{x = 16, y = 40},
+    10,
+    ink
+  );
+  draw_text(format("coins {num}", g.score), Vector2{x = 16, y = 58}, 20, gold());
+  draw_text("WASD, arrows or a stick to move; wheel zooms", Vector2{x = 16, y = 84}, 10, ink);
+}
+
+// Runs the swarm with `critters` critters seen at `zoom`; `frames` above zero stops it
+// after that many frames, `uncapped` lifts the 60 fps cap to measure, and a
+// non-empty `screenshot` saves the last frame.
+pub fun run_swarm(num critters, f32 zoom, num frames, flag uncapped, str screenshot) SwarmStats {
+  AppConfig cfg = AppConfig{
+    width = 1280,
+    height = 720,
+    title = "Whirlwind swarm",
+    fps = uncapped ? 0 : 60,
+    background = dark(),
+    max_frames = frames,
+    screenshot = screenshot
+  };
+  SwarmStats stats = SwarmStats{frames = 0, seconds = 0, score = 0, critters = critters};
+  if !app_open(cfg) {
+    stats.frames = NO_WINDOW;
+    ret stats;
+  }
+  Game* g = new_game(critters, zoom);
+  let on_step = fun(f32 dt) {
+    fixed_update(g, dt);
+  };
+  let on_draw = fun(f32 alpha) {
+    draw(g, alpha);
+  };
+  f64 started = GetTime();
+  stats.frames = loop_fixed(cfg, 60, on_step, on_draw);
+  stats.seconds = GetTime() - started;
+  stats.score = g.score;
+  on_step.free();
+  on_draw.free();
+  free_game(g);
+  app_close(cfg);
+  ret stats;
+}

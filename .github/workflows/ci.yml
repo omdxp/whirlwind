@@ -55,27 +55,21 @@ jobs:
 
       - name: Run the demo for 60 frames
         run: |
-          if [ "$RUNNER_OS" = "Linux" ]; then
-            xvfb-run -a -s "-screen 0 1280x720x24" ./fun-out/bin/ww demo -frames 60 -shot frame.png
-          elif [ "$RUNNER_OS" = "Windows" ]; then
-            ./fun-out/bin/ww.exe demo -frames 60 -shot frame.png
-          else
-            # Hosted macOS runners have no GPU that OpenGL can use, so a
-            # window can't open there; ww exits 3 for exactly that case.
-            status=0
-            ./fun-out/bin/ww demo -frames 60 -shot frame.png || status=$?
-            if [ "$status" = 3 ]; then
-              echo "::notice::no usable GPU on this runner, the demo window was skipped"
-              exit 0
-            fi
-            [ "$status" = 0 ] || exit "$status"
-          fi
-          test -s frame.png
+          bash scripts/run-scene.sh demo -frames 60 -shot frame.png
+          [ "$RUNNER_OS" = "macOS" ] || test -s frame.png
 
-      - name: Upload the last frame
+      # Milestone 1's proof: 10,000 critters, the whole map on screen.
+      - name: Run the swarm with 10,000 critters
+        run: |
+          bash scripts/run-scene.sh swarm -count 10000 -zoom 0.19 -frames 120 -shot swarm.png
+          [ "$RUNNER_OS" = "macOS" ] || test -s swarm.png
+
+      - name: Upload the last frames
         if: always()
         uses: actions/upload-artifact@v4
         with:
-          name: frame-${{ matrix.os }}
-          path: frame.png
+          name: frames-${{ matrix.os }}
+          path: |
+            frame.png
+            swarm.png
           if-no-files-found: ignore

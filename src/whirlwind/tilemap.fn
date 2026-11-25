@@ -1,0 +1,161 @@
+// A grid of tiles drawn from an atlas. Only the tiles inside the camera's
+// view are drawn, so a map can be far larger than the screen.
+
+use ..raylib.raylib;
+use std.vec;
+use std.math;
+use sprite;
+use camera;
+
+// No tile: drawn as nothing and never solid.
+pub const num EMPTY = -1;
+
+pub compound Tilemap {
+  num width;
+  num height;
+  // World units per tile side.
+  f32 tile;
+  // Atlas cell per tile, row by row, or `EMPTY`.
+  Vec<num> cells;
+  // Which atlas cells block movement, indexed by cell.
+  Vec<flag> solid;
+}
+
+// An empty `width` by `height` map of `tile`-sized tiles.
+pub fun tilemap_new(num width, num height, f32 tile) Tilemap {
+  Tilemap m;
+  m.width = width;
+  m.height = height;
+  m.tile = tile;
+  m.cells.init(width * height);
+  m.cells.resize(width * height, EMPTY);
+  m.solid.init(16);
+  ret m;
+}
+
+impl Tilemap {
+  pub in_bounds(num x, num y) flag {
+    ret x >= 0 && y >= 0 && x < self.width && y < self.height;
+  }
+
+  // The atlas cell at tile `x, y`, or `EMPTY` off the map.
+  pub get(num x, num y) num {
+    if !self.in_bounds(x, y) {
+      ret EMPTY;
+    }
+    ret self.cells.get(y * self.width + x);
+  }
+
+  pub set(num x, num y, num cell) {
+    if self.in_bounds(x, y) {
+      self.cells.set(y * self.width + x, cell);
+    }
+  }
+
+  // Marks atlas cell `cell` as blocking movement.
+  pub set_solid(num cell, flag blocks) {
+    for self.solid.len() <= cell {
+      self.solid.push(false);
+    }
+    self.solid.set(cell, blocks);
+  }
+
+  // True when tile `x, y` blocks movement. Off the map counts as solid.
+  pub solid_at(num x, num y) flag {
+    if !self.in_bounds(x, y) {
+      ret true;
+    }
+    num cell = self.get(x, y);
+    ret cell >= 0 && cell < self.solid.len() && self.solid.get(cell);
+  }
+
+  // The tile column holding world x-coordinate `wx`.
+  pub tile_x(f32 wx) num {
+    ret floor_f32(wx / self.tile) as num;
+  }
+
+  // The tile row holding world y-coordinate `wy`.
+  pub tile_y(f32 wy) num {
+    ret floor_f32(wy / self.tile) as num;
+  }
+
+  // True when the world point `p` is inside a solid tile.
+  pub blocks(Vector2 p) flag {
+    ret self.solid_at(self.tile_x(p.x), self.tile_y(p.y));
+  }
+
+  // The world size of the whole map.
+  pub world_width() f32 {
+    ret (self.width as f32) * self.tile;
+  }
+
+  pub world_height() f32 {
+    ret (self.height as f32) * self.tile;
+  }
+
+  // Draws the tiles `cam` can see. Returns how many were drawn.
+  pub draw(Atlas* atlas, Cam2D cam) num {
+    let v = cam.view();
+    num x0 = self.tile_x(v.x);
+    num y0 = self.tile_y(v.y);
+    num x1 = self.tile_x(v.x + v.width);
+    num y1 = self.tile_y(v.y + v.height);
+    if x0 < 0 {
+      x0 = 0;
+    }
+    if y0 < 0 {
+      y0 = 0;
+    }
+    if x1 >= self.width {
+      x1 = self.width - 1;
+    }
+    if y1 >= self.height {
+      y1 = self.height - 1;
+    }
+    Color white = Color{r = 255, g = 255, b = 255, a = 255};
+    num drawn = 0;
+    num y = y0;
+    for y <= y1 {
+      num x = x0;
+      for x <= x1 {
+        num cell = self.get(x, y);
+        if cell != EMPTY {
+          DrawTexturePro(
+            atlas.texture,
+            atlas.frame(cell),
+            Rectangle{
+            x = (x as f32) * self.tile,
+            y = (y as f32) * self.tile,
+            width = self.tile,
+            height = self.tile
+            },
+            Vector2{x = 0, y = 0},
+            0,
+            white
+          );
+          drawn += 1;
+        }
+        x += 1;
+      }
+      y += 1;
+    }
+    ret drawn;
+  }
+
+  pub free() {
+    self.cells.free();
+    self.solid.free();
+  }
+}
+
+test "tiles read and write, and the edge of the map is solid" {
+  Tilemap m = tilemap_new(4, 3, 16);
+  defer m.free();
+  assert m.get(0, 0) == EMPTY && m.get(9, 9) == EMPTY, "expected an empty map";
+  m.set(2, 1, 5);
+  m.set_solid(5, true);
+  assert m.get(2, 1) == 5 && m.solid_at(2, 1) && !m.solid_at(1, 1), "expected one solid tile";
+  assert m.solid_at(-1, 0) && m.solid_at(4, 0), "expected off-map tiles to block";
+  assert m.blocks(Vector2{x = 40, y = 20}) && !m.blocks(Vector2{x = 10, y = 10}), "expected world points mapped to tiles";
+  assert m.world_width() == 64 && m.tile_x(-1) == -1, "expected the world size and floor division";
+}
