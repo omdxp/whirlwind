@@ -26,7 +26,8 @@ pub compound Window {
 pub enum OpenError {
   // GLFW itself failed to start, as with no display at all.
   NoPlatform,
-  // The machine offers no OpenGL 3.3 core context.
+  // The window couldn't be made: for an OpenGL window, the machine offers
+  // no OpenGL 3.3 core context.
   NoContext,
   // The context lacks OpenGL functions Whirlwind calls.
   MissingFunctions,
@@ -61,6 +62,28 @@ pub fun window_open(i32 width, i32 height, str title, flag vsync) Result<Window,
     glfwTerminate();
     ret .Err(.MissingFunctions);
   }
+  ret .Ok(w);
+}
+
+// Opens a `width` by `height` window titled `title` with no OpenGL context,
+// for Vulkan to draw into. `get_instance_proc_addr` is the Vulkan loader's
+// entry point, which GLFW uses to make the window's surface.
+pub fun window_open_vulkan(i32 width, i32 height, str title, raw* get_instance_proc_addr) Result<Window, OpenError> {
+  glfwInitVulkanLoader(get_instance_proc_addr);
+  if glfwInit() == GLFW_FALSE {
+    ret .Err(.NoPlatform);
+  }
+  glfwWindowHint(GLFW_CLIENT_API, GLFW_NO_API);
+  glfwWindowHint(GLFW_RESIZABLE, GLFW_TRUE);
+  raw* handle = glfwCreateWindow(width, height, title, nil, nil);
+  if handle == nil {
+    glfwTerminate();
+    ret .Err(.NoContext);
+  }
+  _ = glfwSetScrollCallback(handle, on_scroll);
+  Window w;
+  w.handle = handle;
+  w.scroll = 0;
   ret .Ok(w);
 }
 

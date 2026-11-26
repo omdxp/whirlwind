@@ -1,0 +1,772 @@
+// A Vulkan 1.3 device drawing into a window: the instance, the window's
+// surface, one graphics queue, the swapchain, and the per-frame command
+// buffers and synchronization. Frames render with dynamic rendering, so
+// there are no render pass or framebuffer objects.
+
+use ..vulkan.vk;
+use ..glfw.glfw;
+use ..whirlwind.png;
+use std.c.mem;
+use std.c.string;
+use std.result;
+use std.io;
+
+// Frames the CPU records ahead of the GPU.
+const num FRAMES = 2;
+
+// The most swapchain images Whirlwind asks for or keeps track of.
+const num MAX_IMAGES = 8;
+
+pub compound VkContext {
+  Vk vk;
+  raw* instance;
+  u64 surface;
+  raw* physical;
+  raw* device;
+  raw* queue;
+  u32 queue_family;
+  // The GPU's name and the Vulkan version its driver offers.
+  str device_name;
+  u32 api_version;
+  VkPhysicalDeviceMemoryProperties memory;
+  raw* window;
+  flag vsync;
+  u64 swapchain;
+  u32 format;
+  VkExtent2D extent;
+  u32 image_count;
+  u64[8] images;
+  u64[8] views;
+  // Signaled when an image's rendering is done; one per image, since an
+  // image can't be presented twice before it comes back.
+  u64[8] render_done;
+  // Whether frames can be copied back for screenshots.
+  flag readable;
+  u64 pool;
+  raw * [2] cmds;
+  u64[2] image_ready;
+  u64[2] in_flight;
+  num frame;
+  u32 image_index;
+  flag frame_open;
+}
+
+// The NUL-terminated name in a Vulkan fixed-size name field.
+fun name_of(u8* field) str {
+  ret field as str;
+}
+
+// True when `wanted` is among the `count` extensions in `list`.
+fun has_extension(VkExtensionProperties* list, u32 count, str wanted) flag {
+  u32 i = 0;
+  for i < count {
+    if strcmp(name_of(&list[i].extensionName[0]), wanted) == 0 {
+      ret true;
+    }
+    i += 1;
+  }
+  ret false;
+}
+
+fun create_instance(VkContext* c) Result<flag, str> {
+  u32 version = 0;
+  if c.vk.EnumerateInstanceVersion(&version) != 0 || version < vk_version(1, 3, 0) {
+    ret .Err("the Vulkan loader is older than Vulkan 1.3");
+  }
+  u32 glfw_count = 0;
+  str* glfw_exts = glfwGetRequiredInstanceExtensions(&glfw_count);
+  if glfw_exts == nil {
+    ret .Err("GLFW found no way to show Vulkan in a window");
+  }
+  u32 avail_count = 0;
+  _ = c.vk.EnumerateInstanceExtensionProperties(nil, &avail_count, nil);
+  VkExtensionProperties* avail = malloc(
+    (avail_count as num) * sizeof(VkExtensionProperties)
+  );
+  defer free(avail);
+  _ = c.vk.EnumerateInstanceExtensionProperties(nil, &avail_count, avail);
+  str[] exts = malloc(((glfw_count as num) + 1) * 8);
+  defer free(exts);
+  u32 n = 0;
+  for n < glfw_count {
+    exts[n] = glfw_exts[n];
+    n += 1;
+  }
+  u32 flags = 0;
+  // MoltenVK and other layered drivers only show up when asked for.
+  if has_extension(avail, avail_count, "VK_KHR_portability_enumeration") {
+    exts[n] = "VK_KHR_portability_enumeration";
+    n += 1;
+    flags = VK_INSTANCE_CREATE_ENUMERATE_PORTABILITY_BIT_KHR;
+  }
+  VkApplicationInfo app = VkApplicationInfo{
+    sType = VK_STRUCTURE_TYPE_APPLICATION_INFO,
+    pApplicationName = "Whirlwind",
+    pEngineName = "Whirlwind",
+    apiVersion = vk_version(1, 3, 0),
+  };
+  VkInstanceCreateInfo info = VkInstanceCreateInfo{
+    sType = VK_STRUCTURE_TYPE_INSTANCE_CREATE_INFO,
+    flags = flags,
+    pApplicationInfo = &app,
+    enabledExtensionCount = n,
+    ppEnabledExtensionNames = &exts[0],
+  };
+  if c.vk.CreateInstance(&info, nil, &c.instance) != 0 {
+    ret .Err("could not create a Vulkan instance");
+  }
+  if c.vk.load_instance(c.instance) > 0 {
+    c.vk.DestroyInstance(c.instance, nil);
+    ret .Err("the Vulkan instance lacks functions Whirlwind calls");
+  }
+  ret .Ok(true);
+}
+
+// The graphics queue family of `gpu` that can also show frames on the
+// surface, or -1.
+fun present_family(VkContext* c, raw* gpu) num {
+  u32 count = 0;
+  c.vk.GetPhysicalDeviceQueueFamilyProperties(gpu, &count, nil);
+  VkQueueFamilyProperties* fams = malloc((count as num) * sizeof(VkQueueFamilyProperties));
+  defer free(fams);
+  c.vk.GetPhysicalDeviceQueueFamilyProperties(gpu, &count, fams);
+  u32 i = 0;
+  for i < count {
+    u32 present = 0;
+    _ = c.vk.GetPhysicalDeviceSurfaceSupportKHR(gpu, i, c.surface, &present);
+    if (fams[i].queueFlags & VK_QUEUE_GRAPHICS_BIT) != 0 && present == VK_TRUE {
+      ret i as num;
+    }
+    i += 1;
+  }
+  ret -1;
+}
+
+// Picks the GPU: one with Vulkan 1.3, a swapchain and a queue that draws
+// and presents, preferring a discrete GPU over an integrated one over
+// anything else.
+fun pick_device(VkContext* c) Result<flag, str> {
+  u32 count = 0;
+  _ = c.vk.EnumeratePhysicalDevices(c.instance, &count, nil);
+  if count == 0 {
+    ret .Err("no Vulkan GPU found");
+  }
+  raw** gpus = malloc((count as num) * 8);
+  defer free(gpus);
+  _ = c.vk.EnumeratePhysicalDevices(c.instance, &count, gpus);
+  num best_score = -1;
+  u32 i = 0;
+  for i < count {
+    VkPhysicalDeviceProperties props = VkPhysicalDeviceProperties{apiVersion = 0};
+    c.vk.GetPhysicalDeviceProperties(gpus[i], &props);
+    num family = present_family(c, gpus[i]);
+    u32 ext_count = 0;
+    _ = c.vk.EnumerateDeviceExtensionProperties(gpus[i], nil, &ext_count, nil);
+    VkExtensionProperties* exts = malloc((ext_count as num) * sizeof(VkExtensionProperties));
+    _ = c.vk.EnumerateDeviceExtensionProperties(gpus[i], nil, &ext_count, exts);
+    flag swapchain = has_extension(exts, ext_count, "VK_KHR_swapchain");
+    free(exts);
+    if props.apiVersion >= vk_version(1, 3, 0) && family >= 0 && swapchain {
+      num score = 1;
+      if props.deviceType == VK_PHYSICAL_DEVICE_TYPE_DISCRETE_GPU {
+        score = 3;
+      } elif props.deviceType == VK_PHYSICAL_DEVICE_TYPE_INTEGRATED_GPU {
+        score = 2;
+      }
+      if score > best_score {
+        best_score = score;
+        c.physical = gpus[i];
+        c.queue_family = family as u32;
+        c.api_version = props.apiVersion;
+        c.device_name = format("{str}", name_of(&props.deviceName[0]));
+      }
+    }
+    i += 1;
+  }
+  if best_score < 0 {
+    ret .Err("no GPU with Vulkan 1.3 that can draw into this window");
+  }
+  ret .Ok(true);
+}
+
+fun create_device(VkContext* c) Result<flag, str> {
+  u32 ext_count = 0;
+  _ = c.vk.EnumerateDeviceExtensionProperties(c.physical, nil, &ext_count, nil);
+  VkExtensionProperties* avail = malloc((ext_count as num) * sizeof(VkExtensionProperties));
+  defer free(avail);
+  _ = c.vk.EnumerateDeviceExtensionProperties(c.physical, nil, &ext_count, avail);
+  str[2] exts = ["VK_KHR_swapchain", ""];
+  u32 n = 1;
+  // A layered driver such as MoltenVK must be told the program knows it
+  // isn't a full Vulkan implementation.
+  if has_extension(avail, ext_count, "VK_KHR_portability_subset") {
+    exts[1] = "VK_KHR_portability_subset";
+    n = 2;
+  }
+  f32 priority = 1;
+  VkDeviceQueueCreateInfo queue = VkDeviceQueueCreateInfo{
+    sType = VK_STRUCTURE_TYPE_DEVICE_QUEUE_CREATE_INFO,
+    queueFamilyIndex = c.queue_family,
+    queueCount = 1,
+    pQueuePriorities = &priority,
+  };
+  VkPhysicalDeviceDynamicRenderingFeatures dynamic = VkPhysicalDeviceDynamicRenderingFeatures{
+    sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_DYNAMIC_RENDERING_FEATURES,
+    dynamicRendering = VK_TRUE,
+  };
+  VkDeviceCreateInfo info = VkDeviceCreateInfo{
+    sType = VK_STRUCTURE_TYPE_DEVICE_CREATE_INFO,
+    pNext = &dynamic,
+    queueCreateInfoCount = 1,
+    pQueueCreateInfos = &queue,
+    enabledExtensionCount = n,
+    ppEnabledExtensionNames = &exts[0],
+  };
+  if c.vk.CreateDevice(c.physical, &info, nil, &c.device) != 0 {
+    ret .Err("could not create the Vulkan device");
+  }
+  if c.vk.load_device(c.device) > 0 {
+    ret .Err("the Vulkan device lacks functions Whirlwind calls");
+  }
+  c.vk.GetDeviceQueue(c.device, c.queue_family, 0, &c.queue);
+  c.vk.GetPhysicalDeviceMemoryProperties(c.physical, &c.memory);
+  ret .Ok(true);
+}
+
+// The surface format to draw in: 8-bit BGRA or RGBA without sRGB
+// encoding, which matches what the OpenGL backend shows.
+fun pick_format(VkContext* c, u32* color_space) u32 {
+  u32 count = 0;
+  _ = c.vk.GetPhysicalDeviceSurfaceFormatsKHR(c.physical, c.surface, &count, nil);
+  VkSurfaceFormatKHR* formats = malloc((count as num) * sizeof(VkSurfaceFormatKHR));
+  defer free(formats);
+  _ = c.vk.GetPhysicalDeviceSurfaceFormatsKHR(c.physical, c.surface, &count, formats);
+  u32 i = 0;
+  for i < count {
+    u32 f = formats[i].format;
+    if (f == VK_FORMAT_B8G8R8A8_UNORM || f == VK_FORMAT_R8G8B8A8_UNORM) &&
+      formats[i].colorSpace == VK_COLOR_SPACE_SRGB_NONLINEAR_KHR {
+      *color_space = formats[i].colorSpace;
+      ret f;
+    }
+    i += 1;
+  }
+  *color_space = formats[0].colorSpace;
+  ret formats[0].format;
+}
+
+// FIFO waits for the display and every driver has it. Without vsync,
+// mailbox replaces queued frames and immediate tears; either beats waiting.
+fun pick_present_mode(VkContext* c) u32 {
+  if c.vsync {
+    ret VK_PRESENT_MODE_FIFO_KHR;
+  }
+  u32 count = 0;
+  _ = c.vk.GetPhysicalDeviceSurfacePresentModesKHR(c.physical, c.surface, &count, nil);
+  u32* modes = malloc((count as num) * 4);
+  defer free(modes);
+  _ = c.vk.GetPhysicalDeviceSurfacePresentModesKHR(c.physical, c.surface, &count, modes);
+  u32 best = VK_PRESENT_MODE_FIFO_KHR;
+  u32 i = 0;
+  for i < count {
+    if modes[i] == VK_PRESENT_MODE_MAILBOX_KHR {
+      ret modes[i];
+    }
+    if modes[i] == VK_PRESENT_MODE_IMMEDIATE_KHR {
+      best = modes[i];
+    }
+    i += 1;
+  }
+  ret best;
+}
+
+fun destroy_swapchain_views(VkContext* c) {
+  u32 i = 0;
+  for i < c.image_count {
+    c.vk.DestroyImageView(c.device, c.views[i], nil);
+    c.vk.DestroySemaphore(c.device, c.render_done[i], nil);
+    i += 1;
+  }
+}
+
+// Creates the swapchain at the window's current size, replacing the old
+// one if there is one. Returns false while the window has no area, as
+// when minimized.
+fun create_swapchain(VkContext* c) Result<flag, str> {
+  VkSurfaceCapabilitiesKHR caps = VkSurfaceCapabilitiesKHR{minImageCount = 0};
+  if c.vk.GetPhysicalDeviceSurfaceCapabilitiesKHR(c.physical, c.surface, &caps) != 0 {
+    ret .Err("could not read the window surface's capabilities");
+  }
+  VkExtent2D extent = caps.currentExtent;
+  if extent.width == 0xFFFFFFFF {
+    i32 w = 0;
+    i32 h = 0;
+    glfwGetFramebufferSize(c.window, &w, &h);
+    extent = VkExtent2D{width = w as u32, height = h as u32};
+  }
+  if extent.width == 0 || extent.height == 0 {
+    ret .Ok(false);
+  }
+  u32 images = caps.minImageCount + 1;
+  if caps.maxImageCount > 0 && images > caps.maxImageCount {
+    images = caps.maxImageCount;
+  }
+  if images > MAX_IMAGES as u32 {
+    images = MAX_IMAGES as u32;
+  }
+  u32 usage = VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT;
+  c.readable = (caps.supportedUsageFlags & VK_IMAGE_USAGE_TRANSFER_SRC_BIT) != 0;
+  if c.readable {
+    usage = usage | VK_IMAGE_USAGE_TRANSFER_SRC_BIT;
+  }
+  u32 color_space = 0;
+  c.format = pick_format(c, &color_space);
+  u64 old = c.swapchain;
+  VkSwapchainCreateInfoKHR info = VkSwapchainCreateInfoKHR{
+    sType = VK_STRUCTURE_TYPE_SWAPCHAIN_CREATE_INFO_KHR,
+    surface = c.surface,
+    minImageCount = images,
+    imageFormat = c.format,
+    imageColorSpace = color_space,
+    imageExtent = extent,
+    imageArrayLayers = 1,
+    imageUsage = usage,
+    imageSharingMode = VK_SHARING_MODE_EXCLUSIVE,
+    preTransform = caps.currentTransform,
+    compositeAlpha = VK_COMPOSITE_ALPHA_OPAQUE_BIT_KHR,
+    presentMode = pick_present_mode(c),
+    clipped = VK_TRUE,
+    oldSwapchain = old,
+  };
+  if c.vk.CreateSwapchainKHR(c.device, &info, nil, &c.swapchain) != 0 {
+    ret .Err("could not create the swapchain");
+  }
+  if old != 0 {
+    destroy_swapchain_views(c);
+    c.vk.DestroySwapchainKHR(c.device, old, nil);
+  }
+  c.extent = extent;
+  u32 count = 0;
+  _ = c.vk.GetSwapchainImagesKHR(c.device, c.swapchain, &count, nil);
+  if count > MAX_IMAGES as u32 {
+    count = MAX_IMAGES as u32;
+  }
+  _ = c.vk.GetSwapchainImagesKHR(c.device, c.swapchain, &count, &c.images[0]);
+  c.image_count = count;
+  u32 i = 0;
+  for i < count {
+    VkImageViewCreateInfo view = VkImageViewCreateInfo{
+      sType = VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO,
+      image = c.images[i],
+      viewType = VK_IMAGE_VIEW_TYPE_2D,
+      format = c.format,
+      subresourceRange = color_range(),
+    };
+    if c.vk.CreateImageView(c.device, &view, nil, &c.views[i]) != 0 {
+      ret .Err("could not create a swapchain image view");
+    }
+    VkSyncCreateInfo sem = VkSyncCreateInfo{sType = VK_STRUCTURE_TYPE_SEMAPHORE_CREATE_INFO};
+    _ = c.vk.CreateSemaphore(c.device, &sem, nil, &c.render_done[i]);
+    i += 1;
+  }
+  ret .Ok(true);
+}
+
+// The whole of a single-layer color image.
+pub fun color_range() VkImageSubresourceRange {
+  ret VkImageSubresourceRange{
+    aspectMask = VK_IMAGE_ASPECT_COLOR_BIT,
+    baseMipLevel = 0,
+    levelCount = 1,
+    baseArrayLayer = 0,
+    layerCount = 1,
+  };
+}
+
+fun create_frames(VkContext* c) Result<flag, str> {
+  VkCommandPoolCreateInfo pool = VkCommandPoolCreateInfo{
+    sType = VK_STRUCTURE_TYPE_COMMAND_POOL_CREATE_INFO,
+    flags = VK_COMMAND_POOL_CREATE_RESET_COMMAND_BUFFER_BIT,
+    queueFamilyIndex = c.queue_family,
+  };
+  if c.vk.CreateCommandPool(c.device, &pool, nil, &c.pool) != 0 {
+    ret .Err("could not create a command pool");
+  }
+  VkCommandBufferAllocateInfo alloc = VkCommandBufferAllocateInfo{
+    sType = VK_STRUCTURE_TYPE_COMMAND_BUFFER_ALLOCATE_INFO,
+    commandPool = c.pool,
+    level = VK_COMMAND_BUFFER_LEVEL_PRIMARY,
+    commandBufferCount = FRAMES as u32,
+  };
+  if c.vk.AllocateCommandBuffers(c.device, &alloc, &c.cmds[0]) != 0 {
+    ret .Err("could not allocate command buffers");
+  }
+  num i = 0;
+  for i < FRAMES {
+    VkSyncCreateInfo sem = VkSyncCreateInfo{sType = VK_STRUCTURE_TYPE_SEMAPHORE_CREATE_INFO};
+    VkSyncCreateInfo fence = VkSyncCreateInfo{
+      sType = VK_STRUCTURE_TYPE_FENCE_CREATE_INFO,
+      flags = VK_FENCE_CREATE_SIGNALED_BIT,
+    };
+    if c.vk.CreateSemaphore(c.device, &sem, nil, &c.image_ready[i]) != 0 ||
+      c.vk.CreateFence(c.device, &fence, nil, &c.in_flight[i]) != 0 {
+      ret .Err("could not create frame synchronization");
+    }
+    i += 1;
+  }
+  ret .Ok(true);
+}
+
+// Sets up Vulkan on `window`, a GLFW window opened without an OpenGL
+// context, with the loader already in `c.vk`.
+pub fun vk_context_open(VkContext* c, raw* window, flag vsync) Result<flag, str> {
+  c.window = window;
+  c.vsync = vsync;
+  c.swapchain = 0;
+  c.frame = 0;
+  c.frame_open = false;
+  let inst = create_instance(c);
+  if inst.is_err() {
+    ret inst;
+  }
+  if glfwCreateWindowSurface(c.instance, window, nil, &c.surface) != 0 {
+    ret .Err("could not make a Vulkan surface for the window");
+  }
+  let picked = pick_device(c);
+  if picked.is_err() {
+    ret picked;
+  }
+  let dev = create_device(c);
+  if dev.is_err() {
+    ret dev;
+  }
+  let sc = create_swapchain(c);
+  if sc.is_err() {
+    ret sc;
+  }
+  ret create_frames(c);
+}
+
+impl VkContext {
+  // Records a layout change for swapchain image `image`.
+  pub barrier(
+    raw* cmd,
+    u64 image,
+    u32 old_layout,
+    u32 new_layout,
+    u32 src_access,
+    u32 dst_access,
+    u32 src_stage,
+    u32 dst_stage
+  ) {
+    VkImageMemoryBarrier b = VkImageMemoryBarrier{
+      sType = VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER,
+      srcAccessMask = src_access,
+      dstAccessMask = dst_access,
+      oldLayout = old_layout,
+      newLayout = new_layout,
+      srcQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED,
+      dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED,
+      image = image,
+      subresourceRange = color_range(),
+    };
+    self.vk.CmdPipelineBarrier(cmd, src_stage, dst_stage, 0, 0, nil, 0, nil, 1, &b);
+  }
+
+  // The command buffer of the frame being recorded.
+  pub cmd() raw* {
+    ret self.cmds[self.frame % FRAMES];
+  }
+
+  // Waits for this frame slot's previous use, takes the next swapchain
+  // image and starts recording. Returns false when there is nothing to
+  // draw into this frame, as while the window is minimized.
+  pub begin_frame() flag {
+    num slot = self.frame % FRAMES;
+    _ = self.vk.WaitForFences(
+      self.device,
+      1,
+      &self.in_flight[slot],
+      VK_TRUE,
+      VK_NO_TIMEOUT
+    );
+    if self.swapchain == 0 || self.extent.width == 0 {
+      if !self.rebuild() {
+        ret false;
+      }
+    }
+    i32 got = self.vk.AcquireNextImageKHR(
+      self.device,
+      self.swapchain,
+      VK_NO_TIMEOUT,
+      self.image_ready[slot],
+      0,
+      &self.image_index
+    );
+    if got == VK_ERROR_OUT_OF_DATE_KHR {
+      _ = self.rebuild();
+      ret false;
+    }
+    _ = self.vk.ResetFences(self.device, 1, &self.in_flight[slot]);
+    raw* cmd = self.cmds[slot];
+    _ = self.vk.ResetCommandBuffer(cmd, 0);
+    VkCommandBufferBeginInfo begin = VkCommandBufferBeginInfo{
+      sType = VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO,
+      flags = VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT,
+    };
+    _ = self.vk.BeginCommandBuffer(cmd, &begin);
+    self.barrier(
+      cmd,
+      self.images[self.image_index],
+      VK_IMAGE_LAYOUT_UNDEFINED,
+      VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL,
+      0,
+      VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT,
+      VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT,
+      VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT
+    );
+    self.frame_open = true;
+    ret true;
+  }
+
+  // Starts drawing into the frame's image, cleared to `r`, `g`, `b`, `a`.
+  pub begin_pass(f32 r, f32 g, f32 b, f32 a) {
+    VkRenderingAttachmentInfo color = VkRenderingAttachmentInfo{
+      sType = VK_STRUCTURE_TYPE_RENDERING_ATTACHMENT_INFO,
+      imageView = self.views[self.image_index],
+      imageLayout = VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL,
+      resolveMode = VK_RESOLVE_MODE_NONE,
+      loadOp = VK_ATTACHMENT_LOAD_OP_CLEAR,
+      storeOp = VK_ATTACHMENT_STORE_OP_STORE,
+      clearValue = [r, g, b, a],
+    };
+    VkRenderingInfo info = VkRenderingInfo{
+      sType = VK_STRUCTURE_TYPE_RENDERING_INFO,
+      renderArea = VkRect2D{offset = VkOffset2D{x = 0, y = 0}, extent = self.extent},
+      layerCount = 1,
+      colorAttachmentCount = 1,
+      pColorAttachments = &color,
+    };
+    self.vk.CmdBeginRendering(self.cmd(), &info);
+  }
+
+  pub end_pass() {
+    self.vk.CmdEndRendering(self.cmd());
+  }
+
+  // Finishes the frame and shows it. With `shot` set, the frame is also
+  // copied back and written there as a PNG; returns false if that failed.
+  pub end_frame(str shot) flag {
+    if !self.frame_open {
+      ret len(shot) == 0;
+    }
+    self.frame_open = false;
+    num slot = self.frame % FRAMES;
+    raw* cmd = self.cmds[slot];
+    u64 image = self.images[self.image_index];
+    flag capture = len(shot) > 0 && self.readable;
+    Readback rb = Readback{buffer = 0};
+    if capture {
+      rb = self.readback_begin(cmd, image);
+    }
+    self.barrier(
+      cmd,
+      image,
+      capture ? VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL : VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL,
+      VK_IMAGE_LAYOUT_PRESENT_SRC_KHR,
+      capture ? VK_ACCESS_TRANSFER_READ_BIT : VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT,
+      0,
+      capture ? VK_PIPELINE_STAGE_TRANSFER_BIT : VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT,
+      VK_PIPELINE_STAGE_BOTTOM_OF_PIPE_BIT
+    );
+    _ = self.vk.EndCommandBuffer(cmd);
+    u32 wait_stage = VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT;
+    if capture {
+      wait_stage = wait_stage | VK_PIPELINE_STAGE_TRANSFER_BIT;
+    }
+    VkSubmitInfo submit = VkSubmitInfo{
+      sType = VK_STRUCTURE_TYPE_SUBMIT_INFO,
+      waitSemaphoreCount = 1,
+      pWaitSemaphores = &self.image_ready[slot],
+      pWaitDstStageMask = &wait_stage,
+      commandBufferCount = 1,
+      pCommandBuffers = &self.cmds[slot],
+      signalSemaphoreCount = 1,
+      pSignalSemaphores = &self.render_done[self.image_index],
+    };
+    _ = self.vk.QueueSubmit(self.queue, 1, &submit, self.in_flight[slot]);
+    VkPresentInfoKHR present = VkPresentInfoKHR{
+      sType = VK_STRUCTURE_TYPE_PRESENT_INFO_KHR,
+      waitSemaphoreCount = 1,
+      pWaitSemaphores = &self.render_done[self.image_index],
+      swapchainCount = 1,
+      pSwapchains = &self.swapchain,
+      pImageIndices = &self.image_index,
+    };
+    i32 shown = self.vk.QueuePresentKHR(self.queue, &present);
+    self.frame += 1;
+    flag saved = len(shot) == 0;
+    if capture {
+      _ = self.vk.WaitForFences(
+        self.device,
+        1,
+        &self.in_flight[slot],
+        VK_TRUE,
+        VK_NO_TIMEOUT
+      );
+      saved = self.readback_finish(&rb, shot);
+    }
+    if shown == VK_ERROR_OUT_OF_DATE_KHR || shown == VK_SUBOPTIMAL_KHR {
+      _ = self.rebuild();
+    }
+    ret saved;
+  }
+
+  // Recreates the swapchain after the window changed size. Returns false
+  // while the window has no area.
+  pub rebuild() flag {
+    _ = self.vk.DeviceWaitIdle(self.device);
+    let made = create_swapchain(self);
+    if made.is_err() {
+      ret false;
+    }
+    ret made.unwrap();
+  }
+
+  // The index of a memory type allowed by `bits` with every flag in
+  // `wanted`, or -1.
+  pub memory_type(u32 bits, u32 wanted) num {
+    u32 i = 0;
+    for i < self.memory.memoryTypeCount {
+      if (bits & ((1 as u32) << i)) != 0 &&
+        (self.memory.memoryTypes[i].propertyFlags & wanted) == wanted {
+        ret i as num;
+      }
+      i += 1;
+    }
+    ret -1;
+  }
+
+  // Records a copy of `image`, moved to a transfer layout, into a new
+  // host-visible buffer.
+  pub readback_begin(raw* cmd, u64 image) Readback {
+    Readback rb = Readback{
+      buffer = 0,
+      memory = 0,
+      width = self.extent.width,
+      height = self.extent.height
+    };
+    u64 size = (rb.width as u64) * (rb.height as u64) * 4;
+    VkBufferCreateInfo binfo = VkBufferCreateInfo{
+      sType = VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO,
+      size = size,
+      usage = VK_BUFFER_USAGE_TRANSFER_DST_BIT,
+      sharingMode = VK_SHARING_MODE_EXCLUSIVE,
+    };
+    _ = self.vk.CreateBuffer(self.device, &binfo, nil, &rb.buffer);
+    VkMemoryRequirements req = VkMemoryRequirements{size = 0};
+    self.vk.GetBufferMemoryRequirements(self.device, rb.buffer, &req);
+    num kind = self.memory_type(
+      req.memoryTypeBits,
+      VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT
+    );
+    VkMemoryAllocateInfo ainfo = VkMemoryAllocateInfo{
+      sType = VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO,
+      allocationSize = req.size,
+      memoryTypeIndex = kind as u32,
+    };
+    _ = self.vk.AllocateMemory(self.device, &ainfo, nil, &rb.memory);
+    _ = self.vk.BindBufferMemory(self.device, rb.buffer, rb.memory, 0);
+    self.barrier(
+      cmd,
+      image,
+      VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL,
+      VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL,
+      VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT,
+      VK_ACCESS_TRANSFER_READ_BIT,
+      VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT,
+      VK_PIPELINE_STAGE_TRANSFER_BIT
+    );
+    VkBufferImageCopy region = VkBufferImageCopy{
+      bufferOffset = 0,
+      imageSubresource = VkImageSubresourceLayers{
+      aspectMask = VK_IMAGE_ASPECT_COLOR_BIT,
+      mipLevel = 0,
+      baseArrayLayer = 0,
+      layerCount = 1
+      },
+      imageExtent = VkExtent3D{width = rb.width, height = rb.height, depth = 1},
+    };
+    self.vk.CmdCopyImageToBuffer(
+      cmd,
+      image,
+      VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL,
+      rb.buffer,
+      1,
+      &region
+    );
+    ret rb;
+  }
+
+  // Writes a finished readback to `path` as a PNG and frees it.
+  pub readback_finish(Readback* rb, str path) flag {
+    raw* mapped = nil;
+    u64 size = (rb.width as u64) * (rb.height as u64) * 4;
+    flag ok = false;
+    if self.vk.MapMemory(self.device, rb.memory, 0, size, 0, &mapped) == 0 {
+      u8* px = mapped as u8*;
+      num count = (rb.width as num) * (rb.height as num);
+      u8* rgba = malloc(count * 4);
+      flag bgra = self.format == VK_FORMAT_B8G8R8A8_UNORM ||
+        self.format == VK_FORMAT_B8G8R8A8_SRGB;
+      num i = 0;
+      for i < count {
+        rgba[i * 4] = bgra ? px[i * 4 + 2] : px[i * 4];
+        rgba[i * 4 + 1] = px[i * 4 + 1];
+        rgba[i * 4 + 2] = bgra ? px[i * 4] : px[i * 4 + 2];
+        rgba[i * 4 + 3] = 255;
+        i += 1;
+      }
+      ok = png_write(path, rgba, rb.width as num, rb.height as num);
+      free(rgba);
+      self.vk.UnmapMemory(self.device, rb.memory);
+    }
+    self.vk.DestroyBuffer(self.device, rb.buffer, nil);
+    self.vk.FreeMemory(self.device, rb.memory, nil);
+    ret ok;
+  }
+
+  // Waits for the GPU and destroys everything, the instance last.
+  pub close() {
+    if self.device != nil {
+      _ = self.vk.DeviceWaitIdle(self.device);
+      num i = 0;
+      for i < FRAMES {
+        self.vk.DestroySemaphore(self.device, self.image_ready[i], nil);
+        self.vk.DestroyFence(self.device, self.in_flight[i], nil);
+        i += 1;
+      }
+      self.vk.DestroyCommandPool(self.device, self.pool, nil);
+      if self.swapchain != 0 {
+        destroy_swapchain_views(self);
+        self.vk.DestroySwapchainKHR(self.device, self.swapchain, nil);
+      }
+      self.vk.DestroyDevice(self.device, nil);
+    }
+    if self.instance != nil {
+      if self.surface != 0 {
+        self.vk.DestroySurfaceKHR(self.instance, self.surface, nil);
+      }
+      self.vk.DestroyInstance(self.instance, nil);
+    }
+    self.vk.lib.close();
+  }
+}
+
+// A frame being copied back from the GPU for a screenshot.
+pub compound Readback {
+  u64 buffer;
+  u64 memory;
+  u32 width;
+  u32 height;
+}

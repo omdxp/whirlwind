@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
 # Runs one ww scene headless in CI, saving its last frame to the file given
 # after -shot. Linux draws under a virtual display. Hosted macOS runners have
-# no GPU OpenGL can use, so ww exits 3 there and the scene is skipped.
+# no GPU OpenGL can use, so ww exits 3 there and the scene is skipped; so
+# does any scene run with WW_SKIP_OK=1 that finds no GPU API it needs.
 set -euo pipefail
 
 ww=./fun-out/bin/ww
@@ -14,7 +15,7 @@ else
   "$ww" "$@" || status=$?
 fi
 
-if [ "$status" = 3 ] && [ "${RUNNER_OS:-}" = "macOS" ]; then
+if [ "$status" = 3 ] && { [ "${RUNNER_OS:-}" = "macOS" ] || [ "${WW_SKIP_OK:-}" = 1 ]; }; then
   echo "::notice::no usable GPU on this runner, '$1' was skipped"
   exit 0
 fi

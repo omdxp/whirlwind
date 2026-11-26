@@ -4,7 +4,9 @@ use demo;
 use swarm;
 use gltest;
 use batchtest;
+use vktest;
 use ..whirlwind.app;
+use ..vulkan.vk;
 use std.io;
 use std.cli;
 use std.vec;
@@ -37,6 +39,9 @@ fun _usage() {
     "  batch [-count N] [-frames N] [-uncapped] [-shot FILE]   bouncing sprites through Whirlwind's"
   );
   println("                                 own sprite batcher and font");
+  println(
+    "  vk [-frames N] [-shot FILE]   a window cleared through Whirlwind's Vulkan layer"
+  );
   println("  version            print the Whirlwind version");
   println("  help               show this message");
 }
@@ -126,6 +131,26 @@ fun main(str[] args) num {
       stats.draw_calls,
       fps
     );
+    ret 0;
+  }
+  if equals(command, "vk") {
+    num frames = parse_int(cli.get_or("frames", "0"));
+    let stats = run_vk(frames, cli.get_or("shot", ""));
+    if stats.frames < 0 {
+      println_fmt("ww: no Vulkan: {str}", stats.error);
+      ret EXIT_NO_WINDOW;
+    }
+    println_fmt(
+      "Vulkan {num}.{num} on {str}",
+      vk_version_major(stats.api_version) as num,
+      vk_version_minor(stats.api_version) as num,
+      stats.device
+    );
+    if len(stats.error) > 0 {
+      println_fmt("ww: {str}", stats.error);
+      ret 1;
+    }
+    println_fmt("ran {num} frames", stats.frames);
     ret 0;
   }
   if equals(command, "version") {

@@ -28,11 +28,18 @@ jobs:
         if: runner.os == 'Windows'
         uses: omdxp/msvc-dev-cmd@v1
 
-      - name: Install GLFW, OpenAL and a virtual display on Linux
+      # GLFW is built from source on Linux, which needs the X11 headers.
+      # Mesa's software drivers draw OpenGL and Vulkan under the virtual
+      # display.
+      - name: Install X11 headers, Mesa, OpenAL and a virtual display on Linux
         if: runner.os == 'Linux'
         run: |
           sudo apt-get update -y
-          sudo apt-get install -y xvfb libglfw3-dev libgl1-mesa-dri libopenal1
+          sudo apt-get install -y xvfb libx11-dev libxrandr-dev libxinerama-dev libxcursor-dev libxi-dev libgl1-mesa-dri mesa-vulkan-drivers libvulkan1 libopenal1
+
+      - name: Install Vulkan on macOS
+        if: runner.os == 'macOS'
+        run: brew install vulkan-loader molten-vk
 
       # Hosted Windows runners have no OpenGL driver, so this installs
       # Mesa's software one for the demo to draw with.
@@ -74,6 +81,15 @@ jobs:
           bash scripts/run-scene.sh batch -count 20000 -frames 60 -shot batch.png
           [ "$RUNNER_OS" = "macOS" ] || test -s batch.png
 
+      # Milestone 2.5: Whirlwind's own Vulkan layer. Hosted Windows runners
+      # have no Vulkan driver yet, so it's skipped there.
+      - name: Clear a window through Vulkan
+        env:
+          WW_SKIP_OK: ${{ runner.os == 'Windows' && '1' || '' }}
+        run: |
+          bash scripts/run-scene.sh vk -frames 60 -shot vk.png
+          [ "$RUNNER_OS" != "Linux" ] || test -s vk.png
+
       - name: Upload the last frames
         if: always()
         uses: actions/upload-artifact@v4
@@ -84,4 +100,5 @@ jobs:
             swarm.png
             gl.png
             batch.png
+            vk.png
           if-no-files-found: ignore

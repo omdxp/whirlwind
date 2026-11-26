@@ -5,7 +5,7 @@ A 2D and 3D game engine written in [Fun](https://github.com/omdxp/fun).
 ## Building
 
 Whirlwind builds on macOS, Linux and Windows. It needs `fun` on `PATH` and
-GLFW, fetched as a static library on macOS and Windows:
+GLFW, which the script puts in `vendor/glfw` as a static library:
 
 ```sh
 bash scripts/fetch-glfw.sh
@@ -15,15 +15,18 @@ fun build
 
 Per platform:
 
-- **macOS**: nothing else to install.
-- **Linux**: GLFW from the system, for example on Ubuntu
-  `sudo apt-get install libglfw3-dev`, and `libopenal1` for sound.
+- **macOS**: nothing else to install. For `ww vk`, Vulkan through MoltenVK:
+  `brew install vulkan-loader molten-vk`, or the LunarG Vulkan SDK.
+- **Linux**: GLFW is built from source, which needs cmake and the X11
+  headers, on Ubuntu `sudo apt-get install cmake libx11-dev libxrandr-dev
+  libxinerama-dev libxcursor-dev libxi-dev`. `libopenal1` adds sound and
+  `libvulkan1` with a Vulkan driver runs `ww vk`.
 - **Windows**: the MSVC toolchain (a Developer Command Prompt or `vcvars64.bat`),
   with the script run from Git Bash. For sound, OpenAL Soft's `soft_oal.dll`
   or `OpenAL32.dll` next to `ww.exe` or on `PATH`.
 
-OpenGL and OpenAL are loaded while `ww` runs rather than linked, so it starts
-on any machine; without OpenAL it plays silently.
+OpenGL, Vulkan and OpenAL are loaded while `ww` runs rather than linked, so
+it starts on any machine; without OpenAL it plays silently.
 
 `ww demo -frames 120 -shot frame.png` stops after 120 frames and saves the last
 one, which is how CI runs it.
@@ -41,6 +44,8 @@ one, which is how CI runs it.
   OpenGL 3.3 core context and a shader all work.
 - `ww batch`: 20,000 bouncing sprites through the sprite batcher, with text
   in the built-in font. `-count N` and `-uncapped` work as in `swarm`.
+- `ww vk`: a window cleared through Vulkan 1.3, the first step of the
+  Vulkan backend; it names the GPU and the Vulkan version it found.
 
 ## What's in the engine
 
@@ -70,7 +75,10 @@ one, which is how CI runs it.
 calls at run time, `shader` compiles GLSL programs, `texture` uploads
 images, and `batch` draws sprites, rectangles and text from one vertex
 buffer, a draw call per texture. `font8x8` holds the built-in font, public
-domain 8 by 8 glyphs. `src/glfw/` holds the GLFW bindings.
+domain 8 by 8 glyphs. `vkcontext` is the Vulkan side so far: the instance, the
+window's surface, the device, the swapchain and frames drawn with dynamic
+rendering. `src/vulkan/` holds the Vulkan bindings, loaded at run time,
+and `src/glfw/` the GLFW bindings.
 
 ## License
 

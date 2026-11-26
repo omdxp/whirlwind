@@ -1,0 +1,648 @@
+// The part of Vulkan Whirlwind calls, loaded while the program runs. The
+// Vulkan loader library hands out one function, `vkGetInstanceProcAddr`;
+// every other entry point is looked up through it, first for the instance
+// and then for the device.
+//
+// Dispatchable handles (instance, physical device, device, queue, command
+// buffer) are pointers, `raw*`; every other handle is a 64-bit value, `u64`.
+
+use std.dynlib;
+use std.option;
+use std.result;
+
+pub const u32 VK_SUCCESS = 0;
+pub const i32 VK_SUBOPTIMAL_KHR = 1000001003;
+pub const i32 VK_ERROR_OUT_OF_DATE_KHR = -1000001004;
+pub const u64 VK_NO_TIMEOUT = 0xFFFFFFFFFFFFFFFF;
+pub const u32 VK_QUEUE_FAMILY_IGNORED = 0xFFFFFFFF;
+pub const u32 VK_TRUE = 1;
+
+pub const u32 VK_STRUCTURE_TYPE_APPLICATION_INFO = 0;
+pub const u32 VK_STRUCTURE_TYPE_INSTANCE_CREATE_INFO = 1;
+pub const u32 VK_STRUCTURE_TYPE_DEVICE_QUEUE_CREATE_INFO = 2;
+pub const u32 VK_STRUCTURE_TYPE_DEVICE_CREATE_INFO = 3;
+pub const u32 VK_STRUCTURE_TYPE_SUBMIT_INFO = 4;
+pub const u32 VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO = 5;
+pub const u32 VK_STRUCTURE_TYPE_FENCE_CREATE_INFO = 8;
+pub const u32 VK_STRUCTURE_TYPE_SEMAPHORE_CREATE_INFO = 9;
+pub const u32 VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO = 12;
+pub const u32 VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO = 15;
+pub const u32 VK_STRUCTURE_TYPE_COMMAND_POOL_CREATE_INFO = 39;
+pub const u32 VK_STRUCTURE_TYPE_COMMAND_BUFFER_ALLOCATE_INFO = 40;
+pub const u32 VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO = 42;
+pub const u32 VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER = 45;
+pub const u32 VK_STRUCTURE_TYPE_SWAPCHAIN_CREATE_INFO_KHR = 1000001000;
+pub const u32 VK_STRUCTURE_TYPE_PRESENT_INFO_KHR = 1000001001;
+pub const u32 VK_STRUCTURE_TYPE_RENDERING_INFO = 1000044000;
+pub const u32 VK_STRUCTURE_TYPE_RENDERING_ATTACHMENT_INFO = 1000044001;
+pub const u32 VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_DYNAMIC_RENDERING_FEATURES = 1000044003;
+
+pub const u32 VK_INSTANCE_CREATE_ENUMERATE_PORTABILITY_BIT_KHR = 0x00000001;
+pub const u32 VK_QUEUE_GRAPHICS_BIT = 0x00000001;
+pub const u32 VK_PHYSICAL_DEVICE_TYPE_INTEGRATED_GPU = 1;
+pub const u32 VK_PHYSICAL_DEVICE_TYPE_DISCRETE_GPU = 2;
+
+pub const u32 VK_FORMAT_R8G8B8A8_UNORM = 37;
+pub const u32 VK_FORMAT_R8G8B8A8_SRGB = 43;
+pub const u32 VK_FORMAT_B8G8R8A8_UNORM = 44;
+pub const u32 VK_FORMAT_B8G8R8A8_SRGB = 50;
+pub const u32 VK_COLOR_SPACE_SRGB_NONLINEAR_KHR = 0;
+
+pub const u32 VK_PRESENT_MODE_IMMEDIATE_KHR = 0;
+pub const u32 VK_PRESENT_MODE_MAILBOX_KHR = 1;
+pub const u32 VK_PRESENT_MODE_FIFO_KHR = 2;
+
+pub const u32 VK_IMAGE_USAGE_TRANSFER_SRC_BIT = 0x00000001;
+pub const u32 VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT = 0x00000010;
+pub const u32 VK_BUFFER_USAGE_TRANSFER_DST_BIT = 0x00000002;
+pub const u32 VK_SHARING_MODE_EXCLUSIVE = 0;
+pub const u32 VK_COMPOSITE_ALPHA_OPAQUE_BIT_KHR = 0x00000001;
+pub const u32 VK_IMAGE_VIEW_TYPE_2D = 1;
+pub const u32 VK_IMAGE_ASPECT_COLOR_BIT = 0x00000001;
+
+pub const u32 VK_IMAGE_LAYOUT_UNDEFINED = 0;
+pub const u32 VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL = 2;
+pub const u32 VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL = 6;
+pub const u32 VK_IMAGE_LAYOUT_PRESENT_SRC_KHR = 1000001002;
+
+pub const u32 VK_ACCESS_TRANSFER_READ_BIT = 0x00000800;
+pub const u32 VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT = 0x00000100;
+pub const u32 VK_ACCESS_HOST_READ_BIT = 0x00002000;
+pub const u32 VK_ACCESS_TRANSFER_WRITE_BIT = 0x00001000;
+
+pub const u32 VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT = 0x00000001;
+pub const u32 VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT = 0x00000400;
+pub const u32 VK_PIPELINE_STAGE_TRANSFER_BIT = 0x00001000;
+pub const u32 VK_PIPELINE_STAGE_BOTTOM_OF_PIPE_BIT = 0x00002000;
+pub const u32 VK_PIPELINE_STAGE_HOST_BIT = 0x00004000;
+
+pub const u32 VK_ATTACHMENT_LOAD_OP_CLEAR = 1;
+pub const u32 VK_ATTACHMENT_STORE_OP_STORE = 0;
+pub const u32 VK_RESOLVE_MODE_NONE = 0;
+
+pub const u32 VK_COMMAND_POOL_CREATE_RESET_COMMAND_BUFFER_BIT = 0x00000002;
+pub const u32 VK_COMMAND_BUFFER_LEVEL_PRIMARY = 0;
+pub const u32 VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT = 0x00000001;
+pub const u32 VK_FENCE_CREATE_SIGNALED_BIT = 0x00000001;
+
+pub const u32 VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT = 0x00000002;
+pub const u32 VK_MEMORY_PROPERTY_HOST_COHERENT_BIT = 0x00000004;
+
+// Vulkan versions as `VK_MAKE_API_VERSION` packs them.
+pub fun vk_version(u32 major, u32 minor, u32 patch) u32 {
+  ret (major << 22) | (minor << 12) | patch;
+}
+
+pub fun vk_version_major(u32 v) u32 {
+  ret (v >> 22) & 0x7F;
+}
+
+pub fun vk_version_minor(u32 v) u32 {
+  ret (v >> 12) & 0x3FF;
+}
+
+pub compound VkExtent2D {
+  u32 width;
+  u32 height;
+}
+
+pub compound VkExtent3D {
+  u32 width;
+  u32 height;
+  u32 depth;
+}
+
+pub compound VkOffset2D {
+  i32 x;
+  i32 y;
+}
+
+pub compound VkOffset3D {
+  i32 x;
+  i32 y;
+  i32 z;
+}
+
+pub compound VkRect2D {
+  VkOffset2D offset;
+  VkExtent2D extent;
+}
+
+pub compound VkApplicationInfo {
+  u32 sType;
+  raw* pNext;
+  str pApplicationName;
+  u32 applicationVersion;
+  str pEngineName;
+  u32 engineVersion;
+  u32 apiVersion;
+}
+
+pub compound VkInstanceCreateInfo {
+  u32 sType;
+  raw* pNext;
+  u32 flags;
+  VkApplicationInfo* pApplicationInfo;
+  u32 enabledLayerCount;
+  str* ppEnabledLayerNames;
+  u32 enabledExtensionCount;
+  str* ppEnabledExtensionNames;
+}
+
+pub compound VkExtensionProperties {
+  u8[256] extensionName;
+  u32 specVersion;
+}
+
+// The leading fields of VkPhysicalDeviceProperties. `rest` covers the
+// device limits and sparse properties Whirlwind doesn't read yet, so the
+// driver has the whole structure's room to write into.
+pub compound VkPhysicalDeviceProperties {
+  u32 apiVersion;
+  u32 driverVersion;
+  u32 vendorID;
+  u32 deviceID;
+  u32 deviceType;
+  u8[256] deviceName;
+  u8[16] pipelineCacheUUID;
+  u64[128] rest;
+}
+
+pub compound VkQueueFamilyProperties {
+  u32 queueFlags;
+  u32 queueCount;
+  u32 timestampValidBits;
+  VkExtent3D minImageTransferGranularity;
+}
+
+pub compound VkMemoryType {
+  u32 propertyFlags;
+  u32 heapIndex;
+}
+
+pub compound VkMemoryHeap {
+  u64 size;
+  u32 flags;
+}
+
+pub compound VkPhysicalDeviceMemoryProperties {
+  u32 memoryTypeCount;
+  VkMemoryType[32] memoryTypes;
+  u32 memoryHeapCount;
+  VkMemoryHeap[16] memoryHeaps;
+}
+
+pub compound VkDeviceQueueCreateInfo {
+  u32 sType;
+  raw* pNext;
+  u32 flags;
+  u32 queueFamilyIndex;
+  u32 queueCount;
+  f32* pQueuePriorities;
+}
+
+pub compound VkDeviceCreateInfo {
+  u32 sType;
+  raw* pNext;
+  u32 flags;
+  u32 queueCreateInfoCount;
+  VkDeviceQueueCreateInfo* pQueueCreateInfos;
+  u32 enabledLayerCount;
+  str* ppEnabledLayerNames;
+  u32 enabledExtensionCount;
+  str* ppEnabledExtensionNames;
+  raw* pEnabledFeatures;
+}
+
+pub compound VkPhysicalDeviceDynamicRenderingFeatures {
+  u32 sType;
+  raw* pNext;
+  u32 dynamicRendering;
+}
+
+pub compound VkSurfaceCapabilitiesKHR {
+  u32 minImageCount;
+  u32 maxImageCount;
+  VkExtent2D currentExtent;
+  VkExtent2D minImageExtent;
+  VkExtent2D maxImageExtent;
+  u32 maxImageArrayLayers;
+  u32 supportedTransforms;
+  u32 currentTransform;
+  u32 supportedCompositeAlpha;
+  u32 supportedUsageFlags;
+}
+
+pub compound VkSurfaceFormatKHR {
+  u32 format;
+  u32 colorSpace;
+}
+
+pub compound VkSwapchainCreateInfoKHR {
+  u32 sType;
+  raw* pNext;
+  u32 flags;
+  u64 surface;
+  u32 minImageCount;
+  u32 imageFormat;
+  u32 imageColorSpace;
+  VkExtent2D imageExtent;
+  u32 imageArrayLayers;
+  u32 imageUsage;
+  u32 imageSharingMode;
+  u32 queueFamilyIndexCount;
+  u32* pQueueFamilyIndices;
+  u32 preTransform;
+  u32 compositeAlpha;
+  u32 presentMode;
+  u32 clipped;
+  u64 oldSwapchain;
+}
+
+pub compound VkComponentMapping {
+  u32 r;
+  u32 g;
+  u32 b;
+  u32 a;
+}
+
+pub compound VkImageSubresourceRange {
+  u32 aspectMask;
+  u32 baseMipLevel;
+  u32 levelCount;
+  u32 baseArrayLayer;
+  u32 layerCount;
+}
+
+pub compound VkImageSubresourceLayers {
+  u32 aspectMask;
+  u32 mipLevel;
+  u32 baseArrayLayer;
+  u32 layerCount;
+}
+
+pub compound VkImageViewCreateInfo {
+  u32 sType;
+  raw* pNext;
+  u32 flags;
+  u64 image;
+  u32 viewType;
+  u32 format;
+  VkComponentMapping components;
+  VkImageSubresourceRange subresourceRange;
+}
+
+pub compound VkCommandPoolCreateInfo {
+  u32 sType;
+  raw* pNext;
+  u32 flags;
+  u32 queueFamilyIndex;
+}
+
+pub compound VkCommandBufferAllocateInfo {
+  u32 sType;
+  raw* pNext;
+  u64 commandPool;
+  u32 level;
+  u32 commandBufferCount;
+}
+
+pub compound VkCommandBufferBeginInfo {
+  u32 sType;
+  raw* pNext;
+  u32 flags;
+  raw* pInheritanceInfo;
+}
+
+// Semaphores and fences take the same create info.
+pub compound VkSyncCreateInfo {
+  u32 sType;
+  raw* pNext;
+  u32 flags;
+}
+
+pub compound VkSubmitInfo {
+  u32 sType;
+  raw* pNext;
+  u32 waitSemaphoreCount;
+  u64* pWaitSemaphores;
+  u32* pWaitDstStageMask;
+  u32 commandBufferCount;
+  raw** pCommandBuffers;
+  u32 signalSemaphoreCount;
+  u64* pSignalSemaphores;
+}
+
+pub compound VkPresentInfoKHR {
+  u32 sType;
+  raw* pNext;
+  u32 waitSemaphoreCount;
+  u64* pWaitSemaphores;
+  u32 swapchainCount;
+  u64* pSwapchains;
+  u32* pImageIndices;
+  i32* pResults;
+}
+
+pub compound VkImageMemoryBarrier {
+  u32 sType;
+  raw* pNext;
+  u32 srcAccessMask;
+  u32 dstAccessMask;
+  u32 oldLayout;
+  u32 newLayout;
+  u32 srcQueueFamilyIndex;
+  u32 dstQueueFamilyIndex;
+  u64 image;
+  VkImageSubresourceRange subresourceRange;
+}
+
+pub compound VkRenderingAttachmentInfo {
+  u32 sType;
+  raw* pNext;
+  u64 imageView;
+  u32 imageLayout;
+  u32 resolveMode;
+  u64 resolveImageView;
+  u32 resolveImageLayout;
+  u32 loadOp;
+  u32 storeOp;
+  // VkClearValue, a union; colors are four floats.
+  f32[4] clearValue;
+}
+
+pub compound VkRenderingInfo {
+  u32 sType;
+  raw* pNext;
+  u32 flags;
+  VkRect2D renderArea;
+  u32 layerCount;
+  u32 viewMask;
+  u32 colorAttachmentCount;
+  VkRenderingAttachmentInfo* pColorAttachments;
+  raw* pDepthAttachment;
+  raw* pStencilAttachment;
+}
+
+pub compound VkBufferCreateInfo {
+  u32 sType;
+  raw* pNext;
+  u32 flags;
+  u64 size;
+  u32 usage;
+  u32 sharingMode;
+  u32 queueFamilyIndexCount;
+  u32* pQueueFamilyIndices;
+}
+
+pub compound VkMemoryRequirements {
+  u64 size;
+  u64 alignment;
+  u32 memoryTypeBits;
+}
+
+pub compound VkMemoryAllocateInfo {
+  u32 sType;
+  raw* pNext;
+  u64 allocationSize;
+  u32 memoryTypeIndex;
+}
+
+pub compound VkBufferImageCopy {
+  u64 bufferOffset;
+  u32 bufferRowLength;
+  u32 bufferImageHeight;
+  VkImageSubresourceLayers imageSubresource;
+  VkOffset3D imageOffset;
+  VkExtent3D imageExtent;
+}
+
+// The loader library and every Vulkan function Whirlwind calls, named as
+// Vulkan names them without the `vk`.
+pub compound Vk {
+  Library lib;
+  fun(raw*, str) raw* GetInstanceProcAddr;
+  // Global functions, which need no instance.
+  fun(u32*) i32 EnumerateInstanceVersion;
+  fun(str, u32*, VkExtensionProperties*) i32 EnumerateInstanceExtensionProperties;
+  fun(VkInstanceCreateInfo*, raw*, raw**) i32 CreateInstance;
+  // Instance functions.
+  fun(raw*, raw*) void DestroyInstance;
+  fun(raw*, u32*, raw**) i32 EnumeratePhysicalDevices;
+  fun(raw*, VkPhysicalDeviceProperties*) void GetPhysicalDeviceProperties;
+  fun(raw*, u32*, VkQueueFamilyProperties*) void GetPhysicalDeviceQueueFamilyProperties;
+  fun(raw*, VkPhysicalDeviceMemoryProperties*) void GetPhysicalDeviceMemoryProperties;
+  fun(raw*, str, u32*, VkExtensionProperties*) i32 EnumerateDeviceExtensionProperties;
+  fun(raw*, VkDeviceCreateInfo*, raw*, raw**) i32 CreateDevice;
+  fun(raw*, str) raw* GetDeviceProcAddr;
+  fun(raw*, u64, raw*) void DestroySurfaceKHR;
+  fun(raw*, u32, u64, u32*) i32 GetPhysicalDeviceSurfaceSupportKHR;
+  fun(raw*, u64, VkSurfaceCapabilitiesKHR*) i32 GetPhysicalDeviceSurfaceCapabilitiesKHR;
+  fun(raw*, u64, u32*, VkSurfaceFormatKHR*) i32 GetPhysicalDeviceSurfaceFormatsKHR;
+  fun(raw*, u64, u32*, u32*) i32 GetPhysicalDeviceSurfacePresentModesKHR;
+  // Device functions.
+  fun(raw*, raw*) void DestroyDevice;
+  fun(raw*, u32, u32, raw**) void GetDeviceQueue;
+  fun(raw*) i32 DeviceWaitIdle;
+  fun(raw*, VkSwapchainCreateInfoKHR*, raw*, u64*) i32 CreateSwapchainKHR;
+  fun(raw*, u64, raw*) void DestroySwapchainKHR;
+  fun(raw*, u64, u32*, u64*) i32 GetSwapchainImagesKHR;
+  fun(raw*, u64, u64, u64, u64, u32*) i32 AcquireNextImageKHR;
+  fun(raw*, VkPresentInfoKHR*) i32 QueuePresentKHR;
+  fun(raw*, VkImageViewCreateInfo*, raw*, u64*) i32 CreateImageView;
+  fun(raw*, u64, raw*) void DestroyImageView;
+  fun(raw*, VkCommandPoolCreateInfo*, raw*, u64*) i32 CreateCommandPool;
+  fun(raw*, u64, raw*) void DestroyCommandPool;
+  fun(raw*, VkCommandBufferAllocateInfo*, raw**) i32 AllocateCommandBuffers;
+  fun(raw*, VkCommandBufferBeginInfo*) i32 BeginCommandBuffer;
+  fun(raw*) i32 EndCommandBuffer;
+  fun(raw*, u32) i32 ResetCommandBuffer;
+  fun(raw*, VkSyncCreateInfo*, raw*, u64*) i32 CreateSemaphore;
+  fun(raw*, u64, raw*) void DestroySemaphore;
+  fun(raw*, VkSyncCreateInfo*, raw*, u64*) i32 CreateFence;
+  fun(raw*, u64, raw*) void DestroyFence;
+  fun(raw*, u32, u64*, u32, u64) i32 WaitForFences;
+  fun(raw*, u32, u64*) i32 ResetFences;
+  fun(raw*, u32, VkSubmitInfo*, u64) i32 QueueSubmit;
+  fun(raw*, u32, u32, u32, u32, raw*, u32, raw*, u32, VkImageMemoryBarrier*) void CmdPipelineBarrier;
+  fun(raw*, VkRenderingInfo*) void CmdBeginRendering;
+  fun(raw*) void CmdEndRendering;
+  fun(raw*, u64, u32, u64, u32, VkBufferImageCopy*) void CmdCopyImageToBuffer;
+  fun(raw*, VkBufferCreateInfo*, raw*, u64*) i32 CreateBuffer;
+  fun(raw*, u64, raw*) void DestroyBuffer;
+  fun(raw*, u64, VkMemoryRequirements*) void GetBufferMemoryRequirements;
+  fun(raw*, VkMemoryAllocateInfo*, raw*, u64*) i32 AllocateMemory;
+  fun(raw*, u64, raw*) void FreeMemory;
+  fun(raw*, u64, u64, u64) i32 BindBufferMemory;
+  fun(raw*, u64, u64, u64, u32, raw**) i32 MapMemory;
+  fun(raw*, u64) void UnmapMemory;
+}
+
+// Where the Vulkan loader lives: on macOS from the LunarG SDK or Homebrew,
+// or MoltenVK on its own, which answers the same calls.
+fun loader_paths() str[] {
+  str[] p = malloc(9 * 8);
+  p[0] = "libvulkan.so.1";
+  p[1] = "vulkan-1.dll";
+  p[2] = "libvulkan.1.dylib";
+  p[3] = "/usr/local/lib/libvulkan.1.dylib";
+  p[4] = "/opt/homebrew/lib/libvulkan.1.dylib";
+  p[5] = "libMoltenVK.dylib";
+  p[6] = "/usr/local/lib/libMoltenVK.dylib";
+  p[7] = "/opt/homebrew/lib/libMoltenVK.dylib";
+  p[8] = "libvulkan.so";
+  ret p;
+}
+
+// Opens the Vulkan loader and looks up the functions that need no
+// instance. Fails with a message when there is no Vulkan on this machine.
+pub fun vk_load(Vk* vk) Result<flag, str> {
+  str[] paths = loader_paths();
+  defer free(paths);
+  let lib = library_open_any(paths, 9);
+  if lib.is_err() {
+    ret .Err("no Vulkan loader found");
+  }
+  vk.lib = lib.unwrap();
+  let gipa = vk.lib.symbol("vkGetInstanceProcAddr");
+  if gipa.is_none() {
+    vk.lib.close();
+    ret .Err("the Vulkan loader has no vkGetInstanceProcAddr");
+  }
+  vk.GetInstanceProcAddr = gipa.unwrap() as fun(raw*, str) raw*;
+  num m = 0;
+  vk.EnumerateInstanceVersion = vk.instance_proc(nil, "vkEnumerateInstanceVersion", &m) as fun(u32*) i32;
+  vk.EnumerateInstanceExtensionProperties = vk.instance_proc(
+    nil,
+    "vkEnumerateInstanceExtensionProperties",
+    &m
+  ) as fun(str, u32*, VkExtensionProperties*) i32;
+  vk.CreateInstance = vk.instance_proc(nil, "vkCreateInstance", &m) as fun(VkInstanceCreateInfo*, raw*, raw**) i32;
+  if m > 0 {
+    vk.lib.close();
+    ret .Err("the Vulkan loader is older than Vulkan 1.1");
+  }
+  ret .Ok(true);
+}
+
+impl Vk {
+  // The address of `name` for `instance`, counting it in `missing` when
+  // absent.
+  pub instance_proc(raw* instance, str name, num* missing) raw* {
+    raw* p = self.GetInstanceProcAddr(instance, name);
+    if p == nil {
+      *missing += 1;
+    }
+    ret p;
+  }
+
+  pub device_proc(raw* device, str name, num* missing) raw* {
+    raw* p = self.GetDeviceProcAddr(device, name);
+    if p == nil {
+      *missing += 1;
+    }
+    ret p;
+  }
+
+  // Looks up the instance functions. Returns how many were missing.
+  pub load_instance(raw* inst) num {
+    num m = 0;
+    self.DestroyInstance = self.instance_proc(inst, "vkDestroyInstance", &m) as fun(raw*, raw*) void;
+    self.EnumeratePhysicalDevices = self.instance_proc(inst, "vkEnumeratePhysicalDevices", &m) as fun(raw*, u32*, raw**) i32;
+    self.GetPhysicalDeviceProperties = self.instance_proc(
+      inst,
+      "vkGetPhysicalDeviceProperties",
+      &m
+    ) as fun(raw*, VkPhysicalDeviceProperties*) void;
+    self.GetPhysicalDeviceQueueFamilyProperties = self.instance_proc(
+      inst,
+      "vkGetPhysicalDeviceQueueFamilyProperties",
+      &m
+    ) as fun(raw*, u32*, VkQueueFamilyProperties*) void;
+    self.GetPhysicalDeviceMemoryProperties = self.instance_proc(
+      inst,
+      "vkGetPhysicalDeviceMemoryProperties",
+      &m
+    ) as fun(raw*, VkPhysicalDeviceMemoryProperties*) void;
+    self.EnumerateDeviceExtensionProperties = self.instance_proc(
+      inst,
+      "vkEnumerateDeviceExtensionProperties",
+      &m
+    ) as fun(raw*, str, u32*, VkExtensionProperties*) i32;
+    self.CreateDevice = self.instance_proc(inst, "vkCreateDevice", &m) as fun(raw*, VkDeviceCreateInfo*, raw*, raw**) i32;
+    self.GetDeviceProcAddr = self.instance_proc(inst, "vkGetDeviceProcAddr", &m) as fun(raw*, str) raw*;
+    self.DestroySurfaceKHR = self.instance_proc(inst, "vkDestroySurfaceKHR", &m) as fun(raw*, u64, raw*) void;
+    self.GetPhysicalDeviceSurfaceSupportKHR = self.instance_proc(
+      inst,
+      "vkGetPhysicalDeviceSurfaceSupportKHR",
+      &m
+    ) as fun(raw*, u32, u64, u32*) i32;
+    self.GetPhysicalDeviceSurfaceCapabilitiesKHR = self.instance_proc(
+      inst,
+      "vkGetPhysicalDeviceSurfaceCapabilitiesKHR",
+      &m
+    ) as fun(raw*, u64, VkSurfaceCapabilitiesKHR*) i32;
+    self.GetPhysicalDeviceSurfaceFormatsKHR = self.instance_proc(
+      inst,
+      "vkGetPhysicalDeviceSurfaceFormatsKHR",
+      &m
+    ) as fun(raw*, u64, u32*, VkSurfaceFormatKHR*) i32;
+    self.GetPhysicalDeviceSurfacePresentModesKHR = self.instance_proc(
+      inst,
+      "vkGetPhysicalDeviceSurfacePresentModesKHR",
+      &m
+    ) as fun(raw*, u64, u32*, u32*) i32;
+    ret m;
+  }
+
+  // Looks up the device functions. Returns how many were missing.
+  pub load_device(raw* dev) num {
+    num m = 0;
+    self.DestroyDevice = self.device_proc(dev, "vkDestroyDevice", &m) as fun(raw*, raw*) void;
+    self.GetDeviceQueue = self.device_proc(dev, "vkGetDeviceQueue", &m) as fun(raw*, u32, u32, raw**) void;
+    self.DeviceWaitIdle = self.device_proc(dev, "vkDeviceWaitIdle", &m) as fun(raw*) i32;
+    self.CreateSwapchainKHR = self.device_proc(dev, "vkCreateSwapchainKHR", &m) as fun(raw*, VkSwapchainCreateInfoKHR*, raw*, u64*) i32;
+    self.DestroySwapchainKHR = self.device_proc(dev, "vkDestroySwapchainKHR", &m) as fun(raw*, u64, raw*) void;
+    self.GetSwapchainImagesKHR = self.device_proc(dev, "vkGetSwapchainImagesKHR", &m) as fun(raw*, u64, u32*, u64*) i32;
+    self.AcquireNextImageKHR = self.device_proc(dev, "vkAcquireNextImageKHR", &m) as fun(raw*, u64, u64, u64, u64, u32*) i32;
+    self.QueuePresentKHR = self.device_proc(dev, "vkQueuePresentKHR", &m) as fun(raw*, VkPresentInfoKHR*) i32;
+    self.CreateImageView = self.device_proc(dev, "vkCreateImageView", &m) as fun(raw*, VkImageViewCreateInfo*, raw*, u64*) i32;
+    self.DestroyImageView = self.device_proc(dev, "vkDestroyImageView", &m) as fun(raw*, u64, raw*) void;
+    self.CreateCommandPool = self.device_proc(dev, "vkCreateCommandPool", &m) as fun(raw*, VkCommandPoolCreateInfo*, raw*, u64*) i32;
+    self.DestroyCommandPool = self.device_proc(dev, "vkDestroyCommandPool", &m) as fun(raw*, u64, raw*) void;
+    self.AllocateCommandBuffers = self.device_proc(dev, "vkAllocateCommandBuffers", &m) as fun(raw*, VkCommandBufferAllocateInfo*, raw**) i32;
+    self.BeginCommandBuffer = self.device_proc(dev, "vkBeginCommandBuffer", &m) as fun(raw*, VkCommandBufferBeginInfo*) i32;
+    self.EndCommandBuffer = self.device_proc(dev, "vkEndCommandBuffer", &m) as fun(raw*) i32;
+    self.ResetCommandBuffer = self.device_proc(dev, "vkResetCommandBuffer", &m) as fun(raw*, u32) i32;
+    self.CreateSemaphore = self.device_proc(dev, "vkCreateSemaphore", &m) as fun(raw*, VkSyncCreateInfo*, raw*, u64*) i32;
+    self.DestroySemaphore = self.device_proc(dev, "vkDestroySemaphore", &m) as fun(raw*, u64, raw*) void;
+    self.CreateFence = self.device_proc(dev, "vkCreateFence", &m) as fun(raw*, VkSyncCreateInfo*, raw*, u64*) i32;
+    self.DestroyFence = self.device_proc(dev, "vkDestroyFence", &m) as fun(raw*, u64, raw*) void;
+    self.WaitForFences = self.device_proc(dev, "vkWaitForFences", &m) as fun(raw*, u32, u64*, u32, u64) i32;
+    self.ResetFences = self.device_proc(dev, "vkResetFences", &m) as fun(raw*, u32, u64*) i32;
+    self.QueueSubmit = self.device_proc(dev, "vkQueueSubmit", &m) as fun(raw*, u32, VkSubmitInfo*, u64) i32;
+    self.CmdPipelineBarrier = self.device_proc(dev, "vkCmdPipelineBarrier", &m) as fun(raw*, u32, u32, u32, u32, raw*, u32, raw*, u32, VkImageMemoryBarrier*) void;
+    self.CmdBeginRendering = self.device_proc(dev, "vkCmdBeginRendering", &m) as fun(raw*, VkRenderingInfo*) void;
+    self.CmdEndRendering = self.device_proc(dev, "vkCmdEndRendering", &m) as fun(raw*) void;
+    self.CmdCopyImageToBuffer = self.device_proc(dev, "vkCmdCopyImageToBuffer", &m) as fun(raw*, u64, u32, u64, u32, VkBufferImageCopy*) void;
+    self.CreateBuffer = self.device_proc(dev, "vkCreateBuffer", &m) as fun(raw*, VkBufferCreateInfo*, raw*, u64*) i32;
+    self.DestroyBuffer = self.device_proc(dev, "vkDestroyBuffer", &m) as fun(raw*, u64, raw*) void;
+    self.GetBufferMemoryRequirements = self.device_proc(
+      dev,
+      "vkGetBufferMemoryRequirements",
+      &m
+    ) as fun(raw*, u64, VkMemoryRequirements*) void;
+    self.AllocateMemory = self.device_proc(dev, "vkAllocateMemory", &m) as fun(raw*, VkMemoryAllocateInfo*, raw*, u64*) i32;
+    self.FreeMemory = self.device_proc(dev, "vkFreeMemory", &m) as fun(raw*, u64, raw*) void;
+    self.BindBufferMemory = self.device_proc(dev, "vkBindBufferMemory", &m) as fun(raw*, u64, u64, u64) i32;
+    self.MapMemory = self.device_proc(dev, "vkMapMemory", &m) as fun(raw*, u64, u64, u64, u32, raw**) i32;
+    self.UnmapMemory = self.device_proc(dev, "vkUnmapMemory", &m) as fun(raw*, u64) void;
+    ret m;
+  }
+}
+
+test "Vulkan versions pack and unpack" {
+  u32 v = vk_version(1, 3, 0);
+  assert v == 4206592, "expected Vulkan 1.3 packed as VK_MAKE_API_VERSION does";
+  assert vk_version_major(v) == 1 && vk_version_minor(v) == 3, "expected 1.3 back";
+}
