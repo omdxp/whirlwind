@@ -85,8 +85,8 @@ impl VkRenderGraph {
     if t.image != 0 && t.width == c.extent.width && t.height == c.extent.height {
       ret .Ok(i);
     }
+    // The old image is freed once the frames drawing with it are done.
     if t.image != 0 {
-      _ = c.vk.DeviceWaitIdle(c.device);
       self.free_target(t);
     }
     VkImageCreateInfo info = VkImageCreateInfo{
@@ -145,9 +145,12 @@ impl VkRenderGraph {
   free_target(VkGraphImage* t) {
     VkContext* c = self.ctx;
     self.quads.unload(t.texture.id);
-    c.vk.DestroyImageView(c.device, t.view, nil);
-    c.vk.DestroyImage(c.device, t.image, nil);
-    c.vk.FreeMemory(c.device, t.memory, nil);
+    VkGraphImage gone = *t;
+    c.later(fun() {
+      c.vk.DestroyImageView(c.device, gone.view, nil);
+      c.vk.DestroyImage(c.device, gone.image, nil);
+      c.vk.FreeMemory(c.device, gone.memory, nil);
+    });
     t.image = 0;
   }
 
@@ -250,8 +253,6 @@ impl VkRenderGraph {
   }
 
   pub free() {
-    VkContext* c = self.ctx;
-    _ = c.vk.DeviceWaitIdle(c.device);
     num i = 0;
     for i < self.targets.len() {
       VkGraphImage* t = self.targets.get_ptr(i);
@@ -261,6 +262,7 @@ impl VkRenderGraph {
       i += 1;
     }
     self.targets.free();
+    self.ctx.drain();
     for r : self.records {
       r.free();
     }

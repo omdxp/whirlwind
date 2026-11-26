@@ -79,7 +79,10 @@ images, and `batch` turns sprites, rectangles and text into quads, a draw call p
 texture, drawn by `batch_gl` on OpenGL or `batch_vk` on Vulkan. `font8x8` holds the built-in font, public
 domain 8 by 8 glyphs. `vkcontext` is the Vulkan side so far: the instance, the
 window's surface, the device, the swapchain, frames drawn with dynamic
-rendering, and buffers the CPU writes directly; `vkpipeline` builds
+rendering, and buffers the CPU writes directly. One timeline semaphore
+counts the GPU's finished submits: a frame slot waits only for its own
+last frame, and a texture or image no longer needed is freed once the
+frames using it are done, without stalling the GPU. `vkpipeline` builds
 pipelines from SPIR-V. `rendergraph` plans a frame's passes from what each
 draws into and samples, dropping passes nothing shown needs and working
 out how each image's use changes between them; `rendergraph_vk` runs that

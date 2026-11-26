@@ -23,7 +23,6 @@ pub const u32 VK_STRUCTURE_TYPE_DEVICE_QUEUE_CREATE_INFO = 2;
 pub const u32 VK_STRUCTURE_TYPE_DEVICE_CREATE_INFO = 3;
 pub const u32 VK_STRUCTURE_TYPE_SUBMIT_INFO = 4;
 pub const u32 VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO = 5;
-pub const u32 VK_STRUCTURE_TYPE_FENCE_CREATE_INFO = 8;
 pub const u32 VK_STRUCTURE_TYPE_SEMAPHORE_CREATE_INFO = 9;
 pub const u32 VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO = 12;
 pub const u32 VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO = 15;
@@ -54,6 +53,10 @@ pub const u32 VK_STRUCTURE_TYPE_RENDERING_INFO = 1000044000;
 pub const u32 VK_STRUCTURE_TYPE_RENDERING_ATTACHMENT_INFO = 1000044001;
 pub const u32 VK_STRUCTURE_TYPE_PIPELINE_RENDERING_CREATE_INFO = 1000044002;
 pub const u32 VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_DYNAMIC_RENDERING_FEATURES = 1000044003;
+pub const u32 VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_TIMELINE_SEMAPHORE_FEATURES = 1000207000;
+pub const u32 VK_STRUCTURE_TYPE_SEMAPHORE_TYPE_CREATE_INFO = 1000207002;
+pub const u32 VK_STRUCTURE_TYPE_TIMELINE_SEMAPHORE_SUBMIT_INFO = 1000207003;
+pub const u32 VK_STRUCTURE_TYPE_SEMAPHORE_WAIT_INFO = 1000207004;
 
 pub const u32 VK_SHADER_STAGE_VERTEX_BIT = 0x00000001;
 pub const u32 VK_SHADER_STAGE_FRAGMENT_BIT = 0x00000010;
@@ -143,7 +146,7 @@ pub const u32 VK_RESOLVE_MODE_NONE = 0;
 pub const u32 VK_COMMAND_POOL_CREATE_RESET_COMMAND_BUFFER_BIT = 0x00000002;
 pub const u32 VK_COMMAND_BUFFER_LEVEL_PRIMARY = 0;
 pub const u32 VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT = 0x00000001;
-pub const u32 VK_FENCE_CREATE_SIGNALED_BIT = 0x00000001;
+pub const u32 VK_SEMAPHORE_TYPE_TIMELINE = 1;
 
 pub const u32 VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT = 0x00000002;
 pub const u32 VK_MEMORY_PROPERTY_HOST_COHERENT_BIT = 0x00000004;
@@ -280,6 +283,12 @@ pub compound VkPhysicalDeviceDynamicRenderingFeatures {
   u32 dynamicRendering;
 }
 
+pub compound VkPhysicalDeviceTimelineSemaphoreFeatures {
+  u32 sType;
+  raw* pNext;
+  u32 timelineSemaphore;
+}
+
 pub compound VkSurfaceCapabilitiesKHR {
   u32 minImageCount;
   u32 maxImageCount;
@@ -374,11 +383,37 @@ pub compound VkCommandBufferBeginInfo {
   raw* pInheritanceInfo;
 }
 
-// Semaphores and fences take the same create info.
-pub compound VkSyncCreateInfo {
+pub compound VkSemaphoreCreateInfo {
   u32 sType;
   raw* pNext;
   u32 flags;
+}
+
+pub compound VkSemaphoreTypeCreateInfo {
+  u32 sType;
+  raw* pNext;
+  u32 semaphoreType;
+  u64 initialValue;
+}
+
+// The values to wait for and signal on the timeline semaphores of a
+// submit, one per semaphore; a binary semaphore's value is ignored.
+pub compound VkTimelineSemaphoreSubmitInfo {
+  u32 sType;
+  raw* pNext;
+  u32 waitSemaphoreValueCount;
+  u64* pWaitSemaphoreValues;
+  u32 signalSemaphoreValueCount;
+  u64* pSignalSemaphoreValues;
+}
+
+pub compound VkSemaphoreWaitInfo {
+  u32 sType;
+  raw* pNext;
+  u32 flags;
+  u32 semaphoreCount;
+  u64* pSemaphores;
+  u64* pValues;
 }
 
 pub compound VkSubmitInfo {
@@ -787,12 +822,10 @@ pub compound Vk {
   fun(raw*, VkCommandBufferBeginInfo*) i32 BeginCommandBuffer;
   fun(raw*) i32 EndCommandBuffer;
   fun(raw*, u32) i32 ResetCommandBuffer;
-  fun(raw*, VkSyncCreateInfo*, raw*, u64*) i32 CreateSemaphore;
+  fun(raw*, VkSemaphoreCreateInfo*, raw*, u64*) i32 CreateSemaphore;
   fun(raw*, u64, raw*) void DestroySemaphore;
-  fun(raw*, VkSyncCreateInfo*, raw*, u64*) i32 CreateFence;
-  fun(raw*, u64, raw*) void DestroyFence;
-  fun(raw*, u32, u64*, u32, u64) i32 WaitForFences;
-  fun(raw*, u32, u64*) i32 ResetFences;
+  fun(raw*, VkSemaphoreWaitInfo*, u64) i32 WaitSemaphores;
+  fun(raw*, u64, u64*) i32 GetSemaphoreCounterValue;
   fun(raw*, u32, VkSubmitInfo*, u64) i32 QueueSubmit;
   fun(raw*, u32, u32, u32, u32, raw*, u32, raw*, u32, VkImageMemoryBarrier*) void CmdPipelineBarrier;
   fun(raw*, VkRenderingInfo*) void CmdBeginRendering;
@@ -975,12 +1008,10 @@ impl Vk {
     self.BeginCommandBuffer = self.device_proc(dev, "vkBeginCommandBuffer", &m) as fun(raw*, VkCommandBufferBeginInfo*) i32;
     self.EndCommandBuffer = self.device_proc(dev, "vkEndCommandBuffer", &m) as fun(raw*) i32;
     self.ResetCommandBuffer = self.device_proc(dev, "vkResetCommandBuffer", &m) as fun(raw*, u32) i32;
-    self.CreateSemaphore = self.device_proc(dev, "vkCreateSemaphore", &m) as fun(raw*, VkSyncCreateInfo*, raw*, u64*) i32;
+    self.CreateSemaphore = self.device_proc(dev, "vkCreateSemaphore", &m) as fun(raw*, VkSemaphoreCreateInfo*, raw*, u64*) i32;
     self.DestroySemaphore = self.device_proc(dev, "vkDestroySemaphore", &m) as fun(raw*, u64, raw*) void;
-    self.CreateFence = self.device_proc(dev, "vkCreateFence", &m) as fun(raw*, VkSyncCreateInfo*, raw*, u64*) i32;
-    self.DestroyFence = self.device_proc(dev, "vkDestroyFence", &m) as fun(raw*, u64, raw*) void;
-    self.WaitForFences = self.device_proc(dev, "vkWaitForFences", &m) as fun(raw*, u32, u64*, u32, u64) i32;
-    self.ResetFences = self.device_proc(dev, "vkResetFences", &m) as fun(raw*, u32, u64*) i32;
+    self.WaitSemaphores = self.device_proc(dev, "vkWaitSemaphores", &m) as fun(raw*, VkSemaphoreWaitInfo*, u64) i32;
+    self.GetSemaphoreCounterValue = self.device_proc(dev, "vkGetSemaphoreCounterValue", &m) as fun(raw*, u64, u64*) i32;
     self.QueueSubmit = self.device_proc(dev, "vkQueueSubmit", &m) as fun(raw*, u32, VkSubmitInfo*, u64) i32;
     self.CmdPipelineBarrier = self.device_proc(dev, "vkCmdPipelineBarrier", &m) as fun(raw*, u32, u32, u32, u32, raw*, u32, raw*, u32, VkImageMemoryBarrier*) void;
     self.CmdBeginRendering = self.device_proc(dev, "vkCmdBeginRendering", &m) as fun(raw*, VkRenderingInfo*) void;

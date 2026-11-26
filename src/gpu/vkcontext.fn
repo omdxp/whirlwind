@@ -10,6 +10,7 @@ use std.c.mem;
 use std.c.string;
 use std.result;
 use std.io;
+use std.vec;
 
 // Frames the CPU records ahead of the GPU.
 pub const num FRAMES_IN_FLIGHT = 2;
@@ -45,10 +46,23 @@ pub compound VkContext {
   u64 pool;
   raw * [2] cmds;
   u64[2] image_ready;
-  u64[2] in_flight;
+  // Counts the GPU's finished submits: every submit signals the next
+  // value, so a value reached means everything up to that submit is done.
+  u64 timeline;
+  u64 submitted;
+  // The value each frame slot's last submit signals.
+  u64[2] slot_done;
+  // Frees waiting for the GPU to finish the work that used them.
+  Vec<Retired> retired;
   num frame;
   u32 image_index;
   flag frame_open;
+}
+
+// A free to run once the timeline reaches `after`.
+pub compound Retired {
+  u64 after;
+  closure() void run;
 }
 
 // The NUL-terminated name in a Vulkan fixed-size name field.
@@ -210,8 +224,13 @@ fun create_device(VkContext* c) Result<flag, str> {
     queueCount = 1,
     pQueuePriorities = &priority,
   };
+  VkPhysicalDeviceTimelineSemaphoreFeatures timeline = VkPhysicalDeviceTimelineSemaphoreFeatures{
+    sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_TIMELINE_SEMAPHORE_FEATURES,
+    timelineSemaphore = VK_TRUE,
+  };
   VkPhysicalDeviceDynamicRenderingFeatures dynamic = VkPhysicalDeviceDynamicRenderingFeatures{
     sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_DYNAMIC_RENDERING_FEATURES,
+    pNext = &timeline,
     dynamicRendering = VK_TRUE,
   };
   VkDeviceCreateInfo info = VkDeviceCreateInfo{
@@ -365,7 +384,9 @@ fun create_swapchain(VkContext* c) Result<flag, str> {
     if c.vk.CreateImageView(c.device, &view, nil, &c.views[i]) != 0 {
       ret .Err("could not create a swapchain image view");
     }
-    VkSyncCreateInfo sem = VkSyncCreateInfo{sType = VK_STRUCTURE_TYPE_SEMAPHORE_CREATE_INFO};
+    VkSemaphoreCreateInfo sem = VkSemaphoreCreateInfo{
+      sType = VK_STRUCTURE_TYPE_SEMAPHORE_CREATE_INFO
+    };
     _ = c.vk.CreateSemaphore(c.device, &sem, nil, &c.render_done[i]);
     i += 1;
   }
@@ -401,15 +422,27 @@ fun create_frames(VkContext* c) Result<flag, str> {
   if c.vk.AllocateCommandBuffers(c.device, &alloc, &c.cmds[0]) != 0 {
     ret .Err("could not allocate command buffers");
   }
+  VkSemaphoreTypeCreateInfo kind = VkSemaphoreTypeCreateInfo{
+    sType = VK_STRUCTURE_TYPE_SEMAPHORE_TYPE_CREATE_INFO,
+    semaphoreType = VK_SEMAPHORE_TYPE_TIMELINE,
+    initialValue = 0,
+  };
+  VkSemaphoreCreateInfo counter = VkSemaphoreCreateInfo{
+    sType = VK_STRUCTURE_TYPE_SEMAPHORE_CREATE_INFO,
+    pNext = &kind,
+  };
+  if c.vk.CreateSemaphore(c.device, &counter, nil, &c.timeline) != 0 {
+    ret .Err("could not create the frame timeline");
+  }
+  c.submitted = 0;
+  c.retired.init(8);
   num i = 0;
   for i < FRAMES_IN_FLIGHT {
-    VkSyncCreateInfo sem = VkSyncCreateInfo{sType = VK_STRUCTURE_TYPE_SEMAPHORE_CREATE_INFO};
-    VkSyncCreateInfo fence = VkSyncCreateInfo{
-      sType = VK_STRUCTURE_TYPE_FENCE_CREATE_INFO,
-      flags = VK_FENCE_CREATE_SIGNALED_BIT,
+    c.slot_done[i] = 0;
+    VkSemaphoreCreateInfo sem = VkSemaphoreCreateInfo{
+      sType = VK_STRUCTURE_TYPE_SEMAPHORE_CREATE_INFO
     };
-    if c.vk.CreateSemaphore(c.device, &sem, nil, &c.image_ready[i]) != 0 ||
-      c.vk.CreateFence(c.device, &fence, nil, &c.in_flight[i]) != 0 {
+    if c.vk.CreateSemaphore(c.device, &sem, nil, &c.image_ready[i]) != 0 {
       ret .Err("could not create frame synchronization");
     }
     i += 1;
@@ -500,14 +533,71 @@ impl VkContext {
 
   pub run_once_end(raw* cmd) {
     _ = self.vk.EndCommandBuffer(cmd);
+    self.submitted += 1;
+    VkTimelineSemaphoreSubmitInfo values = VkTimelineSemaphoreSubmitInfo{
+      sType = VK_STRUCTURE_TYPE_TIMELINE_SEMAPHORE_SUBMIT_INFO,
+      signalSemaphoreValueCount = 1,
+      pSignalSemaphoreValues = &self.submitted,
+    };
     VkSubmitInfo submit = VkSubmitInfo{
       sType = VK_STRUCTURE_TYPE_SUBMIT_INFO,
+      pNext = &values,
       commandBufferCount = 1,
       pCommandBuffers = &cmd,
+      signalSemaphoreCount = 1,
+      pSignalSemaphores = &self.timeline,
     };
     _ = self.vk.QueueSubmit(self.queue, 1, &submit, 0);
-    _ = self.vk.QueueWaitIdle(self.queue);
+    self.wait(self.submitted);
     self.vk.FreeCommandBuffers(self.device, self.pool, 1, &cmd);
+  }
+
+  // The timeline value the GPU has reached.
+  pub completed() u64 {
+    u64 value = 0;
+    _ = self.vk.GetSemaphoreCounterValue(self.device, self.timeline, &value);
+    ret value;
+  }
+
+  // Waits until the GPU has finished every submit up to `value`.
+  pub wait(u64 value) {
+    VkSemaphoreWaitInfo info = VkSemaphoreWaitInfo{
+      sType = VK_STRUCTURE_TYPE_SEMAPHORE_WAIT_INFO,
+      semaphoreCount = 1,
+      pSemaphores = &self.timeline,
+      pValues = &value,
+    };
+    _ = self.vk.WaitSemaphores(self.device, &info, VK_NO_TIMEOUT);
+  }
+
+  // Runs `free` once the GPU is done with all work recorded so far,
+  // including the frame being recorded, without waiting for it now.
+  pub later(closure() void free) {
+    u64 after = self.frame_open ? self.submitted + 1 : self.submitted;
+    self.retired.push(Retired{after = after, run = free});
+  }
+
+  // Runs the frees whose work the GPU has finished.
+  collect() {
+    u64 done = self.completed();
+    num i = 0;
+    for i < self.retired.len() {
+      Retired r = self.retired.get(i);
+      if r.after <= done {
+        r.run();
+        r.run.free();
+        _ = self.retired.swap_remove(i);
+      } else {
+        i += 1;
+      }
+    }
+  }
+
+  // Waits for all submitted work and runs every pending free, as before
+  // releasing what those frees use.
+  pub drain() {
+    self.wait(self.submitted);
+    self.collect();
   }
 
   // The command buffer of the frame being recorded.
@@ -520,13 +610,8 @@ impl VkContext {
   // draw into this frame, as while the window is minimized.
   pub begin_frame() flag {
     num slot = self.frame % FRAMES_IN_FLIGHT;
-    _ = self.vk.WaitForFences(
-      self.device,
-      1,
-      &self.in_flight[slot],
-      VK_TRUE,
-      VK_NO_TIMEOUT
-    );
+    self.wait(self.slot_done[slot]);
+    self.collect();
     if self.swapchain == 0 || self.extent.width == 0 {
       if !self.rebuild() {
         ret false;
@@ -544,7 +629,6 @@ impl VkContext {
       _ = self.rebuild();
       ret false;
     }
-    _ = self.vk.ResetFences(self.device, 1, &self.in_flight[slot]);
     raw* cmd = self.cmds[slot];
     _ = self.vk.ResetCommandBuffer(cmd, 0);
     VkCommandBufferBeginInfo begin = VkCommandBufferBeginInfo{
@@ -639,17 +723,32 @@ impl VkContext {
     if capture {
       wait_stage = wait_stage | VK_PIPELINE_STAGE_TRANSFER_BIT;
     }
+    self.submitted += 1;
+    self.slot_done[slot] = self.submitted;
+    // Signals the image's binary semaphore for presenting and the
+    // timeline for the CPU; the binary one's value is ignored.
+    u64[2] signals = [self.render_done[self.image_index], self.timeline];
+    u64[2] signal_values = [0, self.submitted];
+    u64 wait_value = 0;
+    VkTimelineSemaphoreSubmitInfo values = VkTimelineSemaphoreSubmitInfo{
+      sType = VK_STRUCTURE_TYPE_TIMELINE_SEMAPHORE_SUBMIT_INFO,
+      waitSemaphoreValueCount = 1,
+      pWaitSemaphoreValues = &wait_value,
+      signalSemaphoreValueCount = 2,
+      pSignalSemaphoreValues = &signal_values[0],
+    };
     VkSubmitInfo submit = VkSubmitInfo{
       sType = VK_STRUCTURE_TYPE_SUBMIT_INFO,
+      pNext = &values,
       waitSemaphoreCount = 1,
       pWaitSemaphores = &self.image_ready[slot],
       pWaitDstStageMask = &wait_stage,
       commandBufferCount = 1,
       pCommandBuffers = &self.cmds[slot],
-      signalSemaphoreCount = 1,
-      pSignalSemaphores = &self.render_done[self.image_index],
+      signalSemaphoreCount = 2,
+      pSignalSemaphores = &signals[0],
     };
-    _ = self.vk.QueueSubmit(self.queue, 1, &submit, self.in_flight[slot]);
+    _ = self.vk.QueueSubmit(self.queue, 1, &submit, 0);
     VkPresentInfoKHR present = VkPresentInfoKHR{
       sType = VK_STRUCTURE_TYPE_PRESENT_INFO_KHR,
       waitSemaphoreCount = 1,
@@ -662,13 +761,7 @@ impl VkContext {
     self.frame += 1;
     flag saved = len(shot) == 0;
     if capture {
-      _ = self.vk.WaitForFences(
-        self.device,
-        1,
-        &self.in_flight[slot],
-        VK_TRUE,
-        VK_NO_TIMEOUT
-      );
+      self.wait(self.slot_done[slot]);
       saved = self.readback_finish(&rb, shot);
     }
     if shown == VK_ERROR_OUT_OF_DATE_KHR || shown == VK_SUBOPTIMAL_KHR {
@@ -819,12 +912,14 @@ impl VkContext {
   pub close() {
     if self.device != nil {
       _ = self.vk.DeviceWaitIdle(self.device);
+      self.collect();
+      self.retired.free();
       num i = 0;
       for i < FRAMES_IN_FLIGHT {
         self.vk.DestroySemaphore(self.device, self.image_ready[i], nil);
-        self.vk.DestroyFence(self.device, self.in_flight[i], nil);
         i += 1;
       }
+      self.vk.DestroySemaphore(self.device, self.timeline, nil);
       self.vk.DestroyCommandPool(self.device, self.pool, nil);
       if self.swapchain != 0 {
         destroy_swapchain_views(self);

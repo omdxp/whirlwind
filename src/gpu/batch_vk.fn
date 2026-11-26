@@ -378,9 +378,12 @@ impl VkQuads {
     if t.set == 0 {
       ret;
     }
-    _ = self.ctx.vk.DeviceWaitIdle(self.ctx.device);
-    self.destroy(&t);
-    self.textures.set(slot, t);
+    self.textures.set(slot, VkTexture{image = 0});
+    VkQuads* q = self;
+    self.ctx.later(fun() {
+      VkTexture gone = t;
+      q.destroy(&gone);
+    });
   }
 
   // Starts collecting the frame `ctx` just began, or drops this frame's
@@ -454,7 +457,7 @@ impl VkQuads as QuadSink {
 
   pub release() {
     VkContext* c = self.ctx;
-    _ = c.vk.DeviceWaitIdle(c.device);
+    c.drain();
     num i = 0;
     for i < self.textures.len() {
       VkTexture t = self.textures.get(i);
