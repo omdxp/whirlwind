@@ -80,7 +80,13 @@ texture, drawn by `batch_gl` on OpenGL or `batch_vk` on Vulkan. `font8x8` holds 
 domain 8 by 8 glyphs. `vkcontext` is the Vulkan side so far: the instance, the
 window's surface, the device, the swapchain, frames drawn with dynamic
 rendering, and buffers the CPU writes directly; `vkpipeline` builds
-pipelines from SPIR-V. `src/vulkan/` holds the Vulkan bindings, loaded at run time,
+pipelines from SPIR-V. `rendergraph` plans a frame's passes from what each
+draws into and samples, dropping passes nothing shown needs and working
+out how each image's use changes between them; `rendergraph_vk` runs that
+plan with the barriers it implies, in images it sizes to the window. The
+Vulkan backend draws every frame through it: the scene into an image of
+its own, then a last pass through `shaders/post.frag`, where effects on
+the whole frame go. `src/vulkan/` holds the Vulkan bindings, loaded at run time,
 and `src/glfw/` the GLFW bindings.
 
 ## Shaders

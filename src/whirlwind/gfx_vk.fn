@@ -1,5 +1,8 @@
 // Whirlwind's Vulkan backend for `Gfx`: a GLFW window, the Vulkan device and
-// swapchain, and the sprite batcher drawing through Vulkan.
+// swapchain, and the sprite batcher drawing through Vulkan. Each frame is a
+// render graph: the scene draws into an image of its own, and a last pass
+// copies it to the window through the post shader, where effects on the
+// whole frame belong.
 
 use types;
 use camera;
@@ -11,6 +14,9 @@ use ..gpu.texture;
 use ..gpu.batch;
 use ..gpu.batch_vk;
 use ..gpu.vkcontext;
+use ..gpu.vkpipeline;
+use ..gpu.rendergraph_vk;
+use ..gpu.shaders;
 use std.result;
 use std.string;
 
@@ -20,6 +26,10 @@ pub compound VkGfx {
   SpriteBatch batch;
   // The batch's Vulkan side, which owns the textures.
   VkQuads* quads;
+  VkRenderGraph graph;
+  // Draws a sampled image over the whole frame.
+  GpuPipeline post;
+  Color clear;
   // False for a frame there was nothing to draw into, as while minimized.
   flag live;
   f64 started;
@@ -67,6 +77,28 @@ pub fun vk_gfx_open(i32 width, i32 height, str title, flag vsync, VkGfx* out) st
   }
   out.batch = made.unwrap();
   out.quads = out.batch.sink_memory as VkQuads*;
+  out.graph = vk_graph_new(&out.ctx, out.quads);
+  let post = gpu_pipeline_new(
+    &out.ctx,
+    &POST_VERT_SPV[0],
+    POST_VERT_SPV_WORDS,
+    &POST_FRAG_SPV[0],
+    POST_FRAG_SPV_WORDS,
+    0,
+    nil,
+    0,
+    0,
+    out.quads.set_layout,
+    false
+  );
+  if post.is_err() {
+    out.graph.free();
+    out.batch.free();
+    out.ctx.close();
+    out.window.close();
+    ret post.unwrap_err();
+  }
+  out.post = post.unwrap();
   out.live = false;
   out.started = now();
   out.frame_start = out.started;
@@ -80,9 +112,48 @@ pub fun vk_gfx_open(i32 width, i32 height, str title, flag vsync, VkGfx* out) st
 }
 
 pub fun vk_gfx_close(VkGfx* g) {
+  g.graph.free();
+  g.post.free(&g.ctx);
   g.batch.free();
   g.ctx.close();
   g.window.close();
+}
+
+impl VkGfx {
+  // This frame's passes: the scene into its own image, then that image to
+  // the window through the post shader.
+  run_graph() {
+    let made = self.graph.target("scene");
+    if made.is_err() {
+      ret;
+    }
+    num scene = made.unwrap();
+    num back = self.graph.backbuffer();
+    VkGfx* me = self;
+    let draw_scene = fun() {
+      me.quads.replay();
+    };
+    num scene_pass = self.graph.pass("scene", draw_scene);
+    self.graph.writes(
+      scene_pass,
+      scene,
+      true,
+      (self.clear.r as f32) / 255,
+      (self.clear.g as f32) / 255,
+      (self.clear.b as f32) / 255,
+      (self.clear.a as f32) / 255
+    );
+    u32 scene_texture = self.graph.texture(scene).id;
+    let draw_post = fun() {
+      me.post.bind(&me.ctx);
+      me.quads.bind_post_texture(me.post.layout, scene_texture);
+      me.ctx.vk.CmdDraw(me.ctx.cmd(), 3, 1, 0, 0);
+    };
+    num post_pass = self.graph.pass("post", draw_post);
+    self.graph.reads(post_pass, scene);
+    self.graph.writes(post_pass, back, false, 0, 0, 0, 1);
+    self.graph.execute();
+  }
 }
 
 impl VkGfx as Gfx {
@@ -93,14 +164,7 @@ impl VkGfx as Gfx {
     self.last_frame = (t - self.frame_start) as f32;
     self.frame_start = t;
     self.live = self.ctx.begin_frame();
-    if self.live {
-      self.ctx.begin_pass(
-        (clear.r as f32) / 255,
-        (clear.g as f32) / 255,
-        (clear.b as f32) / 255,
-        (clear.a as f32) / 255
-      );
-    }
+    self.clear = clear;
     self.quads.begin_frame(self.live);
     self.batch.begin(mat4_ortho(0, self.width(), self.height(), 0, -1, 1));
   }
@@ -108,7 +172,7 @@ impl VkGfx as Gfx {
   pub end_frame() {
     self.batch.end();
     if self.live {
-      self.ctx.end_pass();
+      self.run_graph();
       _ = self.ctx.end_frame(self.pending_shot);
       self.pending_shot = "";
     }

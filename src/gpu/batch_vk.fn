@@ -1,6 +1,8 @@
 // The sprite batcher's Vulkan side. Each frame slot has its own vertex
 // buffer, written front to back as the frame's draws arrive, so a draw
-// never overwrites vertices the GPU may still be reading. Textures are
+// never overwrites vertices the GPU may still be reading. The draws
+// themselves are queued and recorded by `replay`, inside whichever render
+// graph pass draws the scene. Textures are
 // images in GPU memory, each with the descriptor set that samples it;
 // a `GpuTexture`'s `id` here is its slot in `textures`, counting from 1.
 
@@ -28,6 +30,18 @@ pub compound VkTexture {
   u64 memory;
   u64 view;
   u64 set;
+  // False for an image someone else owns, lent to the batch to sample.
+  flag owned;
+}
+
+// One queued step of the frame's drawing: a new projection, or `quads`
+// quads from `first` on with `texture`.
+pub compound QuadOp {
+  flag projection;
+  f32[16] matrix;
+  u32 texture;
+  num first;
+  num quads;
 }
 
 pub compound VkQuads {
@@ -45,6 +59,7 @@ pub compound VkQuads {
   // False while there is no frame to draw into, as while minimized.
   flag live;
   u32 bound;
+  Vec<QuadOp> ops;
   // Slot `i` holds texture id `i + 1`; a freed slot has an image of 0.
   Vec<VkTexture> textures;
   GpuTexture white;
@@ -101,6 +116,7 @@ pub fun vk_batch_new(VkContext* ctx, num capacity) Result<SpriteBatch, str> {
   memset(q, 0, sizeof(VkQuads));
   q.ctx = ctx;
   q.textures.init(16);
+  q.ops.init(64);
   if !descriptors(ctx, q) {
     free(q);
     ret .Err("could not set up texture sampling");
@@ -153,7 +169,7 @@ impl VkQuads {
   pub upload(u8* pixels, i32 width, i32 height) GpuTexture {
     GpuTexture none = GpuTexture{id = 0, width = width, height = height};
     VkContext* c = self.ctx;
-    VkTexture t = VkTexture{image = 0};
+    VkTexture t = VkTexture{image = 0, owned = true};
     VkImageCreateInfo info = VkImageCreateInfo{
       sType = VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO,
       imageType = VK_IMAGE_TYPE_2D,
@@ -242,6 +258,13 @@ impl VkQuads {
       subresourceRange = color_range(),
     };
     _ = c.vk.CreateImageView(c.device, &view, nil, &t.view);
+    ret self.add(t, width, height);
+  }
+
+  // Gives `t` a descriptor set and a slot, returning its texture.
+  add(VkTexture t, i32 width, i32 height) GpuTexture {
+    VkContext* c = self.ctx;
+    GpuTexture none = GpuTexture{id = 0, width = width, height = height};
     VkDescriptorSetAllocateInfo set_info = VkDescriptorSetAllocateInfo{
       sType = VK_STRUCTURE_TYPE_DESCRIPTOR_SET_ALLOCATE_INFO,
       descriptorPool = self.pool,
@@ -269,7 +292,7 @@ impl VkQuads {
     // Reuses a freed slot before growing the table.
     num slot = 0;
     for slot < self.textures.len() {
-      if self.textures.get(slot).image == 0 {
+      if self.textures.get(slot).set == 0 {
         break;
       }
       slot += 1;
@@ -282,15 +305,67 @@ impl VkQuads {
     ret GpuTexture{id = (slot + 1) as u32, width = width, height = height};
   }
 
+  // Lends `view`, an image someone else owns, to be sampled as a texture
+  // until `unload` gives its slot back.
+  pub lend(u64 view, i32 width, i32 height) GpuTexture {
+    ret self.add(
+      VkTexture{image = 0, memory = 0, view = view, set = 0, owned = false},
+      width,
+      height
+    );
+  }
+
+  // Binds texture `id` for the draws that follow, through pipeline layout
+  // `layout`, which must take the batch's descriptor set layout.
+  pub bind_post_texture(u64 layout, u32 id) {
+    num slot = (id as num) - 1;
+    if slot < 0 || slot >= self.textures.len() {
+      ret;
+    }
+    u64 set = self.textures.get(slot).set;
+    self.ctx.vk.CmdBindDescriptorSets(
+      self.ctx.cmd(),
+      VK_PIPELINE_BIND_POINT_GRAPHICS,
+      layout,
+      0,
+      1,
+      &set,
+      0,
+      nil
+    );
+  }
+
+  // Binds texture `id` for the batch's own draws that follow.
+  pub bind_texture(u32 id) {
+    num slot = (id as num) - 1;
+    if slot < 0 || slot >= self.textures.len() {
+      ret;
+    }
+    u64 set = self.textures.get(slot).set;
+    self.ctx.vk.CmdBindDescriptorSets(
+      self.ctx.cmd(),
+      VK_PIPELINE_BIND_POINT_GRAPHICS,
+      self.pipe.layout,
+      0,
+      1,
+      &set,
+      0,
+      nil
+    );
+  }
+
   destroy(VkTexture* t) {
     VkContext* c = self.ctx;
     if t.set != 0 {
       _ = c.vk.FreeDescriptorSets(c.device, self.pool, 1, &t.set);
     }
-    c.vk.DestroyImageView(c.device, t.view, nil);
-    c.vk.DestroyImage(c.device, t.image, nil);
-    c.vk.FreeMemory(c.device, t.memory, nil);
+    if t.owned {
+      c.vk.DestroyImageView(c.device, t.view, nil);
+      c.vk.DestroyImage(c.device, t.image, nil);
+      c.vk.FreeMemory(c.device, t.memory, nil);
+    }
     t.image = 0;
+    t.set = 0;
   }
 
   // Frees texture `id`, once the GPU is done with every frame using it.
@@ -300,7 +375,7 @@ impl VkQuads {
       ret;
     }
     VkTexture t = self.textures.get(slot);
-    if t.image == 0 {
+    if t.set == 0 {
       ret;
     }
     _ = self.ctx.vk.DeviceWaitIdle(self.ctx.device);
@@ -308,20 +383,38 @@ impl VkQuads {
     self.textures.set(slot, t);
   }
 
-  // Starts drawing into the frame `ctx` just began, or drops this frame's
+  // Starts collecting the frame `ctx` just began, or drops this frame's
   // draws when `live` is false.
   pub begin_frame(flag live) {
     self.live = live;
     self.used = 0;
     self.dropped = 0;
-    self.bound = 0;
-    if !live {
-      ret;
-    }
+    self.ops.clear();
+  }
+
+  // Records the frame's queued drawing into the pass being recorded.
+  pub replay() {
     VkContext* c = self.ctx;
     raw* cmd = c.cmd();
     self.pipe.bind(c);
     c.vk.CmdBindIndexBuffer(cmd, self.indices.buffer, 0, VK_INDEX_TYPE_UINT32);
+    HostBuffer* frame = &self.frames[c.slot()];
+    self.bound = 0;
+    for op : self.ops {
+      if op.projection {
+        self.pipe.push(c, &op.matrix[0]);
+        continue;
+      }
+      if op.texture != self.bound {
+        self.bind_texture(op.texture);
+        self.bound = op.texture;
+      }
+      // Each draw binds the buffer where its own vertices start rather
+      // than passing a vertex offset, which some layered drivers ignore.
+      u64 offset = (op.first * 4 * BYTES_PER_VERTEX) as u64;
+      c.vk.CmdBindVertexBuffers(cmd, 0, 1, &frame.buffer, &offset);
+      c.vk.CmdDrawIndexed(cmd, (op.quads * 6) as u32, 1, 0, 0, 0);
+    }
   }
 }
 
@@ -330,12 +423,12 @@ impl VkQuads as QuadSink {
     if !self.live {
       ret;
     }
-    f32[16] cols;
-    projection.c0.store(&cols[0]);
-    projection.c1.store(&cols[4]);
-    projection.c2.store(&cols[8]);
-    projection.c3.store(&cols[12]);
-    self.pipe.push(self.ctx, &cols[0]);
+    QuadOp op = QuadOp{projection = true};
+    projection.c0.store(&op.matrix[0]);
+    projection.c1.store(&op.matrix[4]);
+    projection.c2.store(&op.matrix[8]);
+    projection.c3.store(&op.matrix[12]);
+    self.ops.push(op);
   }
 
   pub draw_quads(f32* verts, num quads, u32 texture) {
@@ -350,30 +443,12 @@ impl VkQuads as QuadSink {
     if slot < 0 || slot >= self.textures.len() {
       ret;
     }
-    VkContext* c = self.ctx;
-    HostBuffer* frame = &self.frames[c.slot()];
+    HostBuffer* frame = &self.frames[self.ctx.slot()];
     u8* dst = frame.mapped as u8*;
-    num at = self.used * 4 * BYTES_PER_VERTEX;
-    memcpy(&dst[at], verts, quads * 4 * BYTES_PER_VERTEX);
-    if texture != self.bound {
-      u64 set = self.textures.get(slot).set;
-      c.vk.CmdBindDescriptorSets(
-        c.cmd(),
-        VK_PIPELINE_BIND_POINT_GRAPHICS,
-        self.pipe.layout,
-        0,
-        1,
-        &set,
-        0,
-        nil
-      );
-      self.bound = texture;
-    }
-    // Each draw binds the buffer where its own vertices start rather than
-    // passing a vertex offset, which some layered drivers ignore.
-    u64 offset = at as u64;
-    c.vk.CmdBindVertexBuffers(c.cmd(), 0, 1, &frame.buffer, &offset);
-    c.vk.CmdDrawIndexed(c.cmd(), (quads * 6) as u32, 1, 0, 0, 0);
+    memcpy(&dst[self.used * 4 * BYTES_PER_VERTEX], verts, quads * 4 * BYTES_PER_VERTEX);
+    self.ops.push(
+      QuadOp{projection = false, texture = texture, first = self.used, quads = quads}
+    );
     self.used += quads;
   }
 
@@ -383,12 +458,13 @@ impl VkQuads as QuadSink {
     num i = 0;
     for i < self.textures.len() {
       VkTexture t = self.textures.get(i);
-      if t.image != 0 {
+      if t.set != 0 {
         self.destroy(&t);
       }
       i += 1;
     }
     self.textures.free();
+    self.ops.free();
     num f = 0;
     for f < FRAMES_IN_FLIGHT {
       c.free_buffer(&self.frames[f]);

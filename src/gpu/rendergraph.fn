@@ -1,0 +1,232 @@
+// A render graph's plan, independent of any GPU API. Passes declare the
+// images they draw into and the images they sample; the plan keeps only
+// the passes whose output reaches the frame shown, in the order they were
+// added, and works out how each image's use changes between them, which a
+// backend turns into barriers. Images keep their last use from one frame
+// to the next, so a frame waits for the previous one's work on them.
+
+use std.vec;
+use std.string;
+
+// How a pass uses an image.
+pub enum RgAccess {
+  // Not used yet; its contents are undefined.
+  Fresh,
+  // Drawn into as a color attachment.
+  ColorWrite,
+  // Read by a shader through a sampler.
+  Sampled,
+}
+
+// One image a pass uses.
+pub compound RgUse {
+  num image;
+  RgAccess access;
+  // For a color write: whether to clear first, and to what.
+  flag clear;
+  f32[4] color;
+}
+
+pub compound RgPass {
+  str name;
+  Vec<RgUse> uses;
+}
+
+// One image the graph knows: the frame shown, or one of its own.
+pub compound RgImage {
+  str name;
+  flag backbuffer;
+  // Its last use, carried over to the next frame.
+  RgAccess last;
+}
+
+// A change in how an image is used, from `from` to `to`, needed before
+// pass `pass` runs.
+pub compound RgTransition {
+  num pass;
+  num image;
+  RgAccess from;
+  RgAccess to;
+}
+
+pub compound RenderGraph {
+  Vec<RgImage> images;
+  Vec<RgPass> passes;
+  // Filled by `plan`: the passes to run, in order, and the transitions
+  // before each.
+  Vec<num> order;
+  Vec<RgTransition> transitions;
+}
+
+pub fun render_graph_new() RenderGraph {
+  RenderGraph g;
+  g.images.init(4);
+  g.passes.init(4);
+  g.order.init(4);
+  g.transitions.init(8);
+  ret g;
+}
+
+impl RenderGraph {
+  // The image named `name`, added the first time it's asked for.
+  pub image(str name, flag backbuffer) num {
+    num i = 0;
+    for i < self.images.len() {
+      if equals(self.images.get(i).name, name) {
+        ret i;
+      }
+      i += 1;
+    }
+    self.images.push(RgImage{name = name, backbuffer = backbuffer, last = .Fresh});
+    ret self.images.len() - 1;
+  }
+
+  // Adds a pass for this frame and returns its index.
+  pub pass(str name) num {
+    RgPass p = RgPass{name = name};
+    p.uses.init(2);
+    self.passes.push(p);
+    ret self.passes.len() - 1;
+  }
+
+  // Pass `pass` draws into `image`, cleared to `color` first when `clear`.
+  pub writes(num pass, num image, flag clear, f32 r, f32 g, f32 b, f32 a) {
+    RgPass* p = self.passes.get_ptr(pass);
+    p.uses.push(
+      RgUse{image = image, access = .ColorWrite, clear = clear, color = [r, g, b, a]}
+    );
+  }
+
+  // Pass `pass` samples `image`.
+  pub reads(num pass, num image) {
+    RgPass* p = self.passes.get_ptr(pass);
+    p.uses.push(RgUse{image = image, access = .Sampled});
+  }
+
+  // Works out `order` and `transitions` for this frame's passes.
+  pub plan() {
+    self.order.clear();
+    self.transitions.clear();
+    num n = self.passes.len();
+    // Walking back from the end: a pass is needed when it writes the
+    // backbuffer or an image a needed later pass reads.
+    Vec<flag> needed;
+    needed.init(n);
+    defer needed.free();
+    Vec<flag> wanted;
+    wanted.init(self.images.len());
+    defer wanted.free();
+    num i = 0;
+    for i < n {
+      needed.push(false);
+      i += 1;
+    }
+    i = 0;
+    for i < self.images.len() {
+      wanted.push(self.images.get(i).backbuffer);
+      i += 1;
+    }
+    num p = n - 1;
+    for p >= 0 {
+      RgPass* pass = self.passes.get_ptr(p);
+      for u : pass.uses {
+        if u.access == .ColorWrite && wanted.get(u.image) {
+          needed.set(p, true);
+        }
+      }
+      if needed.get(p) {
+        for u : pass.uses {
+          if u.access == .Sampled {
+            wanted.set(u.image, true);
+          }
+        }
+      }
+      p -= 1;
+    }
+    // Walking forward through the needed passes, each use that differs
+    // from the image's current one is a transition.
+    p = 0;
+    for p < n {
+      if needed.get(p) {
+        self.order.push(p);
+        RgPass* pass = self.passes.get_ptr(p);
+        for u : pass.uses {
+          RgImage* img = self.images.get_ptr(u.image);
+          // Drawing into an image that's already a color target still
+          // needs ordering against the earlier write, so it transitions
+          // too; only sampling an image already sampled needs nothing.
+          if img.last != u.access || u.access == .ColorWrite {
+            self.transitions.push(
+              RgTransition{pass = p, image = u.image, from = img.last, to = u.access}
+            );
+            img.last = u.access;
+          }
+        }
+      }
+      p += 1;
+    }
+  }
+
+  // Drops this frame's passes, keeping the images and their last uses.
+  pub next_frame() {
+    for p : self.passes {
+      p.uses.free();
+    }
+    self.passes.clear();
+  }
+
+  pub free() {
+    self.next_frame();
+    self.images.free();
+    self.passes.free();
+    self.order.free();
+    self.transitions.free();
+  }
+}
+
+test "a pass nothing shown depends on is left out" {
+  RenderGraph g = render_graph_new();
+  defer g.free();
+  num back = g.image("backbuffer", true);
+  num scene = g.image("scene", false);
+  num unused = g.image("unused", false);
+  num draw = g.pass("scene");
+  g.writes(draw, scene, true, 0, 0, 0, 1);
+  num stray = g.pass("stray");
+  g.writes(stray, unused, true, 0, 0, 0, 1);
+  num post = g.pass("post");
+  g.reads(post, scene);
+  g.writes(post, back, false, 0, 0, 0, 1);
+  g.plan();
+  assert g.order.len() == 2, "expected the stray pass culled";
+  assert g.order.get(0) == draw && g.order.get(1) == post, "expected scene then post";
+}
+
+test "each change of use is a transition, and the last use carries to the next frame" {
+  RenderGraph g = render_graph_new();
+  defer g.free();
+  num back = g.image("backbuffer", true);
+  num scene = g.image("scene", false);
+  num draw = g.pass("scene");
+  g.writes(draw, scene, true, 0, 0, 0, 1);
+  num post = g.pass("post");
+  g.reads(post, scene);
+  g.writes(post, back, false, 0, 0, 0, 1);
+  g.plan();
+  // scene: Fresh -> ColorWrite, then ColorWrite -> Sampled; backbuffer:
+  // Fresh -> ColorWrite.
+  assert g.transitions.len() == 3, "expected three transitions";
+  RgTransition t = g.transitions.get(1);
+  assert t.image == scene && t.from == .ColorWrite && t.to == .Sampled, "expected the scene sampled after drawing";
+  g.next_frame();
+  num draw2 = g.pass("scene");
+  g.writes(draw2, scene, true, 0, 0, 0, 1);
+  g.plan();
+  // Only the scene pass runs now (nothing shown reads it), so it is culled.
+  assert g.order.len() == 0, "expected nothing to run without a pass reaching the backbuffer";
+  num post2 = g.pass("post");
+  g.reads(post2, scene);
+  g.writes(post2, back, false, 0, 0, 0, 1);
+  g.plan();
+  assert g.transitions.get(0).from == .Sampled, "expected last frame's sampling carried over";
+}

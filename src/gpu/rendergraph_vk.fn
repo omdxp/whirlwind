@@ -1,0 +1,270 @@
+// Runs a `RenderGraph` on Vulkan: allocates the graph's own images at the
+// frame's size, turns each planned transition into a barrier, and records
+// every pass inside dynamic rendering of the images it draws into.
+
+use rendergraph;
+use vkcontext;
+use batch_vk;
+use texture;
+use ..vulkan.vk;
+use std.result;
+use std.vec;
+
+// An image the graph owns, sized to the frame, and the texture the batch
+// samples it through.
+pub compound VkGraphImage {
+  u64 image;
+  u64 memory;
+  u64 view;
+  u32 width;
+  u32 height;
+  GpuTexture texture;
+}
+
+pub compound VkRenderGraph {
+  VkContext* ctx;
+  VkQuads* quads;
+  RenderGraph graph;
+  // One per graph image, by the same index; unused for the backbuffer.
+  Vec<VkGraphImage> targets;
+  // One per pass this frame, by the same index.
+  Vec<closure() void> records;
+}
+
+pub fun vk_graph_new(VkContext* ctx, VkQuads* quads) VkRenderGraph {
+  VkRenderGraph g = VkRenderGraph{ctx = ctx, quads = quads, graph = render_graph_new()};
+  g.targets.init(4);
+  g.records.init(4);
+  ret g;
+}
+
+// The Vulkan layout, access and pipeline stage an `RgAccess` means.
+fun layout_of(RgAccess a) u32 {
+  fit a {
+    .Fresh -> { ret VK_IMAGE_LAYOUT_UNDEFINED; }
+    .ColorWrite -> { ret VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL; }
+    .Sampled -> { ret VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL; }
+  }
+  ret VK_IMAGE_LAYOUT_UNDEFINED;
+}
+
+fun access_of(RgAccess a) u32 {
+  fit a {
+    .Fresh -> { ret 0; }
+    .ColorWrite -> { ret VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT; }
+    .Sampled -> { ret VK_ACCESS_SHADER_READ_BIT; }
+  }
+  ret 0;
+}
+
+fun stage_of(RgAccess a) u32 {
+  fit a {
+    .Fresh -> { ret VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT; }
+    .ColorWrite -> { ret VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT; }
+    .Sampled -> { ret VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT; }
+  }
+  ret VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT;
+}
+
+impl VkRenderGraph {
+  // The frame being shown, which the context has ready to draw into.
+  pub backbuffer() num {
+    num b = self.graph.image("backbuffer", true);
+    self.ensure_slot(b);
+    self.graph.images.get_ptr(b).last = .ColorWrite;
+    ret b;
+  }
+
+  // The graph's own image named `name`, the size of the frame and in its
+  // format, made or remade when the frame's size changes.
+  pub target(str name) Result<num, str> {
+    num i = self.graph.image(name, false);
+    self.ensure_slot(i);
+    VkGraphImage* t = self.targets.get_ptr(i);
+    VkContext* c = self.ctx;
+    if t.image != 0 && t.width == c.extent.width && t.height == c.extent.height {
+      ret .Ok(i);
+    }
+    if t.image != 0 {
+      _ = c.vk.DeviceWaitIdle(c.device);
+      self.free_target(t);
+    }
+    VkImageCreateInfo info = VkImageCreateInfo{
+      sType = VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO,
+      imageType = VK_IMAGE_TYPE_2D,
+      format = c.format,
+      extent = VkExtent3D{width = c.extent.width, height = c.extent.height, depth = 1},
+      mipLevels = 1,
+      arrayLayers = 1,
+      samples = VK_SAMPLE_COUNT_1_BIT,
+      tiling = VK_IMAGE_TILING_OPTIMAL,
+      usage = VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT | VK_IMAGE_USAGE_SAMPLED_BIT,
+      sharingMode = VK_SHARING_MODE_EXCLUSIVE,
+      initialLayout = VK_IMAGE_LAYOUT_UNDEFINED,
+    };
+    if c.vk.CreateImage(c.device, &info, nil, &t.image) != 0 {
+      t.image = 0;
+      ret .Err("could not create a render graph image");
+    }
+    VkMemoryRequirements req = VkMemoryRequirements{size = 0};
+    c.vk.GetImageMemoryRequirements(c.device, t.image, &req);
+    num kind = c.memory_type(req.memoryTypeBits, VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT);
+    VkMemoryAllocateInfo alloc = VkMemoryAllocateInfo{
+      sType = VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO,
+      allocationSize = req.size,
+      memoryTypeIndex = kind as u32,
+    };
+    if kind < 0 || c.vk.AllocateMemory(c.device, &alloc, nil, &t.memory) != 0 {
+      c.vk.DestroyImage(c.device, t.image, nil);
+      t.image = 0;
+      ret .Err("no GPU memory for a render graph image");
+    }
+    _ = c.vk.BindImageMemory(c.device, t.image, t.memory, 0);
+    VkImageViewCreateInfo view = VkImageViewCreateInfo{
+      sType = VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO,
+      image = t.image,
+      viewType = VK_IMAGE_VIEW_TYPE_2D,
+      format = c.format,
+      subresourceRange = color_range(),
+    };
+    _ = c.vk.CreateImageView(c.device, &view, nil, &t.view);
+    t.width = c.extent.width;
+    t.height = c.extent.height;
+    t.texture = self.quads.lend(t.view, t.width as i32, t.height as i32);
+    // A new image holds nothing yet.
+    self.graph.images.get_ptr(i).last = .Fresh;
+    ret .Ok(i);
+  }
+
+  ensure_slot(num i) {
+    for self.targets.len() <= i {
+      self.targets.push(VkGraphImage{image = 0});
+    }
+  }
+
+  free_target(VkGraphImage* t) {
+    VkContext* c = self.ctx;
+    self.quads.unload(t.texture.id);
+    c.vk.DestroyImageView(c.device, t.view, nil);
+    c.vk.DestroyImage(c.device, t.image, nil);
+    c.vk.FreeMemory(c.device, t.memory, nil);
+    t.image = 0;
+  }
+
+  // The texture that samples graph image `i`.
+  pub texture(num i) GpuTexture {
+    ret self.targets.get(i).texture;
+  }
+
+  // Adds a pass for this frame, recorded by `record` when it runs.
+  pub pass(str name, closure() void record) num {
+    self.records.push(record);
+    ret self.graph.pass(name);
+  }
+
+  pub writes(num pass, num image, flag clear, f32 r, f32 g, f32 b, f32 a) {
+    self.graph.writes(pass, image, clear, r, g, b, a);
+  }
+
+  pub reads(num pass, num image) {
+    self.graph.reads(pass, image);
+  }
+
+  // The Vulkan image behind graph image `i`.
+  vk_image(num i) u64 {
+    if self.graph.images.get(i).backbuffer {
+      ret self.ctx.images[self.ctx.image_index];
+    }
+    ret self.targets.get(i).image;
+  }
+
+  vk_view(num i) u64 {
+    if self.graph.images.get(i).backbuffer {
+      ret self.ctx.views[self.ctx.image_index];
+    }
+    ret self.targets.get(i).view;
+  }
+
+  // Plans this frame's passes, records the needed ones in order with the
+  // barriers between them, and gets ready for the next frame.
+  pub execute() {
+    self.graph.plan();
+    VkContext* c = self.ctx;
+    raw* cmd = c.cmd();
+    num t = 0;
+    for p : self.graph.order {
+      for t < self.graph.transitions.len() && self.graph.transitions.get(t).pass == p {
+        RgTransition tr = self.graph.transitions.get(t);
+        RgAccess from = tr.from;
+        c.barrier(
+          cmd,
+          self.vk_image(tr.image),
+          layout_of(from),
+          layout_of(tr.to),
+          access_of(from),
+          access_of(tr.to),
+          stage_of(from),
+          stage_of(tr.to)
+        );
+        t += 1;
+      }
+      RgPass* pass = self.graph.passes.get_ptr(p);
+      VkRenderingAttachmentInfo[4] colors;
+      num count = 0;
+      for u : pass.uses {
+        if u.access == .ColorWrite && count < 4 {
+          colors[count] = VkRenderingAttachmentInfo{
+            sType = VK_STRUCTURE_TYPE_RENDERING_ATTACHMENT_INFO,
+            imageView = self.vk_view(u.image),
+            imageLayout = VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL,
+            resolveMode = VK_RESOLVE_MODE_NONE,
+            loadOp = u.clear ? VK_ATTACHMENT_LOAD_OP_CLEAR : VK_ATTACHMENT_LOAD_OP_LOAD,
+            storeOp = VK_ATTACHMENT_STORE_OP_STORE,
+            clearValue = u.color,
+          };
+          count += 1;
+        }
+      }
+      if count > 0 {
+        VkRenderingInfo info = VkRenderingInfo{
+          sType = VK_STRUCTURE_TYPE_RENDERING_INFO,
+          renderArea = VkRect2D{offset = VkOffset2D{x = 0, y = 0}, extent = c.extent},
+          layerCount = 1,
+          colorAttachmentCount = count as u32,
+          pColorAttachments = &colors[0],
+        };
+        c.vk.CmdBeginRendering(cmd, &info);
+        c.set_viewport();
+      }
+      closure() void record = self.records.get(p);
+      record();
+      if count > 0 {
+        c.vk.CmdEndRendering(cmd);
+      }
+    }
+    for r : self.records {
+      r.free();
+    }
+    self.records.clear();
+    self.graph.next_frame();
+  }
+
+  pub free() {
+    VkContext* c = self.ctx;
+    _ = c.vk.DeviceWaitIdle(c.device);
+    num i = 0;
+    for i < self.targets.len() {
+      VkGraphImage* t = self.targets.get_ptr(i);
+      if t.image != 0 {
+        self.free_target(t);
+      }
+      i += 1;
+    }
+    self.targets.free();
+    for r : self.records {
+      r.free();
+    }
+    self.records.free();
+    self.graph.free();
+  }
+}
