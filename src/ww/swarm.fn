@@ -4,7 +4,12 @@
 // and components, an atlas drawn in code, the camera, the tilemap, input
 // actions, generated sounds and text.
 
+use ..whirlwind.keys;
+use ..whirlwind.types;
 use ..raylib.raylib;
+use ..whirlwind.gfx;
+use ..whirlwind.gfx_raylib;
+use ..whirlwind.gfx_gl;
 use ..whirlwind.app;
 use ..whirlwind.color;
 use ..whirlwind.ecs;
@@ -13,7 +18,6 @@ use ..whirlwind.camera;
 use ..whirlwind.tilemap;
 use ..whirlwind.input;
 use ..whirlwind.audio;
-use ..whirlwind.text;
 use std.rand;
 use std.math;
 use std.io;
@@ -53,6 +57,7 @@ pub compound SwarmStats {
 }
 
 compound Game {
+  Gfx gfx;
   World world;
   Store<Mover> movers;
   Store<num> coins;
@@ -69,7 +74,7 @@ compound Game {
   num drawn;
 }
 
-fun paint_atlas() Texture {
+fun paint_atlas(Gfx gfx) Tex2D {
   Canvas c = canvas_new(128, 16);
   defer c.free();
   c.fill_rect(0, 0, 16, 16, rgba(58, 110, 64, 255));
@@ -89,9 +94,7 @@ fun paint_atlas() Texture {
   c.fill_rect(90, 7, 2, 2, rgba(20, 20, 20, 255));
   c.fill_circle(104, 8, 5, rgba(255, 203, 0, 255));
   c.fill_circle(104, 8, 3, rgba(255, 230, 120, 255));
-  Texture t = c.to_texture();
-  SetTextureFilter(t, TEXTURE_FILTER_POINT);
-  ret t;
+  ret c.to_texture(gfx);
 }
 
 fun build_map(Rand* rng) Tilemap {
@@ -157,19 +160,20 @@ fun spawn_coin(Game* g) {
   g.coins.insert(e, COIN);
 }
 
-fun new_game(num critters, f32 zoom) Game* {
+fun new_game(Gfx gfx, num critters, f32 zoom) Game* {
   Game* g = malloc(sizeof(Game));
+  g.gfx = gfx;
   g.world = world_new();
   g.movers = store_new<Mover>();
   g.coins = store_new<num>();
   g.rng = rand_init(1234);
   g.map = build_map(&g.rng);
-  g.atlas = atlas_grid(paint_atlas(), 8, 1);
-  g.cam = cam2d(GetScreenWidth() as f32, GetScreenHeight() as f32);
+  g.atlas = atlas_grid(paint_atlas(gfx), 8, 1);
+  g.cam = cam2d(gfx.width(), gfx.height());
   g.cam.zoom = zoom;
   g.input = input_new();
-  g.input.bind_axis("move_x", KEY_A, KEY_D, GAMEPAD_AXIS_LEFT_X);
-  g.input.bind_axis("move_y", KEY_W, KEY_S, GAMEPAD_AXIS_LEFT_Y);
+  g.input.bind_axis("move_x", KEY_A, KEY_D, PAD_LEFT_X);
+  g.input.bind_axis("move_y", KEY_W, KEY_S, PAD_LEFT_Y);
   g.input.bind_axis("arrows_x", KEY_LEFT, KEY_RIGHT, -1);
   g.input.bind_axis("arrows_y", KEY_UP, KEY_DOWN, -1);
   g.input.bind_key("zoom_in", KEY_UP);
@@ -216,7 +220,7 @@ fun new_game(num critters, f32 zoom) Game* {
 fun free_game(Game* g) {
   UnloadSound(g.pickup);
   audio_close();
-  UnloadTexture(g.atlas.texture);
+  g.gfx.unload(g.atlas.texture);
   g.input.free();
   g.map.free();
   g.coins.free();
@@ -307,16 +311,16 @@ fun collect_coins(Game* g) {
 }
 
 fun fixed_update(Game* g, f32 dt) {
-  g.input.poll();
+  g.input.poll(g.gfx);
   g.time += dt;
   step_critters(g, dt);
   step_player(g, dt);
   collect_coins(g);
   Mover* p = g.movers.get_ptr(g.player);
-  g.cam.screen_w = GetScreenWidth() as f32;
-  g.cam.screen_h = GetScreenHeight() as f32;
+  g.cam.screen_w = g.gfx.width();
+  g.cam.screen_h = g.gfx.height();
   g.cam.follow(p.pos, 6, dt);
-  f32 wheel = GetMouseWheelMove();
+  f32 wheel = g.gfx.wheel();
   if wheel != 0 {
     g.cam.zoom_by(wheel > 0 ? 1.1 : 0.9, 0.15, 6);
   }
@@ -330,8 +334,8 @@ fun blend(Mover* m, f32 alpha) Vector2 {
 }
 
 fun draw(Game* g, f32 alpha) {
-  g.cam.begin();
-  num tiles = g.map.draw(&g.atlas, g.cam);
+  g.gfx.camera(g.cam);
+  num tiles = g.map.draw(g.gfx, &g.atlas, g.cam);
   Color white = rgba(255, 255, 255, 255);
   num sprites = 0;
   num n = g.movers.len();
@@ -347,66 +351,86 @@ fun draw(Game* g, f32 alpha) {
       } elif e == g.player {
         cell = PLAYER;
       }
-      g.atlas.draw(cell, at, 1, 0, white);
+      g.atlas.draw(g.gfx, cell, at, 1, 0, white);
       sprites += 1;
     }
     i += 1;
   }
-  g.cam.end();
+  g.gfx.screen();
   g.drawn = sprites;
   Color ink = rgba(245, 245, 245, 255);
-  DrawRectangleRec(
-    Rectangle{x = 8, y = 8, width = 330, height = 92},
-    rgba(0, 0, 0, 160)
-  );
-  draw_text(format("{num} fps", GetFPS() as num), Vector2{x = 16, y = 14}, 20, ink);
-  draw_text(
-    format(
+  str line1 = format("{num} fps on {str}", g.gfx.fps(), g.gfx.name());
+  str line2 = format(
     "{num} entities, {num} sprites and {num} tiles drawn",
     g.world.count(),
     sprites,
     tiles
-    ),
-    Vector2{x = 16, y = 40},
-    10,
-    ink
   );
-  draw_text(format("coins {num}", g.score), Vector2{x = 16, y = 58}, 20, gold());
-  draw_text("WASD, arrows or a stick to move; wheel zooms", Vector2{x = 16, y = 84}, 10, ink);
+  str line3 = format("coins {num}", g.score);
+  str line4 = "WASD, arrows or a stick to move; wheel zooms";
+  f32 widest = g.gfx.text_width(line1, 20);
+  for w : [g.gfx.text_width(line2, 10), g.gfx.text_width(line3, 20), g.gfx.text_width(line4, 10)] {
+    if w > widest {
+      widest = w;
+    }
+  }
+  g.gfx.rect(
+    Rectangle{x = 8, y = 8, width = widest + 16, height = 92},
+    rgba(0, 0, 0, 160)
+  );
+  g.gfx.text(line1, 16, 14, 20, ink);
+  g.gfx.text(line2, 16, 40, 10, ink);
+  g.gfx.text(line3, 16, 58, 20, gold());
+  g.gfx.text(line4, 16, 84, 10, ink);
 }
 
-// Runs the swarm with `critters` critters seen at `zoom`; `frames` above zero stops it
-// after that many frames, `uncapped` lifts the 60 fps cap to measure, and a
-// non-empty `screenshot` saves the last frame.
-pub fun run_swarm(num critters, f32 zoom, num frames, flag uncapped, str screenshot) SwarmStats {
-  AppConfig cfg = AppConfig{
-    width = 1280,
-    height = 720,
-    title = "Whirlwind swarm",
-    fps = uncapped ? 0 : 60,
-    background = dark(),
-    max_frames = frames,
-    screenshot = screenshot
-  };
+// Runs the swarm with `critters` critters seen at `zoom`, drawn through
+// raylib or, with `own_renderer`, through Whirlwind's own OpenGL renderer.
+// `frames` above zero stops it after that many frames, `uncapped` lifts
+// the 60 fps cap to measure, and a non-empty `screenshot` saves the last
+// frame.
+pub fun run_swarm(
+  num critters,
+  f32 zoom,
+  flag own_renderer,
+  num frames,
+  flag uncapped,
+  str screenshot
+) SwarmStats {
   SwarmStats stats = SwarmStats{frames = 0, seconds = 0, score = 0, critters = critters};
-  if !app_open(cfg) {
-    stats.frames = NO_WINDOW;
-    ret stats;
+  RaylibGfx rl;
+  GlGfx glg;
+  Gfx gfx = &rl;
+  if own_renderer {
+    if len(gl_gfx_open(1280, 720, "Whirlwind swarm", !uncapped, &glg)) > 0 {
+      stats.frames = NO_WINDOW;
+      ret stats;
+    }
+    gfx = &glg;
+  } else {
+    if !raylib_gfx_open(1280, 720, "Whirlwind swarm", uncapped ? 0 : 60, &rl) {
+      stats.frames = NO_WINDOW;
+      ret stats;
+    }
   }
-  Game* g = new_game(critters, zoom);
+  Game* g = new_game(gfx, critters, zoom);
   let on_step = fun(f32 dt) {
     fixed_update(g, dt);
   };
   let on_draw = fun(f32 alpha) {
     draw(g, alpha);
   };
-  f64 started = GetTime();
-  stats.frames = loop_fixed(cfg, 60, on_step, on_draw);
-  stats.seconds = GetTime() - started;
+  f64 started = gfx.time();
+  stats.frames = loop_gfx(gfx, dark(), frames, screenshot, 60, on_step, on_draw);
+  stats.seconds = gfx.time() - started;
   stats.score = g.score;
   on_step.free();
   on_draw.free();
   free_game(g);
-  app_close(cfg);
+  if own_renderer {
+    gl_gfx_close(&glg);
+  } else {
+    raylib_gfx_close(&rl);
+  }
   ret stats;
 }

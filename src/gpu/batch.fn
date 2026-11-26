@@ -2,6 +2,7 @@
 // in a single draw call each time the texture changes or the buffer fills,
 // so thousands of sprites from one atlas cost a handful of draw calls.
 
+use ..whirlwind.types;
 use gl;
 use shader;
 use texture;
@@ -150,21 +151,32 @@ pub fun batch_new(GL* gl, num capacity) Result<SpriteBatch, str> {
 impl SpriteBatch {
   // Starts a frame drawn through `projection`, with alpha blending on.
   pub begin(Mat4 projection) {
-    f32[16] cols;
-    projection.c0.store(&cols[0]);
-    projection.c1.store(&cols[4]);
-    projection.c2.store(&cols[8]);
-    projection.c3.store(&cols[12]);
     self.gl.Enable(GL_BLEND);
     self.gl.BlendFunc(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA);
     self.gl.UseProgram(self.program);
-    self.gl.UniformMatrix4fv(self.projection_at, 1, 0, &cols[0]);
+    self.load_projection(projection);
     self.gl.Uniform1i(self.texture_at, 0);
     self.gl.ActiveTexture(GL_TEXTURE0);
     self.draw_calls = 0;
     self.quads = 0;
     self.count = 0;
     self.texture = 0;
+  }
+
+  // Draws what's waiting, then draws everything after through
+  // `projection`, as when switching from the world camera to the screen.
+  pub set_projection(Mat4 projection) {
+    self.flush();
+    self.load_projection(projection);
+  }
+
+  load_projection(Mat4 projection) {
+    f32[16] cols;
+    projection.c0.store(&cols[0]);
+    projection.c1.store(&cols[4]);
+    projection.c2.store(&cols[8]);
+    projection.c3.store(&cols[12]);
+    self.gl.UniformMatrix4fv(self.projection_at, 1, 0, &cols[0]);
   }
 
   // Sends every waiting quad to the GPU.
@@ -191,7 +203,7 @@ impl SpriteBatch {
     self.flush();
   }
 
-  vertex(num at, f32 x, f32 y, f32 u, f32 v, Rgba c) {
+  vertex(num at, f32 x, f32 y, f32 u, f32 v, Color c) {
     f32* p = &self.verts[at * FLOATS_PER_VERTEX];
     p[0] = x;
     p[1] = y;
@@ -216,7 +228,7 @@ impl SpriteBatch {
     f32 w,
     f32 h,
     f32 degrees,
-    Rgba tint
+    Color tint
   ) {
     if self.texture != tex.id || self.count == self.capacity {
       self.flush();
@@ -248,7 +260,7 @@ impl SpriteBatch {
   }
 
   // A filled rectangle with its top-left corner at `x, y`.
-  pub rect(f32 x, f32 y, f32 w, f32 h, Rgba color) {
+  pub rect(f32 x, f32 y, f32 w, f32 h, Color color) {
     self.sprite(
       self.white,
       0,
@@ -266,7 +278,7 @@ impl SpriteBatch {
 
   // Draws `s` in the built-in 8 by 8 font, top-left at `x, y`, each glyph
   // `size` pixels square.
-  pub text(str s, f32 x, f32 y, f32 size, Rgba color) {
+  pub text(str s, f32 x, f32 y, f32 size, Color color) {
     f32 pen = x;
     num i = 0;
     for i < len(s) {

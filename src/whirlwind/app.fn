@@ -2,8 +2,10 @@
 // frame's elapsed seconds and `draw` once per frame until the window is
 // asked to close.
 
+use types;
 use ..raylib.raylib;
 use clock;
+use gfx;
 use std.string;
 
 // What the window looks like and how fast it runs.
@@ -111,5 +113,43 @@ pub fun run_fixed(
   }
   num frames = loop_fixed(cfg, hz, fixed_update, draw);
   app_close(cfg);
+  ret frames;
+}
+
+// The fixed-step loop on any `Gfx` backend: frames run until the window
+// closes or `max_frames` have drawn, and `screenshot`, when not empty,
+// saves the last of them. `fixed_update` runs zero or more times a frame
+// with steps of `1 / hz` seconds, then `draw` runs with how far the frame
+// falls between the last step and the next, from 0 to 1. Returns how many
+// frames ran.
+pub fun loop_gfx(
+  Gfx g,
+  Color background,
+  num max_frames,
+  str screenshot,
+  f32 hz,
+  closure(f32) void fixed_update,
+  closure(f32) void draw
+) num {
+  FixedStep clock = fixed_step(hz);
+  num frames = 0;
+  for !g.should_close() {
+    if max_frames > 0 && frames >= max_frames {
+      break;
+    }
+    g.begin_frame(background);
+    num steps = clock.advance(g.frame_time());
+    num i = 0;
+    for i < steps {
+      fixed_update(clock.step);
+      i += 1;
+    }
+    draw(clock.alpha());
+    frames += 1;
+    if max_frames > 0 && frames == max_frames && len(screenshot) > 0 {
+      g.screenshot(screenshot);
+    }
+    g.end_frame();
+  }
   ret frames;
 }

@@ -3,7 +3,8 @@
 // one snapshot of the hardware, so `pressed` and `released` see the same
 // state everywhere in that frame.
 
-use ..raylib.raylib;
+use keys;
+use gfx;
 use std.vec;
 use std.string;
 
@@ -124,21 +125,19 @@ impl Input {
     }
   }
 
-  // Takes this frame's snapshot from the keyboard, mouse and gamepad.
-  pub poll() {
+  // Takes this frame's snapshot from the keyboard, mouse and gamepad that
+  // `g` reads.
+  pub poll(Gfx g) {
     i32 pad = self.gamepad;
     let held = fun(Source s) flag {
       fit s {
-        .Key(k) -> { ret IsKeyDown(k); }
-        .Mouse(m) -> { ret IsMouseButtonDown(m); }
-        .Pad(p) -> { ret IsGamepadAvailable(pad) && IsGamepadButtonDown(pad, p); }
+        .Key(k) -> { ret g.key_down(k); }
+        .Mouse(m) -> { ret g.mouse_down(m); }
+        .Pad(p) -> { ret g.pad_down(pad, p); }
       }
     };
     let stick = fun(i32 axis) f32 {
-      if !IsGamepadAvailable(pad) {
-        ret 0;
-      }
-      ret GetGamepadAxisMovement(pad, axis);
+      ret g.pad_axis(pad, axis);
     };
     self.update(held, stick);
     held.free();
@@ -181,7 +180,7 @@ test "an action is pressed once, held, then released" {
   Input in = input_new();
   defer in.free();
   in.bind_key("jump", KEY_SPACE);
-  in.bind("jump", .Pad(GAMEPAD_BUTTON_RIGHT_FACE_DOWN));
+  in.bind("jump", .Pad(PAD_A));
   flag space = true;
   let stick = fun(i32 axis) f32 {
     _ = axis;
@@ -207,7 +206,7 @@ test "an action is pressed once, held, then released" {
 test "axes combine keys and a gamepad stick with a deadzone" {
   Input in = input_new();
   defer in.free();
-  in.bind_axis("move_x", KEY_LEFT, KEY_RIGHT, GAMEPAD_AXIS_LEFT_X);
+  in.bind_axis("move_x", KEY_LEFT, KEY_RIGHT, PAD_LEFT_X);
   flag right = true;
   f32 pad = 0.1;
   let held = fun[&right](Source s) flag {

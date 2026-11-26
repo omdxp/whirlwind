@@ -1,0 +1,219 @@
+// The raylib backend for `Gfx`: raylib's window, input, 2D camera and
+// drawing.
+
+use types;
+use camera;
+use gfx;
+use ..raylib.raylib;
+use std.string;
+
+pub compound RaylibGfx {
+  // A screenshot asked for this frame, taken once it ends.
+  str pending_shot;
+}
+
+// Opens a raylib window. Returns false when none could open.
+pub fun raylib_gfx_open(i32 width, i32 height, str title, i32 fps, RaylibGfx* out) flag {
+  InitWindow(width, height, title);
+  if !IsWindowReady() {
+    ret false;
+  }
+  SetTargetFPS(fps);
+  out.pending_shot = "";
+  ret true;
+}
+
+// raylib numbers gamepad buttons its own way; this maps GLFW's numbering,
+// which `Gfx` uses, onto it.
+fun raylib_pad_button(i32 button) i32 {
+  if button == PAD_A {
+    ret 7;
+  }
+  if button == PAD_B {
+    ret 6;
+  }
+  if button == PAD_X {
+    ret 8;
+  }
+  if button == PAD_Y {
+    ret 5;
+  }
+  if button == PAD_LEFT_BUMPER {
+    ret 9;
+  }
+  if button == PAD_RIGHT_BUMPER {
+    ret 11;
+  }
+  if button == PAD_BACK {
+    ret 13;
+  }
+  if button == PAD_GUIDE {
+    ret 14;
+  }
+  if button == PAD_START {
+    ret 15;
+  }
+  if button == PAD_LEFT_THUMB {
+    ret 16;
+  }
+  if button == PAD_RIGHT_THUMB {
+    ret 17;
+  }
+  if button == PAD_DPAD_UP {
+    ret 1;
+  }
+  if button == PAD_DPAD_RIGHT {
+    ret 2;
+  }
+  if button == PAD_DPAD_DOWN {
+    ret 3;
+  }
+  if button == PAD_DPAD_LEFT {
+    ret 4;
+  }
+  ret 0;
+}
+
+fun as_texture(Tex2D t) Texture {
+  ret Texture{
+    id = t.id,
+    width = t.width,
+    height = t.height,
+    mipmaps = 1,
+    format = PIXELFORMAT_UNCOMPRESSED_R8G8B8A8
+  };
+}
+
+impl RaylibGfx as Gfx {
+  pub begin_frame(Color clear) {
+    BeginDrawing();
+    ClearBackground(clear);
+  }
+
+  pub end_frame() {
+    EndMode2D();
+    EndDrawing();
+    if len(self.pending_shot) > 0 {
+      TakeScreenshot(self.pending_shot);
+      self.pending_shot = "";
+    }
+  }
+
+  pub should_close() flag {
+    ret WindowShouldClose();
+  }
+
+  pub width() f32 {
+    ret GetScreenWidth() as f32;
+  }
+
+  pub height() f32 {
+    ret GetScreenHeight() as f32;
+  }
+
+  pub camera(Cam2D cam) {
+    BeginMode2D(cam.to_raylib());
+  }
+
+  pub screen() {
+    EndMode2D();
+  }
+
+  pub sprite(
+    Tex2D tex,
+    Rectangle src,
+    f32 x,
+    f32 y,
+    f32 w,
+    f32 h,
+    f32 degrees,
+    Color tint
+  ) {
+    DrawTexturePro(
+      as_texture(tex),
+      src,
+      Rectangle{x = x, y = y, width = w, height = h},
+      Vector2{x = w * 0.5, y = h * 0.5},
+      degrees,
+      tint
+    );
+  }
+
+  pub rect(Rectangle r, Color color) {
+    DrawRectangleRec(r, color);
+  }
+
+  pub text(str s, f32 x, f32 y, f32 size, Color color) {
+    DrawTextEx(GetFontDefault(), s, Vector2{x = x, y = y}, size, size / 10, color);
+  }
+
+  pub text_width(str s, f32 size) f32 {
+    ret MeasureTextEx(GetFontDefault(), s, size, size / 10).x;
+  }
+
+  pub upload(u8* rgba, i32 w, i32 h) Tex2D {
+    Image img = Image{
+      data = rgba,
+      width = w,
+      height = h,
+      mipmaps = 1,
+      format = PIXELFORMAT_UNCOMPRESSED_R8G8B8A8
+    };
+    Texture t = LoadTextureFromImage(img);
+    SetTextureFilter(t, TEXTURE_FILTER_POINT);
+    ret Tex2D{id = t.id, width = t.width, height = t.height};
+  }
+
+  pub unload(Tex2D tex) {
+    UnloadTexture(as_texture(tex));
+  }
+
+  pub key_down(i32 key) flag {
+    ret IsKeyDown(key);
+  }
+
+  pub mouse_down(i32 button) flag {
+    ret IsMouseButtonDown(button);
+  }
+
+  pub wheel() f32 {
+    ret GetMouseWheelMove();
+  }
+
+  pub pad_down(i32 pad, i32 button) flag {
+    ret IsGamepadAvailable(pad) && IsGamepadButtonDown(pad, raylib_pad_button(button));
+  }
+
+  pub pad_axis(i32 pad, i32 axis) f32 {
+    if !IsGamepadAvailable(pad) {
+      ret 0;
+    }
+    ret GetGamepadAxisMovement(pad, axis);
+  }
+
+  pub time() f64 {
+    ret GetTime();
+  }
+
+  pub frame_time() f32 {
+    ret GetFrameTime();
+  }
+
+  pub fps() num {
+    ret GetFPS() as num;
+  }
+
+  pub screenshot(str path) {
+    self.pending_shot = path;
+  }
+
+  pub name() str {
+    ret "raylib";
+  }
+}
+
+// Closes the raylib window.
+pub fun raylib_gfx_close(RaylibGfx* g) {
+  _ = g;
+  CloseWindow();
+}

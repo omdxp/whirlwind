@@ -31,7 +31,8 @@ one, which is how CI runs it.
   with WASD, the arrow keys or a gamepad stick; the mouse wheel zooms.
   `-count N` sets how many critters, `-zoom 0.19` shows the whole map, and
   `-uncapped` lifts the 60 fps cap so the closing line reports the real
-  average frame rate.
+  average frame rate. `-renderer gl` runs the same scene through
+  Whirlwind's own window and OpenGL renderer instead of raylib.
 - `ww gl`: a spinning triangle drawn through Whirlwind's own window and
   OpenGL layer, with no raylib on the drawing path.
 - `ww batch`: 20,000 bouncing sprites through Whirlwind's own sprite
@@ -52,12 +53,17 @@ one, which is how CI runs it.
   stores, and a schedule of systems.
 - `sprite`: texture atlases, frame animation, and a canvas for drawing
   atlas images in code.
-- `camera`, `tilemap` and `text`: a following, zooming 2D camera, tilemaps
-  that draw only what the camera sees, and text in the built-in font.
+- `camera` and `tilemap`: a following, zooming 2D camera, and tilemaps
+  that draw only what the camera sees.
 - `input`: named actions bound to keys, mouse buttons and gamepad controls.
 - `audio`: sound effects and music, plus tones generated in code.
 - `platform`: a GLFW window with an OpenGL 3.3 core context, input and
   time, and `png` writes frames to disk, both without raylib.
+- `gfx`: what scenes draw and read input through. `gfx_raylib` and
+  `gfx_gl` are its two backends, raylib and Whirlwind's own renderer, so a
+  scene written against `Gfx` runs on either.
+- `types` and `keys`: the vectors, rectangles, colors and key codes every
+  part shares.
 
 `src/gpu/` is the start of Whirlwind's own renderer: `gl` loads the OpenGL
 functions it calls at run time, `shader` compiles GLSL programs, `texture`

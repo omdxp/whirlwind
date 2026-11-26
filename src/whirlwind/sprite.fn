@@ -3,14 +3,15 @@
 // that shares a texture into one draw call, so one atlas per scene keeps
 // thousands of sprites cheap.
 
-use ..raylib.raylib;
+use types;
+use gfx;
 use std.c.mem;
 use std.c.string;
 use std.math;
 
 // A texture cut into a grid of equal cells.
 pub compound Atlas {
-  Texture texture;
+  Tex2D texture;
   num cols;
   num rows;
   f32 cell_w;
@@ -18,7 +19,7 @@ pub compound Atlas {
 }
 
 // An atlas over `texture` with `cols` by `rows` cells.
-pub fun atlas_grid(Texture texture, num cols, num rows) Atlas {
+pub fun atlas_grid(Tex2D texture, num cols, num rows) Atlas {
   ret Atlas{
     texture = texture,
     cols = cols,
@@ -51,14 +52,14 @@ impl Atlas {
 
   // Draws cell `i` centered at `pos`, `scale` times its size, turned by
   // `degrees`.
-  pub draw(num i, Vector2 pos, f32 scale, f32 degrees, Color tint) {
-    f32 w = self.cell_w * scale;
-    f32 h = self.cell_h * scale;
-    DrawTexturePro(
+  pub draw(Gfx g, num i, Vector2 pos, f32 scale, f32 degrees, Color tint) {
+    g.sprite(
       self.texture,
       self.frame(i),
-      Rectangle{x = pos.x, y = pos.y, width = w, height = h},
-      Vector2{x = w * 0.5, y = h * 0.5},
+      pos.x,
+      pos.y,
+      self.cell_w * scale,
+      self.cell_h * scale,
       degrees,
       tint
     );
@@ -161,16 +162,9 @@ impl Canvas {
     }
   }
 
-  // Uploads the pixels as a texture. The canvas stays valid.
-  pub to_texture() Texture {
-    Image img = Image{
-      data = self.pixels,
-      width = self.width as i32,
-      height = self.height as i32,
-      mipmaps = 1,
-      format = PIXELFORMAT_UNCOMPRESSED_R8G8B8A8
-    };
-    ret LoadTextureFromImage(img);
+  // Uploads the pixels as a texture through `g`. The canvas stays valid.
+  pub to_texture(Gfx g) Tex2D {
+    ret g.upload(self.pixels, self.width as i32, self.height as i32);
   }
 
   pub free() {
@@ -179,7 +173,7 @@ impl Canvas {
 }
 
 test "atlas cells run left to right, then down, and wrap" {
-  Texture t = Texture{id = 0, width = 64, height = 32, mipmaps = 1, format = 7};
+  Tex2D t = Tex2D{id = 0, width = 64, height = 32};
   let a = atlas_grid(t, 4, 2);
   assert a.count() == 8 && a.cell_w == 16 && a.cell_h == 16, "expected 16-pixel cells";
   let r = a.frame(5);
