@@ -6,9 +6,7 @@
 
 use ..whirlwind.keys;
 use ..whirlwind.types;
-use ..raylib.raylib;
 use ..whirlwind.gfx;
-use ..whirlwind.gfx_raylib;
 use ..whirlwind.gfx_gl;
 use ..whirlwind.app;
 use ..whirlwind.color;
@@ -67,8 +65,8 @@ compound Game {
   Cam2D cam;
   Input input;
   Rand rng;
+  Audio audio;
   Sound pickup;
-  flag sound_on;
   num score;
   f32 time;
   num drawn;
@@ -177,8 +175,8 @@ fun new_game(Gfx gfx, num critters, f32 zoom) Game* {
   g.input.bind_axis("arrows_x", KEY_LEFT, KEY_RIGHT, -1);
   g.input.bind_axis("arrows_y", KEY_UP, KEY_DOWN, -1);
   g.input.bind_key("zoom_in", KEY_UP);
-  g.sound_on = audio_open();
-  g.pickup = tone(.Square, 880, 0.08);
+  audio_open(&g.audio);
+  g.pickup = g.audio.tone(.Square, 880, 0.08);
   g.score = 0;
   g.time = 0;
   g.drawn = 0;
@@ -218,8 +216,8 @@ fun new_game(Gfx gfx, num critters, f32 zoom) Game* {
 }
 
 fun free_game(Game* g) {
-  UnloadSound(g.pickup);
-  audio_close();
+  g.audio.unload(&g.pickup);
+  g.audio.close();
   g.gfx.unload(g.atlas.texture);
   g.input.free();
   g.map.free();
@@ -294,9 +292,7 @@ fun collect_coins(Game* g) {
     if dx * dx + dy * dy < 144 {
       _ = g.world.despawn(e);
       g.score += 1;
-      if g.sound_on {
-        PlaySound(g.pickup);
-      }
+      g.audio.play(g.pickup, 0.6);
     }
     i -= 1;
   }
@@ -384,35 +380,17 @@ fun draw(Game* g, f32 alpha) {
   g.gfx.text(line4, 16, 84, 10, ink);
 }
 
-// Runs the swarm with `critters` critters seen at `zoom`, drawn through
-// raylib or, with `own_renderer`, through Whirlwind's own OpenGL renderer.
-// `frames` above zero stops it after that many frames, `uncapped` lifts
-// the 60 fps cap to measure, and a non-empty `screenshot` saves the last
-// frame.
-pub fun run_swarm(
-  num critters,
-  f32 zoom,
-  flag own_renderer,
-  num frames,
-  flag uncapped,
-  str screenshot
-) SwarmStats {
+// Runs the swarm with `critters` critters seen at `zoom`. `frames` above
+// zero stops it after that many frames, `uncapped` turns vsync off to
+// measure, and a non-empty `screenshot` saves the last frame.
+pub fun run_swarm(num critters, f32 zoom, num frames, flag uncapped, str screenshot) SwarmStats {
   SwarmStats stats = SwarmStats{frames = 0, seconds = 0, score = 0, critters = critters};
-  RaylibGfx rl;
   GlGfx glg;
-  Gfx gfx = &rl;
-  if own_renderer {
-    if len(gl_gfx_open(1280, 720, "Whirlwind swarm", !uncapped, &glg)) > 0 {
-      stats.frames = NO_WINDOW;
-      ret stats;
-    }
-    gfx = &glg;
-  } else {
-    if !raylib_gfx_open(1280, 720, "Whirlwind swarm", uncapped ? 0 : 60, &rl) {
-      stats.frames = NO_WINDOW;
-      ret stats;
-    }
+  if len(gl_gfx_open(1280, 720, "Whirlwind swarm", !uncapped, &glg)) > 0 {
+    stats.frames = NO_WINDOW;
+    ret stats;
   }
+  Gfx gfx = &glg;
   Game* g = new_game(gfx, critters, zoom);
   let on_step = fun(f32 dt) {
     fixed_update(g, dt);
@@ -427,10 +405,6 @@ pub fun run_swarm(
   on_step.free();
   on_draw.free();
   free_game(g);
-  if own_renderer {
-    gl_gfx_close(&glg);
-  } else {
-    raylib_gfx_close(&rl);
-  }
+  gl_gfx_close(&glg);
   ret stats;
 }

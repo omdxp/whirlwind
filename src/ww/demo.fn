@@ -1,9 +1,13 @@
 // The `ww demo` scene: balls bouncing off the window's edges, and a
-// paddle the arrow keys move. Space adds a ball, R resets.
+// paddle the arrow keys or a stick move. Space adds a ball, R resets.
 
 use ..whirlwind.keys;
 use ..whirlwind.types;
-use ..raylib.raylib;
+use ..whirlwind.gfx;
+use ..whirlwind.gfx_gl;
+use ..whirlwind.sprite;
+use ..whirlwind.input;
+use std.c.mem;
 use ..whirlwind.app;
 use ..whirlwind.math;
 use ..whirlwind.color;
@@ -58,26 +62,37 @@ fun _bounce(Ball* b, f32 width, f32 height) {
 
 // Opens the demo window; `frames` above zero stops it after that many
 // frames, and a non-empty `screenshot` saves the last one there. Returns
-// how many ran.
+// how many ran, or `NO_WINDOW`.
 pub fun run_demo(num frames, str screenshot) num {
+  GlGfx glg;
+  if len(gl_gfx_open(800, 480, "whirlwind", true, &glg)) > 0 {
+    ret NO_WINDOW;
+  }
+  Gfx g = &glg;
+  // Every ball is the same white disc, tinted.
+  Canvas c = canvas_new(64, 64);
+  c.fill_circle(32, 32, 31, raywhite());
+  Tex2D disc = c.to_texture(g);
+  c.free();
+  Rectangle disc_rect = Rectangle{x = 0, y = 0, width = 64, height = 64};
+  Input in = input_new();
+  in.bind_axis("move", KEY_LEFT, KEY_RIGHT, PAD_LEFT_X);
+  in.bind_key("add", KEY_SPACE);
+  in.bind("add", .Pad(PAD_A));
+  in.bind_key("reset", KEY_R);
   DemoWorld world;
   world.balls.init(8);
   _reset(&world);
-  let update = fun[&world](f32 dt) {
-    f32 width = GetScreenWidth() as f32;
-    f32 height = GetScreenHeight() as f32;
-    f32 speed = 320.0 * dt;
-    if IsKeyDown(KEY_LEFT) {
-      world.paddle.x = world.paddle.x - speed;
-    }
-    if IsKeyDown(KEY_RIGHT) {
-      world.paddle.x = world.paddle.x + speed;
-    }
-    if IsKeyPressed(KEY_SPACE) {
+  let update = fun[&world, &in](f32 dt) {
+    in.poll(g);
+    f32 width = g.width();
+    f32 height = g.height();
+    world.paddle.x = world.paddle.x + in.axis("move") * 320.0 * dt;
+    if in.pressed("add") {
       world.balls.push(_ball(world.spawned));
       world.spawned = world.spawned + 1;
     }
-    if IsKeyPressed(KEY_R) {
+    if in.pressed("reset") {
       _reset(&world);
     }
     num i = 0;
@@ -88,31 +103,38 @@ pub fun run_demo(num frames, str screenshot) num {
       i = i + 1;
     }
   };
-  let draw = fun[&world]() {
+  let draw = fun[&world](f32 alpha) {
+    _ = alpha;
     for b : world.balls {
-      DrawCircleV(b.pos, b.radius, b.color);
+      g.sprite(
+        disc,
+        disc_rect,
+        b.pos.x,
+        b.pos.y,
+        b.radius * 2,
+        b.radius * 2,
+        0,
+        b.color
+      );
     }
-    DrawRectangleV(world.paddle, vec2(96.0, 14.0), lime());
+    g.rect(
+      Rectangle{x = world.paddle.x, y = world.paddle.y, width = 96, height = 14},
+      lime()
+    );
     str label = format(
       "whirlwind  balls: {num}  fps: {num}",
       world.balls.len(),
-      GetFPS() as num
+      g.fps()
     );
-    DrawText(label, 12, 12, 20, raywhite());
+    g.text(label, 12, 12, 20, raywhite());
     free(label);
   };
-  AppConfig cfg = AppConfig{
-    width = 800,
-    height = 480,
-    title = "whirlwind",
-    fps = 60,
-    background = dark(),
-    max_frames = frames,
-    screenshot = screenshot
-  };
-  num ran = run(cfg, update, draw);
+  num ran = loop_gfx(g, dark(), frames, screenshot, 60, update, draw);
   update.free();
   draw.free();
   world.balls.free();
+  in.free();
+  g.unload(disc);
+  gl_gfx_close(&glg);
   ret ran;
 }

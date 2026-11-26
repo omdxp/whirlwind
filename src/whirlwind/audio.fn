@@ -1,9 +1,17 @@
-// Sound effects and music. Sounds can come from files or be built in code
-// from a tone, which needs no asset files at all.
+// Sound effects on OpenAL, loaded while the program runs rather than
+// linked, so a machine without OpenAL still runs every scene, silently.
+// Sounds can be built in code from a tone, which needs no asset files.
+//
+// OpenAL comes with macOS. On Linux it's the libopenal1 package, and on
+// Windows OpenAL Soft's OpenAL32.dll or soft_oal.dll next to the program or
+// on PATH.
 
-use ..raylib.raylib;
+use std.dynlib;
 use std.c.mem;
 use std.math;
+use std.option;
+use std.result;
+use std.vec;
 
 // The shape of a generated tone.
 pub enum Waveform {
@@ -15,16 +23,198 @@ pub enum Waveform {
 // Samples per second for generated sounds.
 pub const num TONE_RATE = 44100;
 
-// Opens the audio device. Returns false when there is none, in which case
-// every sound plays as silence.
-pub fun audio_open() flag {
-  InitAudioDevice();
-  ret IsAudioDeviceReady();
+// How many sounds can play at once.
+const num VOICES = 16;
+
+const i32 AL_BUFFER = 0x1009;
+const i32 AL_GAIN = 0x100A;
+const i32 AL_PITCH = 0x1003;
+const i32 AL_SOURCE_STATE = 0x1010;
+const i32 AL_PLAYING = 0x1012;
+const i32 AL_FORMAT_MONO16 = 0x1101;
+
+// A loaded sound, ready to play. A buffer of 0 plays as silence.
+pub compound Sound {
+  u32 buffer;
 }
 
-pub fun audio_close() {
-  if IsAudioDeviceReady() {
-    CloseAudioDevice();
+// The audio device and the OpenAL functions Whirlwind calls.
+pub compound Audio {
+  Library lib;
+  raw* device;
+  raw* context;
+  // Sources sounds play through, reused once they finish.
+  u32[16] voices;
+  // False when no OpenAL or no audio device was found.
+  flag ready;
+  fun(str) raw* alcOpenDevice;
+  fun(raw*, raw*) raw* alcCreateContext;
+  fun(raw*) u8 alcMakeContextCurrent;
+  fun(raw*) void alcDestroyContext;
+  fun(raw*) u8 alcCloseDevice;
+  fun(i32, u32*) void alGenBuffers;
+  fun(i32, u32*) void alDeleteBuffers;
+  fun(u32, i32, raw*, i32, i32) void alBufferData;
+  fun(i32, u32*) void alGenSources;
+  fun(i32, u32*) void alDeleteSources;
+  fun(u32, i32, i32) void alSourcei;
+  fun(u32, i32, f32) void alSourcef;
+  fun(u32, i32, i32*) void alGetSourcei;
+  fun(u32) void alSourcePlay;
+  fun(u32) void alSourceStop;
+}
+
+// Where OpenAL lives on macOS, Linux and Windows.
+fun openal_paths() Vec<str> {
+  Vec<str> v;
+  v.init(4);
+  v.push("/System/Library/Frameworks/OpenAL.framework/OpenAL");
+  v.push("libopenal.so.1");
+  v.push("OpenAL32.dll");
+  v.push("soft_oal.dll");
+  ret v;
+}
+
+// The address of OpenAL function `name`, counting it in `missing` when
+// absent.
+fun al_proc(Library* lib, str name, num* missing) raw* {
+  let p = lib.symbol(name);
+  if p.is_none() {
+    *missing += 1;
+    ret nil;
+  }
+  ret p.unwrap();
+}
+
+// Opens the default audio device. Without OpenAL or a device, `ready` is
+// false and every sound plays as silence.
+pub fun audio_open(Audio* a) {
+  a.ready = false;
+  Vec<str> paths = openal_paths();
+  defer paths.free();
+  Option<Library> found = .None;
+  for p : paths {
+    let lib = library_open(p);
+    if lib.is_ok() {
+      found = .Some(lib.unwrap());
+      break;
+    }
+  }
+  if found.is_none() {
+    ret;
+  }
+  a.lib = found.unwrap();
+  Library* lib = &a.lib;
+  num m = 0;
+  a.alcOpenDevice = al_proc(lib, "alcOpenDevice", &m) as fun(str) raw*;
+  a.alcCreateContext = al_proc(lib, "alcCreateContext", &m) as fun(raw*, raw*) raw*;
+  a.alcMakeContextCurrent = al_proc(lib, "alcMakeContextCurrent", &m) as fun(raw*) u8;
+  a.alcDestroyContext = al_proc(lib, "alcDestroyContext", &m) as fun(raw*) void;
+  a.alcCloseDevice = al_proc(lib, "alcCloseDevice", &m) as fun(raw*) u8;
+  a.alGenBuffers = al_proc(lib, "alGenBuffers", &m) as fun(i32, u32*) void;
+  a.alDeleteBuffers = al_proc(lib, "alDeleteBuffers", &m) as fun(i32, u32*) void;
+  a.alBufferData = al_proc(lib, "alBufferData", &m) as fun(u32, i32, raw*, i32, i32) void;
+  a.alGenSources = al_proc(lib, "alGenSources", &m) as fun(i32, u32*) void;
+  a.alDeleteSources = al_proc(lib, "alDeleteSources", &m) as fun(i32, u32*) void;
+  a.alSourcei = al_proc(lib, "alSourcei", &m) as fun(u32, i32, i32) void;
+  a.alSourcef = al_proc(lib, "alSourcef", &m) as fun(u32, i32, f32) void;
+  a.alGetSourcei = al_proc(lib, "alGetSourcei", &m) as fun(u32, i32, i32*) void;
+  a.alSourcePlay = al_proc(lib, "alSourcePlay", &m) as fun(u32) void;
+  a.alSourceStop = al_proc(lib, "alSourceStop", &m) as fun(u32) void;
+  if m > 0 {
+    a.lib.close();
+    ret;
+  }
+  a.device = a.alcOpenDevice(nil);
+  if a.device == nil {
+    a.lib.close();
+    ret;
+  }
+  a.context = a.alcCreateContext(a.device, nil);
+  if a.context == nil {
+    _ = a.alcCloseDevice(a.device);
+    a.lib.close();
+    ret;
+  }
+  _ = a.alcMakeContextCurrent(a.context);
+  a.alGenSources(VOICES as i32, &a.voices[0]);
+  a.ready = true;
+}
+
+impl Audio {
+  // A sound from `count` mono 16-bit samples at `rate` per second.
+  pub load_samples(i16* samples, num count, num rate) Sound {
+    if !self.ready {
+      ret Sound{buffer = 0};
+    }
+    u32 buf = 0;
+    self.alGenBuffers(1, &buf);
+    self.alBufferData(buf, AL_FORMAT_MONO16, samples, (count * 2) as i32, rate as i32);
+    ret Sound{buffer = buf};
+  }
+
+  // A sound `seconds` long of `form` at `hz`, fading out to silence.
+  pub tone(Waveform form, f32 hz, f32 seconds) Sound {
+    num frames = (seconds * (TONE_RATE as f32)) as num;
+    if frames < 1 {
+      frames = 1;
+    }
+    i16* data = malloc(frames * 2);
+    defer free(data);
+    u32 noise = 22222;
+    num i = 0;
+    for i < frames {
+      data[i] = tone_sample(form, hz, i, frames, &noise) as i16;
+      i += 1;
+    }
+    ret self.load_samples(data, frames, TONE_RATE);
+  }
+
+  // Plays `s` at `volume`, from 0 to 1, on a voice that isn't busy. With
+  // every voice busy, the sound is skipped.
+  pub play(Sound s, f32 volume) {
+    if !self.ready || s.buffer == 0 {
+      ret;
+    }
+    num v = 0;
+    for v < VOICES {
+      u32 src = self.voices[v];
+      i32 state = 0;
+      self.alGetSourcei(src, AL_SOURCE_STATE, &state);
+      if state != AL_PLAYING {
+        self.alSourcei(src, AL_BUFFER, s.buffer as i32);
+        self.alSourcef(src, AL_GAIN, volume);
+        self.alSourcef(src, AL_PITCH, 1);
+        self.alSourcePlay(src);
+        ret;
+      }
+      v += 1;
+    }
+  }
+
+  pub unload(Sound* s) {
+    if self.ready && s.buffer != 0 {
+      self.alDeleteBuffers(1, &s.buffer);
+    }
+    s.buffer = 0;
+  }
+
+  // Stops every sound and closes the device.
+  pub close() {
+    if !self.ready {
+      ret;
+    }
+    num v = 0;
+    for v < VOICES {
+      self.alSourceStop(self.voices[v]);
+      v += 1;
+    }
+    self.alDeleteSources(VOICES as i32, &self.voices[0]);
+    _ = self.alcMakeContextCurrent(nil);
+    self.alcDestroyContext(self.context);
+    _ = self.alcCloseDevice(self.device);
+    self.lib.close();
+    self.ready = false;
   }
 }
 
@@ -51,31 +241,6 @@ pub fun tone_sample(Waveform form, f32 hz, num i, num frames, u32* noise) i32 {
   ret (v * fade * 0.4 * 32767) as i32;
 }
 
-// A sound `seconds` long of `form` at `hz`, fading out to silence.
-pub fun tone(Waveform form, f32 hz, f32 seconds) Sound {
-  num frames = (seconds * (TONE_RATE as f32)) as num;
-  if frames < 1 {
-    frames = 1;
-  }
-  i16* data = malloc(frames * 2);
-  u32 noise = 22222;
-  num i = 0;
-  for i < frames {
-    data[i] = tone_sample(form, hz, i, frames, &noise) as i16;
-    i += 1;
-  }
-  Wave w = Wave{
-    frame_count = frames as u32,
-    sample_rate = TONE_RATE as u32,
-    sample_size = 16,
-    channels = 1,
-    data = data
-  };
-  Sound s = LoadSoundFromWave(w);
-  free(data);
-  ret s;
-}
-
 test "generated tones start loud and fade to silence" {
   u32 noise = 1;
   i32 first = tone_sample(.Square, 440, 0, 100, &noise);
@@ -84,4 +249,28 @@ test "generated tones start loud and fade to silence" {
   i32 n = tone_sample(.Noise, 0, 10, 100, &noise);
   assert n < 13200 && n > -13200, "expected noise inside the volume";
   assert tone_sample(.Sine, 440, 0, 100, &noise) == 0, "expected a sine to start at zero";
+}
+
+test "with no audio device every sound is silent and nothing fails" {
+  Audio a;
+  a.ready = false;
+  Sound s = a.tone(.Sine, 440, 0.01);
+  assert s.buffer == 0, "expected a silent sound with no device";
+  a.play(s, 1);
+  a.unload(&s);
+  a.close();
+}
+
+test "the audio device opens when OpenAL is installed, and closes again" {
+  Audio a;
+  audio_open(&a);
+  // A machine without OpenAL or a sound card is fine too: it plays silence.
+  if a.ready {
+    Sound s = a.tone(.Square, 880, 0.02);
+    assert s.buffer != 0, "expected a buffer from a ready device";
+    a.play(s, 0);
+    a.unload(&s);
+  }
+  a.close();
+  assert !a.ready, "expected the device closed";
 }
