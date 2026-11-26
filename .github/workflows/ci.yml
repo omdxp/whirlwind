@@ -48,7 +48,9 @@ jobs:
         uses: ssciwr/setup-mesa-dist-win@v3
 
       # And Mesa's software Vulkan driver, lavapipe, from the same release,
-      # kept where the Vulkan loader is told to find it.
+      # kept where the registry tells the Vulkan loader to find it. The
+      # runner is elevated, and an elevated process's loader ignores the
+      # driver environment variables, so the registry is the only way.
       - name: Install a software Vulkan driver on Windows
         if: runner.os == 'Windows'
         shell: pwsh
@@ -60,8 +62,9 @@ jobs:
           7z x $archive "-o$dir" x64 | Out-Null
           $icd = Join-Path $dir "x64\lvp_icd.x86_64.json"
           if (-not (Test-Path $icd)) { throw "lavapipe's driver manifest is missing from the Mesa release" }
-          "VK_DRIVER_FILES=$icd" >> $env:GITHUB_ENV
-          "VK_ICD_FILENAMES=$icd" >> $env:GITHUB_ENV
+          $key = "HKLM:\SOFTWARE\Khronos\Vulkan\Drivers"
+          if (-not (Test-Path $key)) { New-Item -Path $key -Force | Out-Null }
+          New-ItemProperty -Path $key -Name $icd -Value 0 -PropertyType DWord -Force | Out-Null
 
       - name: Fetch GLFW
         run: bash scripts/fetch-glfw.sh
