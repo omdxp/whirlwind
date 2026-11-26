@@ -28,7 +28,14 @@ trap 'rm -rf "$TMP"' EXIT
       glsl="$(spirv-cross "$spv" --version 330 --no-es --no-420pack-extension)"
       echo ""
       echo "// $base for OpenGL."
-      printf 'pub const str %s_GLSL = "%s";\n' "$name" "$(printf '%s' "$glsl" | awk '{ printf "%s\\n", $0 }')"
+      printf 'pub const str %s_GLSL =\n' "$name"
+      # A multi-line raw string, one backtick line per GLSL line.
+      printf '%s\n' "$glsl" | awk '
+        { gsub(/`/, "``"); lines[NR] = $0 }
+        END {
+          for (i = 1; i < NR; i++) printf "  `%s\n", lines[i]
+          printf "  `%s`;\n", lines[NR]
+        }'
     fi
     words="$(od -An -v -tu4 "$spv" | tr -s ' \n' ' ' | sed 's/^ //; s/ $//')"
     count="$(echo "$words" | wc -w | tr -d ' ')"

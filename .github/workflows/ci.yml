@@ -47,6 +47,22 @@ jobs:
         if: runner.os == 'Windows'
         uses: ssciwr/setup-mesa-dist-win@v3
 
+      # And Mesa's software Vulkan driver, lavapipe, from the same release,
+      # kept where the Vulkan loader is told to find it.
+      - name: Install a software Vulkan driver on Windows
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          $dir = Join-Path $env:RUNNER_TEMP "mesa-vulkan"
+          New-Item -ItemType Directory -Force $dir | Out-Null
+          $archive = Join-Path $dir "mesa.7z"
+          Invoke-WebRequest "https://github.com/pal1000/mesa-dist-win/releases/download/26.0.3/mesa3d-26.0.3-release-msvc.7z" -OutFile $archive
+          7z x $archive "-o$dir" x64 | Out-Null
+          $icd = Join-Path $dir "x64\lvp_icd.x86_64.json"
+          if (-not (Test-Path $icd)) { throw "lavapipe's driver manifest is missing from the Mesa release" }
+          "VK_DRIVER_FILES=$icd" >> $env:GITHUB_ENV
+          "VK_ICD_FILENAMES=$icd" >> $env:GITHUB_ENV
+
       - name: Fetch GLFW
         run: bash scripts/fetch-glfw.sh
 
@@ -81,30 +97,23 @@ jobs:
           bash scripts/run-scene.sh batch -count 20000 -frames 60 -shot batch.png
           [ "$RUNNER_OS" = "macOS" ] || test -s batch.png
 
-      # Milestone 2.5: Whirlwind's own Vulkan layer. Hosted Windows runners
-      # have no Vulkan driver yet, so it's skipped there.
+      # Milestone 2.5: Whirlwind's own Vulkan layer.
       - name: Spin the triangle through Vulkan
-        env:
-          WW_SKIP_OK: ${{ runner.os == 'Windows' && '1' || '' }}
         run: |
           bash scripts/run-scene.sh vk -frames 60 -shot vk.png
-          [ "$RUNNER_OS" != "Linux" ] || test -s vk.png
+          test -s vk.png
 
       # Milestone 2.5's proof: the M1 game, unchanged, on the Vulkan backend.
       - name: Run the swarm on Vulkan
-        env:
-          WW_SKIP_OK: ${{ runner.os == 'Windows' && '1' || '' }}
         run: |
           bash scripts/run-scene.sh swarm -gpu vulkan -count 10000 -zoom 0.19 -frames 120 -shot swarm-vk.png
-          [ "$RUNNER_OS" != "Linux" ] || test -s swarm-vk.png
+          test -s swarm-vk.png
 
       # Compute and indirect drawing: particles the GPU moves and counts.
       - name: Run GPU particles on Vulkan
-        env:
-          WW_SKIP_OK: ${{ runner.os == 'Windows' && '1' || '' }}
         run: |
           bash scripts/run-scene.sh particles -count 200000 -frames 120 -shot particles.png
-          [ "$RUNNER_OS" != "Linux" ] || test -s particles.png
+          test -s particles.png
 
       - name: Upload the last frames
         if: always()
