@@ -548,6 +548,19 @@ impl VkContext {
       pColorAttachments = &color,
     };
     self.vk.CmdBeginRendering(self.cmd(), &info);
+    // Flipped, so clip space points up as it does in OpenGL and the same
+    // matrices draw the same picture on either backend.
+    VkViewport vp = VkViewport{
+      x = 0,
+      y = self.extent.height as f32,
+      width = self.extent.width as f32,
+      height = 0 - (self.extent.height as f32),
+      minDepth = 0,
+      maxDepth = 1,
+    };
+    self.vk.CmdSetViewport(self.cmd(), 0, 1, &vp);
+    VkRect2D scissor = VkRect2D{offset = VkOffset2D{x = 0, y = 0}, extent = self.extent};
+    self.vk.CmdSetScissor(self.cmd(), 0, 1, &scissor);
   }
 
   pub end_pass() {
@@ -565,7 +578,7 @@ impl VkContext {
     raw* cmd = self.cmds[slot];
     u64 image = self.images[self.image_index];
     flag capture = len(shot) > 0 && self.readable;
-    Readback rb = Readback{buffer = 0};
+    Readback rb = Readback{width = 0};
     if capture {
       rb = self.readback_begin(cmd, image);
     }
@@ -647,36 +660,63 @@ impl VkContext {
     ret -1;
   }
 
-  // Records a copy of `image`, moved to a transfer layout, into a new
-  // host-visible buffer.
-  pub readback_begin(raw* cmd, u64 image) Readback {
-    Readback rb = Readback{
-      buffer = 0,
-      memory = 0,
-      width = self.extent.width,
-      height = self.extent.height
-    };
-    u64 size = (rb.width as u64) * (rb.height as u64) * 4;
+  // A buffer of `size` bytes for `usage` that the CPU writes and reads
+  // directly, mapped for as long as it lives.
+  pub host_buffer(u64 size, u32 usage) Result<HostBuffer, str> {
+    HostBuffer b = HostBuffer{buffer = 0, memory = 0, mapped = nil, size = size};
     VkBufferCreateInfo binfo = VkBufferCreateInfo{
       sType = VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO,
       size = size,
-      usage = VK_BUFFER_USAGE_TRANSFER_DST_BIT,
+      usage = usage,
       sharingMode = VK_SHARING_MODE_EXCLUSIVE,
     };
-    _ = self.vk.CreateBuffer(self.device, &binfo, nil, &rb.buffer);
+    if self.vk.CreateBuffer(self.device, &binfo, nil, &b.buffer) != 0 {
+      ret .Err("could not create a buffer");
+    }
     VkMemoryRequirements req = VkMemoryRequirements{size = 0};
-    self.vk.GetBufferMemoryRequirements(self.device, rb.buffer, &req);
+    self.vk.GetBufferMemoryRequirements(self.device, b.buffer, &req);
     num kind = self.memory_type(
       req.memoryTypeBits,
       VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT
     );
+    if kind < 0 {
+      self.vk.DestroyBuffer(self.device, b.buffer, nil);
+      ret .Err("no memory the CPU can write for a buffer");
+    }
     VkMemoryAllocateInfo ainfo = VkMemoryAllocateInfo{
       sType = VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO,
       allocationSize = req.size,
       memoryTypeIndex = kind as u32,
     };
-    _ = self.vk.AllocateMemory(self.device, &ainfo, nil, &rb.memory);
-    _ = self.vk.BindBufferMemory(self.device, rb.buffer, rb.memory, 0);
+    if self.vk.AllocateMemory(self.device, &ainfo, nil, &b.memory) != 0 {
+      self.vk.DestroyBuffer(self.device, b.buffer, nil);
+      ret .Err("out of memory for a buffer");
+    }
+    _ = self.vk.BindBufferMemory(self.device, b.buffer, b.memory, 0);
+    _ = self.vk.MapMemory(self.device, b.memory, 0, size, 0, &b.mapped);
+    ret .Ok(b);
+  }
+
+  pub free_buffer(HostBuffer* b) {
+    if b.buffer == 0 {
+      ret;
+    }
+    self.vk.UnmapMemory(self.device, b.memory);
+    self.vk.DestroyBuffer(self.device, b.buffer, nil);
+    self.vk.FreeMemory(self.device, b.memory, nil);
+    b.buffer = 0;
+  }
+
+  // Records a copy of `image`, moved to a transfer layout, into a new
+  // host-visible buffer.
+  pub readback_begin(raw* cmd, u64 image) Readback {
+    Readback rb = Readback{width = self.extent.width, height = self.extent.height};
+    u64 size = (rb.width as u64) * (rb.height as u64) * 4;
+    let made = self.host_buffer(size, VK_BUFFER_USAGE_TRANSFER_DST_BIT);
+    if made.is_err() {
+      ret rb;
+    }
+    rb.buf = made.unwrap();
     self.barrier(
       cmd,
       image,
@@ -687,21 +727,22 @@ impl VkContext {
       VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT,
       VK_PIPELINE_STAGE_TRANSFER_BIT
     );
-    VkBufferImageCopy region = VkBufferImageCopy{
-      bufferOffset = 0,
-      imageSubresource = VkImageSubresourceLayers{
+    VkImageSubresourceLayers layers = VkImageSubresourceLayers{
       aspectMask = VK_IMAGE_ASPECT_COLOR_BIT,
       mipLevel = 0,
       baseArrayLayer = 0,
-      layerCount = 1
-      },
+      layerCount = 1,
+    };
+    VkBufferImageCopy region = VkBufferImageCopy{
+      bufferOffset = 0,
+      imageSubresource = layers,
       imageExtent = VkExtent3D{width = rb.width, height = rb.height, depth = 1},
     };
     self.vk.CmdCopyImageToBuffer(
       cmd,
       image,
       VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL,
-      rb.buffer,
+      rb.buf.buffer,
       1,
       &region
     );
@@ -710,29 +751,25 @@ impl VkContext {
 
   // Writes a finished readback to `path` as a PNG and frees it.
   pub readback_finish(Readback* rb, str path) flag {
-    raw* mapped = nil;
-    u64 size = (rb.width as u64) * (rb.height as u64) * 4;
-    flag ok = false;
-    if self.vk.MapMemory(self.device, rb.memory, 0, size, 0, &mapped) == 0 {
-      u8* px = mapped as u8*;
-      num count = (rb.width as num) * (rb.height as num);
-      u8* rgba = malloc(count * 4);
-      flag bgra = self.format == VK_FORMAT_B8G8R8A8_UNORM ||
-        self.format == VK_FORMAT_B8G8R8A8_SRGB;
-      num i = 0;
-      for i < count {
-        rgba[i * 4] = bgra ? px[i * 4 + 2] : px[i * 4];
-        rgba[i * 4 + 1] = px[i * 4 + 1];
-        rgba[i * 4 + 2] = bgra ? px[i * 4] : px[i * 4 + 2];
-        rgba[i * 4 + 3] = 255;
-        i += 1;
-      }
-      ok = png_write(path, rgba, rb.width as num, rb.height as num);
-      free(rgba);
-      self.vk.UnmapMemory(self.device, rb.memory);
+    if rb.buf.buffer == 0 {
+      ret false;
     }
-    self.vk.DestroyBuffer(self.device, rb.buffer, nil);
-    self.vk.FreeMemory(self.device, rb.memory, nil);
+    u8* px = rb.buf.mapped as u8*;
+    num count = (rb.width as num) * (rb.height as num);
+    u8* rgba = malloc(count * 4);
+    flag bgra = self.format == VK_FORMAT_B8G8R8A8_UNORM ||
+      self.format == VK_FORMAT_B8G8R8A8_SRGB;
+    num i = 0;
+    for i < count {
+      rgba[i * 4] = bgra ? px[i * 4 + 2] : px[i * 4];
+      rgba[i * 4 + 1] = px[i * 4 + 1];
+      rgba[i * 4 + 2] = bgra ? px[i * 4] : px[i * 4 + 2];
+      rgba[i * 4 + 3] = 255;
+      i += 1;
+    }
+    flag ok = png_write(path, rgba, rb.width as num, rb.height as num);
+    free(rgba);
+    self.free_buffer(&rb.buf);
     ret ok;
   }
 
@@ -763,10 +800,17 @@ impl VkContext {
   }
 }
 
-// A frame being copied back from the GPU for a screenshot.
-pub compound Readback {
+// A buffer the CPU writes or reads directly, mapped at `mapped`.
+pub compound HostBuffer {
   u64 buffer;
   u64 memory;
+  raw* mapped;
+  u64 size;
+}
+
+// A frame being copied back from the GPU for a screenshot.
+pub compound Readback {
+  HostBuffer buf;
   u32 width;
   u32 height;
 }

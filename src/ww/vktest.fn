@@ -1,13 +1,16 @@
-// The `ww vk` scene: a window cleared through Vulkan to a color that drifts
-// over time. It proves the Vulkan loader, an instance, the window's
-// surface, a device, the swapchain and dynamic rendering all work on this
-// machine.
+// The `ww vk` scene: the spinning triangle `ww gl` draws, drawn through
+// Vulkan from the same shader source. It proves the Vulkan loader, an
+// instance, the window's surface, a device, the swapchain, dynamic
+// rendering, a pipeline and a vertex buffer all work on this machine.
 
 use ..whirlwind.platform;
 use ..vulkan.vk;
 use ..gpu.vkcontext;
+use ..gpu.vkpipeline;
+use ..gpu.shaders;
+use ..whirlwind.vmath;
+use std.c.string;
 use std.io;
-use std.math;
 use std.result;
 
 // What `run_vk` reports back.
@@ -20,7 +23,7 @@ pub compound VkStats {
   str error;
 }
 
-// Opens a window and clears it through Vulkan for `frames` frames, or
+// Opens a window and spins a triangle through Vulkan for `frames` frames, or
 // until the window closes when `frames` is 0, saving the last frame to
 // `shot` when it isn't empty.
 pub fun run_vk(num frames, str shot) VkStats {
@@ -52,6 +55,41 @@ pub fun run_vk(num frames, str shot) VkStats {
   }
   stats.device = c.device_name;
   stats.api_version = c.api_version;
+  VkVertexInputAttributeDescription[2] attrs = [
+    vertex_attr(0, VK_FORMAT_R32G32_SFLOAT, 0),
+    vertex_attr(1, VK_FORMAT_R32G32B32_SFLOAT, 8)
+  ];
+  let made = gpu_pipeline_new(
+    &c,
+    &TRIANGLE_VERT_SPV[0],
+    TRIANGLE_VERT_SPV_WORDS,
+    &TRIANGLE_FRAG_SPV[0],
+    TRIANGLE_FRAG_SPV_WORDS,
+    20,
+    &attrs[0],
+    2,
+    64,
+    false
+  );
+  if made.is_err() {
+    stats.error = made.unwrap_err();
+    c.close();
+    w.close();
+    ret stats;
+  }
+  GpuPipeline pipe = made.unwrap();
+  // x, y, r, g, b for each corner, the same triangle `ww gl` draws.
+  f32[15] verts = [0.0, 0.6, 1.0, 0.8, 0.0, -0.55, -0.45, 0.0, 0.7, 1.0, 0.55, -0.45, 0.9, 0.2, 0.6];
+  let vb_made = c.host_buffer(60, VK_BUFFER_USAGE_VERTEX_BUFFER_BIT);
+  if vb_made.is_err() {
+    stats.error = vb_made.unwrap_err();
+    pipe.free(&c);
+    c.close();
+    w.close();
+    ret stats;
+  }
+  HostBuffer vb = vb_made.unwrap();
+  memcpy(vb.mapped, &verts[0], 60);
   f64 start = now();
   num drawn = 0;
   for !w.should_close() {
@@ -63,12 +101,20 @@ pub fun run_vk(num frames, str shot) VkStats {
       continue;
     }
     f32 t = (now() - start) as f32;
-    c.begin_pass(
-      0.1 + 0.08 * sin_f32(t * 0.9),
-      0.1 + 0.08 * sin_f32(t * 1.3 + 2),
-      0.16 + 0.1 * sin_f32(t * 0.7 + 4),
-      1
-    );
+    f32 aspect = (c.extent.width as f32) / (c.extent.height as f32);
+    Mat4 m = mat4_ortho(0 - aspect, aspect, -1, 1, -1, 1) *
+    quat_axis_angle(vec3(0, 0, 1), t * 0.8).to_mat4();
+    f32[16] cols;
+    m.c0.store(&cols[0]);
+    m.c1.store(&cols[4]);
+    m.c2.store(&cols[8]);
+    m.c3.store(&cols[12]);
+    c.begin_pass(0.094, 0.094, 0.125, 1);
+    pipe.bind(&c);
+    u64 offset = 0;
+    c.vk.CmdBindVertexBuffers(c.cmd(), 0, 1, &vb.buffer, &offset);
+    pipe.push(&c, &cols[0]);
+    c.vk.CmdDraw(c.cmd(), 3, 1, 0, 0);
     c.end_pass();
     drawn += 1;
     str save = frames > 0 && drawn == frames ? shot : "";
@@ -76,6 +122,9 @@ pub fun run_vk(num frames, str shot) VkStats {
       stats.error = format("could not write {str}", shot);
     }
   }
+  _ = c.vk.DeviceWaitIdle(c.device);
+  c.free_buffer(&vb);
+  pipe.free(&c);
   c.close();
   w.close();
   stats.frames = drawn;

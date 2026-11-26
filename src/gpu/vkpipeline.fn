@@ -1,0 +1,192 @@
+// Vulkan graphics pipelines for drawing into the swapchain: SPIR-V shaders
+// from `shaders.fn`, one interleaved vertex buffer, per-draw values in push
+// constants, and the viewport and scissor set while drawing.
+
+use ..vulkan.vk;
+use vkcontext;
+use std.result;
+
+// A pipeline and the layout its push constants are described by.
+pub compound GpuPipeline {
+  u64 pipeline;
+  u64 layout;
+  // How many bytes of push constants it takes.
+  u32 push_size;
+}
+
+// One vertex attribute: shader `location`, Vulkan `format` and byte
+// `offset` within a vertex.
+pub fun vertex_attr(u32 location, u32 format, u32 offset) VkVertexInputAttributeDescription {
+  ret VkVertexInputAttributeDescription{
+    location = location,
+    binding = 0,
+    format = format,
+    offset = offset
+  };
+}
+
+fun shader_module(VkContext* c, u32* words, num count, u64* out) flag {
+  VkShaderModuleCreateInfo info = VkShaderModuleCreateInfo{
+    sType = VK_STRUCTURE_TYPE_SHADER_MODULE_CREATE_INFO,
+    codeSize = (count * 4) as u64,
+    pCode = words,
+  };
+  ret c.vk.CreateShaderModule(c.device, &info, nil, out) == 0;
+}
+
+// Builds a pipeline drawing triangle lists with shaders `vert` and `frag`
+// (SPIR-V, `vert_words` and `frag_words` words long), vertices `stride`
+// bytes apart laid out by `attrs`, and `push_size` bytes of push
+// constants seen by both stages. `blend` mixes by source alpha.
+pub fun gpu_pipeline_new(
+  VkContext* c,
+  u32* vert,
+  num vert_words,
+  u32* frag,
+  num frag_words,
+  u32 stride,
+  VkVertexInputAttributeDescription* attrs,
+  num attr_count,
+  u32 push_size,
+  flag blend
+) Result<GpuPipeline, str> {
+  GpuPipeline p = GpuPipeline{pipeline = 0, layout = 0, push_size = push_size};
+  u64 vmod = 0;
+  u64 fmod = 0;
+  if !shader_module(c, vert, vert_words, &vmod) ||
+    !shader_module(c, frag, frag_words, &fmod) {
+    ret .Err("could not load a shader");
+  }
+  defer c.vk.DestroyShaderModule(c.device, vmod, nil);
+  defer c.vk.DestroyShaderModule(c.device, fmod, nil);
+  VkPushConstantRange range = VkPushConstantRange{
+    stageFlags = VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT,
+    offset = 0,
+    size = push_size,
+  };
+  VkPipelineLayoutCreateInfo layout_info = VkPipelineLayoutCreateInfo{
+    sType = VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO,
+    pushConstantRangeCount = push_size > 0 ? 1 : 0,
+    pPushConstantRanges = &range,
+  };
+  if c.vk.CreatePipelineLayout(c.device, &layout_info, nil, &p.layout) != 0 {
+    ret .Err("could not create a pipeline layout");
+  }
+  VkPipelineShaderStageCreateInfo[2] stages = [
+    VkPipelineShaderStageCreateInfo{
+    sType = VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO,
+    stage = VK_SHADER_STAGE_VERTEX_BIT,
+    module = vmod,
+    pName = "main",
+    },
+    VkPipelineShaderStageCreateInfo{
+    sType = VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO,
+    stage = VK_SHADER_STAGE_FRAGMENT_BIT,
+    module = fmod,
+    pName = "main",
+    }
+  ];
+  VkVertexInputBindingDescription binding = VkVertexInputBindingDescription{
+    binding = 0,
+    stride = stride,
+    inputRate = VK_VERTEX_INPUT_RATE_VERTEX,
+  };
+  VkPipelineVertexInputStateCreateInfo input = VkPipelineVertexInputStateCreateInfo{
+    sType = VK_STRUCTURE_TYPE_PIPELINE_VERTEX_INPUT_STATE_CREATE_INFO,
+    vertexBindingDescriptionCount = 1,
+    pVertexBindingDescriptions = &binding,
+    vertexAttributeDescriptionCount = attr_count as u32,
+    pVertexAttributeDescriptions = attrs,
+  };
+  VkPipelineInputAssemblyStateCreateInfo assembly = VkPipelineInputAssemblyStateCreateInfo{
+    sType = VK_STRUCTURE_TYPE_PIPELINE_INPUT_ASSEMBLY_STATE_CREATE_INFO,
+    topology = VK_PRIMITIVE_TOPOLOGY_TRIANGLE_LIST,
+  };
+  VkPipelineViewportStateCreateInfo viewport = VkPipelineViewportStateCreateInfo{
+    sType = VK_STRUCTURE_TYPE_PIPELINE_VIEWPORT_STATE_CREATE_INFO,
+    viewportCount = 1,
+    scissorCount = 1,
+  };
+  VkPipelineRasterizationStateCreateInfo raster = VkPipelineRasterizationStateCreateInfo{
+    sType = VK_STRUCTURE_TYPE_PIPELINE_RASTERIZATION_STATE_CREATE_INFO,
+    polygonMode = VK_POLYGON_MODE_FILL,
+    cullMode = VK_CULL_MODE_NONE,
+    frontFace = VK_FRONT_FACE_COUNTER_CLOCKWISE,
+    lineWidth = 1,
+  };
+  VkPipelineMultisampleStateCreateInfo multisample = VkPipelineMultisampleStateCreateInfo{
+    sType = VK_STRUCTURE_TYPE_PIPELINE_MULTISAMPLE_STATE_CREATE_INFO,
+    rasterizationSamples = VK_SAMPLE_COUNT_1_BIT,
+  };
+  VkPipelineColorBlendAttachmentState attachment = VkPipelineColorBlendAttachmentState{
+    blendEnable = blend ? VK_TRUE : 0,
+    srcColorBlendFactor = VK_BLEND_FACTOR_SRC_ALPHA,
+    dstColorBlendFactor = VK_BLEND_FACTOR_ONE_MINUS_SRC_ALPHA,
+    colorBlendOp = VK_BLEND_OP_ADD,
+    srcAlphaBlendFactor = VK_BLEND_FACTOR_ONE,
+    dstAlphaBlendFactor = VK_BLEND_FACTOR_ONE_MINUS_SRC_ALPHA,
+    alphaBlendOp = VK_BLEND_OP_ADD,
+    colorWriteMask = VK_COLOR_COMPONENT_RGBA,
+  };
+  VkPipelineColorBlendStateCreateInfo blending = VkPipelineColorBlendStateCreateInfo{
+    sType = VK_STRUCTURE_TYPE_PIPELINE_COLOR_BLEND_STATE_CREATE_INFO,
+    attachmentCount = 1,
+    pAttachments = &attachment,
+  };
+  u32[2] dynamic_states = [VK_DYNAMIC_STATE_VIEWPORT, VK_DYNAMIC_STATE_SCISSOR];
+  VkPipelineDynamicStateCreateInfo dynamic = VkPipelineDynamicStateCreateInfo{
+    sType = VK_STRUCTURE_TYPE_PIPELINE_DYNAMIC_STATE_CREATE_INFO,
+    dynamicStateCount = 2,
+    pDynamicStates = &dynamic_states[0],
+  };
+  u32 color_format = c.format;
+  VkPipelineRenderingCreateInfo rendering = VkPipelineRenderingCreateInfo{
+    sType = VK_STRUCTURE_TYPE_PIPELINE_RENDERING_CREATE_INFO,
+    colorAttachmentCount = 1,
+    pColorAttachmentFormats = &color_format,
+  };
+  VkGraphicsPipelineCreateInfo info = VkGraphicsPipelineCreateInfo{
+    sType = VK_STRUCTURE_TYPE_GRAPHICS_PIPELINE_CREATE_INFO,
+    pNext = &rendering,
+    stageCount = 2,
+    pStages = &stages[0],
+    pVertexInputState = &input,
+    pInputAssemblyState = &assembly,
+    pViewportState = &viewport,
+    pRasterizationState = &raster,
+    pMultisampleState = &multisample,
+    pColorBlendState = &blending,
+    pDynamicState = &dynamic,
+    layout = p.layout,
+    basePipelineIndex = -1,
+  };
+  if c.vk.CreateGraphicsPipelines(c.device, 0, 1, &info, nil, &p.pipeline) != 0 {
+    c.vk.DestroyPipelineLayout(c.device, p.layout, nil);
+    ret .Err("could not create a graphics pipeline");
+  }
+  ret .Ok(p);
+}
+
+impl GpuPipeline {
+  // Binds the pipeline for the draws that follow in this frame.
+  pub bind(VkContext* c) {
+    c.vk.CmdBindPipeline(c.cmd(), VK_PIPELINE_BIND_POINT_GRAPHICS, self.pipeline);
+  }
+
+  // Sets the push constants, `push_size` bytes from `data`.
+  pub push(VkContext* c, raw* data) {
+    c.vk.CmdPushConstants(
+      c.cmd(),
+      self.layout,
+      VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT,
+      0,
+      self.push_size,
+      data
+    );
+  }
+
+  pub free(VkContext* c) {
+    c.vk.DestroyPipeline(c.device, self.pipeline, nil);
+    c.vk.DestroyPipelineLayout(c.device, self.layout, nil);
+  }
+}

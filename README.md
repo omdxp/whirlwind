@@ -44,8 +44,9 @@ one, which is how CI runs it.
   OpenGL 3.3 core context and a shader all work.
 - `ww batch`: 20,000 bouncing sprites through the sprite batcher, with text
   in the built-in font. `-count N` and `-uncapped` work as in `swarm`.
-- `ww vk`: a window cleared through Vulkan 1.3, the first step of the
-  Vulkan backend; it names the GPU and the Vulkan version it found.
+- `ww vk`: the same spinning triangle as `ww gl`, drawn through Vulkan 1.3
+  from the same shader source; it names the GPU and the Vulkan version it
+  found.
 
 ## What's in the engine
 
@@ -76,9 +77,20 @@ calls at run time, `shader` compiles GLSL programs, `texture` uploads
 images, and `batch` draws sprites, rectangles and text from one vertex
 buffer, a draw call per texture. `font8x8` holds the built-in font, public
 domain 8 by 8 glyphs. `vkcontext` is the Vulkan side so far: the instance, the
-window's surface, the device, the swapchain and frames drawn with dynamic
-rendering. `src/vulkan/` holds the Vulkan bindings, loaded at run time,
+window's surface, the device, the swapchain, frames drawn with dynamic
+rendering, and buffers the CPU writes directly; `vkpipeline` builds
+pipelines from SPIR-V. `src/vulkan/` holds the Vulkan bindings, loaded at run time,
 and `src/glfw/` the GLFW bindings.
+
+## Shaders
+
+Shaders are written once, in `shaders/`, in Vulkan's GLSL with per-draw
+values in a push constant block. `scripts/build-shaders.sh` compiles each
+one to SPIR-V for Vulkan and to GLSL 330 for OpenGL, into
+`src/gpu/shaders.fn`. That file is committed, so building Whirlwind needs
+neither tool; after editing a shader, run the script, which needs
+`glslangValidator` and `spirv-cross` (Homebrew `glslang spirv-cross`,
+Ubuntu `glslang-tools spirv-cross`).
 
 ## License
 
