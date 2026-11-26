@@ -321,8 +321,6 @@ impl VkQuads {
     VkContext* c = self.ctx;
     raw* cmd = c.cmd();
     self.pipe.bind(c);
-    u64 offset = 0;
-    c.vk.CmdBindVertexBuffers(cmd, 0, 1, &self.frames[c.slot()].buffer, &offset);
     c.vk.CmdBindIndexBuffer(cmd, self.indices.buffer, 0, VK_INDEX_TYPE_UINT32);
   }
 }
@@ -371,14 +369,11 @@ impl VkQuads as QuadSink {
       );
       self.bound = texture;
     }
-    c.vk.CmdDrawIndexed(
-      c.cmd(),
-      (quads * 6) as u32,
-      1,
-      0,
-      (self.used * 4) as i32,
-      0
-    );
+    // Each draw binds the buffer where its own vertices start rather than
+    // passing a vertex offset, which some layered drivers ignore.
+    u64 offset = at as u64;
+    c.vk.CmdBindVertexBuffers(c.cmd(), 0, 1, &frame.buffer, &offset);
+    c.vk.CmdDrawIndexed(c.cmd(), (quads * 6) as u32, 1, 0, 0, 0);
     self.used += quads;
   }
 
