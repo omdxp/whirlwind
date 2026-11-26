@@ -47,8 +47,10 @@ jobs:
         if: runner.os == 'Windows'
         uses: ssciwr/setup-mesa-dist-win@v3
 
-      # And Mesa's software Vulkan driver, lavapipe, from the same release,
-      # kept where the registry tells the Vulkan loader to find it. The
+      # And Mesa's software Vulkan driver, lavapipe, kept where the registry
+      # tells the Vulkan loader to find it. It is pinned to 25.3.6, built
+      # with LLVM 21: the 26.x releases' LLVM 22 fails to compile the
+      # masked gathers in compute shaders ("Cannot select ... MGATHER"). The
       # runner is elevated, and an elevated process's loader ignores the
       # driver environment variables, so the registry is the only way.
       - name: Install a software Vulkan driver on Windows
@@ -58,16 +60,13 @@ jobs:
           $dir = Join-Path $env:RUNNER_TEMP "mesa-vulkan"
           New-Item -ItemType Directory -Force $dir | Out-Null
           $archive = Join-Path $dir "mesa.7z"
-          Invoke-WebRequest "https://github.com/pal1000/mesa-dist-win/releases/download/26.0.3/mesa3d-26.0.3-release-msvc.7z" -OutFile $archive
+          Invoke-WebRequest "https://github.com/pal1000/mesa-dist-win/releases/download/25.3.6/mesa3d-25.3.6-release-msvc.7z" -OutFile $archive
           7z x $archive "-o$dir" x64 | Out-Null
           $icd = Join-Path $dir "x64\lvp_icd.x86_64.json"
           if (-not (Test-Path $icd)) { throw "lavapipe's driver manifest is missing from the Mesa release" }
           $key = "HKLM:\SOFTWARE\Khronos\Vulkan\Drivers"
           if (-not (Test-Path $key)) { New-Item -Path $key -Force | Out-Null }
           New-ItemProperty -Path $key -Name $icd -Value 0 -PropertyType DWord -Force | Out-Null
-          # This release's LLVM fails to compile a 256-bit masked gather in
-          # compute shaders; 128-bit vectors avoid it.
-          "LP_NATIVE_VECTOR_WIDTH=128" >> $env:GITHUB_ENV
 
       - name: Fetch GLFW
         run: bash scripts/fetch-glfw.sh
