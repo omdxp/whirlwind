@@ -1,0 +1,274 @@
+// A model: meshes, the materials they're drawn with, and the parts that
+// place a mesh in the model with a material. A model loads from glTF
+// (`gltf`), and `ww cook` writes it as a cooked file, which loads with no
+// parsing: little-endian, a header, then each mesh's floats and indices,
+// then the materials, then the parts.
+
+use vmath;
+use mesh;
+use std.vec;
+use std.fs;
+use std.result;
+use std.error;
+use std.c.mem;
+
+// "WWM1", the first four bytes of a cooked model.
+const u32 COOKED_MAGIC = 0x314D5757;
+
+pub compound ModelMaterial {
+  // sRGB base color and alpha.
+  f32[4] color;
+  f32 metallic;
+  f32 roughness;
+}
+
+// A mesh placed in the model.
+pub compound ModelPart {
+  // Index into `meshes`.
+  num mesh;
+  // Index into `materials`, or -1 for the default.
+  num material;
+  // Where the mesh sits in the model.
+  Mat4 world;
+}
+
+pub compound Model {
+  Vec<MeshData> meshes;
+  Vec<ModelMaterial> materials;
+  Vec<ModelPart> parts;
+}
+
+pub fun model_new() Model {
+  Model m;
+  m.meshes.init(4);
+  m.materials.init(4);
+  m.parts.init(4);
+  ret m;
+}
+
+// The material drawn when a part names none: light grey, rough.
+pub fun default_material() ModelMaterial {
+  ret ModelMaterial{
+    color = [0.8, 0.8, 0.8, 1],
+    metallic = 0,
+    roughness = 1
+  };
+}
+
+// Appends the bytes of `value` to `out`.
+fun put_u32(Vec<u8>* out, u32 value) {
+  u32 v = value;
+  out.push_many(&v as u8*, 4);
+}
+
+fun put_f32s(Vec<u8>* out, f32* values, num count) {
+  out.push_many(values as u8*, count * 4);
+}
+
+// Reads from a cooked file's bytes, failing once it runs past the end.
+compound Cursor {
+  Vec<u8>* bytes;
+  num at;
+  flag ended;
+}
+
+impl Cursor {
+  take(raw* dst, num n) {
+    if self.at + n > self.bytes.len() {
+      self.ended = true;
+      ret;
+    }
+    memcpy(dst, &self.bytes.data[self.at], n);
+    self.at += n;
+  }
+
+  u32() u32 {
+    u32 v = 0;
+    self.take(&v, 4);
+    ret v;
+  }
+}
+
+impl Model {
+  // The corners of the box holding every part, in model space.
+  pub bounds(Vec3* lo, Vec3* hi) {
+    f32 big = 1000000000;
+    *lo = vec3_splat(big);
+    *hi = vec3_splat(-big);
+    for part : self.parts {
+      MeshData* m = self.meshes.get_ptr(part.mesh);
+      num v = 0;
+      num n = m.vertex_count();
+      for v < n {
+        num at = v * MESH_FLOATS;
+        Vec3 p = part.world.transform_point(
+          vec3(
+            m.vertices.get(at),
+            m.vertices.get(at + 1),
+            m.vertices.get(at + 2)
+          )
+        );
+        *lo = vec3(
+          min_f32(lo.x(), p.x()),
+          min_f32(lo.y(), p.y()),
+          min_f32(lo.z(), p.z())
+        );
+        *hi = vec3(
+          max_f32(hi.x(), p.x()),
+          max_f32(hi.y(), p.y()),
+          max_f32(hi.z(), p.z())
+        );
+        v += 1;
+      }
+    }
+  }
+
+  // Writes the model as a cooked file at `path`.
+  pub save(str path) Result<flag, Error> {
+    Vec<u8> out;
+    out.init(1024);
+    defer out.free();
+    put_u32(&out, COOKED_MAGIC);
+    put_u32(&out, self.meshes.len() as u32);
+    put_u32(&out, self.materials.len() as u32);
+    put_u32(&out, self.parts.len() as u32);
+    for m : self.meshes {
+      put_u32(&out, m.vertices.len() as u32);
+      put_u32(&out, m.indices.len() as u32);
+      put_f32s(&out, m.vertices.data, m.vertices.len());
+      out.push_many(m.indices.data as u8*, m.indices.len() * 4);
+    }
+    for mat : self.materials {
+      ModelMaterial copy = mat;
+      put_f32s(&out, &copy.color[0], 4);
+      put_f32s(&out, &copy.metallic, 1);
+      put_f32s(&out, &copy.roughness, 1);
+    }
+    for part : self.parts {
+      put_u32(&out, part.mesh as u32);
+      put_u32(&out, (part.material + 1) as u32);
+      f32[16] world;
+      part.world.store(&world[0]);
+      put_f32s(&out, &world[0], 16);
+    }
+    ret write_binary(path, out.data, out.len());
+  }
+
+  pub free() {
+    for m : self.meshes {
+      m.free();
+    }
+    self.meshes.free();
+    self.materials.free();
+    self.parts.free();
+  }
+}
+
+// Loads the cooked model at `path`.
+pub fun model_load(str path) Result<Model, Error> {
+  Model m = model_new();
+  let read = read_binary(path);
+  if read.is_err() {
+    ret .Err(read.unwrap_err());
+  }
+  Vec<u8> bytes = read.unwrap();
+  defer bytes.free();
+  Cursor c = Cursor{bytes = &bytes, at = 0, ended = false};
+  if c.u32() != COOKED_MAGIC {
+    ret err_kind(.Parse, "not a cooked Whirlwind model", m);
+  }
+  num meshes = c.u32() as num;
+  num materials = c.u32() as num;
+  num parts = c.u32() as num;
+  num i = 0;
+  for i < meshes && !c.ended {
+    num floats = c.u32() as num;
+    num indices = c.u32() as num;
+    MeshData mesh = mesh_new();
+    num k = 0;
+    for k < floats && !c.ended {
+      f32 f = 0;
+      c.take(&f, 4);
+      mesh.vertices.push(f);
+      k += 1;
+    }
+    k = 0;
+    for k < indices && !c.ended {
+      mesh.indices.push(c.u32());
+      k += 1;
+    }
+    m.meshes.push(mesh);
+    i += 1;
+  }
+  i = 0;
+  for i < materials && !c.ended {
+    ModelMaterial mat = default_material();
+    c.take(&mat.color[0], 16);
+    c.take(&mat.metallic, 4);
+    c.take(&mat.roughness, 4);
+    m.materials.push(mat);
+    i += 1;
+  }
+  i = 0;
+  for i < parts && !c.ended {
+    num mesh_index = c.u32() as num;
+    num material = (c.u32() as num) - 1;
+    f32[16] world;
+    c.take(&world[0], 64);
+    if mesh_index >= m.meshes.len() || material >= m.materials.len() {
+      c.ended = true;
+    }
+    m.parts.push(
+      ModelPart{mesh = mesh_index, material = material, world = mat4_load(&world[0])}
+    );
+    i += 1;
+  }
+  if c.ended {
+    m.free();
+    ret err_kind(
+      .Parse,
+      "a cooked model ended early or points past its own data",
+      model_new()
+    );
+  }
+  ret .Ok(m);
+}
+
+test "a model cooks and loads back the same" {
+  Model m = model_new();
+  m.meshes.push(mesh_cube(2));
+  m.materials.push(
+    ModelMaterial{
+      color = [1, 0.5, 0.25, 1],
+      metallic = 0.5,
+      roughness = 0.25
+    }
+  );
+  m.parts.push(
+    ModelPart{mesh = 0, material = 0, world = mat4_translation(vec3(1, 2, 3))}
+  );
+  m.parts.push(ModelPart{mesh = 0, material = -1, world = mat4_identity()});
+  str path = "fun-out/cook-test.wwm";
+  assert m.save(path).is_ok(), "expected the model written";
+  let back = model_load(path);
+  assert back.is_ok(), "expected the model read back";
+  Model b = back.unwrap();
+  assert b.meshes.len() == 1 && b.parts.len() == 2 && b.materials.len() == 1, "expected the same counts";
+  assert b.meshes.get(0).indices.len() == 36, "expected the cube's triangles";
+  assert b.materials.get(0).color[1] == 0.5, "expected the material's color";
+  assert b.parts.get(1).material == -1, "expected the default material kept";
+  Vec3 lo = vec3_splat(0);
+  Vec3 hi = vec3_splat(0);
+  b.bounds(&lo, &hi);
+  assert lo.x() == -1 && hi.y() == 3 && hi.z() == 4, "expected the bounds of both parts";
+  m.free();
+  b.free();
+  _ = remove_file(path);
+}
+
+test "a file that isn't a cooked model is refused" {
+  str path = "fun-out/not-a-model.wwm";
+  _ = write_string(path, "hello");
+  assert model_load(path).is_err(), "expected the wrong magic refused";
+  _ = remove_file(path);
+}

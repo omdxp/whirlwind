@@ -1,0 +1,590 @@
+// Loads glTF 2.0 into a `Model`: a `.gltf` with its buffers in files next
+// to it or inline as base64, or a binary `.glb`. Triangle primitives come
+// across with positions, normals (made from the triangles when absent),
+// and first texture coordinates; materials with their base color, metallic
+// and roughness factors; and the default scene's nodes, their transforms
+// combined down the hierarchy. Textures, skins and animation are not read.
+
+use vmath;
+use mesh;
+use model;
+use std.json;
+use std.vec;
+use std.fs;
+use std.path;
+use std.base64;
+use std.string;
+use std.result;
+use std.error;
+use std.option;
+use std.math;
+use std.c.mem;
+
+// A glb file's magic, "glTF", and its two chunk types.
+const u32 GLB_MAGIC = 0x46546C67;
+const u32 GLB_JSON = 0x4E4F534A;
+const u32 GLB_BIN = 0x004E4942;
+
+// The parts of a glTF file being read.
+compound Gltf {
+  JsonValue doc;
+  Vec<Vec<u8>> buffers;
+  // For each glTF mesh, where its primitives start in the model's
+  // meshes, and how many there are.
+  Vec<num> mesh_first;
+  Vec<num> mesh_count;
+  // The glTF material of each mesh added to the model, by the same
+  // index, or -1.
+  Vec<num> mesh_material_slots;
+  // Why reading failed, or "".
+  str error;
+}
+
+// The number at `key` in object `v`, or `fallback`.
+fun num_of(JsonValue v, str key, dec fallback) dec {
+  let field = v.get(key);
+  if field.is_none() {
+    ret fallback;
+  }
+  let n = field.unwrap().as_num();
+  if n.is_none() {
+    ret fallback;
+  }
+  ret n.unwrap();
+}
+
+// The array at `key` in `v`, or null when absent.
+fun list_of(JsonValue v, str key) JsonValue {
+  let field = v.get(key);
+  if field.is_none() {
+    ret .Null;
+  }
+  ret field.unwrap();
+}
+
+// Element `i` of array `v`, or null.
+fun item(JsonValue v, num i) JsonValue {
+  let got = v.index(i);
+  if got.is_none() {
+    ret .Null;
+  }
+  ret got.unwrap();
+}
+
+// Floats per element of an accessor type.
+fun components(str kind) num {
+  if equals(kind, "SCALAR") {
+    ret 1;
+  }
+  if equals(kind, "VEC2") {
+    ret 2;
+  }
+  if equals(kind, "VEC3") {
+    ret 3;
+  }
+  if equals(kind, "VEC4") {
+    ret 4;
+  }
+  if equals(kind, "MAT4") {
+    ret 16;
+  }
+  ret 0;
+}
+
+fun component_size(num kind) num {
+  if kind == 5120 || kind == 5121 {
+    ret 1;
+  }
+  if kind == 5122 || kind == 5123 {
+    ret 2;
+  }
+  ret 4;
+}
+
+impl Gltf {
+  fail(str why) {
+    if equals(self.error, "") {
+      self.error = why;
+    }
+  }
+
+  // Loads every buffer: from the glb's binary chunk, an inline base64
+  // `data:` URI, or a file beside the glTF in `dir`.
+  load_buffers(str dir, Vec<u8>* glb_bin) {
+    JsonValue list = list_of(self.doc, "buffers");
+    num i = 0;
+    for i < list.len() {
+      JsonValue b = item(list, i);
+      let uri_field = b.get("uri");
+      Vec<u8> bytes;
+      bytes.init(0);
+      if uri_field.is_none() {
+        if glb_bin != nil {
+          bytes.push_many(glb_bin.data, glb_bin.len());
+        } else {
+          self.fail("a buffer has no data");
+        }
+      } else {
+        str uri = uri_field.unwrap().as_str().unwrap_or("");
+        if starts_with(uri, "data:") {
+          num comma = index_of_char(uri, ',');
+          let decoded = decode(substr(uri, comma + 1, len(uri) - comma - 1));
+          if comma < 0 || decoded.is_err() {
+            self.fail("a buffer's base64 data doesn't decode");
+          } else {
+            bytes.free();
+            bytes = decoded.unwrap();
+          }
+        } else {
+          let read = read_binary(path_join(dir, uri));
+          if read.is_err() {
+            self.fail(format("could not read buffer {str}", uri));
+          } else {
+            bytes.free();
+            bytes = read.unwrap();
+          }
+        }
+      }
+      if bytes.len() < num_of(b, "byteLength", 0) as num {
+        self.fail("a buffer is shorter than it says");
+      }
+      self.buffers.push(bytes);
+      i += 1;
+    }
+  }
+
+  // Where accessor `index`'s elements start, how far apart they are,
+  // their component type and count, and how many there are; false when
+  // it points outside its buffer.
+  locate(num index, u8** base, num* stride, num* kind, num* comps, num* count) flag {
+    JsonValue a = item(list_of(self.doc, "accessors"), index);
+    *kind = num_of(a, "componentType", 5126) as num;
+    *comps = components(list_of(a, "type").as_str().unwrap_or(""));
+    *count = num_of(a, "count", 0) as num;
+    num view_index = num_of(a, "bufferView", -1) as num;
+    if view_index < 0 || *comps == 0 {
+      ret false;
+    }
+    JsonValue view = item(list_of(self.doc, "bufferViews"), view_index);
+    num buffer = num_of(view, "buffer", 0) as num;
+    if buffer < 0 || buffer >= self.buffers.len() {
+      ret false;
+    }
+    num offset = (num_of(view, "byteOffset", 0) + num_of(a, "byteOffset", 0)) as num;
+    num element = *comps * component_size(*kind);
+    *stride = num_of(view, "byteStride", element as dec) as num;
+    Vec<u8>* bytes = self.buffers.get_ptr(buffer);
+    if *count > 0 && offset + (*count - 1) * *stride + element > bytes.len() {
+      ret false;
+    }
+    *base = &bytes.data[offset];
+    ret true;
+  }
+
+  // Accessor `index` as floats, `want` per element (padding with zeros).
+  floats(num index, num want) Vec<f32> {
+    Vec<f32> out;
+    out.init(16);
+    u8* base = nil;
+    num stride = 0;
+    num kind = 0;
+    num comps = 0;
+    num count = 0;
+    if !self.locate(index, &base, &stride, &kind, &comps, &count) || kind != 5126 {
+      self.fail("an attribute isn't floats inside its buffer");
+      ret out;
+    }
+    num i = 0;
+    for i < count {
+      num c = 0;
+      for c < want {
+        f32 f = 0;
+        if c < comps {
+          memcpy(&f, &base[i * stride + c * 4], 4);
+        }
+        out.push(f);
+        c += 1;
+      }
+      i += 1;
+    }
+    ret out;
+  }
+
+  // Accessor `index` as triangle indices.
+  indices(num index) Vec<u32> {
+    Vec<u32> out;
+    out.init(16);
+    u8* base = nil;
+    num stride = 0;
+    num kind = 0;
+    num comps = 0;
+    num count = 0;
+    if !self.locate(index, &base, &stride, &kind, &comps, &count) || comps != 1 {
+      self.fail("indices aren't inside their buffer");
+      ret out;
+    }
+    num i = 0;
+    for i < count {
+      u8* at = &base[i * stride];
+      if kind == 5121 {
+        out.push(at[0] as u32);
+      } elif kind == 5123 {
+        u16 v = 0;
+        memcpy(&v, at, 2);
+        out.push(v as u32);
+      } else {
+        u32 v = 0;
+        memcpy(&v, at, 4);
+        out.push(v);
+      }
+      i += 1;
+    }
+    ret out;
+  }
+
+  // Adds every glTF mesh's triangle primitives to `m`.
+  load_meshes(Model* m) {
+    JsonValue list = list_of(self.doc, "meshes");
+    num i = 0;
+    for i < list.len() {
+      self.mesh_first.push(m.meshes.len());
+      JsonValue prims = list_of(item(list, i), "primitives");
+      num p = 0;
+      num added = 0;
+      for p < prims.len() {
+        JsonValue prim = item(prims, p);
+        // Only triangle lists, mode 4, which is the default.
+        if num_of(prim, "mode", 4) as num == 4 && self.load_primitive(prim, m) {
+          added += 1;
+        }
+        p += 1;
+      }
+      self.mesh_count.push(added);
+      i += 1;
+    }
+  }
+
+  // Adds one primitive as a mesh, remembering its material on the mesh's
+  // slot; false when it had no positions.
+  load_primitive(JsonValue prim, Model* m) flag {
+    JsonValue attrs = list_of(prim, "attributes");
+    num pos_at = num_of(attrs, "POSITION", -1) as num;
+    if pos_at < 0 {
+      ret false;
+    }
+    Vec<f32> pos = self.floats(pos_at, 3);
+    defer pos.free();
+    num n = pos.len() / 3;
+    Vec<f32> normals;
+    num normal_at = num_of(attrs, "NORMAL", -1) as num;
+    if normal_at >= 0 {
+      normals = self.floats(normal_at, 3);
+    } else {
+      normals.init(0);
+    }
+    defer normals.free();
+    Vec<f32> uvs;
+    num uv_at = num_of(attrs, "TEXCOORD_0", -1) as num;
+    if uv_at >= 0 {
+      uvs = self.floats(uv_at, 2);
+    } else {
+      uvs.init(0);
+    }
+    defer uvs.free();
+    MeshData mesh = mesh_new();
+    num v = 0;
+    for v < n {
+      Vec3 p = vec3(pos.get(v * 3), pos.get(v * 3 + 1), pos.get(v * 3 + 2));
+      Vec3 nrm = vec3(0, 0, 0);
+      if normals.len() == n * 3 {
+        nrm = vec3(
+          normals.get(v * 3),
+          normals.get(v * 3 + 1),
+          normals.get(v * 3 + 2)
+        );
+      }
+      f32 u = 0;
+      f32 t = 0;
+      if uvs.len() == n * 2 {
+        u = uvs.get(v * 2);
+        t = uvs.get(v * 2 + 1);
+      }
+      _ = mesh.vertex(p, nrm, u, t);
+      v += 1;
+    }
+    num index_at = num_of(prim, "indices", -1) as num;
+    if index_at >= 0 {
+      Vec<u32> idx = self.indices(index_at);
+      for k : idx {
+        if (k as num) < n {
+          mesh.indices.push(k);
+        }
+      }
+      idx.free();
+    } else {
+      num k = 0;
+      for k < n {
+        mesh.indices.push(k as u32);
+        k += 1;
+      }
+    }
+    // Whole triangles only.
+    mesh.indices.len = mesh.indices.len() - mesh.indices.len() % 3;
+    if normals.len() != n * 3 {
+      mesh_smooth_normals(&mesh);
+    }
+    m.meshes.push(mesh);
+    self.mesh_material_slots.push(num_of(prim, "material", -1) as num);
+    ret true;
+  }
+
+  // Adds the materials' base color, metallic and roughness factors.
+  load_materials(Model* m) {
+    JsonValue list = list_of(self.doc, "materials");
+    num i = 0;
+    for i < list.len() {
+      JsonValue pbr = list_of(item(list, i), "pbrMetallicRoughness");
+      ModelMaterial mat = default_material();
+      mat.color = [1, 1, 1, 1];
+      JsonValue factor = list_of(pbr, "baseColorFactor");
+      num c = 0;
+      for c < 4 && c < factor.len() {
+        mat.color[c] = item(factor, c).as_num().unwrap_or(1) as f32;
+        c += 1;
+      }
+      mat.metallic = num_of(pbr, "metallicFactor", 1) as f32;
+      mat.roughness = num_of(pbr, "roughnessFactor", 1) as f32;
+      m.materials.push(mat);
+      i += 1;
+    }
+  }
+
+  // Node `index`'s own transform.
+  local(JsonValue node) Mat4 {
+    JsonValue matrix = list_of(node, "matrix");
+    if matrix.len() == 16 {
+      f32[16] cols;
+      num i = 0;
+      for i < 16 {
+        cols[i] = item(matrix, i).as_num().unwrap_or(0) as f32;
+        i += 1;
+      }
+      ret mat4_load(&cols[0]);
+    }
+    JsonValue t = list_of(node, "translation");
+    JsonValue r = list_of(node, "rotation");
+    JsonValue s = list_of(node, "scale");
+    Vec3 tv = vec3(0, 0, 0);
+    Quat rq = quat_identity();
+    Vec3 sv = vec3(1, 1, 1);
+    if t.len() == 3 {
+      tv = vec3(
+        item(t, 0).as_num().unwrap_or(0) as f32,
+        item(t, 1).as_num().unwrap_or(0) as f32,
+        item(t, 2).as_num().unwrap_or(0) as f32
+      );
+    }
+    if r.len() == 4 {
+      rq = quat(
+        item(r, 0).as_num().unwrap_or(0) as f32,
+        item(r, 1).as_num().unwrap_or(0) as f32,
+        item(r, 2).as_num().unwrap_or(0) as f32,
+        item(r, 3).as_num().unwrap_or(1) as f32
+      );
+    }
+    if s.len() == 3 {
+      sv = vec3(
+        item(s, 0).as_num().unwrap_or(1) as f32,
+        item(s, 1).as_num().unwrap_or(1) as f32,
+        item(s, 2).as_num().unwrap_or(1) as f32
+      );
+    }
+    ret mat4_trs(tv, rq, sv);
+  }
+
+  // Adds node `index` and its children under `parent`, `depth` levels
+  // down, which stops a node list that loops back on itself.
+  place(num index, Mat4 parent, num depth, Model* m) {
+    JsonValue nodes = list_of(self.doc, "nodes");
+    if index < 0 || index >= nodes.len() || depth > 64 {
+      self.fail("a node points past the node list, or nodes nest in a loop");
+      ret;
+    }
+    JsonValue node = item(nodes, index);
+    Mat4 world = parent * self.local(node);
+    num mesh_index = num_of(node, "mesh", -1) as num;
+    if mesh_index >= 0 && mesh_index < self.mesh_first.len() {
+      num first = self.mesh_first.get(mesh_index);
+      num k = 0;
+      for k < self.mesh_count.get(mesh_index) {
+        num material = self.mesh_material_slots.get(first + k);
+        if material >= m.materials.len() {
+          material = -1;
+        }
+        m.parts.push(ModelPart{mesh = first + k, material = material, world = world});
+        k += 1;
+      }
+    }
+    JsonValue children = list_of(node, "children");
+    num c = 0;
+    for c < children.len() {
+      self.place(
+        item(children, c).as_num().unwrap_or(-1) as num,
+        world,
+        depth + 1,
+        m
+      );
+      c += 1;
+    }
+  }
+}
+
+// Reads the glb container in `bytes`: its JSON chunk into `json` and its
+// binary chunk, when it has one, into `bin`.
+fun split_glb(Vec<u8>* bytes, str* json, Vec<u8>* bin) str {
+  if bytes.len() < 20 {
+    ret "a glb file shorter than its header";
+  }
+  u32[3] header;
+  memcpy(&header[0], bytes.data, 12);
+  if header[0] != GLB_MAGIC || header[1] != 2 {
+    ret "not a glTF 2.0 glb file";
+  }
+  num at = 12;
+  num total = min_num(header[2] as num, bytes.len());
+  for at + 8 <= total {
+    u32[2] chunk;
+    memcpy(&chunk[0], &bytes.data[at], 8);
+    num size = chunk[0] as num;
+    at += 8;
+    if at + size > total {
+      ret "a glb chunk runs past the end of the file";
+    }
+    if chunk[1] == GLB_JSON {
+      str text = malloc(size + 1);
+      memcpy(text, &bytes.data[at], size);
+      text[size] = '\0';
+      *json = text;
+    } elif chunk[1] == GLB_BIN && bin.len() == 0 {
+      bin.push_many(&bytes.data[at], size);
+    }
+    at += size;
+  }
+  if *json == nil {
+    ret "a glb file without its JSON chunk";
+  }
+  ret "";
+}
+
+// Loads the glTF or glb file at `path`.
+pub fun gltf_load(str path) Result<Model, Error> {
+  Model m = model_new();
+  str json = nil;
+  Vec<u8> bin;
+  bin.init(0);
+  defer bin.free();
+  if equals(extname(path), ".glb") {
+    let read = read_binary(path);
+    if read.is_err() {
+      ret .Err(read.unwrap_err());
+    }
+    Vec<u8> bytes = read.unwrap();
+    str bad = split_glb(&bytes, &json, &bin);
+    bytes.free();
+    if !equals(bad, "") {
+      ret err_kind(.Parse, bad, m);
+    }
+  } else {
+    json = read_to_string(path);
+    if json == nil {
+      ret err_kind(.Io, format("could not read {str}", path), m);
+    }
+  }
+  let parsed = parse(json);
+  free(json);
+  if parsed.is_err() {
+    ret err_kind(.Parse, "the glTF JSON doesn't parse", m);
+  }
+  Gltf g = Gltf{doc = parsed.unwrap(), error = ""};
+  g.buffers.init(2);
+  g.mesh_first.init(4);
+  g.mesh_count.init(4);
+  g.mesh_material_slots.init(4);
+  defer g.doc.free();
+  g.load_buffers(dirname(path), bin.len() > 0 ? & bin : nil);
+  if equals(g.error, "") {
+    g.load_materials(&m);
+    g.load_meshes(&m);
+    JsonValue scenes = list_of(g.doc, "scenes");
+    JsonValue scene = item(scenes, num_of(g.doc, "scene", 0) as num);
+    JsonValue roots = list_of(scene, "nodes");
+    num r = 0;
+    for r < roots.len() {
+      g.place(
+        item(roots, r).as_num().unwrap_or(-1) as num,
+        mat4_identity(),
+        0,
+        &m
+      );
+      r += 1;
+    }
+  }
+  for b : g.buffers {
+    b.free();
+  }
+  g.buffers.free();
+  g.mesh_first.free();
+  g.mesh_count.free();
+  g.mesh_material_slots.free();
+  if !equals(g.error, "") {
+    m.free();
+    ret err_kind(.Parse, g.error, model_new());
+  }
+  ret .Ok(m);
+}
+
+test "a binary glb loads its box with vertex positions and indices" {
+  let loaded = gltf_load("assets/models/box-vertex-colors/BoxVertexColors.glb");
+  assert loaded.is_ok(), "expected the glb to load";
+  Model m = loaded.unwrap();
+  defer m.free();
+  assert m.parts.len() >= 1 && m.meshes.len() >= 1, "expected a placed mesh";
+  assert m.meshes.get(0).indices.len() == 36, "expected a box's twelve triangles";
+  Vec3 lo = vec3_splat(0);
+  Vec3 hi = vec3_splat(0);
+  m.bounds(&lo, &hi);
+  assert hi.x() - lo.x() > 0.9 && hi.x() - lo.x() < 1.1, "expected a unit box";
+}
+
+test "an inline base64 glTF places one mesh at two nodes" {
+  let loaded = gltf_load("assets/models/simple-meshes/SimpleMeshes.gltf");
+  assert loaded.is_ok(), "expected the embedded glTF to load";
+  Model m = loaded.unwrap();
+  defer m.free();
+  assert m.meshes.len() == 1 && m.parts.len() == 2, "expected one mesh used twice";
+  assert m.meshes.get(0).indices.len() == 3, "expected one triangle";
+  Vec3 lo = vec3_splat(0);
+  Vec3 hi = vec3_splat(0);
+  m.bounds(&lo, &hi);
+  assert hi.x() == 2, "expected the second copy moved one along x";
+}
+
+test "a glTF with its buffer beside it loads every part" {
+  let loaded = gltf_load("assets/models/lantern/Lantern.gltf");
+  assert loaded.is_ok(), "expected the lantern to load";
+  Model m = loaded.unwrap();
+  defer m.free();
+  assert m.parts.len() == 3 && m.materials.len() == 1, "expected the lantern's three parts and its material";
+  Vec3 lo = vec3_splat(0);
+  Vec3 hi = vec3_splat(0);
+  m.bounds(&lo, &hi);
+  assert hi.y() > 20 && lo.y() > -1, "expected a lantern standing about 25 high";
+}
+
+test "a missing or broken file is an error" {
+  assert gltf_load("assets/models/none.gltf").is_err(), "expected a missing file refused";
+  str path = "fun-out/broken.gltf";
+  _ = write_string(path, "{ not json");
+  assert gltf_load(path).is_err(), "expected broken JSON refused";
+  _ = remove_file(path);
+}

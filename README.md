@@ -49,8 +49,12 @@ one, which is how CI runs it.
   from the same shader source; it names the GPU and the Vulkan version it
   found.
 - `ww world`: a camera circling cubes and spheres on a ground plane, lit
-  by the sun and the sky, with depth, through Vulkan. Milestone 3's first
-  step; `-uncapped` works as in `swarm`.
+  by the sun and the sky, with depth, through Vulkan. `-model FILE` stands
+  a glTF, glb or cooked model in the middle; `-uncapped` works as in
+  `swarm`.
+- `ww cook IN OUT`: reads a glTF or glb model and writes it as a cooked
+  model, which loads with no parsing:
+  `ww cook assets/models/lantern/Lantern.gltf fun-out/lantern.wwm`.
 - `ww particles`: a million particles a compute shader moves on the GPU,
   drawn with an indirect draw whose count the GPU writes itself, so the CPU
   never touches them after the first frame. Vulkan only; `-count N` and
@@ -71,6 +75,9 @@ one, which is how CI runs it.
   projections and a view matrix. `math` holds 2D helpers on `Vector2`.
 - `ecs`: entities with generations, components in packed sparse-set
   stores, and a schedule of systems.
+- `gltf`: loads glTF 2.0 and glb files, with buffers beside them or
+  inline as base64, into a `model`: meshes, materials and the parts placing
+  them. `model` also cooks a model to a file and loads it back.
 - `mesh`: triangle meshes on the CPU, eight floats a vertex, with cubes,
   planes and spheres made in code.
 - `sprite`: texture atlases, frame animation, and a canvas for drawing
@@ -115,6 +122,12 @@ here, as compute shaders and storage buffers, and get no GLSL. That file is comm
 neither tool; after editing a shader, run the script, which needs
 `glslangValidator` and `spirv-cross` (Homebrew `glslang spirv-cross`,
 Ubuntu `glslang-tools spirv-cross`).
+
+## Assets
+
+`assets/models/` holds sample models from the Khronos glTF Sample Assets,
+each with its own `LICENSE.md`; the Lantern, BoxVertexColors and
+SimpleMeshes models are CC0.
 
 ## License
 

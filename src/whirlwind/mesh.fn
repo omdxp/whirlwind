@@ -65,6 +65,57 @@ impl MeshData {
   }
 }
 
+// Gives every vertex of `m` the average of the normals of the triangles
+// that use it, weighted by their area.
+pub fun mesh_smooth_normals(MeshData* m) {
+  num n = m.vertex_count();
+  num v = 0;
+  for v < n {
+    m.vertices.set(v * MESH_FLOATS + 3, 0);
+    m.vertices.set(v * MESH_FLOATS + 4, 0);
+    m.vertices.set(v * MESH_FLOATS + 5, 0);
+    v += 1;
+  }
+  num t = 0;
+  for t + 2 < m.indices.len() {
+    num[3] at;
+    Vec3[3] p;
+    num k = 0;
+    for k < 3 {
+      at[k] = (m.indices.get(t + k) as num) * MESH_FLOATS;
+      p[k] = vec3(
+        m.vertices.get(at[k]),
+        m.vertices.get(at[k] + 1),
+        m.vertices.get(at[k] + 2)
+      );
+      k += 1;
+    }
+    Vec3 face = (p[1] - p[0]).cross(p[2] - p[0]);
+    k = 0;
+    for k < 3 {
+      m.vertices.set(at[k] + 3, m.vertices.get(at[k] + 3) + face.x());
+      m.vertices.set(at[k] + 4, m.vertices.get(at[k] + 4) + face.y());
+      m.vertices.set(at[k] + 5, m.vertices.get(at[k] + 5) + face.z());
+      k += 1;
+    }
+    t += 3;
+  }
+  v = 0;
+  for v < n {
+    num at = v * MESH_FLOATS;
+    Vec3 sum = vec3(
+      m.vertices.get(at + 3),
+      m.vertices.get(at + 4),
+      m.vertices.get(at + 5)
+    );
+    Vec3 unit = sum.length() > 0 ? sum.normalize() : vec3(0, 1, 0);
+    m.vertices.set(at + 3, unit.x());
+    m.vertices.set(at + 4, unit.y());
+    m.vertices.set(at + 5, unit.z());
+    v += 1;
+  }
+}
+
 // A cube `size` across, centered on the origin, flat-shaded.
 pub fun mesh_cube(f32 size) MeshData {
   MeshData m = mesh_new();

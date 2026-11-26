@@ -7,6 +7,8 @@ use batchtest;
 use vktest;
 use particles;
 use world;
+use ..whirlwind.model;
+use ..whirlwind.gltf;
 use ..whirlwind.app;
 use ..vulkan.vk;
 use std.io;
@@ -48,7 +50,10 @@ fun _usage() {
     "  particles [-count N] [-frames N] [-uncapped] [-shot FILE]   particles moved by a Vulkan\n                                 compute shader and drawn with a count the GPU writes"
   );
   println(
-    "  world [-frames N] [-uncapped] [-shot FILE]   lit 3D meshes with depth, drawn through Vulkan"
+    "  world [-model FILE] [-frames N] [-uncapped] [-shot FILE]   lit 3D meshes with depth, drawn\n                                 through Vulkan; -model stands a glTF or cooked model in the middle"
+  );
+  println(
+    "  cook IN OUT        cook the glTF or glb model IN into OUT, a file that loads with no parsing"
   );
   println("  version            print the Whirlwind version");
   println("  help               show this message");
@@ -62,6 +67,7 @@ fun main(str[] args) num {
   value_flags.push("count");
   value_flags.push("zoom");
   value_flags.push("gpu");
+  value_flags.push("model");
   let cli = cli_parse_flags(args, &value_flags);
   value_flags.free();
   str command = cli.at_positional(0).unwrap_or("help");
@@ -187,7 +193,12 @@ fun main(str[] args) num {
   }
   if equals(command, "world") {
     num frames = parse_int(cli.get_or("frames", "0"));
-    let stats = run_world(frames, cli.has("uncapped"), cli.get_or("shot", ""));
+    let stats = run_world(
+      frames,
+      cli.has("uncapped"),
+      cli.get_or("shot", ""),
+      cli.get_or("model", "")
+    );
     if stats.frames == NO_WINDOW {
       println_fmt("ww: could not start ({str})", stats.error);
       ret EXIT_NO_WINDOW;
@@ -198,6 +209,42 @@ fun main(str[] args) num {
       stats.frames,
       stats.objects,
       fps
+    );
+    ret 0;
+  }
+  if equals(command, "cook") {
+    let from = cli.at_positional(1);
+    let to = cli.at_positional(2);
+    if from.is_none() || to.is_none() {
+      println("ww: cook takes the model to read and the file to write");
+      ret 1;
+    }
+    let loaded = gltf_load(from.unwrap());
+    if loaded.is_err() {
+      println_fmt(
+        "ww: could not load {str}: {str}",
+        from.unwrap(),
+        loaded.unwrap_err().message
+      );
+      ret 1;
+    }
+    Model m = loaded.unwrap();
+    defer m.free();
+    let saved = m.save(to.unwrap());
+    if saved.is_err() {
+      println_fmt(
+        "ww: could not write {str}: {str}",
+        to.unwrap(),
+        saved.unwrap_err().message
+      );
+      ret 1;
+    }
+    println_fmt(
+      "cooked {str}: {num} meshes, {num} materials, {num} parts",
+      to.unwrap(),
+      m.meshes.len(),
+      m.materials.len(),
+      m.parts.len()
     );
     ret 0;
   }

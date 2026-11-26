@@ -1,6 +1,6 @@
 // The `ww world` scene: lit 3D meshes with depth on Vulkan, a camera
 // circling a ground plane scattered with cubes and spheres, and the 2D
-// overlay drawn over it. Milestone 3's first step.
+// overlay drawn over it. A model, glTF or cooked, can stand in the middle.
 
 use ..whirlwind.types;
 use ..whirlwind.gfx;
@@ -9,10 +9,14 @@ use ..whirlwind.app;
 use ..whirlwind.color;
 use ..whirlwind.vmath;
 use ..whirlwind.mesh;
+use ..whirlwind.model;
+use ..whirlwind.gltf;
 use ..gpu.render3d_vk;
 use std.io;
 use std.math;
 use std.string;
+use std.path;
+use std.vec;
 use std.c.mem;
 
 // What `run_world` reports back.
@@ -35,10 +39,19 @@ compound Prop {
   f32 b;
 }
 
+// The model at `path`: cooked when it ends in `.wwm`, glTF otherwise.
+pub fun load_model(str path) Result<Model, Error> {
+  if equals(extname(path), ".wwm") {
+    ret model_load(path);
+  }
+  ret gltf_load(path);
+}
+
 // Runs the world for `frames` frames, or until the window closes when
-// `frames` is 0. `uncapped` turns vsync off to measure; a non-empty `shot`
+// `frames` is 0, with the model at `model_path` in the middle when it
+// isn't empty. `uncapped` turns vsync off to measure; a non-empty `shot`
 // saves the last frame.
-pub fun run_world(num frames, flag uncapped, str shot) WorldStats {
+pub fun run_world(num frames, flag uncapped, str shot, str model_path) WorldStats {
   WorldStats stats = WorldStats{frames = 0, seconds = 0, objects = 0, error = ""};
   GfxHost* host = malloc(sizeof(GfxHost));
   defer free(host);
@@ -106,6 +119,49 @@ pub fun run_world(num frames, flag uncapped, str shot) WorldStats {
     i += 1;
   }
   stats.objects = count + 1;
+  // The model, scaled to stand six units tall in the middle of the ring.
+  Model shown = model_new();
+  Vec<GpuMesh> shown_meshes;
+  shown_meshes.init(4);
+  Mat4 placed = mat4_identity();
+  if len(model_path) > 0 {
+    let loaded = load_model(model_path);
+    if loaded.is_err() {
+      host.close();
+      stats.frames = NO_WINDOW;
+      stats.error = format(
+        "could not load {str}: {str}",
+        model_path,
+        loaded.unwrap_err().message
+      );
+      ret stats;
+    }
+    shown.free();
+    shown = loaded.unwrap();
+    for md : shown.meshes {
+      MeshData data = md;
+      let up = r.upload(&data);
+      if up.is_err() {
+        host.close();
+        stats.frames = NO_WINDOW;
+        stats.error = "could not upload the model";
+        ret stats;
+      }
+      shown_meshes.push(up.unwrap());
+    }
+    Vec3 lo = vec3_splat(0);
+    Vec3 hi = vec3_splat(0);
+    shown.bounds(&lo, &hi);
+    f32 tall = hi.y() - lo.y();
+    f32 scale = tall > 0 ? 6 / tall : 1;
+    Vec3 center = (lo + hi).scale(0.5);
+    placed = mat4_translation(
+      vec3(-center.x() * scale, -lo.y() * scale, -center.z() * scale)
+    ) *
+      mat4_scaling(vec3_splat(scale));
+    stats.objects += shown.parts.len();
+  }
+  defer shown.free();
   Gfx gfx = host.gfx();
   let on_step = fun(f32 dt) {
     _ = dt;
@@ -123,6 +179,16 @@ pub fun run_world(num frames, flag uncapped, str shot) WorldStats {
     Mat4 proj = mat4_perspective(0.9, gfx.width() / gfx.height(), 0.1, 200);
     r.camera(proj * view, eye);
     r.draw(ground, mat4_identity(), 0.42, 0.55, 0.36);
+    for part : shown.parts {
+      ModelMaterial mat = part.material >= 0 ? shown.materials.get(part.material) : default_material();
+      r.draw(
+        shown_meshes.get_ptr(part.mesh),
+        placed * part.world,
+        mat.color[0],
+        mat.color[1],
+        mat.color[2]
+      );
+    }
     num k = 0;
     for k < count {
       Prop p = props[k];
@@ -139,7 +205,7 @@ pub fun run_world(num frames, flag uncapped, str shot) WorldStats {
     Color ink = rgba(240, 240, 240, 255);
     str line1 = format("{num} fps on {str}", gfx.fps(), gfx.name());
     defer free(line1);
-    str line2 = format("{num} lit meshes with depth", count + 1);
+    str line2 = format("{num} lit meshes with depth", stats.objects);
     defer free(line2);
     f32 widest = gfx.text_width(line1, 20);
     if gfx.text_width(line2, 10) > widest {
@@ -168,6 +234,10 @@ pub fun run_world(num frames, flag uncapped, str shot) WorldStats {
   r.unload(*cube);
   r.unload(*sphere);
   r.unload(*ground);
+  for gm : shown_meshes {
+    r.unload(gm);
+  }
+  shown_meshes.free();
   host.close();
   ret stats;
 }
