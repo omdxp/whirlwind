@@ -15,7 +15,9 @@ layout(set = 0, binding = 0) uniform Frame {
 
 layout(push_constant) uniform Push {
   mat4 model;
-  vec4 color;
+  vec4 base;
+  vec4 emissive;
+  vec4 params;
 } pc;
 
 layout(location = 0) out vec3 v_world;

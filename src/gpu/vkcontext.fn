@@ -6,6 +6,7 @@
 use ..vulkan.vk;
 use ..glfw.glfw;
 use ..whirlwind.png;
+use std.math;
 use std.c.mem;
 use std.c.string;
 use std.result;
@@ -881,6 +882,202 @@ impl VkContext {
     ret self.make_buffer(size, usage, VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT, false);
   }
 
+  // A `width` by `height` image in GPU memory holding the RGBA pixels at
+  // `rgba`, in `format`, sampled by shaders. With `mips`, every smaller
+  // level down to one pixel is made from the one above by linear blits.
+  pub upload_image(u8* rgba, num width, num height, u32 format, flag mips) Result<GpuImage, str> {
+    GpuImage g = GpuImage{
+      image = 0,
+      memory = 0,
+      view = 0,
+      width = width as u32,
+      height = height as u32,
+      levels = 1
+    };
+    if mips {
+      num side = max_num(width, height);
+      for side > 1 {
+        side = side / 2;
+        g.levels += 1;
+      }
+    }
+    VkImageCreateInfo info = VkImageCreateInfo{
+      sType = VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO,
+      imageType = VK_IMAGE_TYPE_2D,
+      format = format,
+      extent = VkExtent3D{width = g.width, height = g.height, depth = 1},
+      mipLevels = g.levels,
+      arrayLayers = 1,
+      samples = VK_SAMPLE_COUNT_1_BIT,
+      tiling = VK_IMAGE_TILING_OPTIMAL,
+      usage = VK_IMAGE_USAGE_TRANSFER_SRC_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT | VK_IMAGE_USAGE_SAMPLED_BIT,
+      sharingMode = VK_SHARING_MODE_EXCLUSIVE,
+      initialLayout = VK_IMAGE_LAYOUT_UNDEFINED,
+    };
+    if self.vk.CreateImage(self.device, &info, nil, &g.image) != 0 {
+      ret .Err("could not create an image");
+    }
+    VkMemoryRequirements req = VkMemoryRequirements{size = 0};
+    self.vk.GetImageMemoryRequirements(self.device, g.image, &req);
+    num kind = self.memory_type(req.memoryTypeBits, VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT);
+    VkMemoryAllocateInfo alloc = VkMemoryAllocateInfo{
+      sType = VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO,
+      allocationSize = req.size,
+      memoryTypeIndex = kind as u32,
+    };
+    if kind < 0 ||
+      self.vk.AllocateMemory(self.device, &alloc, nil, &g.memory) != 0 {
+      self.vk.DestroyImage(self.device, g.image, nil);
+      ret .Err("no GPU memory for an image");
+    }
+    _ = self.vk.BindImageMemory(self.device, g.image, g.memory, 0);
+    u64 bytes = (width as u64) * (height as u64) * 4;
+    let staged = self.host_buffer(bytes, VK_BUFFER_USAGE_TRANSFER_SRC_BIT);
+    if staged.is_err() {
+      self.free_image(&g);
+      ret .Err("no memory to stage an image");
+    }
+    GpuBuffer staging = staged.unwrap();
+    memcpy(staging.mapped, rgba, bytes as num);
+    raw* cmd = self.run_once_begin();
+    VkImageSubresourceRange all = color_range();
+    all.levelCount = g.levels;
+    self.image_barrier(
+      cmd,
+      g.image,
+      all,
+      VK_IMAGE_LAYOUT_UNDEFINED,
+      VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,
+      0,
+      VK_ACCESS_TRANSFER_WRITE_BIT,
+      VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT,
+      VK_PIPELINE_STAGE_TRANSFER_BIT
+    );
+    VkBufferImageCopy region = VkBufferImageCopy{
+      bufferOffset = 0,
+      imageSubresource = VkImageSubresourceLayers{
+        aspectMask = VK_IMAGE_ASPECT_COLOR_BIT,
+        mipLevel = 0,
+        baseArrayLayer = 0,
+        layerCount = 1,
+      },
+      imageExtent = VkExtent3D{width = g.width, height = g.height, depth = 1},
+    };
+    self.vk.CmdCopyBufferToImage(
+      cmd,
+      staging.buffer,
+      g.image,
+      VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,
+      1,
+      &region
+    );
+    // Each level is read once the one above is written, then handed to
+    // shaders once the one below is made from it.
+    i32 w = width as i32;
+    i32 h = height as i32;
+    u32 level = 1;
+    for level < g.levels {
+      VkImageSubresourceRange above = color_range();
+      above.baseMipLevel = level - 1;
+      self.image_barrier(
+        cmd,
+        g.image,
+        above,
+        VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,
+        VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL,
+        VK_ACCESS_TRANSFER_WRITE_BIT,
+        VK_ACCESS_TRANSFER_READ_BIT,
+        VK_PIPELINE_STAGE_TRANSFER_BIT,
+        VK_PIPELINE_STAGE_TRANSFER_BIT
+      );
+      i32 nw = w > 1 ? w / 2 : 1;
+      i32 nh = h > 1 ? h / 2 : 1;
+      VkImageBlit blit = VkImageBlit{
+        srcSubresource = VkImageSubresourceLayers{
+          aspectMask = VK_IMAGE_ASPECT_COLOR_BIT,
+          mipLevel = level - 1,
+          baseArrayLayer = 0,
+          layerCount = 1,
+        },
+        dstSubresource = VkImageSubresourceLayers{
+          aspectMask = VK_IMAGE_ASPECT_COLOR_BIT,
+          mipLevel = level,
+          baseArrayLayer = 0,
+          layerCount = 1,
+        },
+      };
+      blit.srcOffsets[1] = VkOffset3D{x = w, y = h, z = 1};
+      blit.dstOffsets[1] = VkOffset3D{x = nw, y = nh, z = 1};
+      self.vk.CmdBlitImage(
+        cmd,
+        g.image,
+        VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL,
+        g.image,
+        VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,
+        1,
+        &blit,
+        VK_FILTER_LINEAR
+      );
+      self.image_barrier(
+        cmd,
+        g.image,
+        above,
+        VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL,
+        VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL,
+        VK_ACCESS_TRANSFER_READ_BIT,
+        VK_ACCESS_SHADER_READ_BIT,
+        VK_PIPELINE_STAGE_TRANSFER_BIT,
+        VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT
+      );
+      w = nw;
+      h = nh;
+      level += 1;
+    }
+    VkImageSubresourceRange last = color_range();
+    last.baseMipLevel = g.levels - 1;
+    self.image_barrier(
+      cmd,
+      g.image,
+      last,
+      VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,
+      VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL,
+      VK_ACCESS_TRANSFER_WRITE_BIT,
+      VK_ACCESS_SHADER_READ_BIT,
+      VK_PIPELINE_STAGE_TRANSFER_BIT,
+      VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT
+    );
+    self.run_once_end(cmd);
+    self.free_buffer(&staging);
+    VkImageViewCreateInfo view = VkImageViewCreateInfo{
+      sType = VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO,
+      image = g.image,
+      viewType = VK_IMAGE_VIEW_TYPE_2D,
+      format = format,
+      subresourceRange = all,
+    };
+    if self.vk.CreateImageView(self.device, &view, nil, &g.view) != 0 {
+      self.free_image(&g);
+      ret .Err("could not create an image view");
+    }
+    ret .Ok(g);
+  }
+
+  // Destroys `g` now; the caller makes sure no frame still reads it.
+  pub free_image(GpuImage* g) {
+    if g.view != 0 {
+      self.vk.DestroyImageView(self.device, g.view, nil);
+    }
+    if g.image != 0 {
+      self.vk.DestroyImage(self.device, g.image, nil);
+    }
+    if g.memory != 0 {
+      self.vk.FreeMemory(self.device, g.memory, nil);
+    }
+    g.image = 0;
+    g.view = 0;
+    g.memory = 0;
+  }
+
   // A buffer in GPU memory holding a copy of `size` bytes at `data`, for
   // `usage`; the copy goes through a staging buffer, and is done when
   // this returns.
@@ -1044,6 +1241,17 @@ impl VkContext {
     }
     self.vk.lib.close();
   }
+}
+
+// An image in GPU memory, the view shaders sample it through, its size,
+// and how many mip levels it has.
+pub compound GpuImage {
+  u64 image;
+  u64 memory;
+  u64 view;
+  u32 width;
+  u32 height;
+  u32 levels;
 }
 
 // A Vulkan buffer and its memory, mapped at `mapped` when the CPU can

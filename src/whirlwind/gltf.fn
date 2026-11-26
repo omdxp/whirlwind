@@ -1,9 +1,11 @@
-// Loads glTF 2.0 into a `Model`: a `.gltf` with its buffers in files next
-// to it or inline as base64, or a binary `.glb`. Triangle primitives come
-// across with positions, normals (made from the triangles when absent),
-// and first texture coordinates; materials with their base color, metallic
-// and roughness factors; and the default scene's nodes, their transforms
-// combined down the hierarchy. Textures, skins and animation are not read.
+// Loads glTF 2.0 into a `Model`: a `.gltf` with its buffers and images in
+// files next to it or inline as base64, or a binary `.glb`. Triangle
+// primitives come across with positions, normals (made from the triangles
+// when absent), and first texture coordinates; metallic-roughness
+// materials with their factors and their base color, metallic-roughness,
+// normal and emissive textures; images as their encoded bytes; and the
+// default scene's nodes, their transforms combined down the hierarchy.
+// Skins and animation are not read.
 
 use vmath;
 use mesh;
@@ -115,35 +117,16 @@ impl Gltf {
     num i = 0;
     for i < list.len() {
       JsonValue b = item(list, i);
-      let uri_field = b.get("uri");
       Vec<u8> bytes;
-      bytes.init(0);
-      if uri_field.is_none() {
+      if b.get("uri").is_none() {
+        bytes.init(0);
         if glb_bin != nil {
           bytes.push_many(glb_bin.data, glb_bin.len());
         } else {
           self.fail("a buffer has no data");
         }
       } else {
-        str uri = uri_field.unwrap().as_str().unwrap_or("");
-        if starts_with(uri, "data:") {
-          num comma = index_of_char(uri, ',');
-          let decoded = decode(substr(uri, comma + 1, len(uri) - comma - 1));
-          if comma < 0 || decoded.is_err() {
-            self.fail("a buffer's base64 data doesn't decode");
-          } else {
-            bytes.free();
-            bytes = decoded.unwrap();
-          }
-        } else {
-          let read = read_binary(path_join(dir, uri));
-          if read.is_err() {
-            self.fail(format("could not read buffer {str}", uri));
-          } else {
-            bytes.free();
-            bytes = read.unwrap();
-          }
-        }
+        bytes = self.bytes_of(b, dir, "a buffer");
       }
       if bytes.len() < num_of(b, "byteLength", 0) as num {
         self.fail("a buffer is shorter than it says");
@@ -338,7 +321,77 @@ impl Gltf {
     ret true;
   }
 
-  // Adds the materials' base color, metallic and roughness factors.
+  // The bytes of a `data:` URI, a file beside the glTF in `dir`, or a
+  // buffer view, for `what` (a buffer or an image) described by `v`.
+  bytes_of(JsonValue v, str dir, str what) Vec<u8> {
+    Vec<u8> bytes;
+    bytes.init(0);
+    let uri_field = v.get("uri");
+    if uri_field.is_some() {
+      str uri = uri_field.unwrap().as_str().unwrap_or("");
+      if starts_with(uri, "data:") {
+        num comma = index_of_char(uri, ',');
+        let decoded = decode(substr(uri, comma + 1, len(uri) - comma - 1));
+        if comma < 0 || decoded.is_err() {
+          self.fail(format("{str}'s base64 data doesn't decode", what));
+        } else {
+          bytes.free();
+          bytes = decoded.unwrap();
+        }
+        ret bytes;
+      }
+      let read = read_binary(path_join(dir, uri));
+      if read.is_err() {
+        self.fail(format("could not read {str} {str}", what, uri));
+      } else {
+        bytes.free();
+        bytes = read.unwrap();
+      }
+      ret bytes;
+    }
+    num view_index = num_of(v, "bufferView", -1) as num;
+    JsonValue view = item(list_of(self.doc, "bufferViews"), view_index);
+    num buffer = num_of(view, "buffer", -1) as num;
+    num offset = num_of(view, "byteOffset", 0) as num;
+    num length = num_of(view, "byteLength", 0) as num;
+    if buffer < 0 || buffer >= self.buffers.len() ||
+      offset + length > self.buffers.get(buffer).len() {
+      self.fail(format("{str} points outside its buffer", what));
+      ret bytes;
+    }
+    if length > 0 {
+      bytes.push_many(&self.buffers.get_ptr(buffer).data[offset], length);
+    }
+    ret bytes;
+  }
+
+  // Adds every image as its encoded bytes.
+  load_images(Model* m, str dir) {
+    JsonValue list = list_of(self.doc, "images");
+    num i = 0;
+    for i < list.len() {
+      ModelImage img;
+      img.encoded = self.bytes_of(item(list, i), dir, "an image");
+      m.images.push(img);
+      i += 1;
+    }
+  }
+
+  // The image texture info `info` (as `{ "index": n }`) samples, or -1.
+  texture_image(JsonValue info) num {
+    num texture = num_of(info, "index", -1) as num;
+    if texture < 0 {
+      ret -1;
+    }
+    JsonValue tex = item(list_of(self.doc, "textures"), texture);
+    num image = num_of(tex, "source", -1) as num;
+    if image >= list_of(self.doc, "images").len() {
+      ret -1;
+    }
+    ret image;
+  }
+
+  // Adds the materials: their factors and the images their textures read.
   load_materials(Model* m) {
     JsonValue list = list_of(self.doc, "materials");
     num i = 0;
@@ -354,6 +407,19 @@ impl Gltf {
       }
       mat.metallic = num_of(pbr, "metallicFactor", 1) as f32;
       mat.roughness = num_of(pbr, "roughnessFactor", 1) as f32;
+      JsonValue material = item(list, i);
+      JsonValue emissive = list_of(material, "emissiveFactor");
+      c = 0;
+      for c < 3 && c < emissive.len() {
+        mat.emissive[c] = item(emissive, c).as_num().unwrap_or(0) as f32;
+        c += 1;
+      }
+      mat.base_texture = self.texture_image(list_of(pbr, "baseColorTexture"));
+      mat.metal_rough_texture = self.texture_image(list_of(pbr, "metallicRoughnessTexture"));
+      JsonValue normal = list_of(material, "normalTexture");
+      mat.normal_texture = self.texture_image(normal);
+      mat.normal_scale = num_of(normal, "scale", 1) as f32;
+      mat.emissive_texture = self.texture_image(list_of(material, "emissiveTexture"));
       m.materials.push(mat);
       i += 1;
     }
@@ -513,6 +579,7 @@ pub fun gltf_load(str path) Result<Model, Error> {
   defer g.doc.free();
   g.load_buffers(dirname(path), bin.len() > 0 ? & bin : nil);
   if equals(g.error, "") {
+    g.load_images(&m, dirname(path));
     g.load_materials(&m);
     g.load_meshes(&m);
     JsonValue scenes = list_of(g.doc, "scenes");
@@ -587,4 +654,21 @@ test "a missing or broken file is an error" {
   _ = write_string(path, "{ not json");
   assert gltf_load(path).is_err(), "expected broken JSON refused";
   _ = remove_file(path);
+}
+
+test "a textured glTF keeps its image and the material reading it" {
+  let loaded = gltf_load("assets/models/texture-coordinate-test/TextureCoordinateTest.gltf");
+  assert loaded.is_ok(), "expected the textured model to load";
+  Model m = loaded.unwrap();
+  defer m.free();
+  assert m.images.len() == 1, "expected its one image";
+  ModelImage img = m.images.get(0);
+  assert img.encoded.len() == 7284 && img.encoded.get(1) == 80, "expected the PNG's bytes";
+  flag reads = false;
+  for mat : m.materials {
+    if mat.base_texture == 0 {
+      reads = true;
+    }
+  }
+  assert reads, "expected a material sampling the image as its base color";
 }

@@ -1,8 +1,9 @@
-// A model: meshes, the materials they're drawn with, and the parts that
-// place a mesh in the model with a material. A model loads from glTF
-// (`gltf`), and `ww cook` writes it as a cooked file, which loads with no
-// parsing: little-endian, a header, then each mesh's floats and indices,
-// then the materials, then the parts.
+// A model: meshes, the images its materials read, the materials they're
+// drawn with, and the parts that place a mesh in the model with a
+// material. A model loads from glTF (`gltf`), and `ww cook` writes it as a
+// cooked file, which loads with no parsing: little-endian, a header, then
+// each mesh's floats and indices, each image's encoded bytes, the
+// materials, then the parts.
 
 use vmath;
 use mesh;
@@ -10,16 +11,33 @@ use std.vec;
 use std.fs;
 use std.result;
 use std.error;
+use std.math;
 use std.c.mem;
 
-// "WWM1", the first four bytes of a cooked model.
-const u32 COOKED_MAGIC = 0x314D5757;
+// "WWM2", the first four bytes of a cooked model.
+const u32 COOKED_MAGIC = 0x324D5757;
 
+// An image a material reads, as its file held it: PNG bytes.
+pub compound ModelImage {
+  Vec<u8> encoded;
+}
+
+// A metallic-roughness material, as glTF describes one. Factors are
+// linear; each texture is an index into `images`, or -1 for none.
 pub compound ModelMaterial {
-  // sRGB base color and alpha.
+  // Base color and alpha, multiplied by the base color texture.
   f32[4] color;
+  // Multiplied by the blue and green of the metallic-roughness texture.
   f32 metallic;
   f32 roughness;
+  // Light given off, multiplied by the emissive texture.
+  f32[3] emissive;
+  // How strongly the normal texture bends the surface.
+  f32 normal_scale;
+  num base_texture;
+  num metal_rough_texture;
+  num normal_texture;
+  num emissive_texture;
 }
 
 // A mesh placed in the model.
@@ -34,6 +52,7 @@ pub compound ModelPart {
 
 pub compound Model {
   Vec<MeshData> meshes;
+  Vec<ModelImage> images;
   Vec<ModelMaterial> materials;
   Vec<ModelPart> parts;
 }
@@ -41,18 +60,33 @@ pub compound Model {
 pub fun model_new() Model {
   Model m;
   m.meshes.init(4);
+  m.images.init(4);
   m.materials.init(4);
   m.parts.init(4);
   ret m;
 }
 
-// The material drawn when a part names none: light grey, rough.
+// The material drawn when a part names none: light grey, rough, plain.
 pub fun default_material() ModelMaterial {
   ret ModelMaterial{
-    color = [0.8, 0.8, 0.8, 1],
+    color = [0.6, 0.6, 0.6, 1],
     metallic = 0,
-    roughness = 1
+    roughness = 1,
+    emissive = [0, 0, 0],
+    normal_scale = 1,
+    base_texture = -1,
+    metal_rough_texture = -1,
+    normal_texture = -1,
+    emissive_texture = -1,
   };
+}
+
+// The linear value of sRGB channel `c`, both 0 to 1.
+pub fun srgb_to_linear(f32 c) f32 {
+  if c <= 0.04045 {
+    ret c / 12.92;
+  }
+  ret pow_f32((c + 0.055) / 1.055, 2.4);
 }
 
 // Appends the bytes of `value` to `out`.
@@ -86,6 +120,23 @@ impl Cursor {
     u32 v = 0;
     self.take(&v, 4);
     ret v;
+  }
+
+  // An index written one past itself, so -1 is stored as 0.
+  index() num {
+    ret (self.u32() as num) - 1;
+  }
+
+  // Appends the next `n` bytes to `out`.
+  bytes_into(Vec<u8>* out, num n) {
+    if n < 0 || self.at + n > self.bytes.len() {
+      self.ended = true;
+      ret;
+    }
+    if n > 0 {
+      out.push_many(&self.bytes.data[self.at], n);
+    }
+    self.at += n;
   }
 }
 
@@ -130,6 +181,7 @@ impl Model {
     defer out.free();
     put_u32(&out, COOKED_MAGIC);
     put_u32(&out, self.meshes.len() as u32);
+    put_u32(&out, self.images.len() as u32);
     put_u32(&out, self.materials.len() as u32);
     put_u32(&out, self.parts.len() as u32);
     for m : self.meshes {
@@ -138,11 +190,23 @@ impl Model {
       put_f32s(&out, m.vertices.data, m.vertices.len());
       out.push_many(m.indices.data as u8*, m.indices.len() * 4);
     }
+    for img : self.images {
+      put_u32(&out, img.encoded.len() as u32);
+      if img.encoded.len() > 0 {
+        out.push_many(img.encoded.data, img.encoded.len());
+      }
+    }
     for mat : self.materials {
       ModelMaterial copy = mat;
       put_f32s(&out, &copy.color[0], 4);
       put_f32s(&out, &copy.metallic, 1);
       put_f32s(&out, &copy.roughness, 1);
+      put_f32s(&out, &copy.emissive[0], 3);
+      put_f32s(&out, &copy.normal_scale, 1);
+      put_u32(&out, (copy.base_texture + 1) as u32);
+      put_u32(&out, (copy.metal_rough_texture + 1) as u32);
+      put_u32(&out, (copy.normal_texture + 1) as u32);
+      put_u32(&out, (copy.emissive_texture + 1) as u32);
     }
     for part : self.parts {
       put_u32(&out, part.mesh as u32);
@@ -159,6 +223,10 @@ impl Model {
       m.free();
     }
     self.meshes.free();
+    for img : self.images {
+      img.encoded.free();
+    }
+    self.images.free();
     self.materials.free();
     self.parts.free();
   }
@@ -178,6 +246,7 @@ pub fun model_load(str path) Result<Model, Error> {
     ret err_kind(.Parse, "not a cooked Whirlwind model", m);
   }
   num meshes = c.u32() as num;
+  num images = c.u32() as num;
   num materials = c.u32() as num;
   num parts = c.u32() as num;
   num i = 0;
@@ -185,19 +254,27 @@ pub fun model_load(str path) Result<Model, Error> {
     num floats = c.u32() as num;
     num indices = c.u32() as num;
     MeshData mesh = mesh_new();
-    num k = 0;
-    for k < floats && !c.ended {
-      f32 f = 0;
-      c.take(&f, 4);
-      mesh.vertices.push(f);
-      k += 1;
+    Vec<u8> chunk;
+    chunk.init(0);
+    c.bytes_into(&chunk, floats * 4);
+    if !c.ended && floats > 0 {
+      mesh.vertices.push_many(chunk.data as f32*, floats);
     }
-    k = 0;
-    for k < indices && !c.ended {
-      mesh.indices.push(c.u32());
-      k += 1;
+    chunk.clear();
+    c.bytes_into(&chunk, indices * 4);
+    if !c.ended && indices > 0 {
+      mesh.indices.push_many(chunk.data as u32*, indices);
     }
+    chunk.free();
     m.meshes.push(mesh);
+    i += 1;
+  }
+  i = 0;
+  for i < images && !c.ended {
+    ModelImage img;
+    img.encoded.init(0);
+    c.bytes_into(&img.encoded, c.u32() as num);
+    m.images.push(img);
     i += 1;
   }
   i = 0;
@@ -206,6 +283,17 @@ pub fun model_load(str path) Result<Model, Error> {
     c.take(&mat.color[0], 16);
     c.take(&mat.metallic, 4);
     c.take(&mat.roughness, 4);
+    c.take(&mat.emissive[0], 12);
+    c.take(&mat.normal_scale, 4);
+    mat.base_texture = c.index();
+    mat.metal_rough_texture = c.index();
+    mat.normal_texture = c.index();
+    mat.emissive_texture = c.index();
+    for t : [mat.base_texture, mat.metal_rough_texture, mat.normal_texture, mat.emissive_texture] {
+      if t >= images {
+        c.ended = true;
+      }
+    }
     m.materials.push(mat);
     i += 1;
   }
@@ -237,13 +325,17 @@ pub fun model_load(str path) Result<Model, Error> {
 test "a model cooks and loads back the same" {
   Model m = model_new();
   m.meshes.push(mesh_cube(2));
-  m.materials.push(
-    ModelMaterial{
-      color = [1, 0.5, 0.25, 1],
-      metallic = 0.5,
-      roughness = 0.25
-    }
-  );
+  ModelImage img;
+  img.encoded.init(4);
+  u8[3] fake = [1, 2, 3];
+  img.encoded.push_many(&fake[0], 3);
+  m.images.push(img);
+  ModelMaterial mat = default_material();
+  mat.color = [1, 0.5, 0.25, 1];
+  mat.metallic = 0.5;
+  mat.base_texture = 0;
+  mat.emissive = [0, 2, 0];
+  m.materials.push(mat);
   m.parts.push(
     ModelPart{mesh = 0, material = 0, world = mat4_translation(vec3(1, 2, 3))}
   );
@@ -256,6 +348,10 @@ test "a model cooks and loads back the same" {
   assert b.meshes.len() == 1 && b.parts.len() == 2 && b.materials.len() == 1, "expected the same counts";
   assert b.meshes.get(0).indices.len() == 36, "expected the cube's triangles";
   assert b.materials.get(0).color[1] == 0.5, "expected the material's color";
+  assert b.materials.get(0).base_texture == 0 &&
+    b.materials.get(0).normal_texture == -1, "expected the textures kept";
+  assert b.materials.get(0).emissive[1] == 2, "expected the emission kept";
+  assert b.images.len() == 1 && b.images.get(0).encoded.len() == 3, "expected the image's bytes kept";
   assert b.parts.get(1).material == -1, "expected the default material kept";
   Vec3 lo = vec3_splat(0);
   Vec3 hi = vec3_splat(0);

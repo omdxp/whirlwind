@@ -1,189 +1,453 @@
-// Writes RGBA pixels as a PNG file. The image data goes in uncompressed
-// deflate blocks, so the file is larger than an optimized PNG but needs no
-// compressor, and any PNG reader opens it.
+// PNG files: reading them into RGBA pixels, and writing RGBA pixels as one.
+// Reading takes every color type at every bit depth the format allows,
+// with all five row filters; interlaced files are refused. Writing puts
+// the image data in uncompressed deflate blocks, so the file is larger
+// than an optimized PNG but needs no compressor, and any PNG reader opens
+// it.
 
+use std.vec;
+use std.fs;
+use std.zlib;
+use std.string;
+use std.math;
+use std.result;
+use std.base64;
 use std.c.mem;
-use std.c.io;
-use std.c.string;
 
-// The CRC-32 PNG uses for each chunk, continued from `crc`; start at 0.
-pub fun crc32(u32 crc, u8* data, num len) u32 {
-  u32 c = crc ^ 0xFFFFFFFF;
-  num i = 0;
-  for i < len {
-    c = c ^ (data[i] as u32);
-    num k = 0;
-    for k < 8 {
-      if (c & 1) != 0 {
-        c = 0xEDB88320 ^ (c >> 1);
-      } else {
-        c = c >> 1;
-      }
-      k += 1;
-    }
-    i += 1;
-  }
-  ret c ^ 0xFFFFFFFF;
+// The eight bytes every PNG file starts with.
+const u8[8] SIGNATURE = [137, 80, 78, 71, 13, 10, 26, 10];
+
+// An image of `width` by `height` pixels, four bytes each (red, green,
+// blue, alpha), top row first.
+pub compound PngImage {
+  num width;
+  num height;
+  Vec<u8> rgba;
 }
 
-// The Adler-32 checksum zlib streams end with.
-pub fun adler32(u8* data, num len) u32 {
-  u32 a = 1;
-  u32 b = 0;
-  num i = 0;
-  for i < len {
-    a = (a + (data[i] as u32)) % 65521;
-    b = (b + a) % 65521;
-    i += 1;
-  }
-  ret (b << 16) | a;
-}
-
-// A growable byte buffer for building the file.
-compound Bytes {
-  u8* data;
-  num len;
-  num cap;
-}
-
-fun bytes_new(num cap) Bytes {
-  ret Bytes{data = malloc(cap), len = 0, cap = cap};
-}
-
-impl Bytes {
-  put(u8 b) {
-    if self.len == self.cap {
-      self.cap = self.cap * 2;
-      self.data = realloc(self.data, self.cap);
-    }
-    self.data[self.len] = b;
-    self.len += 1;
-  }
-
-  put_u32_be(u32 v) {
-    self.put(((v >> 24) & 0xFF) as u8);
-    self.put(((v >> 16) & 0xFF) as u8);
-    self.put(((v >> 8) & 0xFF) as u8);
-    self.put((v & 0xFF) as u8);
-  }
-
-  put_all(u8* src, num n) {
-    num i = 0;
-    for i < n {
-      self.put(src[i]);
-      i += 1;
-    }
-  }
-
-  // Appends a chunk: its length, type, data and CRC over type and data.
-  chunk(str kind, u8* body, num n) {
-    self.put_u32_be(n as u32);
-    num start = self.len;
-    num i = 0;
-    for i < 4 {
-      self.put(kind[i] as u8);
-      i += 1;
-    }
-    self.put_all(body, n);
-    self.put_u32_be(crc32(0, &self.data[start], n + 4));
-  }
-
-  free() {
-    free(self.data);
+impl PngImage {
+  pub free() {
+    self.rgba.free();
   }
 }
 
-// The PNG file for `width` by `height` RGBA pixels, top row first. The
-// caller frees the returned bytes with `free`, and `len` gets their count.
-pub fun png_encode(u8* rgba, num width, num height, num* len) u8* {
+fun put_u32_be(Vec<u8>* out, u32 v) {
+  out.push(((v >> 24) & 0xFF) as u8);
+  out.push(((v >> 16) & 0xFF) as u8);
+  out.push(((v >> 8) & 0xFF) as u8);
+  out.push((v & 0xFF) as u8);
+}
+
+fun get_u32_be(u8* p) num {
+  ret ((p[0] as num) << 24) | ((p[1] as num) << 16) | ((p[2] as num) << 8) | (p[3] as num);
+}
+
+// Appends a chunk: its length, type, data and CRC over type and data.
+fun put_chunk(Vec<u8>* out, str kind, u8* body, num n) {
+  put_u32_be(out, n as u32);
+  num start = out.len();
+  out.push_many(kind as u8*, 4);
+  if n > 0 {
+    out.push_many(body, n);
+  }
+  put_u32_be(out, crc32(0, &out.data[start], n + 4));
+}
+
+// The PNG file for `width` by `height` RGBA pixels, top row first.
+pub fun png_encode(u8* rgba, num width, num height) Vec<u8> {
   num row = width * 4 + 1;
   num raw_len = row * height;
   // Each row starts with filter type 0, no filtering.
-  u8* rows = malloc(raw_len);
+  Vec<u8> rows;
+  rows.init(raw_len + 1);
   num y = 0;
   for y < height {
-    rows[y * row] = 0;
-    memcpy(&rows[y * row + 1], &rgba[y * width * 4], width * 4);
+    rows.push(0);
+    rows.push_many(&rgba[y * width * 4], width * 4);
     y += 1;
   }
   // zlib stream: header, stored deflate blocks of up to 65535 bytes, Adler-32.
-  Bytes z = bytes_new(raw_len + raw_len / 65535 * 5 + 16);
-  z.put(0x78);
-  z.put(0x01);
+  Vec<u8> z;
+  z.init(raw_len + raw_len / 65535 * 5 + 16);
+  z.push(0x78);
+  z.push(0x01);
   num at = 0;
   for at < raw_len || raw_len == 0 {
-    num n = raw_len - at;
-    if n > 65535 {
-      n = 65535;
+    num n = min_num(raw_len - at, 65535);
+    z.push(at + n == raw_len ? 1 : 0);
+    z.push((n & 0xFF) as u8);
+    z.push(((n >> 8) & 0xFF) as u8);
+    z.push(((~n) & 0xFF) as u8);
+    z.push((((~n) >> 8) & 0xFF) as u8);
+    if n > 0 {
+      z.push_many(&rows.data[at], n);
     }
-    z.put(at + n == raw_len ? 1 : 0);
-    z.put((n & 0xFF) as u8);
-    z.put(((n >> 8) & 0xFF) as u8);
-    z.put(((~n) & 0xFF) as u8);
-    z.put((((~n) >> 8) & 0xFF) as u8);
-    z.put_all(&rows[at], n);
     at += n;
     if raw_len == 0 {
       break;
     }
   }
-  z.put_u32_be(adler32(rows, raw_len));
-  free(rows);
+  put_u32_be(&z, adler32(rows.data, raw_len));
+  rows.free();
 
-  Bytes out = bytes_new(z.len + 64);
-  u8[8] sig = [137, 80, 78, 71, 13, 10, 26, 10];
-  out.put_all(&sig[0], 8);
-  Bytes ihdr = bytes_new(16);
-  ihdr.put_u32_be(width as u32);
-  ihdr.put_u32_be(height as u32);
+  Vec<u8> out;
+  out.init(z.len() + 64);
+  out.push_many(&SIGNATURE[0], 8);
+  Vec<u8> ihdr;
+  ihdr.init(16);
+  put_u32_be(&ihdr, width as u32);
+  put_u32_be(&ihdr, height as u32);
   // 8 bits a channel, color type 6 (RGBA), default compression, filter and
   // no interlacing.
-  ihdr.put(8);
-  ihdr.put(6);
-  ihdr.put(0);
-  ihdr.put(0);
-  ihdr.put(0);
-  out.chunk("IHDR", ihdr.data, ihdr.len);
+  u8[5] rest = [8, 6, 0, 0, 0];
+  ihdr.push_many(&rest[0], 5);
+  put_chunk(&out, "IHDR", ihdr.data, ihdr.len());
   ihdr.free();
-  out.chunk("IDAT", z.data, z.len);
+  put_chunk(&out, "IDAT", z.data, z.len());
   z.free();
-  out.chunk("IEND", nil, 0);
-  *len = out.len;
-  ret out.data;
+  put_chunk(&out, "IEND", nil, 0);
+  ret out;
 }
 
 // Writes `width` by `height` RGBA pixels, top row first, to `path` as a PNG.
 // Returns false when the file can't be written.
 pub fun png_write(str path, u8* rgba, num width, num height) flag {
-  num n = 0;
-  u8* data = png_encode(rgba, width, height, &n);
-  defer free(data);
-  FILE* f = fopen(path, "wb");
-  if f == nil {
-    ret false;
+  Vec<u8> data = png_encode(rgba, width, height);
+  defer data.free();
+  ret write_binary(path, data.data, data.len()).is_ok();
+}
+
+// The value Paeth's predictor picks from left `a`, above `b` and upper
+// left `c`.
+fun paeth(num a, num b, num c) num {
+  num p = a + b - c;
+  num pa = p > a ? p - a : a - p;
+  num pb = p > b ? p - b : b - p;
+  num pc = p > c ? p - c : c - p;
+  if pa <= pb && pa <= pc {
+    ret a;
   }
-  num wrote = fwrite(data, 1, n, f) as num;
-  fclose(f);
-  ret wrote == n;
+  if pb <= pc {
+    ret b;
+  }
+  ret c;
 }
 
-test "CRC-32 and Adler-32 match their reference values" {
-  str s = "123456789";
-  assert crc32(0, s as u8*, 9) == 0xCBF43926, "expected the standard CRC-32 check value";
-  assert adler32("Wikipedia" as u8*, 9) == 0x11E60398, "expected the Adler-32 of Wikipedia";
+// Undoes the row filters on `data`, `height` rows of a filter byte and
+// `stride` bytes, with `bpp` bytes a pixel, in place. False on a filter
+// type PNG doesn't have.
+fun unfilter(u8* data, num stride, num height, num bpp) flag {
+  num y = 0;
+  for y < height {
+    u8* row = &data[y * (stride + 1) + 1];
+    u8* up = y > 0 ? & data[(y - 1) * (stride + 1) + 1] : nil;
+    num kind = data[y * (stride + 1)] as num;
+    if kind > 4 {
+      ret false;
+    }
+    num i = 0;
+    for i < stride {
+      num a = i >= bpp ? row[i - bpp] as num : 0;
+      num b = up != nil ? up[i] as num : 0;
+      num c = up != nil && i >= bpp ? up[i - bpp] as num : 0;
+      num predicted = 0;
+      if kind == 1 {
+        predicted = a;
+      } elif kind == 2 {
+        predicted = b;
+      } elif kind == 3 {
+        predicted = (a + b) / 2;
+      } elif kind == 4 {
+        predicted = paeth(a, b, c);
+      }
+      row[i] = ((row[i] as num + predicted) & 0xFF) as u8;
+      i += 1;
+    }
+    y += 1;
+  }
+  ret true;
 }
 
-test "a 2 by 2 image encodes to a complete PNG" {
+// Sample `index` of a row at `depth` bits a sample, scaled to 0..255.
+fun sample(u8* row, num index, num depth) num {
+  if depth == 8 {
+    ret row[index] as num;
+  }
+  if depth == 16 {
+    ret row[index * 2] as num;
+  }
+  num bit = index * depth;
+  num value = ((row[bit / 8] as num) >>(8 - depth - bit % 8)) & ((1 << depth) - 1);
+  ret value * 255 / ((1 << depth) - 1);
+}
+
+// The image the PNG file in the `len` bytes at `data` holds, or why it
+// can't be read.
+pub fun png_decode(u8* data, num len) Result<PngImage, str> {
+  PngImage img = PngImage{width = 0, height = 0};
+  img.rgba.init(0);
+  if len < 8 || memcmp(data, &SIGNATURE[0], 8) != 0 {
+    ret .Err("not a PNG file");
+  }
+  num depth = 0;
+  num kind = -1;
+  Vec<u8> idat;
+  idat.init(len);
+  defer idat.free();
+  u8[1024] palette;
+  num palette_len = 0;
+  u8[256] alpha;
+  memset(&alpha[0], 255, 256);
+  num at = 8;
+  flag ended = false;
+  for at + 12 <= len && !ended {
+    num n = get_u32_be(&data[at]);
+    u8* tag = &data[at + 4];
+    if n > len - at - 12 {
+      ret .Err("a PNG chunk runs past the end of the file");
+    }
+    u8* body = &data[at + 8];
+    if crc32(0, tag, n + 4) as num != get_u32_be(&body[n]) {
+      ret .Err("a PNG chunk's checksum doesn't match");
+    }
+    if memcmp(tag, "IHDR" as u8*, 4) == 0 && n >= 13 {
+      img.width = get_u32_be(body);
+      img.height = get_u32_be(&body[4]);
+      depth = body[8] as num;
+      kind = body[9] as num;
+      if body[12] != 0 {
+        ret .Err("interlaced PNG files aren't read");
+      }
+    } elif memcmp(tag, "PLTE" as u8*, 4) == 0 && n <= 768 {
+      memcpy(&palette[0], body, n);
+      palette_len = n / 3;
+    } elif memcmp(tag, "tRNS" as u8*, 4) == 0 && kind == 3 && n <= 256 {
+      memcpy(&alpha[0], body, n);
+    } elif memcmp(tag, "IDAT" as u8*, 4) == 0 {
+      idat.push_many(body, n);
+    } elif memcmp(tag, "IEND" as u8*, 4) == 0 {
+      ended = true;
+    }
+    at += n + 12;
+  }
+  num channels = 0;
+  if kind == 0 || kind == 3 {
+    channels = 1;
+  } elif kind == 2 {
+    channels = 3;
+  } elif kind == 4 {
+    channels = 2;
+  } elif kind == 6 {
+    channels = 4;
+  }
+  flag depth_ok = depth == 8 || depth == 16 ||
+    (depth < 8 && (kind == 0 || kind == 3) && depth > 0);
+  if channels == 0 || !depth_ok || img.width <= 0 || img.height <= 0 {
+    ret .Err("a PNG header this reader doesn't take");
+  }
+  if kind == 3 && palette_len == 0 {
+    ret .Err("a palette PNG without its palette");
+  }
+  let inflated = zlib_decompress(idat.data, idat.len());
+  if inflated.is_err() {
+    ret .Err("a PNG's image data doesn't decompress");
+  }
+  Vec<u8> rows = inflated.unwrap();
+  defer rows.free();
+  num stride = (img.width * channels * depth + 7) / 8;
+  num bpp = max_num(1, channels * depth / 8);
+  if rows.len() < (stride + 1) * img.height {
+    ret .Err("a PNG's image data is shorter than its size");
+  }
+  if !unfilter(rows.data, stride, img.height, bpp) {
+    ret .Err("a PNG row has a filter type PNG doesn't have");
+  }
+  img.rgba.init(img.width * img.height * 4);
+  num y = 0;
+  for y < img.height {
+    u8* row = &rows.data[y * (stride + 1) + 1];
+    num x = 0;
+    for x < img.width {
+      num r = 0;
+      num g = 0;
+      num b = 0;
+      num a = 255;
+      if kind == 3 {
+        num i = depth == 8 ? row[x] as num : ((row[x * depth / 8] as num) >>
+          (8 - depth - (x * depth) % 8)) & ((1 << depth) - 1);
+        if i < palette_len {
+          r = palette[i * 3] as num;
+          g = palette[i * 3 + 1] as num;
+          b = palette[i * 3 + 2] as num;
+          a = alpha[i] as num;
+        }
+      } else {
+        r = sample(row, x * channels, depth);
+        g = channels >= 3 ? sample(row, x * channels + 1, depth) : r;
+        b = channels >= 3 ? sample(row, x * channels + 2, depth) : r;
+        if channels == 2 {
+          a = sample(row, x * channels + 1, depth);
+        } elif channels == 4 {
+          a = sample(row, x * channels + 3, depth);
+        }
+      }
+      img.rgba.push(r as u8);
+      img.rgba.push(g as u8);
+      img.rgba.push(b as u8);
+      img.rgba.push(a as u8);
+      x += 1;
+    }
+    y += 1;
+  }
+  ret .Ok(img);
+}
+
+// The image in the PNG file at `path`, or why it can't be read.
+pub fun png_read(str path) Result<PngImage, str> {
+  let read = read_binary(path);
+  if read.is_err() {
+    ret .Err(format("could not read {str}", path));
+  }
+  Vec<u8> bytes = read.unwrap();
+  defer bytes.free();
+  ret png_decode(bytes.data, bytes.len());
+}
+
+fun decode_b64(str text) PngImage {
+  Vec<u8> bytes = decode(text).unwrap();
+  defer bytes.free();
+  ret png_decode(bytes.data, bytes.len()).unwrap();
+}
+
+test "an encoded image decodes back the same" {
   u8[16] px = [255, 0, 0, 255, 0, 255, 0, 255, 0, 0, 255, 255, 255, 255, 255, 128];
-  num n = 0;
-  u8* data = png_encode(&px[0], 2, 2, &n);
-  defer free(data);
-  assert data[0] == 137 && data[1] == 80 && data[2] == 78 && data[3] == 71, "expected the PNG signature";
-  assert data[12] == 73 && data[13] == 72 && data[14] == 68 && data[15] == 82, "expected IHDR first";
-  assert data[19] == 2 && data[23] == 2 && data[25] == 6, "expected a 2 by 2 RGBA header";
-  assert data[n - 8] == 73 && data[n - 5] == 68, "expected IEND last";
+  Vec<u8> file = png_encode(&px[0], 2, 2);
+  defer file.free();
   // Signature 8, IHDR 25, IEND 12, and IDAT 12 around a zlib stream of
   // 2 header bytes, a 5-byte stored block header, 2 rows of 1 + 8 bytes,
   // and a 4-byte checksum.
-  assert n == 8 + 25 + 12 + 12 + 2 + 5 + 18 + 4, "expected stored blocks with no compression";
+  assert file.len() == 8 + 25 + 12 + 12 + 2 + 5 + 18 + 4, "expected stored blocks with no compression";
+  let back = png_decode(file.data, file.len());
+  assert back.is_ok(), "expected the file to decode";
+  PngImage img = back.unwrap();
+  defer img.free();
+  assert img.width == 2 && img.height == 2, "expected a 2 by 2 image";
+  assert memcmp(img.rgba.data, &px[0], 16) == 0, "expected the same pixels";
+}
+
+test "every row filter decodes" {
+  // A 4 by 5 RGB image compressed by zlib, its rows filtered None, Sub,
+  // Up, Average and Paeth in turn.
+  PngImage img = decode_b64(
+    "iVBORw0KGgoAAAANSUhEUgAAAAQAAAAFCAIAAADtz9qMAAAAP0lEQVR42mNgYGC1EWStUGLdYszKyOsG5MhCEBOvGwOvmyyvmxWvWzizVA+zqo6Vqo6nqk44C0hGUJZXECQDACopCYOYNZinAAAAAElFTkSuQmCC"
+  );
+  defer img.free();
+  u8[60] want = [
+    0,
+    0,
+    5,
+    60,
+    17,
+    5,
+    120,
+    34,
+    5,
+    180,
+    51,
+    5,
+    13,
+    70,
+    5,
+    73,
+    87,
+    34,
+    133,
+    104,
+    63,
+    193,
+    121,
+    92,
+    26,
+    140,
+    5,
+    86,
+    157,
+    63,
+    146,
+    174,
+    121,
+    206,
+    191,
+    179,
+    39,
+    210,
+    5,
+    99,
+    227,
+    92,
+    159,
+    244,
+    179,
+    219,
+    5,
+    10,
+    52,
+    24,
+    5,
+    112,
+    41,
+    121,
+    172,
+    58,
+    237,
+    232,
+    75,
+    97,
+  ];
+  num i = 0;
+  flag same = true;
+  for i < 20 {
+    num k = 0;
+    for k < 3 {
+      if img.rgba.get(i * 4 + k) != want[i * 3 + k] {
+        same = false;
+      }
+      k += 1;
+    }
+    if img.rgba.get(i * 4 + 3) != 255 {
+      same = false;
+    }
+    i += 1;
+  }
+  assert same, "expected every filtered row restored";
+}
+
+test "palettes, transparency, gray and 16-bit samples decode" {
+  // 3 by 2 at 2 bits a pixel through a palette of red, green, blue and
+  // white, with red opaque, green half transparent and blue clear.
+  PngImage pal = decode_b64(
+    "iVBORw0KGgoAAAANSUhEUgAAAAMAAAACAgMAAADgGo6JAAAADFBMVEX/AAAA/wAAAP/////7AGD2AAAAA3RSTlP/gAB/bWh4AAAADElEQVR42mOQYHgCAAEwAP1oMM/fAAAAAElFTkSuQmCC"
+  );
+  defer pal.free();
+  assert pal.rgba.get(0) == 255 && pal.rgba.get(3) == 255, "expected opaque red first";
+  assert pal.rgba.get(5) == 255 && pal.rgba.get(7) == 128, "expected half-transparent green";
+  assert pal.rgba.get(10) == 255 && pal.rgba.get(11) == 0, "expected clear blue";
+  assert pal.rgba.get(12) == 255 && pal.rgba.get(15) == 255, "expected white past the transparency list";
+  // 2 by 2 gray and alpha at 16 bits, read as their high bytes.
+  PngImage ga = decode_b64(
+    "iVBORw0KGgoAAAANSUhEUgAAAAIAAAACEAQAAACILxnsAAAAGUlEQVR42mMQMvn/v4EBCP4zNDQwMjowAAA15gUG5N7VzQAAAABJRU5ErkJggg=="
+  );
+  defer ga.free();
+  assert ga.rgba.get(0) == 0x12 && ga.rgba.get(2) == 0x12 && ga.rgba.get(3) == 0xFF, "expected gray copied to every color";
+  assert ga.rgba.get(4) == 0x80 && ga.rgba.get(7) == 0, "expected a clear pixel";
+  assert ga.rgba.get(8) == 0xFF && ga.rgba.get(11) == 0x80, "expected the high byte of each sample";
+}
+
+test "damaged files are refused" {
+  u8[16] px = [255, 0, 0, 255, 0, 255, 0, 255, 0, 0, 255, 255, 255, 255, 255, 128];
+  Vec<u8> file = png_encode(&px[0], 2, 2);
+  defer file.free();
+  file.set(40, file.get(40) ^ 1);
+  assert png_decode(file.data, file.len()).is_err(), "expected a bad checksum refused";
+  assert png_decode("not a png" as u8*, 9).is_err(), "expected a missing signature refused";
 }

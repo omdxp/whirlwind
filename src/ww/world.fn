@@ -120,9 +120,7 @@ pub fun run_world(num frames, flag uncapped, str shot, str model_path) WorldStat
   }
   stats.objects = count + 1;
   // The model, scaled to stand six units tall in the middle of the ring.
-  Model shown = model_new();
-  Vec<GpuMesh> shown_meshes;
-  shown_meshes.init(4);
+  GpuModel* shown = nil;
   Mat4 placed = mat4_identity();
   if len(model_path) > 0 {
     let loaded = load_model(model_path);
@@ -136,22 +134,19 @@ pub fun run_world(num frames, flag uncapped, str shot, str model_path) WorldStat
       );
       ret stats;
     }
-    shown.free();
-    shown = loaded.unwrap();
-    for md : shown.meshes {
-      MeshData data = md;
-      let up = r.upload(&data);
-      if up.is_err() {
-        host.close();
-        stats.frames = NO_WINDOW;
-        stats.error = "could not upload the model";
-        ret stats;
-      }
-      shown_meshes.push(up.unwrap());
+    Model m = loaded.unwrap();
+    defer m.free();
+    let up = r.upload_model(&m);
+    if up.is_err() {
+      host.close();
+      stats.frames = NO_WINDOW;
+      stats.error = format("could not upload the model: {str}", up.unwrap_err());
+      ret stats;
     }
+    shown = up.unwrap();
     Vec3 lo = vec3_splat(0);
     Vec3 hi = vec3_splat(0);
-    shown.bounds(&lo, &hi);
+    m.bounds(&lo, &hi);
     f32 tall = hi.y() - lo.y();
     f32 scale = tall > 0 ? 6 / tall : 1;
     Vec3 center = (lo + hi).scale(0.5);
@@ -159,9 +154,8 @@ pub fun run_world(num frames, flag uncapped, str shot, str model_path) WorldStat
       vec3(-center.x() * scale, -lo.y() * scale, -center.z() * scale)
     ) *
       mat4_scaling(vec3_splat(scale));
-    stats.objects += shown.parts.len();
+    stats.objects += m.parts.len();
   }
-  defer shown.free();
   Gfx gfx = host.gfx();
   let on_step = fun(f32 dt) {
     _ = dt;
@@ -179,15 +173,8 @@ pub fun run_world(num frames, flag uncapped, str shot, str model_path) WorldStat
     Mat4 proj = mat4_perspective(0.9, gfx.width() / gfx.height(), 0.1, 200);
     r.camera(proj * view, eye);
     r.draw(ground, mat4_identity(), 0.42, 0.55, 0.36);
-    for part : shown.parts {
-      ModelMaterial mat = part.material >= 0 ? shown.materials.get(part.material) : default_material();
-      r.draw(
-        shown_meshes.get_ptr(part.mesh),
-        placed * part.world,
-        mat.color[0],
-        mat.color[1],
-        mat.color[2]
-      );
+    if shown != nil {
+      r.draw_model(shown, placed);
     }
     num k = 0;
     for k < count {
@@ -234,10 +221,9 @@ pub fun run_world(num frames, flag uncapped, str shot, str model_path) WorldStat
   r.unload(*cube);
   r.unload(*sphere);
   r.unload(*ground);
-  for gm : shown_meshes {
-    r.unload(gm);
+  if shown != nil {
+    r.unload_model(shown);
   }
-  shown_meshes.free();
   host.close();
   ret stats;
 }

@@ -75,6 +75,8 @@ one, which is how CI runs it.
   projections and a view matrix. `math` holds 2D helpers on `Vector2`.
 - `ecs`: entities with generations, components in packed sparse-set
   stores, and a schedule of systems.
+- `png`: reads PNG files of every color type and bit depth into RGBA
+  pixels, and writes them.
 - `gltf`: loads glTF 2.0 and glb files, with buffers beside them or
   inline as base64, into a `model`: meshes, materials and the parts placing
   them. `model` also cooks a model to a file and loads it back.
@@ -103,8 +105,10 @@ graphics and compute pipelines from SPIR-V. `rendergraph` plans a frame's
 passes from the images and buffers each writes and reads, dropping passes
 nothing shown needs and working out how each one's use changes between
 them; `rendergraph_vk` runs that plan with the image and buffer barriers
-it implies, in images it sizes to the window. `render3d_vk` draws lit meshes
-with depth in a world pass ahead of the sprites, and `particles_vk` adds a
+it implies, in images it sizes to the window. `render3d_vk` draws meshes with
+glTF's metallic-roughness materials (base color, metallic-roughness,
+normal and emissive textures, mipmapped) and depth in a world pass ahead
+of the sprites, and `particles_vk` adds a
 compute pass ahead of the scene that moves GPU particles and writes the
 draw for the ones on screen. The
 Vulkan backend draws every frame through it: the scene into an image of
@@ -126,8 +130,10 @@ Ubuntu `glslang-tools spirv-cross`).
 ## Assets
 
 `assets/models/` holds sample models from the Khronos glTF Sample Assets,
-each with its own `LICENSE.md`; the Lantern, BoxVertexColors and
-SimpleMeshes models are CC0.
+each with its own `LICENSE.md`; all of them are CC0. The Lantern's
+textures are too large to keep here, so `scripts/fetch-assets.sh`
+downloads them from a pinned commit and checks each one's SHA-256; run it
+before drawing the textured Lantern.
 
 ## License
 

@@ -1,7 +1,9 @@
-// Draws lit 3D meshes on Vulkan. A frame's camera and light go in a
-// uniform buffer, one per frame slot; each draw pushes its model matrix and
-// color. Draws are queued during the frame and recorded in the render
-// graph pass that owns the depth image.
+// Draws lit 3D meshes on Vulkan with glTF's metallic-roughness materials.
+// A frame's camera and light go in a uniform buffer, one per frame slot,
+// as descriptor set 0; each material's four textures (base color,
+// metallic-roughness, normal and emissive) are set 1; each draw pushes its
+// model matrix and the material's factors. Draws are queued during the
+// frame and recorded in the render graph pass that owns the depth image.
 
 use vkcontext;
 use vkpipeline;
@@ -9,9 +11,14 @@ use shaders;
 use ..vulkan.vk;
 use ..whirlwind.vmath;
 use ..whirlwind.mesh;
+use ..whirlwind.model;
+use ..whirlwind.png;
 use std.c.mem;
 use std.result;
 use std.vec;
+
+// Material descriptor sets alive at once.
+const num MAX_MATERIALS = 256;
 
 // The frame's uniform block, as the shaders lay it out.
 compound FrameBlock {
@@ -22,10 +29,14 @@ compound FrameBlock {
   f32[4] ambient;
 }
 
-// The per-draw push constants.
+// The per-draw push constants: where the mesh is, and its material's
+// base color, emission, and metallic, roughness, normal scale and whether
+// it has a normal texture.
 compound DrawPush {
   f32[16] model;
-  f32[4] color;
+  f32[4] base;
+  f32[4] emissive;
+  f32[4] params;
 }
 
 // A mesh's vertices and indices in GPU memory.
@@ -35,25 +46,51 @@ pub compound GpuMesh {
   u32 index_count;
 }
 
+// A material's textures, as a descriptor set, and its factors.
+pub compound GpuMaterial {
+  u64 set;
+  f32[4] base;
+  f32[4] emissive;
+  f32[4] params;
+}
+
+// A model on the GPU: its meshes, the images its materials read, its
+// materials, and the parts placing a mesh with a material.
+pub compound GpuModel {
+  Vec<GpuMesh> meshes;
+  Vec<GpuImage> images;
+  Vec<GpuMaterial> materials;
+  Vec<ModelPart> parts;
+}
+
 // One queued draw.
 compound MeshDraw {
   GpuMesh* mesh;
+  u64 set;
   DrawPush push;
 }
 
 pub compound Render3D {
   VkContext* ctx;
   GpuPipeline pipe;
-  u64 set_layout;
-  u64 pool;
+  u64 frame_layout;
+  u64 frame_pool;
   // One uniform buffer and descriptor set per frame slot.
   GpuBuffer[2] frames;
-  u64[2] sets;
+  u64[2] frame_sets;
+  u64 material_layout;
+  u64 material_pool;
+  u64 sampler;
+  // What a material without a texture samples: white for colors and
+  // factors, and a normal pointing straight out.
+  GpuImage white;
+  GpuImage flat;
+  u64 plain_set;
   FrameBlock block;
   Vec<MeshDraw> draws;
 }
 
-fun render3d_descriptors(VkContext* c, Render3D* r) flag {
+fun frame_descriptors(VkContext* c, Render3D* r) flag {
   VkDescriptorSetLayoutBinding binding = VkDescriptorSetLayoutBinding{
     binding = 0,
     descriptorType = VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER,
@@ -65,7 +102,7 @@ fun render3d_descriptors(VkContext* c, Render3D* r) flag {
     bindingCount = 1,
     pBindings = &binding,
   };
-  if c.vk.CreateDescriptorSetLayout(c.device, &layout_info, nil, &r.set_layout) != 0 {
+  if c.vk.CreateDescriptorSetLayout(c.device, &layout_info, nil, &r.frame_layout) != 0 {
     ret false;
   }
   VkDescriptorPoolSize size = VkDescriptorPoolSize{
@@ -78,7 +115,7 @@ fun render3d_descriptors(VkContext* c, Render3D* r) flag {
     poolSizeCount = 1,
     pPoolSizes = &size,
   };
-  if c.vk.CreateDescriptorPool(c.device, &pool_info, nil, &r.pool) != 0 {
+  if c.vk.CreateDescriptorPool(c.device, &pool_info, nil, &r.frame_pool) != 0 {
     ret false;
   }
   num f = 0;
@@ -90,11 +127,11 @@ fun render3d_descriptors(VkContext* c, Render3D* r) flag {
     r.frames[f] = made.unwrap();
     VkDescriptorSetAllocateInfo alloc = VkDescriptorSetAllocateInfo{
       sType = VK_STRUCTURE_TYPE_DESCRIPTOR_SET_ALLOCATE_INFO,
-      descriptorPool = r.pool,
+      descriptorPool = r.frame_pool,
       descriptorSetCount = 1,
-      pSetLayouts = &r.set_layout,
+      pSetLayouts = &r.frame_layout,
     };
-    if c.vk.AllocateDescriptorSets(c.device, &alloc, &r.sets[f]) != 0 {
+    if c.vk.AllocateDescriptorSets(c.device, &alloc, &r.frame_sets[f]) != 0 {
       ret false;
     }
     VkDescriptorBufferInfo info = VkDescriptorBufferInfo{
@@ -104,7 +141,7 @@ fun render3d_descriptors(VkContext* c, Render3D* r) flag {
     };
     VkWriteDescriptorSet write = VkWriteDescriptorSet{
       sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET,
-      dstSet = r.sets[f],
+      dstSet = r.frame_sets[f],
       dstBinding = 0,
       descriptorCount = 1,
       descriptorType = VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER,
@@ -116,15 +153,83 @@ fun render3d_descriptors(VkContext* c, Render3D* r) flag {
   ret true;
 }
 
+fun material_descriptors(VkContext* c, Render3D* r) flag {
+  VkDescriptorSetLayoutBinding[4] bindings;
+  u32 b = 0;
+  for b < 4 {
+    bindings[b] = VkDescriptorSetLayoutBinding{
+      binding = b,
+      descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER,
+      descriptorCount = 1,
+      stageFlags = VK_SHADER_STAGE_FRAGMENT_BIT,
+    };
+    b += 1;
+  }
+  VkDescriptorSetLayoutCreateInfo layout_info = VkDescriptorSetLayoutCreateInfo{
+    sType = VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO,
+    bindingCount = 4,
+    pBindings = &bindings[0],
+  };
+  if c.vk.CreateDescriptorSetLayout(c.device, &layout_info, nil, &r.material_layout) != 0 {
+    ret false;
+  }
+  VkDescriptorPoolSize size = VkDescriptorPoolSize{
+    kind = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER,
+    descriptorCount = (MAX_MATERIALS * 4) as u32,
+  };
+  VkDescriptorPoolCreateInfo pool_info = VkDescriptorPoolCreateInfo{
+    sType = VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO,
+    flags = VK_DESCRIPTOR_POOL_CREATE_FREE_DESCRIPTOR_SET_BIT,
+    maxSets = MAX_MATERIALS as u32,
+    poolSizeCount = 1,
+    pPoolSizes = &size,
+  };
+  if c.vk.CreateDescriptorPool(c.device, &pool_info, nil, &r.material_pool) != 0 {
+    ret false;
+  }
+  VkSamplerCreateInfo sampler_info = VkSamplerCreateInfo{
+    sType = VK_STRUCTURE_TYPE_SAMPLER_CREATE_INFO,
+    magFilter = VK_FILTER_LINEAR,
+    minFilter = VK_FILTER_LINEAR,
+    mipmapMode = VK_SAMPLER_MIPMAP_MODE_LINEAR,
+    addressModeU = VK_SAMPLER_ADDRESS_MODE_REPEAT,
+    addressModeV = VK_SAMPLER_ADDRESS_MODE_REPEAT,
+    addressModeW = VK_SAMPLER_ADDRESS_MODE_REPEAT,
+    maxAnisotropy = 1,
+    maxLod = 16,
+  };
+  ret c.vk.CreateSampler(c.device, &sampler_info, nil, &r.sampler) == 0;
+}
+
 // Sets up 3D drawing on `c`.
 pub fun render3d_new(VkContext* c) Result<Render3D*, str> {
   Render3D* r = malloc(sizeof(Render3D));
   memset(r, 0, sizeof(Render3D));
   r.ctx = c;
   r.draws.init(64);
-  if !render3d_descriptors(c, r) {
+  if !frame_descriptors(c, r) || !material_descriptors(c, r) {
     r.free();
     ret .Err("could not set up 3D drawing's descriptors");
+  }
+  u8[4] white = [255, 255, 255, 255];
+  u8[4] flat = [128, 128, 255, 255];
+  let w = c.upload_image(&white[0], 1, 1, VK_FORMAT_R8G8B8A8_UNORM, false);
+  let f = c.upload_image(&flat[0], 1, 1, VK_FORMAT_R8G8B8A8_UNORM, false);
+  if w.is_err() || f.is_err() {
+    r.free();
+    ret .Err("could not upload the default textures");
+  }
+  r.white = w.unwrap();
+  r.flat = f.unwrap();
+  r.plain_set = r.material_set(
+    r.white.view,
+    r.white.view,
+    r.flat.view,
+    r.white.view
+  );
+  if r.plain_set == 0 {
+    r.free();
+    ret .Err("could not make the plain material");
   }
   VkVertexInputAttributeDescription[3] attrs = [
     vertex_attr(0, VK_FORMAT_R32G32B32_SFLOAT, 0),
@@ -140,7 +245,8 @@ pub fun render3d_new(VkContext* c) Result<Render3D*, str> {
     attrs = &attrs[0],
     attr_count = 3,
     push_size = sizeof(DrawPush) as u32,
-    set_layout = r.set_layout,
+    set_layouts = [r.frame_layout, r.material_layout, 0, 0],
+    set_count = 2,
     depth = true,
     cull_back = true,
   };
@@ -153,13 +259,50 @@ pub fun render3d_new(VkContext* c) Result<Render3D*, str> {
   r.camera(mat4_identity(), vec3(0, 0, 0));
   r.light(
     vec3(-0.4, -1, -0.3),
-    vec3(1, 0.96, 0.9),
-    vec3(0.35, 0.4, 0.5)
+    vec3(3, 2.85, 2.6),
+    vec3(0.45, 0.55, 0.7)
   );
   ret .Ok(r);
 }
 
 impl Render3D {
+  // A material descriptor set sampling the four views, or 0.
+  material_set(u64 base, u64 metal_rough, u64 normal, u64 emissive) u64 {
+    VkContext* c = self.ctx;
+    u64 set = 0;
+    VkDescriptorSetAllocateInfo alloc = VkDescriptorSetAllocateInfo{
+      sType = VK_STRUCTURE_TYPE_DESCRIPTOR_SET_ALLOCATE_INFO,
+      descriptorPool = self.material_pool,
+      descriptorSetCount = 1,
+      pSetLayouts = &self.material_layout,
+    };
+    if c.vk.AllocateDescriptorSets(c.device, &alloc, &set) != 0 {
+      ret 0;
+    }
+    u64[4] views = [base, metal_rough, normal, emissive];
+    VkDescriptorImageInfo[4] infos;
+    VkWriteDescriptorSet[4] writes;
+    u32 b = 0;
+    for b < 4 {
+      infos[b] = VkDescriptorImageInfo{
+        sampler = self.sampler,
+        imageView = views[b],
+        imageLayout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL,
+      };
+      writes[b] = VkWriteDescriptorSet{
+        sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET,
+        dstSet = set,
+        dstBinding = b,
+        descriptorCount = 1,
+        descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER,
+        pImageInfo = &infos[b],
+      };
+      b += 1;
+    }
+    c.vk.UpdateDescriptorSets(c.device, 4, &writes[0], 0, nil);
+    ret set;
+  }
+
   // Uploads `m` to the GPU.
   pub upload(MeshData* m) Result<GpuMesh, str> {
     VkContext* c = self.ctx;
@@ -200,6 +343,151 @@ impl Render3D {
     });
   }
 
+  // The view of image `index` of `m` in `format`, decoded and uploaded the
+  // first time it's asked for in that format; `fallback` when there is no
+  // such image or it can't be decoded.
+  image_view(
+    Model* m,
+    GpuModel* g,
+    Vec<num>* uploaded,
+    num index,
+    u32 format,
+    u64 fallback
+  ) u64 {
+    if index < 0 || index >= m.images.len() {
+      ret fallback;
+    }
+    // Each image has two slots, linear and sRGB.
+    num slot = index * 2 + (format == VK_FORMAT_R8G8B8A8_SRGB ? 1 : 0);
+    if uploaded.get(slot) >= 0 {
+      ret g.images.get(uploaded.get(slot)).view;
+    }
+    ModelImage img = m.images.get(index);
+    let decoded = png_decode(img.encoded.data, img.encoded.len());
+    if decoded.is_err() {
+      ret fallback;
+    }
+    PngImage pixels = decoded.unwrap();
+    defer pixels.free();
+    let made = self.ctx.upload_image(
+      pixels.rgba.data,
+      pixels.width,
+      pixels.height,
+      format,
+      true
+    );
+    if made.is_err() {
+      ret fallback;
+    }
+    uploaded.set(slot, g.images.len());
+    g.images.push(made.unwrap());
+    ret made.unwrap().view;
+  }
+
+  // Uploads model `m`: its meshes, the images its materials read, and its
+  // materials. An image that can't be decoded reads as untextured.
+  pub upload_model(Model* m) Result<GpuModel*, str> {
+    GpuModel* g = malloc(sizeof(GpuModel));
+    g.meshes.init(m.meshes.len());
+    g.images.init(m.images.len());
+    g.materials.init(m.materials.len() + 1);
+    g.parts.init(m.parts.len());
+    for md : m.meshes {
+      MeshData data = md;
+      let up = self.upload(&data);
+      if up.is_err() {
+        self.unload_model(g);
+        ret .Err(up.unwrap_err());
+      }
+      g.meshes.push(up.unwrap());
+    }
+    Vec<num> uploaded;
+    uploaded.init(m.images.len() * 2);
+    defer uploaded.free();
+    num i = 0;
+    for i < m.images.len() * 2 {
+      uploaded.push(-1);
+      i += 1;
+    }
+    for mat : m.materials {
+      ModelMaterial mm = mat;
+      u64 base = self.image_view(
+        m,
+        g,
+        &uploaded,
+        mm.base_texture,
+        VK_FORMAT_R8G8B8A8_SRGB,
+        self.white.view
+      );
+      u64 mr = self.image_view(
+        m,
+        g,
+        &uploaded,
+        mm.metal_rough_texture,
+        VK_FORMAT_R8G8B8A8_UNORM,
+        self.white.view
+      );
+      u64 normal = self.image_view(
+        m,
+        g,
+        &uploaded,
+        mm.normal_texture,
+        VK_FORMAT_R8G8B8A8_UNORM,
+        self.flat.view
+      );
+      u64 emissive = self.image_view(
+        m,
+        g,
+        &uploaded,
+        mm.emissive_texture,
+        VK_FORMAT_R8G8B8A8_SRGB,
+        self.white.view
+      );
+      u64 set = self.material_set(base, mr, normal, emissive);
+      if set == 0 {
+        self.unload_model(g);
+        ret .Err("too many materials");
+      }
+      g.materials.push(
+        GpuMaterial{
+          set = set,
+          base = mm.color,
+          emissive = [mm.emissive[0], mm.emissive[1], mm.emissive[2], 0],
+          params = [mm.metallic, mm.roughness, mm.normal_scale, normal != self.flat.view ? 1 : 0],
+        }
+      );
+    }
+    for part : m.parts {
+      g.parts.push(part);
+    }
+    ret .Ok(g);
+  }
+
+  // Frees model `g` once the GPU is done with the frames drawing it.
+  pub unload_model(GpuModel* g) {
+    for mesh : g.meshes {
+      self.unload(mesh);
+    }
+    VkContext* c = self.ctx;
+    Render3D* me = self;
+    GpuModel* gone = g;
+    c.later(fun() {
+      for img : gone.images {
+        GpuImage dead = img;
+        c.free_image(&dead);
+      }
+      for mat : gone.materials {
+        u64 set = mat.set;
+        _ = c.vk.FreeDescriptorSets(c.device, me.material_pool, 1, &set);
+      }
+      gone.meshes.free();
+      gone.images.free();
+      gone.materials.free();
+      gone.parts.free();
+      free(gone);
+    });
+  }
+
   // Sees the world through `view_proj` from `eye`.
   pub camera(Mat4 view_proj, Vec3 eye) {
     view_proj.store(&self.block.view_proj[0]);
@@ -207,7 +495,7 @@ impl Render3D {
   }
 
   // Lights the world from direction `dir` with `color`, and `ambient`
-  // from the sky; colors are linear.
+  // from the sky; colors are linear, and may be brighter than 1.
   pub light(Vec3 dir, Vec3 color, Vec3 ambient) {
     self.block.light_dir = [dir.x(), dir.y(), dir.z(), 0.0];
     self.block.light_color = [color.x(), color.y(), color.z(), 1.0];
@@ -219,12 +507,35 @@ impl Render3D {
     self.draws.clear();
   }
 
-  // Queues `mesh` placed by `model` in sRGB color `r`, `g`, `b`.
+  // Queues `mesh` placed by `model` in plain sRGB color `r`, `g`, `b`.
   pub draw(GpuMesh* mesh, Mat4 model, f32 r, f32 g, f32 b) {
-    MeshDraw d = MeshDraw{mesh = mesh};
+    MeshDraw d = MeshDraw{mesh = mesh, set = self.plain_set};
     model.store(&d.push.model[0]);
-    d.push.color = [r, g, b, 1.0];
+    d.push.base = [srgb_to_linear(r), srgb_to_linear(g), srgb_to_linear(b), 1];
+    d.push.emissive = [0, 0, 0, 0];
+    d.push.params = [0, 0.6, 1, 0];
     self.draws.push(d);
+  }
+
+  // Queues every part of model `g`, the model placed by `world`.
+  pub draw_model(GpuModel* g, Mat4 world) {
+    for part : g.parts {
+      MeshDraw d = MeshDraw{mesh = g.meshes.get_ptr(part.mesh), set = self.plain_set};
+      (world * part.world).store(&d.push.model[0]);
+      if part.material >= 0 {
+        GpuMaterial mat = g.materials.get(part.material);
+        d.set = mat.set;
+        d.push.base = mat.base;
+        d.push.emissive = mat.emissive;
+        d.push.params = mat.params;
+      } else {
+        ModelMaterial plain = default_material();
+        d.push.base = plain.color;
+        d.push.emissive = [0, 0, 0, 0];
+        d.push.params = [plain.metallic, plain.roughness, 1, 0];
+      }
+      self.draws.push(d);
+    }
   }
 
   // Records the queued draws into the pass being recorded.
@@ -234,8 +545,13 @@ impl Render3D {
     num slot = c.slot();
     memcpy(self.frames[slot].mapped, &self.block, sizeof(FrameBlock));
     self.pipe.bind(c);
-    self.pipe.bind_set(c, self.sets[slot]);
+    self.pipe.bind_set_at(c, 0, self.frame_sets[slot]);
+    u64 bound = 0;
     for d : self.draws {
+      if d.set != bound {
+        self.pipe.bind_set_at(c, 1, d.set);
+        bound = d.set;
+      }
       DrawPush push = d.push;
       self.pipe.push(c, &push);
       u64 offset = 0;
@@ -257,11 +573,20 @@ impl Render3D {
       c.free_buffer(&self.frames[f]);
       f += 1;
     }
-    if self.pool != 0 {
-      c.vk.DestroyDescriptorPool(c.device, self.pool, nil);
+    c.free_image(&self.white);
+    c.free_image(&self.flat);
+    if self.sampler != 0 {
+      c.vk.DestroySampler(c.device, self.sampler, nil);
     }
-    if self.set_layout != 0 {
-      c.vk.DestroyDescriptorSetLayout(c.device, self.set_layout, nil);
+    for pool : [self.frame_pool, self.material_pool] {
+      if pool != 0 {
+        c.vk.DestroyDescriptorPool(c.device, pool, nil);
+      }
+    }
+    for layout : [self.frame_layout, self.material_layout] {
+      if layout != 0 {
+        c.vk.DestroyDescriptorSetLayout(c.device, layout, nil);
+      }
     }
     self.draws.free();
     free(self);

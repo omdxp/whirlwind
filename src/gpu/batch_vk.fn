@@ -167,97 +167,24 @@ impl VkQuads {
   // Uploads `width` by `height` RGBA pixels, top row first, and returns the
   // texture, or one with an id of 0 when it couldn't.
   pub upload(u8* pixels, i32 width, i32 height) GpuTexture {
-    GpuTexture none = GpuTexture{id = 0, width = width, height = height};
-    VkContext* c = self.ctx;
-    VkTexture t = VkTexture{image = 0, owned = true};
-    VkImageCreateInfo info = VkImageCreateInfo{
-      sType = VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO,
-      imageType = VK_IMAGE_TYPE_2D,
-      format = VK_FORMAT_R8G8B8A8_UNORM,
-      extent = VkExtent3D{width = width as u32, height = height as u32, depth = 1},
-      mipLevels = 1,
-      arrayLayers = 1,
-      samples = VK_SAMPLE_COUNT_1_BIT,
-      tiling = VK_IMAGE_TILING_OPTIMAL,
-      usage = VK_IMAGE_USAGE_TRANSFER_DST_BIT | VK_IMAGE_USAGE_SAMPLED_BIT,
-      sharingMode = VK_SHARING_MODE_EXCLUSIVE,
-      initialLayout = VK_IMAGE_LAYOUT_UNDEFINED,
-    };
-    if c.vk.CreateImage(c.device, &info, nil, &t.image) != 0 {
-      ret none;
-    }
-    VkMemoryRequirements req = VkMemoryRequirements{size = 0};
-    c.vk.GetImageMemoryRequirements(c.device, t.image, &req);
-    num kind = c.memory_type(req.memoryTypeBits, VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT);
-    VkMemoryAllocateInfo alloc = VkMemoryAllocateInfo{
-      sType = VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO,
-      allocationSize = req.size,
-      memoryTypeIndex = kind as u32,
-    };
-    if kind < 0 || c.vk.AllocateMemory(c.device, &alloc, nil, &t.memory) != 0 {
-      c.vk.DestroyImage(c.device, t.image, nil);
-      ret none;
-    }
-    _ = c.vk.BindImageMemory(c.device, t.image, t.memory, 0);
-    u64 bytes = (width as u64) * (height as u64) * 4;
-    let staged = c.host_buffer(bytes, VK_BUFFER_USAGE_TRANSFER_SRC_BIT);
-    if staged.is_err() {
-      c.vk.DestroyImage(c.device, t.image, nil);
-      c.vk.FreeMemory(c.device, t.memory, nil);
-      ret none;
-    }
-    GpuBuffer staging = staged.unwrap();
-    memcpy(staging.mapped, pixels, bytes as num);
-    raw* cmd = c.run_once_begin();
-    c.barrier(
-      cmd,
-      t.image,
-      VK_IMAGE_LAYOUT_UNDEFINED,
-      VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,
-      0,
-      VK_ACCESS_TRANSFER_WRITE_BIT,
-      VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT,
-      VK_PIPELINE_STAGE_TRANSFER_BIT
+    // Sprites are drawn texel for texel, so they need no smaller levels.
+    let made = self.ctx.upload_image(
+      pixels,
+      width as num,
+      height as num,
+      VK_FORMAT_R8G8B8A8_UNORM,
+      false
     );
-    VkImageSubresourceLayers layers = VkImageSubresourceLayers{
-      aspectMask = VK_IMAGE_ASPECT_COLOR_BIT,
-      mipLevel = 0,
-      baseArrayLayer = 0,
-      layerCount = 1,
+    if made.is_err() {
+      ret GpuTexture{id = 0, width = width, height = height};
+    }
+    GpuImage g = made.unwrap();
+    VkTexture t = VkTexture{
+      image = g.image,
+      memory = g.memory,
+      view = g.view,
+      owned = true
     };
-    VkBufferImageCopy region = VkBufferImageCopy{
-      bufferOffset = 0,
-      imageSubresource = layers,
-      imageExtent = VkExtent3D{width = width as u32, height = height as u32, depth = 1},
-    };
-    c.vk.CmdCopyBufferToImage(
-      cmd,
-      staging.buffer,
-      t.image,
-      VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,
-      1,
-      &region
-    );
-    c.barrier(
-      cmd,
-      t.image,
-      VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,
-      VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL,
-      VK_ACCESS_TRANSFER_WRITE_BIT,
-      VK_ACCESS_SHADER_READ_BIT,
-      VK_PIPELINE_STAGE_TRANSFER_BIT,
-      VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT
-    );
-    c.run_once_end(cmd);
-    c.free_buffer(&staging);
-    VkImageViewCreateInfo view = VkImageViewCreateInfo{
-      sType = VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO,
-      image = t.image,
-      viewType = VK_IMAGE_VIEW_TYPE_2D,
-      format = VK_FORMAT_R8G8B8A8_UNORM,
-      subresourceRange = color_range(),
-    };
-    _ = c.vk.CreateImageView(c.device, &view, nil, &t.view);
     ret self.add(t, width, height);
   }
 

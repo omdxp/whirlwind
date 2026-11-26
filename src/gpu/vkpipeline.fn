@@ -54,8 +54,11 @@ pub compound PipelineDesc {
   num attr_count;
   // Bytes of push constants both stages see.
   u32 push_size;
-  // The one descriptor set the shaders read, or 0.
+  // The one descriptor set the shaders read, or 0; or, with `set_count`
+  // above zero, the first `set_count` of `set_layouts`, as sets 0 up.
   u64 set_layout;
+  u64[4] set_layouts;
+  num set_count;
   // Mixes by source alpha.
   flag blend;
   // Tests and writes depth in a `VK_FORMAT_D32_SFLOAT` attachment.
@@ -107,7 +110,12 @@ pub fun gpu_pipeline_build(VkContext* c, PipelineDesc* d) Result<GpuPipeline, st
   VkVertexInputAttributeDescription* attrs = d.attrs;
   num attr_count = d.attr_count;
   u32 push_size = d.push_size;
-  u64 set_layout = d.set_layout;
+  u64[4] layouts = d.set_layouts;
+  num layout_count = d.set_count;
+  if layout_count == 0 && d.set_layout != 0 {
+    layouts[0] = d.set_layout;
+    layout_count = 1;
+  }
   flag blend = d.blend;
   GpuPipeline p = GpuPipeline{
     pipeline = 0,
@@ -131,8 +139,8 @@ pub fun gpu_pipeline_build(VkContext* c, PipelineDesc* d) Result<GpuPipeline, st
   };
   VkPipelineLayoutCreateInfo layout_info = VkPipelineLayoutCreateInfo{
     sType = VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO,
-    setLayoutCount = set_layout != 0 ? 1 : 0,
-    pSetLayouts = &set_layout,
+    setLayoutCount = layout_count as u32,
+    pSetLayouts = &layouts[0],
     pushConstantRangeCount = push_size > 0 ? 1 : 0,
     pPushConstantRanges = &range,
   };
@@ -307,11 +315,16 @@ impl GpuPipeline {
 
   // Binds descriptor set `set` for this pipeline's shaders.
   pub bind_set(VkContext* c, u64 set) {
+    self.bind_set_at(c, 0, set);
+  }
+
+  // Binds descriptor set `set` as set number `index`.
+  pub bind_set_at(VkContext* c, u32 index, u64 set) {
     c.vk.CmdBindDescriptorSets(
       c.cmd(),
       self.bind_point,
       self.layout,
-      0,
+      index,
       1,
       &set,
       0,
