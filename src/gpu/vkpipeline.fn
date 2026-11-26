@@ -1,6 +1,7 @@
-// Vulkan graphics pipelines for drawing into the swapchain: SPIR-V shaders
-// from `shaders.fn`, one interleaved vertex buffer, per-draw values in push
-// constants, and the viewport and scissor set while drawing.
+// Vulkan pipelines: graphics pipelines for drawing into the frame, with
+// SPIR-V shaders from `shaders.fn`, one interleaved vertex buffer, per-draw
+// values in push constants, and the viewport and scissor set while
+// drawing; and compute pipelines, one shader each.
 
 use ..vulkan.vk;
 use vkcontext;
@@ -12,6 +13,10 @@ pub compound GpuPipeline {
   u64 layout;
   // How many bytes of push constants it takes.
   u32 push_size;
+  // Graphics or compute, and the shader stages that see the push
+  // constants.
+  u32 bind_point;
+  u32 push_stages;
 }
 
 // One vertex attribute: shader `location`, Vulkan `format` and byte
@@ -52,7 +57,13 @@ pub fun gpu_pipeline_new(
   u64 set_layout,
   flag blend
 ) Result<GpuPipeline, str> {
-  GpuPipeline p = GpuPipeline{pipeline = 0, layout = 0, push_size = push_size};
+  GpuPipeline p = GpuPipeline{
+    pipeline = 0,
+    layout = 0,
+    push_size = push_size,
+    bind_point = VK_PIPELINE_BIND_POINT_GRAPHICS,
+    push_stages = VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT,
+  };
   u64 vmod = 0;
   u64 fmod = 0;
   if !shader_module(c, vert, vert_words, &vmod) ||
@@ -171,10 +182,80 @@ pub fun gpu_pipeline_new(
   ret .Ok(p);
 }
 
+// Builds a compute pipeline running shader `comp` (SPIR-V, `words` words
+// long) with `push_size` bytes of push constants and, when not 0, the one
+// descriptor set `set_layout`.
+pub fun gpu_compute_new(
+  VkContext* c,
+  u32* comp,
+  num words,
+  u32 push_size,
+  u64 set_layout
+) Result<GpuPipeline, str> {
+  GpuPipeline p = GpuPipeline{
+    pipeline = 0,
+    layout = 0,
+    push_size = push_size,
+    bind_point = VK_PIPELINE_BIND_POINT_COMPUTE,
+    push_stages = VK_SHADER_STAGE_COMPUTE_BIT,
+  };
+  u64 module = 0;
+  if !shader_module(c, comp, words, &module) {
+    ret .Err("could not load a compute shader");
+  }
+  defer c.vk.DestroyShaderModule(c.device, module, nil);
+  VkPushConstantRange range = VkPushConstantRange{
+    stageFlags = VK_SHADER_STAGE_COMPUTE_BIT,
+    offset = 0,
+    size = push_size,
+  };
+  VkPipelineLayoutCreateInfo layout_info = VkPipelineLayoutCreateInfo{
+    sType = VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO,
+    setLayoutCount = set_layout != 0 ? 1 : 0,
+    pSetLayouts = &set_layout,
+    pushConstantRangeCount = push_size > 0 ? 1 : 0,
+    pPushConstantRanges = &range,
+  };
+  if c.vk.CreatePipelineLayout(c.device, &layout_info, nil, &p.layout) != 0 {
+    ret .Err("could not create a pipeline layout");
+  }
+  VkComputePipelineCreateInfo info = VkComputePipelineCreateInfo{
+    sType = VK_STRUCTURE_TYPE_COMPUTE_PIPELINE_CREATE_INFO,
+    stage = VkPipelineShaderStageCreateInfo{
+      sType = VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO,
+      stage = VK_SHADER_STAGE_COMPUTE_BIT,
+      module = module,
+      pName = "main",
+    },
+    layout = p.layout,
+    basePipelineIndex = -1,
+  };
+  if c.vk.CreateComputePipelines(c.device, 0, 1, &info, nil, &p.pipeline) != 0 {
+    c.vk.DestroyPipelineLayout(c.device, p.layout, nil);
+    ret .Err("could not create a compute pipeline");
+  }
+  ret .Ok(p);
+}
+
 impl GpuPipeline {
-  // Binds the pipeline for the draws that follow in this frame.
+  // Binds the pipeline for the draws or dispatches that follow in this
+  // frame.
   pub bind(VkContext* c) {
-    c.vk.CmdBindPipeline(c.cmd(), VK_PIPELINE_BIND_POINT_GRAPHICS, self.pipeline);
+    c.vk.CmdBindPipeline(c.cmd(), self.bind_point, self.pipeline);
+  }
+
+  // Binds descriptor set `set` for this pipeline's shaders.
+  pub bind_set(VkContext* c, u64 set) {
+    c.vk.CmdBindDescriptorSets(
+      c.cmd(),
+      self.bind_point,
+      self.layout,
+      0,
+      1,
+      &set,
+      0,
+      nil
+    );
   }
 
   // Sets the push constants, `push_size` bytes from `data`.
@@ -182,7 +263,7 @@ impl GpuPipeline {
     c.vk.CmdPushConstants(
       c.cmd(),
       self.layout,
-      VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT,
+      self.push_stages,
       0,
       self.push_size,
       data

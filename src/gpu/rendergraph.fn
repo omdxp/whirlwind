@@ -1,9 +1,9 @@
 // A render graph's plan, independent of any GPU API. Passes declare the
-// images they draw into and the images they sample; the plan keeps only
-// the passes whose output reaches the frame shown, in the order they were
-// added, and works out how each image's use changes between them, which a
-// backend turns into barriers. Images keep their last use from one frame
-// to the next, so a frame waits for the previous one's work on them.
+// images and buffers they write and read; the plan keeps only the passes
+// whose output reaches the frame shown, in the order they were added, and
+// works out how each resource's use changes between them, which a backend
+// turns into barriers. Resources keep their last use from one frame to
+// the next, so a frame waits for the previous one's work on them.
 
 use std.vec;
 use std.string;
@@ -16,9 +16,18 @@ pub enum RgAccess {
   ColorWrite,
   // Read by a shader through a sampler.
   Sampled,
+  // Written, and read, by a compute shader or a buffer fill.
+  ComputeWrite,
+  // Read while drawing: by a vertex shader, or as indirect draw counts.
+  DrawRead,
 }
 
-// One image a pass uses.
+// Whether `a` writes the resource.
+pub fun rg_is_write(RgAccess a) flag {
+  ret a == .ColorWrite || a == .ComputeWrite;
+}
+
+// One resource a pass uses.
 pub compound RgUse {
   num image;
   RgAccess access;
@@ -32,10 +41,12 @@ pub compound RgPass {
   Vec<RgUse> uses;
 }
 
-// One image the graph knows: the frame shown, or one of its own.
+// One resource the graph knows: the frame shown, an image of its own, or
+// a buffer.
 pub compound RgImage {
   str name;
   flag backbuffer;
+  flag buffer;
   // Its last use, carried over to the next frame.
   RgAccess last;
 }
@@ -81,6 +92,13 @@ impl RenderGraph {
     ret self.images.len() - 1;
   }
 
+  // The buffer named `name`, added the first time it's asked for.
+  pub buffer(str name) num {
+    num i = self.image(name, false);
+    self.images.get_ptr(i).buffer = true;
+    ret i;
+  }
+
   // Adds a pass for this frame and returns its index.
   pub pass(str name) num {
     RgPass p = RgPass{name = name};
@@ -103,13 +121,25 @@ impl RenderGraph {
     p.uses.push(RgUse{image = image, access = .Sampled});
   }
 
+  // Pass `pass` writes buffer `buffer` from a compute shader.
+  pub computes(num pass, num buffer) {
+    RgPass* p = self.passes.get_ptr(pass);
+    p.uses.push(RgUse{image = buffer, access = .ComputeWrite});
+  }
+
+  // Pass `pass` draws from buffer `buffer`, as vertices or draw counts.
+  pub draws_from(num pass, num buffer) {
+    RgPass* p = self.passes.get_ptr(pass);
+    p.uses.push(RgUse{image = buffer, access = .DrawRead});
+  }
+
   // Works out `order` and `transitions` for this frame's passes.
   pub plan() {
     self.order.clear();
     self.transitions.clear();
     num n = self.passes.len();
     // Walking back from the end: a pass is needed when it writes the
-    // backbuffer or an image a needed later pass reads.
+    // backbuffer or a resource a needed later pass reads.
     Vec<flag> needed;
     needed.init(n);
     defer needed.free();
@@ -130,13 +160,13 @@ impl RenderGraph {
     for p >= 0 {
       RgPass* pass = self.passes.get_ptr(p);
       for u : pass.uses {
-        if u.access == .ColorWrite && wanted.get(u.image) {
+        if rg_is_write(u.access) && wanted.get(u.image) {
           needed.set(p, true);
         }
       }
       if needed.get(p) {
         for u : pass.uses {
-          if u.access == .Sampled {
+          if !rg_is_write(u.access) {
             wanted.set(u.image, true);
           }
         }
@@ -152,10 +182,10 @@ impl RenderGraph {
         RgPass* pass = self.passes.get_ptr(p);
         for u : pass.uses {
           RgImage* img = self.images.get_ptr(u.image);
-          // Drawing into an image that's already a color target still
-          // needs ordering against the earlier write, so it transitions
-          // too; only sampling an image already sampled needs nothing.
-          if img.last != u.access || u.access == .ColorWrite {
+          // Writing a resource already being written still needs
+          // ordering against the earlier write, so it transitions too;
+          // only a read after the same kind of read needs nothing.
+          if img.last != u.access || rg_is_write(u.access) {
             self.transitions.push(
               RgTransition{pass = p, image = u.image, from = img.last, to = u.access}
             );
@@ -229,4 +259,28 @@ test "each change of use is a transition, and the last use carries to the next f
   g.writes(post2, back, false, 0, 0, 0, 1);
   g.plan();
   assert g.transitions.get(0).from == .Sampled, "expected last frame's sampling carried over";
+}
+
+test "a compute pass feeding a draw is kept, with a barrier each way across frames" {
+  RenderGraph g = render_graph_new();
+  defer g.free();
+  num back = g.image("backbuffer", true);
+  num quads = g.buffer("quads");
+  num sim = g.pass("simulate");
+  g.computes(sim, quads);
+  num draw = g.pass("draw");
+  g.draws_from(draw, quads);
+  g.writes(draw, back, true, 0, 0, 0, 1);
+  g.plan();
+  assert g.order.len() == 2, "expected the compute pass kept";
+  RgTransition t = g.transitions.get(1);
+  assert t.image == quads && t.from == .ComputeWrite && t.to == .DrawRead, "expected the draw to wait for the compute writes";
+  g.next_frame();
+  num sim2 = g.pass("simulate");
+  g.computes(sim2, quads);
+  num draw2 = g.pass("draw");
+  g.draws_from(draw2, quads);
+  g.writes(draw2, back, true, 0, 0, 0, 1);
+  g.plan();
+  assert g.transitions.get(0).from == .DrawRead, "expected the next compute to wait for the last frame's draw";
 }

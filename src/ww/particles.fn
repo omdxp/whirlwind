@@ -1,0 +1,80 @@
+// The `ww particles` scene: particles that live on the GPU, moved by a
+// compute shader and drawn with an indirect draw whose count the GPU
+// writes itself. Vulkan only, since that is where Whirlwind has compute.
+
+use ..whirlwind.types;
+use ..whirlwind.gfx;
+use ..whirlwind.gfx_host;
+use ..whirlwind.app;
+use ..whirlwind.color;
+use std.io;
+use std.string;
+use std.c.mem;
+
+// What `run_particles` reports back.
+pub compound ParticleStats {
+  // Frames drawn, or `NO_WINDOW` when no window or GPU could be had.
+  num frames;
+  f64 seconds;
+  num particles;
+  str error;
+}
+
+// Runs `count` particles for `frames` frames, or until the window closes
+// when `frames` is 0. `uncapped` turns vsync off to measure; a non-empty
+// `shot` saves the last frame.
+pub fun run_particles(num count, num frames, flag uncapped, str shot) ParticleStats {
+  ParticleStats stats = ParticleStats{frames = 0, seconds = 0, particles = count, error = ""};
+  GfxHost* host = malloc(sizeof(GfxHost));
+  defer free(host);
+  str failed = gfx_open(host, "vulkan", 1280, 720, "Whirlwind particles", !uncapped);
+  if len(failed) > 0 {
+    stats.frames = NO_WINDOW;
+    stats.error = failed;
+    ret stats;
+  }
+  str off = host.vk.particles_on(count);
+  if len(off) > 0 {
+    host.close();
+    stats.frames = NO_WINDOW;
+    stats.error = off;
+    ret stats;
+  }
+  Gfx gfx = host.gfx();
+  let on_step = fun(f32 dt) {
+    _ = dt;
+  };
+  let on_draw = fun(f32 alpha) {
+    _ = alpha;
+    Color ink = rgba(240, 240, 240, 255);
+    str line1 = format("{num} fps on {str}", gfx.fps(), gfx.name());
+    defer free(line1);
+    str line2 = format("{num} particles moved and counted on the GPU", count);
+    defer free(line2);
+    f32 widest = gfx.text_width(line1, 20);
+    if gfx.text_width(line2, 10) > widest {
+      widest = gfx.text_width(line2, 10);
+    }
+    gfx.rect(
+      Rectangle{x = 8, y = 8, width = widest + 16, height = 54},
+      rgba(0, 0, 0, 160)
+    );
+    gfx.text(line1, 16, 14, 20, ink);
+    gfx.text(line2, 16, 40, 10, ink);
+  };
+  f64 started = gfx.time();
+  stats.frames = loop_gfx(
+    gfx,
+    rgba(12, 12, 20, 255),
+    frames,
+    shot,
+    60,
+    on_step,
+    on_draw
+  );
+  stats.seconds = gfx.time() - started;
+  on_step.free();
+  on_draw.free();
+  host.close();
+  ret stats;
+}

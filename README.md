@@ -48,6 +48,10 @@ one, which is how CI runs it.
 - `ww vk`: the same spinning triangle as `ww gl`, drawn through Vulkan 1.3
   from the same shader source; it names the GPU and the Vulkan version it
   found.
+- `ww particles`: a million particles a compute shader moves on the GPU,
+  drawn with an indirect draw whose count the GPU writes itself, so the CPU
+  never touches them after the first frame. Vulkan only; `-count N` and
+  `-uncapped` work as in `swarm`.
 
 ## What's in the engine
 
@@ -79,14 +83,17 @@ images, and `batch` turns sprites, rectangles and text into quads, a draw call p
 texture, drawn by `batch_gl` on OpenGL or `batch_vk` on Vulkan. `font8x8` holds the built-in font, public
 domain 8 by 8 glyphs. `vkcontext` is the Vulkan side so far: the instance, the
 window's surface, the device, the swapchain, frames drawn with dynamic
-rendering, and buffers the CPU writes directly. One timeline semaphore
+rendering, and buffers in GPU memory or the CPU's. One timeline semaphore
 counts the GPU's finished submits: a frame slot waits only for its own
 last frame, and a texture or image no longer needed is freed once the
 frames using it are done, without stalling the GPU. `vkpipeline` builds
-pipelines from SPIR-V. `rendergraph` plans a frame's passes from what each
-draws into and samples, dropping passes nothing shown needs and working
-out how each image's use changes between them; `rendergraph_vk` runs that
-plan with the barriers it implies, in images it sizes to the window. The
+graphics and compute pipelines from SPIR-V. `rendergraph` plans a frame's
+passes from the images and buffers each writes and reads, dropping passes
+nothing shown needs and working out how each one's use changes between
+them; `rendergraph_vk` runs that plan with the image and buffer barriers
+it implies, in images it sizes to the window. `particles_vk` adds a
+compute pass ahead of the scene that moves GPU particles and writes the
+draw for the ones on screen. The
 Vulkan backend draws every frame through it: the scene into an image of
 its own, then a last pass through `shaders/post.frag`, where effects on
 the whole frame go. `src/vulkan/` holds the Vulkan bindings, loaded at run time,
@@ -97,7 +104,8 @@ and `src/glfw/` the GLFW bindings.
 Shaders are written once, in `shaders/`, in Vulkan's GLSL with per-draw
 values in a push constant block. `scripts/build-shaders.sh` compiles each
 one to SPIR-V for Vulkan and to GLSL 330 for OpenGL, into
-`src/gpu/shaders.fn`. That file is committed, so building Whirlwind needs
+`src/gpu/shaders.fn`. Those in `shaders/vulkan/` use what only Vulkan has
+here, as compute shaders and storage buffers, and get no GLSL. That file is committed, so building Whirlwind needs
 neither tool; after editing a shader, run the script, which needs
 `glslangValidator` and `spirv-cross` (Homebrew `glslang spirv-cross`,
 Ubuntu `glslang-tools spirv-cross`).

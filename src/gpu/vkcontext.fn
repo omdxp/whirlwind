@@ -795,10 +795,10 @@ impl VkContext {
     ret -1;
   }
 
-  // A buffer of `size` bytes for `usage` that the CPU writes and reads
-  // directly, mapped for as long as it lives.
-  pub host_buffer(u64 size, u32 usage) Result<HostBuffer, str> {
-    HostBuffer b = HostBuffer{buffer = 0, memory = 0, mapped = nil, size = size};
+  // A buffer of `size` bytes for `usage` in memory with `properties`,
+  // mapped for the CPU when `map` is set.
+  make_buffer(u64 size, u32 usage, u32 properties, flag map) Result<GpuBuffer, str> {
+    GpuBuffer b = GpuBuffer{buffer = 0, memory = 0, mapped = nil, size = size};
     VkBufferCreateInfo binfo = VkBufferCreateInfo{
       sType = VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO,
       size = size,
@@ -810,13 +810,10 @@ impl VkContext {
     }
     VkMemoryRequirements req = VkMemoryRequirements{size = 0};
     self.vk.GetBufferMemoryRequirements(self.device, b.buffer, &req);
-    num kind = self.memory_type(
-      req.memoryTypeBits,
-      VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT
-    );
+    num kind = self.memory_type(req.memoryTypeBits, properties);
     if kind < 0 {
       self.vk.DestroyBuffer(self.device, b.buffer, nil);
-      ret .Err("no memory the CPU can write for a buffer");
+      ret .Err("no suitable memory for a buffer");
     }
     VkMemoryAllocateInfo ainfo = VkMemoryAllocateInfo{
       sType = VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO,
@@ -828,15 +825,68 @@ impl VkContext {
       ret .Err("out of memory for a buffer");
     }
     _ = self.vk.BindBufferMemory(self.device, b.buffer, b.memory, 0);
-    _ = self.vk.MapMemory(self.device, b.memory, 0, size, 0, &b.mapped);
+    if map {
+      _ = self.vk.MapMemory(self.device, b.memory, 0, size, 0, &b.mapped);
+    }
     ret .Ok(b);
   }
 
-  pub free_buffer(HostBuffer* b) {
+  // A buffer the CPU writes or reads directly, through `mapped`.
+  pub host_buffer(u64 size, u32 usage) Result<GpuBuffer, str> {
+    ret self.make_buffer(
+      size,
+      usage,
+      VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT,
+      true
+    );
+  }
+
+  // A buffer only the GPU reads and writes, in its own memory.
+  pub device_buffer(u64 size, u32 usage) Result<GpuBuffer, str> {
+    ret self.make_buffer(size, usage, VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT, false);
+  }
+
+  // Records a barrier making `buffer`'s earlier accesses visible to later
+  // ones.
+  pub buffer_barrier(
+    raw* cmd,
+    u64 buffer,
+    u32 src_access,
+    u32 dst_access,
+    u32 src_stage,
+    u32 dst_stage
+  ) {
+    VkBufferMemoryBarrier b = VkBufferMemoryBarrier{
+      sType = VK_STRUCTURE_TYPE_BUFFER_MEMORY_BARRIER,
+      srcAccessMask = src_access,
+      dstAccessMask = dst_access,
+      srcQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED,
+      dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED,
+      buffer = buffer,
+      offset = 0,
+      size = VK_WHOLE_SIZE,
+    };
+    self.vk.CmdPipelineBarrier(
+      cmd,
+      src_stage,
+      dst_stage,
+      0,
+      0,
+      nil,
+      1,
+      &b as raw *,
+      0,
+      nil
+    );
+  }
+
+  pub free_buffer(GpuBuffer* b) {
     if b.buffer == 0 {
       ret;
     }
-    self.vk.UnmapMemory(self.device, b.memory);
+    if b.mapped != nil {
+      self.vk.UnmapMemory(self.device, b.memory);
+    }
     self.vk.DestroyBuffer(self.device, b.buffer, nil);
     self.vk.FreeMemory(self.device, b.memory, nil);
     b.buffer = 0;
@@ -937,8 +987,9 @@ impl VkContext {
   }
 }
 
-// A buffer the CPU writes or reads directly, mapped at `mapped`.
-pub compound HostBuffer {
+// A Vulkan buffer and its memory, mapped at `mapped` when the CPU can
+// reach it, or nil.
+pub compound GpuBuffer {
   u64 buffer;
   u64 memory;
   raw* mapped;
@@ -947,7 +998,7 @@ pub compound HostBuffer {
 
 // A frame being copied back from the GPU for a screenshot.
 pub compound Readback {
-  HostBuffer buf;
+  GpuBuffer buf;
   u32 width;
   u32 height;
 }

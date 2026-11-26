@@ -1,6 +1,8 @@
 // Runs a `RenderGraph` on Vulkan: allocates the graph's own images at the
-// frame's size, turns each planned transition into a barrier, and records
-// every pass inside dynamic rendering of the images it draws into.
+// frame's size, turns each planned transition into an image or buffer
+// barrier, and records every pass inside dynamic rendering of the images
+// it draws into; a pass drawing into none, as a compute pass, records
+// outside any.
 
 use rendergraph;
 use vkcontext;
@@ -11,8 +13,9 @@ use std.result;
 use std.vec;
 
 // An image the graph owns, sized to the frame, and the texture the batch
-// samples it through.
+// samples it through; or, for a buffer resource, the buffer it names.
 pub compound VkGraphImage {
+  u64 buffer;
   u64 image;
   u64 memory;
   u64 view;
@@ -44,6 +47,7 @@ fun layout_of(RgAccess a) u32 {
     .Fresh -> { ret VK_IMAGE_LAYOUT_UNDEFINED; }
     .ColorWrite -> { ret VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL; }
     .Sampled -> { ret VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL; }
+    _ -> { ret VK_IMAGE_LAYOUT_UNDEFINED; }
   }
   ret VK_IMAGE_LAYOUT_UNDEFINED;
 }
@@ -53,6 +57,10 @@ fun access_of(RgAccess a) u32 {
     .Fresh -> { ret 0; }
     .ColorWrite -> { ret VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT; }
     .Sampled -> { ret VK_ACCESS_SHADER_READ_BIT; }
+    .ComputeWrite -> {
+      ret VK_ACCESS_SHADER_READ_BIT | VK_ACCESS_SHADER_WRITE_BIT | VK_ACCESS_TRANSFER_WRITE_BIT;
+    }
+    .DrawRead -> { ret VK_ACCESS_SHADER_READ_BIT | VK_ACCESS_INDIRECT_COMMAND_READ_BIT; }
   }
   ret 0;
 }
@@ -62,6 +70,8 @@ fun stage_of(RgAccess a) u32 {
     .Fresh -> { ret VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT; }
     .ColorWrite -> { ret VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT; }
     .Sampled -> { ret VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT; }
+    .ComputeWrite -> { ret VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT | VK_PIPELINE_STAGE_TRANSFER_BIT; }
+    .DrawRead -> { ret VK_PIPELINE_STAGE_VERTEX_SHADER_BIT | VK_PIPELINE_STAGE_DRAW_INDIRECT_BIT; }
   }
   ret VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT;
 }
@@ -154,6 +164,15 @@ impl VkRenderGraph {
     t.image = 0;
   }
 
+  // The buffer named `name`, which the caller owns and keeps alive, as a
+  // resource of the graph.
+  pub buffer(str name, u64 buffer) num {
+    num i = self.graph.buffer(name);
+    self.ensure_slot(i);
+    self.targets.get_ptr(i).buffer = buffer;
+    ret i;
+  }
+
   // The texture that samples graph image `i`.
   pub texture(num i) GpuTexture {
     ret self.targets.get(i).texture;
@@ -171,6 +190,14 @@ impl VkRenderGraph {
 
   pub reads(num pass, num image) {
     self.graph.reads(pass, image);
+  }
+
+  pub computes(num pass, num buffer) {
+    self.graph.computes(pass, buffer);
+  }
+
+  pub draws_from(num pass, num buffer) {
+    self.graph.draws_from(pass, buffer);
   }
 
   // The Vulkan image behind graph image `i`.
@@ -199,6 +226,18 @@ impl VkRenderGraph {
       for t < self.graph.transitions.len() && self.graph.transitions.get(t).pass == p {
         RgTransition tr = self.graph.transitions.get(t);
         RgAccess from = tr.from;
+        if self.graph.images.get(tr.image).buffer {
+          c.buffer_barrier(
+            cmd,
+            self.targets.get(tr.image).buffer,
+            access_of(from),
+            access_of(tr.to),
+            stage_of(from),
+            stage_of(tr.to)
+          );
+          t += 1;
+          continue;
+        }
         c.barrier(
           cmd,
           self.vk_image(tr.image),

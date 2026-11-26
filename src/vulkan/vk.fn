@@ -60,6 +60,7 @@ pub const u32 VK_STRUCTURE_TYPE_SEMAPHORE_WAIT_INFO = 1000207004;
 
 pub const u32 VK_SHADER_STAGE_VERTEX_BIT = 0x00000001;
 pub const u32 VK_SHADER_STAGE_FRAGMENT_BIT = 0x00000010;
+pub const u32 VK_SHADER_STAGE_COMPUTE_BIT = 0x00000020;
 pub const u32 VK_FORMAT_R32G32_SFLOAT = 103;
 pub const u32 VK_FORMAT_R32G32B32_SFLOAT = 106;
 pub const u32 VK_FORMAT_R32G32B32A32_SFLOAT = 109;
@@ -78,6 +79,18 @@ pub const u32 VK_COLOR_COMPONENT_RGBA = 0x0000000F;
 pub const u32 VK_DYNAMIC_STATE_VIEWPORT = 0;
 pub const u32 VK_DYNAMIC_STATE_SCISSOR = 1;
 pub const u32 VK_PIPELINE_BIND_POINT_GRAPHICS = 0;
+pub const u32 VK_PIPELINE_BIND_POINT_COMPUTE = 1;
+pub const u32 VK_BUFFER_USAGE_STORAGE_BUFFER_BIT = 0x00000020;
+pub const u32 VK_BUFFER_USAGE_INDIRECT_BUFFER_BIT = 0x00000100;
+pub const u32 VK_DESCRIPTOR_TYPE_STORAGE_BUFFER = 7;
+pub const u32 VK_STRUCTURE_TYPE_COMPUTE_PIPELINE_CREATE_INFO = 29;
+pub const u32 VK_STRUCTURE_TYPE_BUFFER_MEMORY_BARRIER = 44;
+pub const u64 VK_WHOLE_SIZE = 0xFFFFFFFFFFFFFFFF;
+pub const u32 VK_ACCESS_INDIRECT_COMMAND_READ_BIT = 0x00000001;
+pub const u32 VK_ACCESS_SHADER_WRITE_BIT = 0x00000040;
+pub const u32 VK_PIPELINE_STAGE_DRAW_INDIRECT_BIT = 0x00000002;
+pub const u32 VK_PIPELINE_STAGE_VERTEX_SHADER_BIT = 0x00000008;
+pub const u32 VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT = 0x00000800;
 pub const u32 VK_BUFFER_USAGE_INDEX_BUFFER_BIT = 0x00000040;
 pub const u32 VK_BUFFER_USAGE_VERTEX_BUFFER_BIT = 0x00000080;
 pub const u32 VK_INDEX_TYPE_UINT16 = 0;
@@ -555,6 +568,40 @@ pub compound VkPipelineShaderStageCreateInfo {
   raw* pSpecializationInfo;
 }
 
+pub compound VkComputePipelineCreateInfo {
+  u32 sType;
+  raw* pNext;
+  u32 flags;
+  VkPipelineShaderStageCreateInfo stage;
+  u64 layout;
+  u64 basePipelineHandle;
+  i32 basePipelineIndex;
+}
+
+pub compound VkBufferMemoryBarrier {
+  u32 sType;
+  raw* pNext;
+  u32 srcAccessMask;
+  u32 dstAccessMask;
+  u32 srcQueueFamilyIndex;
+  u32 dstQueueFamilyIndex;
+  u64 buffer;
+  u64 offset;
+  u64 size;
+}
+
+pub compound VkDescriptorBufferInfo {
+  u64 buffer;
+  u64 offset;
+  u64 range;
+}
+
+pub compound VkBufferCopy {
+  u64 srcOffset;
+  u64 dstOffset;
+  u64 size;
+}
+
 pub compound VkVertexInputBindingDescription {
   u32 binding;
   u32 stride;
@@ -778,7 +825,7 @@ pub compound VkWriteDescriptorSet {
   u32 descriptorCount;
   u32 descriptorType;
   VkDescriptorImageInfo* pImageInfo;
-  raw* pBufferInfo;
+  VkDescriptorBufferInfo* pBufferInfo;
   raw* pTexelBufferView;
 }
 
@@ -853,6 +900,11 @@ pub compound Vk {
   fun(raw*, u64, u32, u32, u32, raw*) void CmdPushConstants;
   fun(raw*, u32, u32, u32, u32) void CmdDraw;
   fun(raw*, u32, u32, u32, i32, u32) void CmdDrawIndexed;
+  fun(raw*, u64, u64, u32, u32) void CmdDrawIndirect;
+  fun(raw*, u64, u32, VkComputePipelineCreateInfo*, raw*, u64*) i32 CreateComputePipelines;
+  fun(raw*, u32, u32, u32) void CmdDispatch;
+  fun(raw*, u64, u64, u64, u32) void CmdFillBuffer;
+  fun(raw*, u64, u64, u32, VkBufferCopy*) void CmdCopyBuffer;
   fun(raw*, VkImageCreateInfo*, raw*, u64*) i32 CreateImage;
   fun(raw*, u64, raw*) void DestroyImage;
   fun(raw*, u64, VkMemoryRequirements*) void GetImageMemoryRequirements;
@@ -1043,6 +1095,15 @@ impl Vk {
     self.CmdPushConstants = self.device_proc(dev, "vkCmdPushConstants", &m) as fun(raw*, u64, u32, u32, u32, raw*) void;
     self.CmdDraw = self.device_proc(dev, "vkCmdDraw", &m) as fun(raw*, u32, u32, u32, u32) void;
     self.CmdDrawIndexed = self.device_proc(dev, "vkCmdDrawIndexed", &m) as fun(raw*, u32, u32, u32, i32, u32) void;
+    self.CmdDrawIndirect = self.device_proc(dev, "vkCmdDrawIndirect", &m) as fun(raw*, u64, u64, u32, u32) void;
+    self.CreateComputePipelines = self.device_proc(
+      dev,
+      "vkCreateComputePipelines",
+      &m
+    ) as fun(raw*, u64, u32, VkComputePipelineCreateInfo*, raw*, u64*) i32;
+    self.CmdDispatch = self.device_proc(dev, "vkCmdDispatch", &m) as fun(raw*, u32, u32, u32) void;
+    self.CmdFillBuffer = self.device_proc(dev, "vkCmdFillBuffer", &m) as fun(raw*, u64, u64, u64, u32) void;
+    self.CmdCopyBuffer = self.device_proc(dev, "vkCmdCopyBuffer", &m) as fun(raw*, u64, u64, u32, VkBufferCopy*) void;
     self.CreateImage = self.device_proc(dev, "vkCreateImage", &m) as fun(raw*, VkImageCreateInfo*, raw*, u64*) i32;
     self.DestroyImage = self.device_proc(dev, "vkDestroyImage", &m) as fun(raw*, u64, raw*) void;
     self.GetImageMemoryRequirements = self.device_proc(

@@ -50,8 +50,8 @@ pub compound VkQuads {
   u64 set_layout;
   u64 pool;
   u64 sampler;
-  HostBuffer indices;
-  HostBuffer[2] frames;
+  GpuBuffer indices;
+  GpuBuffer[2] frames;
   // Quads already in this frame's vertex buffer.
   num used;
   // Quads the last frame had to drop for want of room.
@@ -206,7 +206,7 @@ impl VkQuads {
       c.vk.FreeMemory(c.device, t.memory, nil);
       ret none;
     }
-    HostBuffer staging = staged.unwrap();
+    GpuBuffer staging = staged.unwrap();
     memcpy(staging.mapped, pixels, bytes as num);
     raw* cmd = c.run_once_begin();
     c.barrier(
@@ -401,7 +401,7 @@ impl VkQuads {
     raw* cmd = c.cmd();
     self.pipe.bind(c);
     c.vk.CmdBindIndexBuffer(cmd, self.indices.buffer, 0, VK_INDEX_TYPE_UINT32);
-    HostBuffer* frame = &self.frames[c.slot()];
+    GpuBuffer* frame = &self.frames[c.slot()];
     self.bound = 0;
     for op : self.ops {
       if op.projection {
@@ -446,7 +446,7 @@ impl VkQuads as QuadSink {
     if slot < 0 || slot >= self.textures.len() {
       ret;
     }
-    HostBuffer* frame = &self.frames[self.ctx.slot()];
+    GpuBuffer* frame = &self.frames[self.ctx.slot()];
     u8* dst = frame.mapped as u8*;
     memcpy(&dst[self.used * 4 * BYTES_PER_VERTEX], verts, quads * 4 * BYTES_PER_VERTEX);
     self.ops.push(

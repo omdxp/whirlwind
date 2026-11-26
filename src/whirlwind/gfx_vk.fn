@@ -2,7 +2,8 @@
 // swapchain, and the sprite batcher drawing through Vulkan. Each frame is a
 // render graph: the scene draws into an image of its own, and a last pass
 // copies it to the window through the post shader, where effects on the
-// whole frame belong.
+// whole frame belong. GPU particles, when turned on, are moved by a compute
+// pass ahead of the scene and drawn under its sprites.
 
 use types;
 use camera;
@@ -16,6 +17,7 @@ use ..gpu.batch_vk;
 use ..gpu.vkcontext;
 use ..gpu.vkpipeline;
 use ..gpu.rendergraph_vk;
+use ..gpu.particles_vk;
 use ..gpu.shaders;
 use std.result;
 use std.string;
@@ -29,6 +31,8 @@ pub compound VkGfx {
   VkRenderGraph graph;
   // Draws a sampled image over the whole frame.
   GpuPipeline post;
+  // Particles living on the GPU, or nil.
+  GpuParticles* particles;
   Color clear;
   // False for a frame there was nothing to draw into, as while minimized.
   flag live;
@@ -99,6 +103,7 @@ pub fun vk_gfx_open(i32 width, i32 height, str title, flag vsync, VkGfx* out) st
     ret post.unwrap_err();
   }
   out.post = post.unwrap();
+  out.particles = nil;
   out.live = false;
   out.started = now();
   out.frame_start = out.started;
@@ -113,6 +118,9 @@ pub fun vk_gfx_open(i32 width, i32 height, str title, flag vsync, VkGfx* out) st
 
 pub fun vk_gfx_close(VkGfx* g) {
   g.graph.free();
+  if g.particles != nil {
+    g.particles.free();
+  }
   g.post.free(&g.ctx);
   g.batch.free();
   g.ctx.close();
@@ -120,8 +128,23 @@ pub fun vk_gfx_close(VkGfx* g) {
 }
 
 impl VkGfx {
-  // This frame's passes: the scene into its own image, then that image to
-  // the window through the post shader.
+  // Turns on `count` particles living on the GPU. Returns why it failed,
+  // or "".
+  pub particles_on(num count) str {
+    if self.particles != nil {
+      self.particles.free();
+      self.particles = nil;
+    }
+    let made = gpu_particles_new(&self.ctx, count);
+    if made.is_err() {
+      ret made.unwrap_err();
+    }
+    self.particles = made.unwrap();
+    ret "";
+  }
+
+  // This frame's passes: the particles moved when on, the scene into its
+  // own image, then that image to the window through the post shader.
   run_graph() {
     let made = self.graph.target("scene");
     if made.is_err() {
@@ -130,7 +153,14 @@ impl VkGfx {
     num scene = made.unwrap();
     num back = self.graph.backbuffer();
     VkGfx* me = self;
+    if self.particles != nil {
+      f32 dt = self.last_frame > 0.1 ? 0.1 : self.last_frame;
+      self.particles.simulate(&self.graph, dt);
+    }
     let draw_scene = fun() {
+      if me.particles != nil {
+        me.particles.draw();
+      }
       me.quads.replay();
     };
     num scene_pass = self.graph.pass("scene", draw_scene);
@@ -143,6 +173,9 @@ impl VkGfx {
       (self.clear.b as f32) / 255,
       (self.clear.a as f32) / 255
     );
+    if self.particles != nil {
+      self.particles.drawn_by(&self.graph, scene_pass);
+    }
     u32 scene_texture = self.graph.texture(scene).id;
     let draw_post = fun() {
       me.post.bind(&me.ctx);
