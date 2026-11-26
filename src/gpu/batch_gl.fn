@@ -1,0 +1,95 @@
+// The sprite batcher's OpenGL side: one vertex array, a dynamic vertex
+// buffer refilled for each draw, and an index buffer shared by every quad.
+
+use batch;
+use gl;
+use shader;
+use shaders;
+use texture;
+use ..whirlwind.vmath;
+use std.c.mem;
+use std.result;
+
+pub compound GlQuads {
+  GL* gl;
+  u32 program;
+  u32 vao;
+  u32 vbo;
+  u32 ibo;
+  i32 projection_at;
+  i32 texture_at;
+  GpuTexture white;
+  GpuTexture font;
+}
+
+// A sprite batch drawing through OpenGL, up to `capacity` quads per draw
+// call.
+pub fun batch_new(GL* gl, num capacity) Result<SpriteBatch, str> {
+  u32 prog = compile_program(gl, BATCH_VERT_GLSL, BATCH_FRAG_GLSL)!;
+  GlQuads* q = malloc(sizeof(GlQuads));
+  q.gl = gl;
+  q.program = prog;
+  q.projection_at = gl.GetUniformLocation(prog, "push.projection");
+  q.texture_at = gl.GetUniformLocation(prog, "tex");
+  gl.GenVertexArrays(1, &q.vao);
+  gl.BindVertexArray(q.vao);
+  gl.GenBuffers(1, &q.vbo);
+  gl.BindBuffer(GL_ARRAY_BUFFER, q.vbo);
+  gl.BufferData(
+    GL_ARRAY_BUFFER,
+    (capacity * 4 * BYTES_PER_VERTEX) as i64,
+    nil,
+    GL_DYNAMIC_DRAW
+  );
+  gl.VertexAttribPointer(0, 2, GL_FLOAT, 0, BYTES_PER_VERTEX as i32, nil);
+  gl.EnableVertexAttribArray(0);
+  gl.VertexAttribPointer(1, 2, GL_FLOAT, 0, BYTES_PER_VERTEX as i32, 8 as raw*);
+  gl.EnableVertexAttribArray(1);
+  gl.VertexAttribPointer(2, 4, GL_FLOAT, 0, BYTES_PER_VERTEX as i32, 16 as raw*);
+  gl.EnableVertexAttribArray(2);
+  u32* idx = quad_indices(capacity);
+  defer free(idx);
+  gl.GenBuffers(1, &q.ibo);
+  gl.BindBuffer(GL_ELEMENT_ARRAY_BUFFER, q.ibo);
+  gl.BufferData(GL_ELEMENT_ARRAY_BUFFER, (capacity * 6 * 4) as i64, idx, GL_STATIC_DRAW);
+  u8[4] white_px = [255, 255, 255, 255];
+  q.white = texture_from_rgba(gl, &white_px[0], 1, 1, false);
+  u8* font_px = font_atlas_pixels();
+  defer free(font_px);
+  q.font = texture_from_rgba(gl, font_px, 128, 64, false);
+  QuadSink sink = q;
+  ret .Ok(sprite_batch_new(sink, q, capacity, q.white, q.font));
+}
+
+impl GlQuads as QuadSink {
+  pub set_projection(Mat4 projection) {
+    self.gl.Enable(GL_BLEND);
+    self.gl.BlendFunc(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA);
+    self.gl.UseProgram(self.program);
+    self.gl.Uniform1i(self.texture_at, 0);
+    self.gl.ActiveTexture(GL_TEXTURE0);
+    f32[16] cols;
+    projection.c0.store(&cols[0]);
+    projection.c1.store(&cols[4]);
+    projection.c2.store(&cols[8]);
+    projection.c3.store(&cols[12]);
+    self.gl.UniformMatrix4fv(self.projection_at, 1, 0, &cols[0]);
+  }
+
+  pub draw_quads(f32* verts, num quads, u32 texture) {
+    self.gl.BindVertexArray(self.vao);
+    self.gl.BindBuffer(GL_ARRAY_BUFFER, self.vbo);
+    self.gl.BufferSubData(GL_ARRAY_BUFFER, 0, (quads * 4 * BYTES_PER_VERTEX) as i64, verts);
+    self.gl.BindTexture(GL_TEXTURE_2D, texture);
+    self.gl.DrawElements(GL_TRIANGLES, (quads * 6) as i32, GL_UNSIGNED_INT, nil);
+  }
+
+  pub release() {
+    texture_free(self.gl, &self.white);
+    texture_free(self.gl, &self.font);
+    self.gl.DeleteBuffers(1, &self.vbo);
+    self.gl.DeleteBuffers(1, &self.ibo);
+    self.gl.DeleteVertexArrays(1, &self.vao);
+    self.gl.DeleteProgram(self.program);
+  }
+}

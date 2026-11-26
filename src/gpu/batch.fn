@@ -1,10 +1,10 @@
 // A 2D sprite batcher. Quads collect in one vertex buffer and go to the GPU
 // in a single draw call each time the texture changes or the buffer fills,
 // so thousands of sprites from one atlas cost a handful of draw calls.
+// What draws them is a `QuadSink`: `batch_gl` for OpenGL, `batch_vk` for
+// Vulkan.
 
 use ..whirlwind.types;
-use gl;
-use shader;
 use texture;
 use ..whirlwind.vmath;
 use ..whirlwind.font8x8;
@@ -12,42 +12,24 @@ use std.c.mem;
 use std.math;
 use std.string;
 
-const str BATCH_VERTEX = `#version 330 core
-`layout(location = 0) in vec2 pos;
-`layout(location = 1) in vec2 uv;
-`layout(location = 2) in vec4 color;
-`uniform mat4 projection;
-`out vec2 v_uv;
-`out vec4 v_color;
-`void main() {
-`  v_uv = uv;
-`  v_color = color;
-`  gl_Position = projection * vec4(pos, 0.0, 1.0);
-`}
-``;
-
-const str BATCH_FRAGMENT = `#version 330 core
-`in vec2 v_uv;
-`in vec4 v_color;
-`uniform sampler2D tex;
-`out vec4 frag;
-`void main() {
-`  frag = texture(tex, v_uv) * v_color;
-`}
-``;
+// Where a batch's quads are drawn.
+pub shape QuadSink {
+  // Draws everything that follows through `projection`.
+  set_projection(Mat4 projection);
+  // Draws `quads` quads, four vertices each, from `verts` with `texture`.
+  draw_quads(f32* verts, num quads, u32 texture);
+  // Frees what the sink holds on the GPU.
+  release();
+}
 
 // Floats per vertex: position, texture coordinate, color.
-const num FLOATS_PER_VERTEX = 8;
-const num BYTES_PER_VERTEX = 32;
+pub const num FLOATS_PER_VERTEX = 8;
+pub const num BYTES_PER_VERTEX = 32;
 
 pub compound SpriteBatch {
-  GL* gl;
-  u32 program;
-  u32 vao;
-  u32 vbo;
-  u32 ibo;
-  i32 projection_at;
-  i32 texture_at;
+  QuadSink sink;
+  // The sink's own memory, freed with the batch.
+  raw* sink_memory;
   f32* verts;
   // Quads waiting in `verts`, and how many fit.
   num count;
@@ -62,13 +44,12 @@ pub compound SpriteBatch {
   num quads;
 }
 
-// Builds the font atlas from the built-in 8 by 8 glyphs: white where a
-// glyph has ink, transparent elsewhere.
-fun font_atlas(GL* gl) GpuTexture {
+// The font atlas's pixels, 128 by 64, from the built-in 8 by 8 glyphs:
+// white where a glyph has ink, transparent elsewhere. The caller frees them.
+pub fun font_atlas_pixels() u8* {
   num w = 128;
   num h = 64;
   u8* px = malloc(w * h * 4);
-  defer free(px);
   memset(px, 0, w * h * 4);
   num c = 0;
   for c < 128 {
@@ -92,42 +73,13 @@ fun font_atlas(GL* gl) GpuTexture {
     }
     c += 1;
   }
-  ret texture_from_rgba(gl, px, w as i32, h as i32, false);
+  ret px;
 }
 
-// A batcher drawing up to `capacity` quads per draw call.
-pub fun batch_new(GL* gl, num capacity) Result<SpriteBatch, str> {
-  u32 prog = compile_program(gl, BATCH_VERTEX, BATCH_FRAGMENT)!;
-  SpriteBatch b;
-  b.gl = gl;
-  b.program = prog;
-  b.projection_at = gl.GetUniformLocation(prog, "projection");
-  b.texture_at = gl.GetUniformLocation(prog, "tex");
-  b.capacity = capacity;
-  b.count = 0;
-  b.texture = 0;
-  b.draw_calls = 0;
-  b.quads = 0;
-  b.verts = malloc(capacity * 4 * BYTES_PER_VERTEX);
-  gl.GenVertexArrays(1, &b.vao);
-  gl.BindVertexArray(b.vao);
-  gl.GenBuffers(1, &b.vbo);
-  gl.BindBuffer(GL_ARRAY_BUFFER, b.vbo);
-  gl.BufferData(
-    GL_ARRAY_BUFFER,
-    (capacity * 4 * BYTES_PER_VERTEX) as i64,
-    nil,
-    GL_DYNAMIC_DRAW
-  );
-  gl.VertexAttribPointer(0, 2, GL_FLOAT, 0, BYTES_PER_VERTEX as i32, nil);
-  gl.EnableVertexAttribArray(0);
-  gl.VertexAttribPointer(1, 2, GL_FLOAT, 0, BYTES_PER_VERTEX as i32, 8 as raw*);
-  gl.EnableVertexAttribArray(1);
-  gl.VertexAttribPointer(2, 4, GL_FLOAT, 0, BYTES_PER_VERTEX as i32, 16 as raw*);
-  gl.EnableVertexAttribArray(2);
-  // Every quad is two triangles over its four corners.
+// Indices drawing `capacity` quads as two triangles each over their four
+// corners. The caller frees them.
+pub fun quad_indices(num capacity) u32* {
   u32* idx = malloc(capacity * 6 * 4);
-  defer free(idx);
   num q = 0;
   for q < capacity {
     u32 base = (q * 4) as u32;
@@ -139,24 +91,34 @@ pub fun batch_new(GL* gl, num capacity) Result<SpriteBatch, str> {
     idx[q * 6 + 5] = base + 3;
     q += 1;
   }
-  gl.GenBuffers(1, &b.ibo);
-  gl.BindBuffer(GL_ELEMENT_ARRAY_BUFFER, b.ibo);
-  gl.BufferData(GL_ELEMENT_ARRAY_BUFFER, (capacity * 6 * 4) as i64, idx, GL_STATIC_DRAW);
-  u8[4] white_px = [255, 255, 255, 255];
-  b.white = texture_from_rgba(gl, &white_px[0], 1, 1, false);
-  b.font = font_atlas(gl);
-  ret .Ok(b);
+  ret idx;
+}
+
+// A batch of up to `capacity` quads per draw call into `sink`, with
+// `white` and `font` already uploaded by the backend. `sink_memory`, when
+// not nil, is freed with the batch.
+pub fun sprite_batch_new(
+  QuadSink sink,
+  raw* sink_memory,
+  num capacity,
+  GpuTexture white,
+  GpuTexture font
+) SpriteBatch {
+  SpriteBatch b = SpriteBatch{
+    sink = sink,
+    sink_memory = sink_memory,
+    capacity = capacity,
+    white = white,
+    font = font,
+  };
+  b.verts = malloc(capacity * 4 * BYTES_PER_VERTEX);
+  ret b;
 }
 
 impl SpriteBatch {
-  // Starts a frame drawn through `projection`, with alpha blending on.
+  // Starts a frame drawn through `projection`.
   pub begin(Mat4 projection) {
-    self.gl.Enable(GL_BLEND);
-    self.gl.BlendFunc(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA);
-    self.gl.UseProgram(self.program);
-    self.load_projection(projection);
-    self.gl.Uniform1i(self.texture_at, 0);
-    self.gl.ActiveTexture(GL_TEXTURE0);
+    self.sink.set_projection(projection);
     self.draw_calls = 0;
     self.quads = 0;
     self.count = 0;
@@ -167,16 +129,7 @@ impl SpriteBatch {
   // `projection`, as when switching from the world camera to the screen.
   pub set_projection(Mat4 projection) {
     self.flush();
-    self.load_projection(projection);
-  }
-
-  load_projection(Mat4 projection) {
-    f32[16] cols;
-    projection.c0.store(&cols[0]);
-    projection.c1.store(&cols[4]);
-    projection.c2.store(&cols[8]);
-    projection.c3.store(&cols[12]);
-    self.gl.UniformMatrix4fv(self.projection_at, 1, 0, &cols[0]);
+    self.sink.set_projection(projection);
   }
 
   // Sends every waiting quad to the GPU.
@@ -184,16 +137,7 @@ impl SpriteBatch {
     if self.count == 0 {
       ret;
     }
-    self.gl.BindVertexArray(self.vao);
-    self.gl.BindBuffer(GL_ARRAY_BUFFER, self.vbo);
-    self.gl.BufferSubData(
-      GL_ARRAY_BUFFER,
-      0,
-      (self.count * 4 * BYTES_PER_VERTEX) as i64,
-      self.verts
-    );
-    self.gl.BindTexture(GL_TEXTURE_2D, self.texture);
-    self.gl.DrawElements(GL_TRIANGLES, (self.count * 6) as i32, GL_UNSIGNED_INT, nil);
+    self.sink.draw_quads(self.verts, self.count, self.texture);
     self.draw_calls += 1;
     self.count = 0;
   }
@@ -305,13 +249,12 @@ impl SpriteBatch {
     }
   }
 
+  // Frees the batch and its sink, the sink's textures with it.
   pub free() {
-    texture_free(self.gl, &self.white);
-    texture_free(self.gl, &self.font);
-    self.gl.DeleteBuffers(1, &self.vbo);
-    self.gl.DeleteBuffers(1, &self.ibo);
-    self.gl.DeleteVertexArrays(1, &self.vao);
-    self.gl.DeleteProgram(self.program);
+    self.sink.release();
+    if self.sink_memory != nil {
+      free(self.sink_memory);
+    }
     free(self.verts);
   }
 }

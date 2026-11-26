@@ -23,14 +23,14 @@ fun _usage() {
   println("");
   println("commands:");
   println(
-    "  demo [-frames N] [-shot FILE]   open the demo scene; -frames stops it after N frames,"
+    "  demo [-frames N] [-shot FILE] [-gpu gl|vulkan]   open the demo scene; -frames stops it after N frames,"
   );
   println("                                 -shot saves the last frame as a PNG");
   println(
-    "  swarm [-count N] [-zoom Z] [-frames N] [-uncapped] [-shot FILE]"
+    "  swarm [-count N] [-zoom Z] [-frames N] [-uncapped] [-shot FILE] [-gpu gl|vulkan]"
   );
   println(
-    "                                 critters wander a tilemap while you collect coins; -zoom 0.19\n                                 shows the whole map, -uncapped turns vsync off to measure"
+    "                                 critters wander a tilemap while you collect coins; -zoom 0.19\n                                 shows the whole map, -uncapped turns vsync off to measure,\n                                 -gpu vulkan draws through Vulkan instead of OpenGL"
   );
   println(
     "  gl [-frames N] [-shot FILE]   a triangle through Whirlwind's own window and OpenGL loader"
@@ -53,12 +53,13 @@ fun main(str[] args) num {
   value_flags.push("shot");
   value_flags.push("count");
   value_flags.push("zoom");
+  value_flags.push("gpu");
   let cli = cli_parse_flags(args, &value_flags);
   value_flags.free();
   str command = cli.at_positional(0).unwrap_or("help");
   if equals(command, "demo") {
     num frames = parse_int(cli.get_or("frames", "0"));
-    num ran = run_demo(frames, cli.get_or("shot", ""));
+    num ran = run_demo(frames, cli.get_or("shot", ""), cli.get_or("gpu", "gl"));
     if ran == NO_WINDOW {
       println("ww: could not open a window (no display or no usable GPU)");
       ret EXIT_NO_WINDOW;
@@ -75,10 +76,11 @@ fun main(str[] args) num {
       zoom,
       frames,
       cli.has("uncapped"),
-      cli.get_or("shot", "")
+      cli.get_or("shot", ""),
+      cli.get_or("gpu", "gl")
     );
     if stats.frames == NO_WINDOW {
-      println("ww: could not open a window (no display or no usable GPU)");
+      println_fmt("ww: could not start ({str})", stats.error);
       ret EXIT_NO_WINDOW;
     }
     f64 fps = stats.seconds > 0 ? (stats.frames as f64) / stats.seconds : 0;

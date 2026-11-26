@@ -37,7 +37,8 @@ fun shader_module(VkContext* c, u32* words, num count, u64* out) flag {
 // Builds a pipeline drawing triangle lists with shaders `vert` and `frag`
 // (SPIR-V, `vert_words` and `frag_words` words long), vertices `stride`
 // bytes apart laid out by `attrs`, and `push_size` bytes of push
-// constants seen by both stages. `blend` mixes by source alpha.
+// constants seen by both stages. `set_layout`, when not 0, is the one
+// descriptor set the shaders read. `blend` mixes by source alpha.
 pub fun gpu_pipeline_new(
   VkContext* c,
   u32* vert,
@@ -48,6 +49,7 @@ pub fun gpu_pipeline_new(
   VkVertexInputAttributeDescription* attrs,
   num attr_count,
   u32 push_size,
+  u64 set_layout,
   flag blend
 ) Result<GpuPipeline, str> {
   GpuPipeline p = GpuPipeline{pipeline = 0, layout = 0, push_size = push_size};
@@ -66,6 +68,8 @@ pub fun gpu_pipeline_new(
   };
   VkPipelineLayoutCreateInfo layout_info = VkPipelineLayoutCreateInfo{
     sType = VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO,
+    setLayoutCount = set_layout != 0 ? 1 : 0,
+    pSetLayouts = &set_layout,
     pushConstantRangeCount = push_size > 0 ? 1 : 0,
     pPushConstantRanges = &range,
   };
@@ -74,16 +78,16 @@ pub fun gpu_pipeline_new(
   }
   VkPipelineShaderStageCreateInfo[2] stages = [
     VkPipelineShaderStageCreateInfo{
-    sType = VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO,
-    stage = VK_SHADER_STAGE_VERTEX_BIT,
-    module = vmod,
-    pName = "main",
+      sType = VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO,
+      stage = VK_SHADER_STAGE_VERTEX_BIT,
+      module = vmod,
+      pName = "main",
     },
     VkPipelineShaderStageCreateInfo{
-    sType = VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO,
-    stage = VK_SHADER_STAGE_FRAGMENT_BIT,
-    module = fmod,
-    pName = "main",
+      sType = VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO,
+      stage = VK_SHADER_STAGE_FRAGMENT_BIT,
+      module = fmod,
+      pName = "main",
     }
   ];
   VkVertexInputBindingDescription binding = VkVertexInputBindingDescription{

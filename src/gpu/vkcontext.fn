@@ -12,7 +12,7 @@ use std.result;
 use std.io;
 
 // Frames the CPU records ahead of the GPU.
-const num FRAMES = 2;
+pub const num FRAMES_IN_FLIGHT = 2;
 
 // The most swapchain images Whirlwind asks for or keeps track of.
 const num MAX_IMAGES = 8;
@@ -396,13 +396,13 @@ fun create_frames(VkContext* c) Result<flag, str> {
     sType = VK_STRUCTURE_TYPE_COMMAND_BUFFER_ALLOCATE_INFO,
     commandPool = c.pool,
     level = VK_COMMAND_BUFFER_LEVEL_PRIMARY,
-    commandBufferCount = FRAMES as u32,
+    commandBufferCount = FRAMES_IN_FLIGHT as u32,
   };
   if c.vk.AllocateCommandBuffers(c.device, &alloc, &c.cmds[0]) != 0 {
     ret .Err("could not allocate command buffers");
   }
   num i = 0;
-  for i < FRAMES {
+  for i < FRAMES_IN_FLIGHT {
     VkSyncCreateInfo sem = VkSyncCreateInfo{sType = VK_STRUCTURE_TYPE_SEMAPHORE_CREATE_INFO};
     VkSyncCreateInfo fence = VkSyncCreateInfo{
       sType = VK_STRUCTURE_TYPE_FENCE_CREATE_INFO,
@@ -473,16 +473,53 @@ impl VkContext {
     self.vk.CmdPipelineBarrier(cmd, src_stage, dst_stage, 0, 0, nil, 0, nil, 1, &b);
   }
 
+  // Which of the `FRAMES_IN_FLIGHT` frame slots is being recorded; what
+  // a slot's frame uses is free again once it comes round to it.
+  pub slot() num {
+    ret self.frame % FRAMES_IN_FLIGHT;
+  }
+
+  // Starts recording commands to run once, outside any frame, as for an
+  // upload. `run_once_end` submits them and waits.
+  pub run_once_begin() raw* {
+    raw* cmd = nil;
+    VkCommandBufferAllocateInfo alloc = VkCommandBufferAllocateInfo{
+      sType = VK_STRUCTURE_TYPE_COMMAND_BUFFER_ALLOCATE_INFO,
+      commandPool = self.pool,
+      level = VK_COMMAND_BUFFER_LEVEL_PRIMARY,
+      commandBufferCount = 1,
+    };
+    _ = self.vk.AllocateCommandBuffers(self.device, &alloc, &cmd);
+    VkCommandBufferBeginInfo begin = VkCommandBufferBeginInfo{
+      sType = VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO,
+      flags = VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT,
+    };
+    _ = self.vk.BeginCommandBuffer(cmd, &begin);
+    ret cmd;
+  }
+
+  pub run_once_end(raw* cmd) {
+    _ = self.vk.EndCommandBuffer(cmd);
+    VkSubmitInfo submit = VkSubmitInfo{
+      sType = VK_STRUCTURE_TYPE_SUBMIT_INFO,
+      commandBufferCount = 1,
+      pCommandBuffers = &cmd,
+    };
+    _ = self.vk.QueueSubmit(self.queue, 1, &submit, 0);
+    _ = self.vk.QueueWaitIdle(self.queue);
+    self.vk.FreeCommandBuffers(self.device, self.pool, 1, &cmd);
+  }
+
   // The command buffer of the frame being recorded.
   pub cmd() raw* {
-    ret self.cmds[self.frame % FRAMES];
+    ret self.cmds[self.frame % FRAMES_IN_FLIGHT];
   }
 
   // Waits for this frame slot's previous use, takes the next swapchain
   // image and starts recording. Returns false when there is nothing to
   // draw into this frame, as while the window is minimized.
   pub begin_frame() flag {
-    num slot = self.frame % FRAMES;
+    num slot = self.frame % FRAMES_IN_FLIGHT;
     _ = self.vk.WaitForFences(
       self.device,
       1,
@@ -574,7 +611,7 @@ impl VkContext {
       ret len(shot) == 0;
     }
     self.frame_open = false;
-    num slot = self.frame % FRAMES;
+    num slot = self.frame % FRAMES_IN_FLIGHT;
     raw* cmd = self.cmds[slot];
     u64 image = self.images[self.image_index];
     flag capture = len(shot) > 0 && self.readable;
@@ -778,7 +815,7 @@ impl VkContext {
     if self.device != nil {
       _ = self.vk.DeviceWaitIdle(self.device);
       num i = 0;
-      for i < FRAMES {
+      for i < FRAMES_IN_FLIGHT {
         self.vk.DestroySemaphore(self.device, self.image_ready[i], nil);
         self.vk.DestroyFence(self.device, self.in_flight[i], nil);
         i += 1;

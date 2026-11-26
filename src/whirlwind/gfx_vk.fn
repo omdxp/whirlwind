@@ -1,0 +1,234 @@
+// Whirlwind's Vulkan backend for `Gfx`: a GLFW window, the Vulkan device and
+// swapchain, and the sprite batcher drawing through Vulkan.
+
+use types;
+use camera;
+use gfx;
+use platform;
+use vmath;
+use ..vulkan.vk;
+use ..gpu.texture;
+use ..gpu.batch;
+use ..gpu.batch_vk;
+use ..gpu.vkcontext;
+use std.result;
+use std.string;
+
+pub compound VkGfx {
+  Window window;
+  VkContext ctx;
+  SpriteBatch batch;
+  // The batch's Vulkan side, which owns the textures.
+  VkQuads* quads;
+  // False for a frame there was nothing to draw into, as while minimized.
+  flag live;
+  f64 started;
+  f64 frame_start;
+  f32 last_frame;
+  // Frames counted toward the current one-second `fps` window.
+  num window_frames;
+  f64 window_start;
+  num shown_fps;
+  // Wheel movement for the frame in progress.
+  f32 frame_wheel;
+  str pending_shot;
+}
+
+// Opens a window and sets up Vulkan and the batcher. `vsync` waits for the
+// display between frames. Returns why it failed, or "".
+pub fun vk_gfx_open(i32 width, i32 height, str title, flag vsync, VkGfx* out) str {
+  out.ctx = VkContext{instance = nil};
+  let loaded = vk_load(&out.ctx.vk);
+  if loaded.is_err() {
+    ret loaded.unwrap_err();
+  }
+  let opened = window_open_vulkan(
+    width,
+    height,
+    title,
+    out.ctx.vk.GetInstanceProcAddr as raw*
+  );
+  if opened.is_err() {
+    out.ctx.vk.lib.close();
+    ret "no window";
+  }
+  out.window = opened.unwrap();
+  let ready = vk_context_open(&out.ctx, out.window.handle, vsync);
+  if ready.is_err() {
+    out.ctx.close();
+    out.window.close();
+    ret ready.unwrap_err();
+  }
+  let made = vk_batch_new(&out.ctx, 16384);
+  if made.is_err() {
+    out.ctx.close();
+    out.window.close();
+    ret made.unwrap_err();
+  }
+  out.batch = made.unwrap();
+  out.quads = out.batch.sink_memory as VkQuads*;
+  out.live = false;
+  out.started = now();
+  out.frame_start = out.started;
+  out.last_frame = 0;
+  out.window_frames = 0;
+  out.window_start = out.started;
+  out.shown_fps = 0;
+  out.frame_wheel = 0;
+  out.pending_shot = "";
+  ret "";
+}
+
+pub fun vk_gfx_close(VkGfx* g) {
+  g.batch.free();
+  g.ctx.close();
+  g.window.close();
+}
+
+impl VkGfx as Gfx {
+  pub begin_frame(Color clear) {
+    self.window.poll();
+    self.frame_wheel = self.window.scroll as f32;
+    f64 t = now();
+    self.last_frame = (t - self.frame_start) as f32;
+    self.frame_start = t;
+    self.live = self.ctx.begin_frame();
+    if self.live {
+      self.ctx.begin_pass(
+        (clear.r as f32) / 255,
+        (clear.g as f32) / 255,
+        (clear.b as f32) / 255,
+        (clear.a as f32) / 255
+      );
+    }
+    self.quads.begin_frame(self.live);
+    self.batch.begin(mat4_ortho(0, self.width(), self.height(), 0, -1, 1));
+  }
+
+  pub end_frame() {
+    self.batch.end();
+    if self.live {
+      self.ctx.end_pass();
+      _ = self.ctx.end_frame(self.pending_shot);
+      self.pending_shot = "";
+    }
+    self.window_frames += 1;
+    f64 t = now();
+    if t - self.window_start >= 1 {
+      self.shown_fps = ((self.window_frames as f64) / (t - self.window_start)) as num;
+      self.window_frames = 0;
+      self.window_start = t;
+    }
+  }
+
+  pub should_close() flag {
+    ret self.window.should_close();
+  }
+
+  pub width() f32 {
+    ret self.window.width() as f32;
+  }
+
+  pub height() f32 {
+    ret self.window.height() as f32;
+  }
+
+  pub camera(Cam2D cam) {
+    let v = cam.view();
+    self.batch.set_projection(
+      mat4_ortho(v.x, v.x + v.width, v.y + v.height, v.y, -1, 1)
+    );
+  }
+
+  pub screen() {
+    self.batch.set_projection(
+      mat4_ortho(0, self.width(), self.height(), 0, -1, 1)
+    );
+  }
+
+  pub sprite(
+    Tex2D tex,
+    Rectangle src,
+    f32 x,
+    f32 y,
+    f32 w,
+    f32 h,
+    f32 degrees,
+    Color tint
+  ) {
+    self.batch.sprite(
+      GpuTexture{id = tex.id, width = tex.width, height = tex.height},
+      src.x,
+      src.y,
+      src.width,
+      src.height,
+      x,
+      y,
+      w,
+      h,
+      degrees,
+      tint
+    );
+  }
+
+  pub rect(Rectangle r, Color color) {
+    self.batch.rect(r.x, r.y, r.width, r.height, color);
+  }
+
+  pub text(str s, f32 x, f32 y, f32 size, Color color) {
+    self.batch.text(s, x, y, size, color);
+  }
+
+  pub text_width(str s, f32 size) f32 {
+    ret text_width_px(s, size);
+  }
+
+  pub upload(u8* rgba, i32 w, i32 h) Tex2D {
+    GpuTexture t = self.quads.upload(rgba, w, h);
+    ret Tex2D{id = t.id, width = t.width, height = t.height};
+  }
+
+  pub unload(Tex2D tex) {
+    self.quads.unload(tex.id);
+  }
+
+  pub key_down(i32 key) flag {
+    ret self.window.key_down(key);
+  }
+
+  pub mouse_down(i32 button) flag {
+    ret self.window.mouse_down(button);
+  }
+
+  pub wheel() f32 {
+    ret self.frame_wheel;
+  }
+
+  pub pad_down(i32 pad, i32 button) flag {
+    ret self.window.pad_down(pad, button);
+  }
+
+  pub pad_axis(i32 pad, i32 axis) f32 {
+    ret self.window.pad_axis(pad, axis);
+  }
+
+  pub time() f64 {
+    ret now() - self.started;
+  }
+
+  pub frame_time() f32 {
+    ret self.last_frame;
+  }
+
+  pub fps() num {
+    ret self.shown_fps;
+  }
+
+  pub screenshot(str path) {
+    self.pending_shot = path;
+  }
+
+  pub name() str {
+    ret "Vulkan";
+  }
+}

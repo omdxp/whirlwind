@@ -39,7 +39,8 @@ one, which is how CI runs it.
   with WASD, the arrow keys or a gamepad stick; the mouse wheel zooms.
   `-count N` sets how many critters, `-zoom 0.19` shows the whole map, and
   `-uncapped` turns vsync off so the closing line reports the real average
-  frame rate.
+  frame rate. `-gpu vulkan` draws it through Vulkan instead of OpenGL;
+  `demo` takes `-gpu` too.
 - `ww gl`: a spinning triangle, the smallest check that a window, an
   OpenGL 3.3 core context and a shader all work.
 - `ww batch`: 20,000 bouncing sprites through the sprite batcher, with text
@@ -55,8 +56,8 @@ one, which is how CI runs it.
 - `app`: the fixed-timestep frame loop, which blends drawing between
   simulation steps, and `clock`, the clock behind it.
 - `gfx`: what scenes draw and read input through. `gfx_gl` is its backend
-  on Whirlwind's own window and OpenGL renderer; a Vulkan one joins it
-  later, and a scene written against `Gfx` runs on either.
+  on OpenGL and `gfx_vk` on Vulkan; `gfx_host` opens either by name, and
+  a scene written against `Gfx` runs unchanged on both.
 - `platform`: a GLFW window with an OpenGL 3.3 core context, input and
   time. `png` writes frames to disk.
 - `vmath`: `Vec3`, `Vec4`, `Mat3`, `Mat4` and `Quat` on `std.simd`, with
@@ -74,8 +75,8 @@ one, which is how CI runs it.
 
 `src/gpu/` is Whirlwind's own renderer: `gl` loads the OpenGL functions it
 calls at run time, `shader` compiles GLSL programs, `texture` uploads
-images, and `batch` draws sprites, rectangles and text from one vertex
-buffer, a draw call per texture. `font8x8` holds the built-in font, public
+images, and `batch` turns sprites, rectangles and text into quads, a draw call per
+texture, drawn by `batch_gl` on OpenGL or `batch_vk` on Vulkan. `font8x8` holds the built-in font, public
 domain 8 by 8 glyphs. `vkcontext` is the Vulkan side so far: the instance, the
 window's surface, the device, the swapchain, frames drawn with dynamic
 rendering, and buffers the CPU writes directly; `vkpipeline` builds

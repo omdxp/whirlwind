@@ -1,0 +1,49 @@
+// Opens the `Gfx` backend a scene asked for by name: "gl" for OpenGL, the
+// default, or "vulkan".
+
+use gfx;
+use gfx_gl;
+use gfx_vk;
+use std.string;
+
+// Whichever backend is open, held where it can't move while scenes draw
+// through it.
+pub compound GfxHost {
+  GlGfx gl;
+  VkGfx vk;
+  flag vulkan;
+}
+
+// Opens backend `gpu` with a `width` by `height` window titled `title`.
+// Returns why it failed, or "".
+pub fun gfx_open(GfxHost* host, str gpu, i32 width, i32 height, str title, flag vsync) str {
+  if equals(gpu, "vulkan") || equals(gpu, "vk") {
+    host.vulkan = true;
+    ret vk_gfx_open(width, height, title, vsync, &host.vk);
+  }
+  if equals(gpu, "gl") || equals(gpu, "opengl") || equals(gpu, "") {
+    host.vulkan = false;
+    ret gl_gfx_open(width, height, title, vsync, &host.gl);
+  }
+  ret format("unknown GPU backend '{str}' (gl or vulkan)", gpu);
+}
+
+impl GfxHost {
+  // The open backend, to draw through.
+  pub gfx() Gfx {
+    if self.vulkan {
+      Gfx g = &self.vk;
+      ret g;
+    }
+    Gfx g = &self.gl;
+    ret g;
+  }
+
+  pub close() {
+    if self.vulkan {
+      vk_gfx_close(&self.vk);
+    } else {
+      gl_gfx_close(&self.gl);
+    }
+  }
+}

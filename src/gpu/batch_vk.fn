@@ -1,0 +1,408 @@
+// The sprite batcher's Vulkan side. Each frame slot has its own vertex
+// buffer, written front to back as the frame's draws arrive, so a draw
+// never overwrites vertices the GPU may still be reading. Textures are
+// images in GPU memory, each with the descriptor set that samples it;
+// a `GpuTexture`'s `id` here is its slot in `textures`, counting from 1.
+
+use batch;
+use shaders;
+use texture;
+use vkcontext;
+use vkpipeline;
+use ..vulkan.vk;
+use ..whirlwind.vmath;
+use std.c.mem;
+use std.c.string;
+use std.result;
+use std.vec;
+
+// Quads a frame can draw in all; further ones that frame are dropped.
+pub const num VK_FRAME_QUADS = 131072;
+
+// Textures alive at once.
+const num MAX_TEXTURES = 1024;
+
+// A texture uploaded to the GPU, and the descriptor set that samples it.
+pub compound VkTexture {
+  u64 image;
+  u64 memory;
+  u64 view;
+  u64 set;
+}
+
+pub compound VkQuads {
+  VkContext* ctx;
+  GpuPipeline pipe;
+  u64 set_layout;
+  u64 pool;
+  u64 sampler;
+  HostBuffer indices;
+  HostBuffer[2] frames;
+  // Quads already in this frame's vertex buffer.
+  num used;
+  // Quads the last frame had to drop for want of room.
+  num dropped;
+  // False while there is no frame to draw into, as while minimized.
+  flag live;
+  u32 bound;
+  // Slot `i` holds texture id `i + 1`; a freed slot has an image of 0.
+  Vec<VkTexture> textures;
+  GpuTexture white;
+  GpuTexture font;
+}
+
+fun descriptors(VkContext* c, VkQuads* q) flag {
+  VkDescriptorSetLayoutBinding binding = VkDescriptorSetLayoutBinding{
+    binding = 0,
+    descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER,
+    descriptorCount = 1,
+    stageFlags = VK_SHADER_STAGE_FRAGMENT_BIT,
+  };
+  VkDescriptorSetLayoutCreateInfo layout_info = VkDescriptorSetLayoutCreateInfo{
+    sType = VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO,
+    bindingCount = 1,
+    pBindings = &binding,
+  };
+  if c.vk.CreateDescriptorSetLayout(c.device, &layout_info, nil, &q.set_layout) != 0 {
+    ret false;
+  }
+  VkDescriptorPoolSize size = VkDescriptorPoolSize{
+    kind = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER,
+    descriptorCount = MAX_TEXTURES as u32,
+  };
+  VkDescriptorPoolCreateInfo pool_info = VkDescriptorPoolCreateInfo{
+    sType = VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO,
+    flags = VK_DESCRIPTOR_POOL_CREATE_FREE_DESCRIPTOR_SET_BIT,
+    maxSets = MAX_TEXTURES as u32,
+    poolSizeCount = 1,
+    pPoolSizes = &size,
+  };
+  if c.vk.CreateDescriptorPool(c.device, &pool_info, nil, &q.pool) != 0 {
+    ret false;
+  }
+  // Nearest filtering keeps pixel art sharp, as the OpenGL side does.
+  VkSamplerCreateInfo sampler_info = VkSamplerCreateInfo{
+    sType = VK_STRUCTURE_TYPE_SAMPLER_CREATE_INFO,
+    magFilter = VK_FILTER_NEAREST,
+    minFilter = VK_FILTER_NEAREST,
+    mipmapMode = VK_SAMPLER_MIPMAP_MODE_NEAREST,
+    addressModeU = VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_EDGE,
+    addressModeV = VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_EDGE,
+    addressModeW = VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_EDGE,
+    maxAnisotropy = 1,
+  };
+  ret c.vk.CreateSampler(c.device, &sampler_info, nil, &q.sampler) == 0;
+}
+
+// A sprite batch drawing through Vulkan on `ctx`, up to `capacity` quads
+// per draw call.
+pub fun vk_batch_new(VkContext* ctx, num capacity) Result<SpriteBatch, str> {
+  VkQuads* q = malloc(sizeof(VkQuads));
+  memset(q, 0, sizeof(VkQuads));
+  q.ctx = ctx;
+  q.textures.init(16);
+  if !descriptors(ctx, q) {
+    free(q);
+    ret .Err("could not set up texture sampling");
+  }
+  VkVertexInputAttributeDescription[3] attrs = [
+    vertex_attr(0, VK_FORMAT_R32G32_SFLOAT, 0),
+    vertex_attr(1, VK_FORMAT_R32G32_SFLOAT, 8),
+    vertex_attr(2, VK_FORMAT_R32G32B32A32_SFLOAT, 16)
+  ];
+  let made = gpu_pipeline_new(
+    ctx,
+    &BATCH_VERT_SPV[0],
+    BATCH_VERT_SPV_WORDS,
+    &BATCH_FRAG_SPV[0],
+    BATCH_FRAG_SPV_WORDS,
+    BYTES_PER_VERTEX as u32,
+    &attrs[0],
+    3,
+    64,
+    q.set_layout,
+    true
+  );
+  if made.is_err() {
+    ret .Err(made.unwrap_err());
+  }
+  q.pipe = made.unwrap();
+  u64 index_bytes = (capacity * 6 * 4) as u64;
+  q.indices = ctx.host_buffer(index_bytes, VK_BUFFER_USAGE_INDEX_BUFFER_BIT)!;
+  u32* idx = quad_indices(capacity);
+  memcpy(q.indices.mapped, idx, index_bytes as num);
+  free(idx);
+  u64 frame_bytes = (VK_FRAME_QUADS * 4 * BYTES_PER_VERTEX) as u64;
+  num f = 0;
+  for f < FRAMES_IN_FLIGHT {
+    q.frames[f] = ctx.host_buffer(frame_bytes, VK_BUFFER_USAGE_VERTEX_BUFFER_BIT)!;
+    f += 1;
+  }
+  u8[4] white_px = [255, 255, 255, 255];
+  q.white = q.upload(&white_px[0], 1, 1);
+  u8* font_px = font_atlas_pixels();
+  q.font = q.upload(font_px, 128, 64);
+  free(font_px);
+  QuadSink sink = q;
+  ret .Ok(sprite_batch_new(sink, q, capacity, q.white, q.font));
+}
+
+impl VkQuads {
+  // Uploads `width` by `height` RGBA pixels, top row first, and returns the
+  // texture, or one with an id of 0 when it couldn't.
+  pub upload(u8* pixels, i32 width, i32 height) GpuTexture {
+    GpuTexture none = GpuTexture{id = 0, width = width, height = height};
+    VkContext* c = self.ctx;
+    VkTexture t = VkTexture{image = 0};
+    VkImageCreateInfo info = VkImageCreateInfo{
+      sType = VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO,
+      imageType = VK_IMAGE_TYPE_2D,
+      format = VK_FORMAT_R8G8B8A8_UNORM,
+      extent = VkExtent3D{width = width as u32, height = height as u32, depth = 1},
+      mipLevels = 1,
+      arrayLayers = 1,
+      samples = VK_SAMPLE_COUNT_1_BIT,
+      tiling = VK_IMAGE_TILING_OPTIMAL,
+      usage = VK_IMAGE_USAGE_TRANSFER_DST_BIT | VK_IMAGE_USAGE_SAMPLED_BIT,
+      sharingMode = VK_SHARING_MODE_EXCLUSIVE,
+      initialLayout = VK_IMAGE_LAYOUT_UNDEFINED,
+    };
+    if c.vk.CreateImage(c.device, &info, nil, &t.image) != 0 {
+      ret none;
+    }
+    VkMemoryRequirements req = VkMemoryRequirements{size = 0};
+    c.vk.GetImageMemoryRequirements(c.device, t.image, &req);
+    num kind = c.memory_type(req.memoryTypeBits, VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT);
+    VkMemoryAllocateInfo alloc = VkMemoryAllocateInfo{
+      sType = VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO,
+      allocationSize = req.size,
+      memoryTypeIndex = kind as u32,
+    };
+    if kind < 0 || c.vk.AllocateMemory(c.device, &alloc, nil, &t.memory) != 0 {
+      c.vk.DestroyImage(c.device, t.image, nil);
+      ret none;
+    }
+    _ = c.vk.BindImageMemory(c.device, t.image, t.memory, 0);
+    u64 bytes = (width as u64) * (height as u64) * 4;
+    let staged = c.host_buffer(bytes, VK_BUFFER_USAGE_TRANSFER_SRC_BIT);
+    if staged.is_err() {
+      c.vk.DestroyImage(c.device, t.image, nil);
+      c.vk.FreeMemory(c.device, t.memory, nil);
+      ret none;
+    }
+    HostBuffer staging = staged.unwrap();
+    memcpy(staging.mapped, pixels, bytes as num);
+    raw* cmd = c.run_once_begin();
+    c.barrier(
+      cmd,
+      t.image,
+      VK_IMAGE_LAYOUT_UNDEFINED,
+      VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,
+      0,
+      VK_ACCESS_TRANSFER_WRITE_BIT,
+      VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT,
+      VK_PIPELINE_STAGE_TRANSFER_BIT
+    );
+    VkImageSubresourceLayers layers = VkImageSubresourceLayers{
+      aspectMask = VK_IMAGE_ASPECT_COLOR_BIT,
+      mipLevel = 0,
+      baseArrayLayer = 0,
+      layerCount = 1,
+    };
+    VkBufferImageCopy region = VkBufferImageCopy{
+      bufferOffset = 0,
+      imageSubresource = layers,
+      imageExtent = VkExtent3D{width = width as u32, height = height as u32, depth = 1},
+    };
+    c.vk.CmdCopyBufferToImage(
+      cmd,
+      staging.buffer,
+      t.image,
+      VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,
+      1,
+      &region
+    );
+    c.barrier(
+      cmd,
+      t.image,
+      VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,
+      VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL,
+      VK_ACCESS_TRANSFER_WRITE_BIT,
+      VK_ACCESS_SHADER_READ_BIT,
+      VK_PIPELINE_STAGE_TRANSFER_BIT,
+      VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT
+    );
+    c.run_once_end(cmd);
+    c.free_buffer(&staging);
+    VkImageViewCreateInfo view = VkImageViewCreateInfo{
+      sType = VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO,
+      image = t.image,
+      viewType = VK_IMAGE_VIEW_TYPE_2D,
+      format = VK_FORMAT_R8G8B8A8_UNORM,
+      subresourceRange = color_range(),
+    };
+    _ = c.vk.CreateImageView(c.device, &view, nil, &t.view);
+    VkDescriptorSetAllocateInfo set_info = VkDescriptorSetAllocateInfo{
+      sType = VK_STRUCTURE_TYPE_DESCRIPTOR_SET_ALLOCATE_INFO,
+      descriptorPool = self.pool,
+      descriptorSetCount = 1,
+      pSetLayouts = &self.set_layout,
+    };
+    if c.vk.AllocateDescriptorSets(c.device, &set_info, &t.set) != 0 {
+      self.destroy(&t);
+      ret none;
+    }
+    VkDescriptorImageInfo image_info = VkDescriptorImageInfo{
+      sampler = self.sampler,
+      imageView = t.view,
+      imageLayout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL,
+    };
+    VkWriteDescriptorSet write = VkWriteDescriptorSet{
+      sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET,
+      dstSet = t.set,
+      dstBinding = 0,
+      descriptorCount = 1,
+      descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER,
+      pImageInfo = &image_info,
+    };
+    c.vk.UpdateDescriptorSets(c.device, 1, &write, 0, nil);
+    // Reuses a freed slot before growing the table.
+    num slot = 0;
+    for slot < self.textures.len() {
+      if self.textures.get(slot).image == 0 {
+        break;
+      }
+      slot += 1;
+    }
+    if slot == self.textures.len() {
+      self.textures.push(t);
+    } else {
+      self.textures.set(slot, t);
+    }
+    ret GpuTexture{id = (slot + 1) as u32, width = width, height = height};
+  }
+
+  destroy(VkTexture* t) {
+    VkContext* c = self.ctx;
+    if t.set != 0 {
+      _ = c.vk.FreeDescriptorSets(c.device, self.pool, 1, &t.set);
+    }
+    c.vk.DestroyImageView(c.device, t.view, nil);
+    c.vk.DestroyImage(c.device, t.image, nil);
+    c.vk.FreeMemory(c.device, t.memory, nil);
+    t.image = 0;
+  }
+
+  // Frees texture `id`, once the GPU is done with every frame using it.
+  pub unload(u32 id) {
+    num slot = (id as num) - 1;
+    if slot < 0 || slot >= self.textures.len() {
+      ret;
+    }
+    VkTexture t = self.textures.get(slot);
+    if t.image == 0 {
+      ret;
+    }
+    _ = self.ctx.vk.DeviceWaitIdle(self.ctx.device);
+    self.destroy(&t);
+    self.textures.set(slot, t);
+  }
+
+  // Starts drawing into the frame `ctx` just began, or drops this frame's
+  // draws when `live` is false.
+  pub begin_frame(flag live) {
+    self.live = live;
+    self.used = 0;
+    self.dropped = 0;
+    self.bound = 0;
+    if !live {
+      ret;
+    }
+    VkContext* c = self.ctx;
+    raw* cmd = c.cmd();
+    self.pipe.bind(c);
+    u64 offset = 0;
+    c.vk.CmdBindVertexBuffers(cmd, 0, 1, &self.frames[c.slot()].buffer, &offset);
+    c.vk.CmdBindIndexBuffer(cmd, self.indices.buffer, 0, VK_INDEX_TYPE_UINT32);
+  }
+}
+
+impl VkQuads as QuadSink {
+  pub set_projection(Mat4 projection) {
+    if !self.live {
+      ret;
+    }
+    f32[16] cols;
+    projection.c0.store(&cols[0]);
+    projection.c1.store(&cols[4]);
+    projection.c2.store(&cols[8]);
+    projection.c3.store(&cols[12]);
+    self.pipe.push(self.ctx, &cols[0]);
+  }
+
+  pub draw_quads(f32* verts, num quads, u32 texture) {
+    if !self.live {
+      ret;
+    }
+    if self.used + quads > VK_FRAME_QUADS {
+      self.dropped += quads;
+      ret;
+    }
+    num slot = (texture as num) - 1;
+    if slot < 0 || slot >= self.textures.len() {
+      ret;
+    }
+    VkContext* c = self.ctx;
+    HostBuffer* frame = &self.frames[c.slot()];
+    u8* dst = frame.mapped as u8*;
+    num at = self.used * 4 * BYTES_PER_VERTEX;
+    memcpy(&dst[at], verts, quads * 4 * BYTES_PER_VERTEX);
+    if texture != self.bound {
+      u64 set = self.textures.get(slot).set;
+      c.vk.CmdBindDescriptorSets(
+        c.cmd(),
+        VK_PIPELINE_BIND_POINT_GRAPHICS,
+        self.pipe.layout,
+        0,
+        1,
+        &set,
+        0,
+        nil
+      );
+      self.bound = texture;
+    }
+    c.vk.CmdDrawIndexed(
+      c.cmd(),
+      (quads * 6) as u32,
+      1,
+      0,
+      (self.used * 4) as i32,
+      0
+    );
+    self.used += quads;
+  }
+
+  pub release() {
+    VkContext* c = self.ctx;
+    _ = c.vk.DeviceWaitIdle(c.device);
+    num i = 0;
+    for i < self.textures.len() {
+      VkTexture t = self.textures.get(i);
+      if t.image != 0 {
+        self.destroy(&t);
+      }
+      i += 1;
+    }
+    self.textures.free();
+    num f = 0;
+    for f < FRAMES_IN_FLIGHT {
+      c.free_buffer(&self.frames[f]);
+      f += 1;
+    }
+    c.free_buffer(&self.indices);
+    self.pipe.free(c);
+    c.vk.DestroySampler(c.device, self.sampler, nil);
+    c.vk.DestroyDescriptorPool(c.device, self.pool, nil);
+    c.vk.DestroyDescriptorSetLayout(c.device, self.set_layout, nil);
+  }
+}

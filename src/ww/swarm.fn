@@ -7,7 +7,7 @@
 use ..whirlwind.keys;
 use ..whirlwind.types;
 use ..whirlwind.gfx;
-use ..whirlwind.gfx_gl;
+use ..whirlwind.gfx_host;
 use ..whirlwind.app;
 use ..whirlwind.color;
 use ..whirlwind.ecs;
@@ -52,6 +52,8 @@ pub compound SwarmStats {
   f64 seconds;
   num score;
   num critters;
+  // Why the swarm couldn't start, when `frames` is `NO_WINDOW`.
+  str error;
 }
 
 compound Game {
@@ -199,10 +201,10 @@ fun new_game(Gfx gfx, num critters, f32 zoom) Game* {
     g.movers.insert(
       e,
       Mover{
-      pos = p,
-      prev = p,
-      vel = Vector2{x = cos_f32(angle) * speed, y = sin_f32(angle) * speed},
-      phase = (g.rng.range(0, 1000) as f32) / 1000
+        pos = p,
+        prev = p,
+        vel = Vector2{x = cos_f32(angle) * speed, y = sin_f32(angle) * speed},
+        phase = (g.rng.range(0, 1000) as f32) / 1000
       }
     );
     i += 1;
@@ -380,17 +382,34 @@ fun draw(Game* g, f32 alpha) {
   g.gfx.text(line4, 16, 84, 10, ink);
 }
 
-// Runs the swarm with `critters` critters seen at `zoom`. `frames` above
-// zero stops it after that many frames, `uncapped` turns vsync off to
-// measure, and a non-empty `screenshot` saves the last frame.
-pub fun run_swarm(num critters, f32 zoom, num frames, flag uncapped, str screenshot) SwarmStats {
-  SwarmStats stats = SwarmStats{frames = 0, seconds = 0, score = 0, critters = critters};
-  GlGfx glg;
-  if len(gl_gfx_open(1280, 720, "Whirlwind swarm", !uncapped, &glg)) > 0 {
+// Runs the swarm with `critters` critters seen at `zoom`, drawn through
+// backend `gpu`. `frames` above zero stops it after that many frames,
+// `uncapped` turns vsync off to measure, and a non-empty `screenshot`
+// saves the last frame.
+pub fun run_swarm(
+  num critters,
+  f32 zoom,
+  num frames,
+  flag uncapped,
+  str screenshot,
+  str gpu
+) SwarmStats {
+  SwarmStats stats = SwarmStats{
+    frames = 0,
+    seconds = 0,
+    score = 0,
+    critters = critters,
+    error = ""
+  };
+  GfxHost* host = malloc(sizeof(GfxHost));
+  defer free(host);
+  str failed = gfx_open(host, gpu, 1280, 720, "Whirlwind swarm", !uncapped);
+  if len(failed) > 0 {
     stats.frames = NO_WINDOW;
+    stats.error = failed;
     ret stats;
   }
-  Gfx gfx = &glg;
+  Gfx gfx = host.gfx();
   Game* g = new_game(gfx, critters, zoom);
   let on_step = fun(f32 dt) {
     fixed_update(g, dt);
@@ -405,6 +424,6 @@ pub fun run_swarm(num critters, f32 zoom, num frames, flag uncapped, str screens
   on_step.free();
   on_draw.free();
   free_game(g);
-  gl_gfx_close(&glg);
+  host.close();
   ret stats;
 }
