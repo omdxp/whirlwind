@@ -3,7 +3,9 @@
 // render graph: the scene draws into an image of its own, and a last pass
 // copies it to the window through the post shader, where effects on the
 // whole frame belong. GPU particles, when turned on, are moved by a compute
-// pass ahead of the scene and drawn under its sprites.
+// pass ahead of the scene and drawn under its sprites. With 3D turned on,
+// a world pass draws lit meshes with depth first, and the sprites go over
+// it.
 
 use types;
 use camera;
@@ -18,6 +20,7 @@ use ..gpu.vkcontext;
 use ..gpu.vkpipeline;
 use ..gpu.rendergraph_vk;
 use ..gpu.particles_vk;
+use ..gpu.render3d_vk;
 use ..gpu.shaders;
 use std.result;
 use std.string;
@@ -33,6 +36,8 @@ pub compound VkGfx {
   GpuPipeline post;
   // Particles living on the GPU, or nil.
   GpuParticles* particles;
+  // Lit 3D meshes, or nil.
+  Render3D* world;
   Color clear;
   // False for a frame there was nothing to draw into, as while minimized.
   flag live;
@@ -104,6 +109,7 @@ pub fun vk_gfx_open(i32 width, i32 height, str title, flag vsync, VkGfx* out) st
   }
   out.post = post.unwrap();
   out.particles = nil;
+  out.world = nil;
   out.live = false;
   out.started = now();
   out.frame_start = out.started;
@@ -120,6 +126,9 @@ pub fun vk_gfx_close(VkGfx* g) {
   g.graph.free();
   if g.particles != nil {
     g.particles.free();
+  }
+  if g.world != nil {
+    g.world.free();
   }
   g.post.free(&g.ctx);
   g.batch.free();
@@ -143,8 +152,23 @@ impl VkGfx {
     ret "";
   }
 
-  // This frame's passes: the particles moved when on, the scene into its
-  // own image, then that image to the window through the post shader.
+  // Turns on 3D drawing, and returns what draws it. Returns nil and sets
+  // `failed` when it couldn't be set up.
+  pub world_on(str* failed) Render3D* {
+    if self.world == nil {
+      let made = render3d_new(&self.ctx);
+      if made.is_err() {
+        *failed = made.unwrap_err();
+        ret nil;
+      }
+      self.world = made.unwrap();
+    }
+    ret self.world;
+  }
+
+  // This frame's passes: the particles moved when on, the 3D world with
+  // depth when on, the scene into its own image, then that image to the
+  // window through the post shader.
   run_graph() {
     let made = self.graph.target("scene");
     if made.is_err() {
@@ -153,6 +177,29 @@ impl VkGfx {
     num scene = made.unwrap();
     num back = self.graph.backbuffer();
     VkGfx* me = self;
+    // With a world, its pass clears the scene image and the sprites load
+    // what it drew.
+    flag sprites_clear = true;
+    if self.world != nil {
+      let depth_made = self.graph.depth_target("depth");
+      if depth_made.is_ok() {
+        let draw_world = fun() {
+          me.world.record();
+        };
+        num world_pass = self.graph.pass("world", draw_world);
+        self.graph.writes(
+          world_pass,
+          scene,
+          true,
+          (self.clear.r as f32) / 255,
+          (self.clear.g as f32) / 255,
+          (self.clear.b as f32) / 255,
+          (self.clear.a as f32) / 255
+        );
+        self.graph.writes_depth(world_pass, depth_made.unwrap(), true);
+        sprites_clear = false;
+      }
+    }
     if self.particles != nil {
       f32 dt = self.last_frame > 0.1 ? 0.1 : self.last_frame;
       self.particles.simulate(&self.graph, dt);
@@ -167,7 +214,7 @@ impl VkGfx {
     self.graph.writes(
       scene_pass,
       scene,
-      true,
+      sprites_clear,
       (self.clear.r as f32) / 255,
       (self.clear.g as f32) / 255,
       (self.clear.b as f32) / 255,
@@ -199,6 +246,9 @@ impl VkGfx as Gfx {
     self.live = self.ctx.begin_frame();
     self.clear = clear;
     self.quads.begin_frame(self.live);
+    if self.world != nil {
+      self.world.begin_frame();
+    }
     self.batch.begin(mat4_ortho(0, self.width(), self.height(), 0, -1, 1));
   }
 

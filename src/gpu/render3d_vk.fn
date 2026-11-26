@@ -1,0 +1,276 @@
+// Draws lit 3D meshes on Vulkan. A frame's camera and light go in a
+// uniform buffer, one per frame slot; each draw pushes its model matrix and
+// color. Draws are queued during the frame and recorded in the render
+// graph pass that owns the depth image.
+
+use vkcontext;
+use vkpipeline;
+use shaders;
+use ..vulkan.vk;
+use ..whirlwind.vmath;
+use ..whirlwind.mesh;
+use std.c.mem;
+use std.result;
+use std.vec;
+
+// The frame's uniform block, as the shaders lay it out.
+compound FrameBlock {
+  f32[16] view_proj;
+  f32[4] eye;
+  f32[4] light_dir;
+  f32[4] light_color;
+  f32[4] ambient;
+}
+
+// The per-draw push constants.
+compound DrawPush {
+  f32[16] model;
+  f32[4] color;
+}
+
+// A mesh's vertices and indices in GPU memory.
+pub compound GpuMesh {
+  GpuBuffer vertices;
+  GpuBuffer indices;
+  u32 index_count;
+}
+
+// One queued draw.
+compound MeshDraw {
+  GpuMesh* mesh;
+  DrawPush push;
+}
+
+pub compound Render3D {
+  VkContext* ctx;
+  GpuPipeline pipe;
+  u64 set_layout;
+  u64 pool;
+  // One uniform buffer and descriptor set per frame slot.
+  GpuBuffer[2] frames;
+  u64[2] sets;
+  FrameBlock block;
+  Vec<MeshDraw> draws;
+}
+
+fun store_mat4(Mat4 m, f32* out) {
+  m.c0.store(&out[0]);
+  m.c1.store(&out[4]);
+  m.c2.store(&out[8]);
+  m.c3.store(&out[12]);
+}
+
+fun render3d_descriptors(VkContext* c, Render3D* r) flag {
+  VkDescriptorSetLayoutBinding binding = VkDescriptorSetLayoutBinding{
+    binding = 0,
+    descriptorType = VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER,
+    descriptorCount = 1,
+    stageFlags = VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT,
+  };
+  VkDescriptorSetLayoutCreateInfo layout_info = VkDescriptorSetLayoutCreateInfo{
+    sType = VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO,
+    bindingCount = 1,
+    pBindings = &binding,
+  };
+  if c.vk.CreateDescriptorSetLayout(c.device, &layout_info, nil, &r.set_layout) != 0 {
+    ret false;
+  }
+  VkDescriptorPoolSize size = VkDescriptorPoolSize{
+    kind = VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER,
+    descriptorCount = FRAMES_IN_FLIGHT as u32,
+  };
+  VkDescriptorPoolCreateInfo pool_info = VkDescriptorPoolCreateInfo{
+    sType = VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO,
+    maxSets = FRAMES_IN_FLIGHT as u32,
+    poolSizeCount = 1,
+    pPoolSizes = &size,
+  };
+  if c.vk.CreateDescriptorPool(c.device, &pool_info, nil, &r.pool) != 0 {
+    ret false;
+  }
+  num f = 0;
+  for f < FRAMES_IN_FLIGHT {
+    let made = c.host_buffer(sizeof(FrameBlock) as u64, VK_BUFFER_USAGE_UNIFORM_BUFFER_BIT);
+    if made.is_err() {
+      ret false;
+    }
+    r.frames[f] = made.unwrap();
+    VkDescriptorSetAllocateInfo alloc = VkDescriptorSetAllocateInfo{
+      sType = VK_STRUCTURE_TYPE_DESCRIPTOR_SET_ALLOCATE_INFO,
+      descriptorPool = r.pool,
+      descriptorSetCount = 1,
+      pSetLayouts = &r.set_layout,
+    };
+    if c.vk.AllocateDescriptorSets(c.device, &alloc, &r.sets[f]) != 0 {
+      ret false;
+    }
+    VkDescriptorBufferInfo info = VkDescriptorBufferInfo{
+      buffer = r.frames[f].buffer,
+      offset = 0,
+      range = sizeof(FrameBlock) as u64,
+    };
+    VkWriteDescriptorSet write = VkWriteDescriptorSet{
+      sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET,
+      dstSet = r.sets[f],
+      dstBinding = 0,
+      descriptorCount = 1,
+      descriptorType = VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER,
+      pBufferInfo = &info,
+    };
+    c.vk.UpdateDescriptorSets(c.device, 1, &write, 0, nil);
+    f += 1;
+  }
+  ret true;
+}
+
+// Sets up 3D drawing on `c`.
+pub fun render3d_new(VkContext* c) Result<Render3D*, str> {
+  Render3D* r = malloc(sizeof(Render3D));
+  memset(r, 0, sizeof(Render3D));
+  r.ctx = c;
+  r.draws.init(64);
+  if !render3d_descriptors(c, r) {
+    r.free();
+    ret .Err("could not set up 3D drawing's descriptors");
+  }
+  VkVertexInputAttributeDescription[3] attrs = [
+    vertex_attr(0, VK_FORMAT_R32G32B32_SFLOAT, 0),
+    vertex_attr(1, VK_FORMAT_R32G32B32_SFLOAT, 12),
+    vertex_attr(2, VK_FORMAT_R32G32_SFLOAT, 24)
+  ];
+  PipelineDesc d = PipelineDesc{
+    vert = &MESH_VERT_SPV[0],
+    vert_words = MESH_VERT_SPV_WORDS,
+    frag = &MESH_FRAG_SPV[0],
+    frag_words = MESH_FRAG_SPV_WORDS,
+    stride = (MESH_FLOATS * 4) as u32,
+    attrs = &attrs[0],
+    attr_count = 3,
+    push_size = sizeof(DrawPush) as u32,
+    set_layout = r.set_layout,
+    depth = true,
+    cull_back = true,
+  };
+  let pipe = gpu_pipeline_build(c, &d);
+  if pipe.is_err() {
+    r.free();
+    ret .Err(pipe.unwrap_err());
+  }
+  r.pipe = pipe.unwrap();
+  r.camera(mat4_identity(), vec3(0, 0, 0));
+  r.light(
+    vec3(-0.4, -1, -0.3),
+    vec3(1, 0.96, 0.9),
+    vec3(0.35, 0.4, 0.5)
+  );
+  ret .Ok(r);
+}
+
+impl Render3D {
+  // Uploads `m` to the GPU.
+  pub upload(MeshData* m) Result<GpuMesh, str> {
+    VkContext* c = self.ctx;
+    let v = c.upload_buffer(
+      m.vertices.data as raw *,
+      (m.vertices.len() * 4) as u64,
+      VK_BUFFER_USAGE_VERTEX_BUFFER_BIT
+    );
+    if v.is_err() {
+      ret .Err(v.unwrap_err());
+    }
+    let i = c.upload_buffer(
+      m.indices.data as raw *,
+      (m.indices.len() * 4) as u64,
+      VK_BUFFER_USAGE_INDEX_BUFFER_BIT
+    );
+    if i.is_err() {
+      GpuBuffer gone = v.unwrap();
+      c.free_buffer(&gone);
+      ret .Err(i.unwrap_err());
+    }
+    ret .Ok(
+      GpuMesh{
+        vertices = v.unwrap(),
+        indices = i.unwrap(),
+        index_count = m.indices.len() as u32
+      }
+    );
+  }
+
+  // Frees `m` once the GPU is done with the frames drawing it.
+  pub unload(GpuMesh m) {
+    VkContext* c = self.ctx;
+    c.later(fun() {
+      GpuMesh gone = m;
+      c.free_buffer(&gone.vertices);
+      c.free_buffer(&gone.indices);
+    });
+  }
+
+  // Sees the world through `view_proj` from `eye`.
+  pub camera(Mat4 view_proj, Vec3 eye) {
+    store_mat4(view_proj, &self.block.view_proj[0]);
+    self.block.eye = [eye.x(), eye.y(), eye.z(), 1.0];
+  }
+
+  // Lights the world from direction `dir` with `color`, and `ambient`
+  // from the sky; colors are linear.
+  pub light(Vec3 dir, Vec3 color, Vec3 ambient) {
+    self.block.light_dir = [dir.x(), dir.y(), dir.z(), 0.0];
+    self.block.light_color = [color.x(), color.y(), color.z(), 1.0];
+    self.block.ambient = [ambient.x(), ambient.y(), ambient.z(), 1.0];
+  }
+
+  // Drops the last frame's draws.
+  pub begin_frame() {
+    self.draws.clear();
+  }
+
+  // Queues `mesh` placed by `model` in sRGB color `r`, `g`, `b`.
+  pub draw(GpuMesh* mesh, Mat4 model, f32 r, f32 g, f32 b) {
+    MeshDraw d = MeshDraw{mesh = mesh};
+    store_mat4(model, &d.push.model[0]);
+    d.push.color = [r, g, b, 1.0];
+    self.draws.push(d);
+  }
+
+  // Records the queued draws into the pass being recorded.
+  pub record() {
+    VkContext* c = self.ctx;
+    raw* cmd = c.cmd();
+    num slot = c.slot();
+    memcpy(self.frames[slot].mapped, &self.block, sizeof(FrameBlock));
+    self.pipe.bind(c);
+    self.pipe.bind_set(c, self.sets[slot]);
+    for d : self.draws {
+      DrawPush push = d.push;
+      self.pipe.push(c, &push);
+      u64 offset = 0;
+      c.vk.CmdBindVertexBuffers(cmd, 0, 1, &d.mesh.vertices.buffer, &offset);
+      c.vk.CmdBindIndexBuffer(cmd, d.mesh.indices.buffer, 0, VK_INDEX_TYPE_UINT32);
+      c.vk.CmdDrawIndexed(cmd, d.mesh.index_count, 1, 0, 0, 0);
+    }
+  }
+
+  // Frees everything, once the GPU is done with it.
+  pub free() {
+    VkContext* c = self.ctx;
+    c.drain();
+    if self.pipe.pipeline != 0 {
+      self.pipe.free(c);
+    }
+    num f = 0;
+    for f < FRAMES_IN_FLIGHT {
+      c.free_buffer(&self.frames[f]);
+      f += 1;
+    }
+    if self.pool != 0 {
+      c.vk.DestroyDescriptorPool(c.device, self.pool, nil);
+    }
+    if self.set_layout != 0 {
+      c.vk.DestroyDescriptorSetLayout(c.device, self.set_layout, nil);
+    }
+    self.draws.free();
+    free(self);
+  }
+}

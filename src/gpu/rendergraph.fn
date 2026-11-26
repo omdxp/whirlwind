@@ -20,11 +20,13 @@ pub enum RgAccess {
   ComputeWrite,
   // Read while drawing: by a vertex shader, or as indirect draw counts.
   DrawRead,
+  // Tested and written as the depth attachment.
+  DepthWrite,
 }
 
 // Whether `a` writes the resource.
 pub fun rg_is_write(RgAccess a) flag {
-  ret a == .ColorWrite || a == .ComputeWrite;
+  ret a == .ColorWrite || a == .ComputeWrite || a == .DepthWrite;
 }
 
 // One resource a pass uses.
@@ -47,6 +49,7 @@ pub compound RgImage {
   str name;
   flag backbuffer;
   flag buffer;
+  flag depth;
   // Its last use, carried over to the next frame.
   RgAccess last;
 }
@@ -112,6 +115,20 @@ impl RenderGraph {
     RgPass* p = self.passes.get_ptr(pass);
     p.uses.push(
       RgUse{image = image, access = .ColorWrite, clear = clear, color = [r, g, b, a]}
+    );
+  }
+
+  // Pass `pass` tests and writes depth image `image`, cleared to the far
+  // plane first when `clear`.
+  pub writes_depth(num pass, num image, flag clear) {
+    RgPass* p = self.passes.get_ptr(pass);
+    p.uses.push(
+      RgUse{
+        image = image,
+        access = .DepthWrite,
+        clear = clear,
+        color = [1, 0, 0, 0]
+      }
     );
   }
 

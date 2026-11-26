@@ -404,6 +404,16 @@ pub fun color_range() VkImageSubresourceRange {
   };
 }
 
+pub fun depth_range() VkImageSubresourceRange {
+  ret VkImageSubresourceRange{
+    aspectMask = VK_IMAGE_ASPECT_DEPTH_BIT,
+    baseMipLevel = 0,
+    levelCount = 1,
+    baseArrayLayer = 0,
+    layerCount = 1,
+  };
+}
+
 fun create_frames(VkContext* c) Result<flag, str> {
   VkCommandPoolCreateInfo pool = VkCommandPoolCreateInfo{
     sType = VK_STRUCTURE_TYPE_COMMAND_POOL_CREATE_INFO,
@@ -481,10 +491,35 @@ pub fun vk_context_open(VkContext* c, raw* window, flag vsync) Result<flag, str>
 }
 
 impl VkContext {
-  // Records a layout change for swapchain image `image`.
+  // Records a layout change for color image `image`.
   pub barrier(
     raw* cmd,
     u64 image,
+    u32 old_layout,
+    u32 new_layout,
+    u32 src_access,
+    u32 dst_access,
+    u32 src_stage,
+    u32 dst_stage
+  ) {
+    self.image_barrier(
+      cmd,
+      image,
+      color_range(),
+      old_layout,
+      new_layout,
+      src_access,
+      dst_access,
+      src_stage,
+      dst_stage
+    );
+  }
+
+  // Records a layout change for the part `range` of `image`.
+  pub image_barrier(
+    raw* cmd,
+    u64 image,
+    VkImageSubresourceRange range,
     u32 old_layout,
     u32 new_layout,
     u32 src_access,
@@ -501,7 +536,7 @@ impl VkContext {
       srcQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED,
       dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED,
       image = image,
-      subresourceRange = color_range(),
+      subresourceRange = range,
     };
     self.vk.CmdPipelineBarrier(cmd, src_stage, dst_stage, 0, 0, nil, 0, nil, 1, &b);
   }
@@ -844,6 +879,30 @@ impl VkContext {
   // A buffer only the GPU reads and writes, in its own memory.
   pub device_buffer(u64 size, u32 usage) Result<GpuBuffer, str> {
     ret self.make_buffer(size, usage, VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT, false);
+  }
+
+  // A buffer in GPU memory holding a copy of `size` bytes at `data`, for
+  // `usage`; the copy goes through a staging buffer, and is done when
+  // this returns.
+  pub upload_buffer(raw* data, u64 size, u32 usage) Result<GpuBuffer, str> {
+    let made = self.device_buffer(size, usage | VK_BUFFER_USAGE_TRANSFER_DST_BIT);
+    if made.is_err() {
+      ret made;
+    }
+    GpuBuffer dst = made.unwrap();
+    let staged = self.host_buffer(size, VK_BUFFER_USAGE_TRANSFER_SRC_BIT);
+    if staged.is_err() {
+      self.free_buffer(&dst);
+      ret staged;
+    }
+    GpuBuffer staging = staged.unwrap();
+    memcpy(staging.mapped, data, size as num);
+    raw* cmd = self.run_once_begin();
+    VkBufferCopy region = VkBufferCopy{srcOffset = 0, dstOffset = 0, size = size};
+    self.vk.CmdCopyBuffer(cmd, staging.buffer, dst.buffer, 1, &region);
+    self.run_once_end(cmd);
+    self.free_buffer(&staging);
+    ret .Ok(dst);
   }
 
   // Records a barrier making `buffer`'s earlier accesses visible to later

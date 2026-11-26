@@ -48,6 +48,9 @@ one, which is how CI runs it.
 - `ww vk`: the same spinning triangle as `ww gl`, drawn through Vulkan 1.3
   from the same shader source; it names the GPU and the Vulkan version it
   found.
+- `ww world`: a camera circling cubes and spheres on a ground plane, lit
+  by the sun and the sky, with depth, through Vulkan. Milestone 3's first
+  step; `-uncapped` works as in `swarm`.
 - `ww particles`: a million particles a compute shader moves on the GPU,
   drawn with an indirect draw whose count the GPU writes itself, so the CPU
   never touches them after the first frame. Vulkan only; `-count N` and
@@ -68,6 +71,8 @@ one, which is how CI runs it.
   projections and a view matrix. `math` holds 2D helpers on `Vector2`.
 - `ecs`: entities with generations, components in packed sparse-set
   stores, and a schedule of systems.
+- `mesh`: triangle meshes on the CPU, eight floats a vertex, with cubes,
+  planes and spheres made in code.
 - `sprite`: texture atlases, frame animation, and a canvas for drawing
   atlas images in code.
 - `camera` and `tilemap`: a following, zooming 2D camera, and tilemaps
@@ -91,7 +96,8 @@ graphics and compute pipelines from SPIR-V. `rendergraph` plans a frame's
 passes from the images and buffers each writes and reads, dropping passes
 nothing shown needs and working out how each one's use changes between
 them; `rendergraph_vk` runs that plan with the image and buffer barriers
-it implies, in images it sizes to the window. `particles_vk` adds a
+it implies, in images it sizes to the window. `render3d_vk` draws lit meshes
+with depth in a world pass ahead of the sprites, and `particles_vk` adds a
 compute pass ahead of the scene that moves GPU particles and writes the
 draw for the ones on screen. The
 Vulkan backend draws every frame through it: the scene into an image of

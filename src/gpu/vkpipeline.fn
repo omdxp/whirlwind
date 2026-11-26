@@ -39,6 +39,31 @@ fun shader_module(VkContext* c, u32* words, num count, u64* out) flag {
   ret c.vk.CreateShaderModule(c.device, &info, nil, out) == 0;
 }
 
+// What a graphics pipeline draws with. Fields left out stay zero: no
+// vertex input, no push constants, no descriptor set, no blending, no
+// depth, both faces drawn.
+pub compound PipelineDesc {
+  // The shaders, as SPIR-V words.
+  u32* vert;
+  num vert_words;
+  u32* frag;
+  num frag_words;
+  // Vertices `stride` bytes apart, laid out by `attrs`.
+  u32 stride;
+  VkVertexInputAttributeDescription* attrs;
+  num attr_count;
+  // Bytes of push constants both stages see.
+  u32 push_size;
+  // The one descriptor set the shaders read, or 0.
+  u64 set_layout;
+  // Mixes by source alpha.
+  flag blend;
+  // Tests and writes depth in a `VK_FORMAT_D32_SFLOAT` attachment.
+  flag depth;
+  // Skips triangles facing away, wound counter-clockwise as front.
+  flag cull_back;
+}
+
 // Builds a pipeline drawing triangle lists with shaders `vert` and `frag`
 // (SPIR-V, `vert_words` and `frag_words` words long), vertices `stride`
 // bytes apart laid out by `attrs`, and `push_size` bytes of push
@@ -57,6 +82,33 @@ pub fun gpu_pipeline_new(
   u64 set_layout,
   flag blend
 ) Result<GpuPipeline, str> {
+  PipelineDesc d = PipelineDesc{
+    vert = vert,
+    vert_words = vert_words,
+    frag = frag,
+    frag_words = frag_words,
+    stride = stride,
+    attrs = attrs,
+    attr_count = attr_count,
+    push_size = push_size,
+    set_layout = set_layout,
+    blend = blend,
+  };
+  ret gpu_pipeline_build(c, &d);
+}
+
+// Builds the graphics pipeline `d` describes.
+pub fun gpu_pipeline_build(VkContext* c, PipelineDesc* d) Result<GpuPipeline, str> {
+  u32* vert = d.vert;
+  num vert_words = d.vert_words;
+  u32* frag = d.frag;
+  num frag_words = d.frag_words;
+  u32 stride = d.stride;
+  VkVertexInputAttributeDescription* attrs = d.attrs;
+  num attr_count = d.attr_count;
+  u32 push_size = d.push_size;
+  u64 set_layout = d.set_layout;
+  flag blend = d.blend;
   GpuPipeline p = GpuPipeline{
     pipeline = 0,
     layout = 0,
@@ -125,7 +177,7 @@ pub fun gpu_pipeline_new(
   VkPipelineRasterizationStateCreateInfo raster = VkPipelineRasterizationStateCreateInfo{
     sType = VK_STRUCTURE_TYPE_PIPELINE_RASTERIZATION_STATE_CREATE_INFO,
     polygonMode = VK_POLYGON_MODE_FILL,
-    cullMode = VK_CULL_MODE_NONE,
+    cullMode = d.cull_back ? VK_CULL_MODE_BACK_BIT : VK_CULL_MODE_NONE,
     frontFace = VK_FRONT_FACE_COUNTER_CLOCKWISE,
     lineWidth = 1,
   };
@@ -159,6 +211,14 @@ pub fun gpu_pipeline_new(
     sType = VK_STRUCTURE_TYPE_PIPELINE_RENDERING_CREATE_INFO,
     colorAttachmentCount = 1,
     pColorAttachmentFormats = &color_format,
+    depthAttachmentFormat = d.depth ? VK_FORMAT_D32_SFLOAT : 0,
+  };
+  VkPipelineDepthStencilStateCreateInfo depth = VkPipelineDepthStencilStateCreateInfo{
+    sType = VK_STRUCTURE_TYPE_PIPELINE_DEPTH_STENCIL_STATE_CREATE_INFO,
+    depthTestEnable = d.depth ? VK_TRUE : 0,
+    depthWriteEnable = d.depth ? VK_TRUE : 0,
+    depthCompareOp = VK_COMPARE_OP_LESS,
+    maxDepthBounds = 1,
   };
   VkGraphicsPipelineCreateInfo info = VkGraphicsPipelineCreateInfo{
     sType = VK_STRUCTURE_TYPE_GRAPHICS_PIPELINE_CREATE_INFO,
@@ -170,6 +230,7 @@ pub fun gpu_pipeline_new(
     pViewportState = &viewport,
     pRasterizationState = &raster,
     pMultisampleState = &multisample,
+    pDepthStencilState = d.depth ? & depth as raw * : nil,
     pColorBlendState = &blending,
     pDynamicState = &dynamic,
     layout = p.layout,

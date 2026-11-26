@@ -1,0 +1,173 @@
+// The `ww world` scene: lit 3D meshes with depth on Vulkan, a camera
+// circling a ground plane scattered with cubes and spheres, and the 2D
+// overlay drawn over it. Milestone 3's first step.
+
+use ..whirlwind.types;
+use ..whirlwind.gfx;
+use ..whirlwind.gfx_host;
+use ..whirlwind.app;
+use ..whirlwind.color;
+use ..whirlwind.vmath;
+use ..whirlwind.mesh;
+use ..gpu.render3d_vk;
+use std.io;
+use std.math;
+use std.string;
+use std.c.mem;
+
+// What `run_world` reports back.
+pub compound WorldStats {
+  // Frames drawn, or `NO_WINDOW` when no window or GPU could be had.
+  num frames;
+  f64 seconds;
+  num objects;
+  str error;
+}
+
+// A thing standing on the ground: a mesh, where, how big, and its color.
+compound Prop {
+  GpuMesh* mesh;
+  Vec3 at;
+  f32 size;
+  f32 spin;
+  f32 r;
+  f32 g;
+  f32 b;
+}
+
+// Runs the world for `frames` frames, or until the window closes when
+// `frames` is 0. `uncapped` turns vsync off to measure; a non-empty `shot`
+// saves the last frame.
+pub fun run_world(num frames, flag uncapped, str shot) WorldStats {
+  WorldStats stats = WorldStats{frames = 0, seconds = 0, objects = 0, error = ""};
+  GfxHost* host = malloc(sizeof(GfxHost));
+  defer free(host);
+  str failed = gfx_open(host, "vulkan", 1280, 720, "Whirlwind world", !uncapped);
+  if len(failed) > 0 {
+    stats.frames = NO_WINDOW;
+    stats.error = failed;
+    ret stats;
+  }
+  str why = "";
+  Render3D* r = host.vk.world_on(&why);
+  if r == nil {
+    host.close();
+    stats.frames = NO_WINDOW;
+    stats.error = why;
+    ret stats;
+  }
+  MeshData cube_data = mesh_cube(1);
+  MeshData sphere_data = mesh_sphere(0.5, 24, 32);
+  MeshData ground_data = mesh_plane(60, 30);
+  defer cube_data.free();
+  defer sphere_data.free();
+  defer ground_data.free();
+  GpuMesh* cube = malloc(sizeof(GpuMesh));
+  GpuMesh* sphere = malloc(sizeof(GpuMesh));
+  GpuMesh* ground = malloc(sizeof(GpuMesh));
+  defer free(cube);
+  defer free(sphere);
+  defer free(ground);
+  let c = r.upload(&cube_data);
+  let s = r.upload(&sphere_data);
+  let gr = r.upload(&ground_data);
+  if c.is_err() || s.is_err() || gr.is_err() {
+    host.close();
+    stats.frames = NO_WINDOW;
+    stats.error = "could not upload the meshes";
+    ret stats;
+  }
+  *cube = c.unwrap();
+  *sphere = s.unwrap();
+  *ground = gr.unwrap();
+  // A ring of props, alternating cubes and spheres, warm to cool.
+  num count = 24;
+  Prop* props = malloc(count * sizeof(Prop));
+  defer free(props);
+  num i = 0;
+  for i < count {
+    f32 t = (i as f32) / (count as f32);
+    f32 angle = t * (TAU as f32);
+    f32 radius = 6 + ((i % 3) as f32) * 4;
+    f32 size = 0.8 + ((i % 4) as f32) * 0.35;
+    props[i] = Prop{
+      mesh = i % 2 == 0 ? cube : sphere,
+      at = vec3(
+        (cos(angle as f64) as f32) * radius,
+        size / 2,
+        (sin(angle as f64) as f32) * radius
+      ),
+      size = size,
+      spin = 0.3 + ((i % 5) as f32) * 0.2,
+      r = 0.95 - t * 0.6,
+      g = 0.45 + (0.5 - t) * (0.5 - t),
+      b = 0.3 + t * 0.6,
+    };
+    i += 1;
+  }
+  stats.objects = count + 1;
+  Gfx gfx = host.gfx();
+  let on_step = fun(f32 dt) {
+    _ = dt;
+  };
+  let on_draw = fun(f32 alpha) {
+    _ = alpha;
+    f32 time = gfx.time() as f32;
+    f32 orbit = time * 0.25;
+    Vec3 eye = vec3(
+      (cos(orbit as f64) as f32) * 18,
+      8,
+      (sin(orbit as f64) as f32) * 18
+    );
+    Mat4 view = mat4_look_at(eye, vec3(0, 1, 0), vec3(0, 1, 0));
+    Mat4 proj = mat4_perspective(0.9, gfx.width() / gfx.height(), 0.1, 200);
+    r.camera(proj * view, eye);
+    r.draw(ground, mat4_identity(), 0.42, 0.55, 0.36);
+    num k = 0;
+    for k < count {
+      Prop p = props[k];
+      Quat turn = quat_axis_angle(vec3(0, 1, 0), time * p.spin);
+      r.draw(
+        p.mesh,
+        mat4_trs(p.at, turn, vec3_splat(p.size)),
+        p.r,
+        p.g,
+        p.b
+      );
+      k += 1;
+    }
+    Color ink = rgba(240, 240, 240, 255);
+    str line1 = format("{num} fps on {str}", gfx.fps(), gfx.name());
+    defer free(line1);
+    str line2 = format("{num} lit meshes with depth", count + 1);
+    defer free(line2);
+    f32 widest = gfx.text_width(line1, 20);
+    if gfx.text_width(line2, 10) > widest {
+      widest = gfx.text_width(line2, 10);
+    }
+    gfx.rect(
+      Rectangle{x = 8, y = 8, width = widest + 16, height = 54},
+      rgba(0, 0, 0, 160)
+    );
+    gfx.text(line1, 16, 14, 20, ink);
+    gfx.text(line2, 16, 40, 10, ink);
+  };
+  f64 started = gfx.time();
+  stats.frames = loop_gfx(
+    gfx,
+    rgba(150, 185, 220, 255),
+    frames,
+    shot,
+    60,
+    on_step,
+    on_draw
+  );
+  stats.seconds = gfx.time() - started;
+  on_step.free();
+  on_draw.free();
+  r.unload(*cube);
+  r.unload(*sphere);
+  r.unload(*ground);
+  host.close();
+  ret stats;
+}

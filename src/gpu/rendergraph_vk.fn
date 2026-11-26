@@ -47,6 +47,7 @@ fun layout_of(RgAccess a) u32 {
     .Fresh -> { ret VK_IMAGE_LAYOUT_UNDEFINED; }
     .ColorWrite -> { ret VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL; }
     .Sampled -> { ret VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL; }
+    .DepthWrite -> { ret VK_IMAGE_LAYOUT_DEPTH_STENCIL_ATTACHMENT_OPTIMAL; }
     _ -> { ret VK_IMAGE_LAYOUT_UNDEFINED; }
   }
   ret VK_IMAGE_LAYOUT_UNDEFINED;
@@ -61,6 +62,9 @@ fun access_of(RgAccess a) u32 {
       ret VK_ACCESS_SHADER_READ_BIT | VK_ACCESS_SHADER_WRITE_BIT | VK_ACCESS_TRANSFER_WRITE_BIT;
     }
     .DrawRead -> { ret VK_ACCESS_SHADER_READ_BIT | VK_ACCESS_INDIRECT_COMMAND_READ_BIT; }
+    .DepthWrite -> {
+      ret VK_ACCESS_DEPTH_STENCIL_ATTACHMENT_READ_BIT | VK_ACCESS_DEPTH_STENCIL_ATTACHMENT_WRITE_BIT;
+    }
   }
   ret 0;
 }
@@ -72,6 +76,9 @@ fun stage_of(RgAccess a) u32 {
     .Sampled -> { ret VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT; }
     .ComputeWrite -> { ret VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT | VK_PIPELINE_STAGE_TRANSFER_BIT; }
     .DrawRead -> { ret VK_PIPELINE_STAGE_VERTEX_SHADER_BIT | VK_PIPELINE_STAGE_DRAW_INDIRECT_BIT; }
+    .DepthWrite -> {
+      ret VK_PIPELINE_STAGE_EARLY_FRAGMENT_TESTS_BIT | VK_PIPELINE_STAGE_LATE_FRAGMENT_TESTS_BIT;
+    }
   }
   ret VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT;
 }
@@ -88,7 +95,18 @@ impl VkRenderGraph {
   // The graph's own image named `name`, the size of the frame and in its
   // format, made or remade when the frame's size changes.
   pub target(str name) Result<num, str> {
+    ret self.make_target(name, false);
+  }
+
+  // The graph's own depth image named `name`, the size of the frame,
+  // made or remade when the frame's size changes.
+  pub depth_target(str name) Result<num, str> {
+    ret self.make_target(name, true);
+  }
+
+  make_target(str name, flag depth) Result<num, str> {
     num i = self.graph.image(name, false);
+    self.graph.images.get_ptr(i).depth = depth;
     self.ensure_slot(i);
     VkGraphImage* t = self.targets.get_ptr(i);
     VkContext* c = self.ctx;
@@ -102,13 +120,14 @@ impl VkRenderGraph {
     VkImageCreateInfo info = VkImageCreateInfo{
       sType = VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO,
       imageType = VK_IMAGE_TYPE_2D,
-      format = c.format,
+      format = depth ? VK_FORMAT_D32_SFLOAT : c.format,
       extent = VkExtent3D{width = c.extent.width, height = c.extent.height, depth = 1},
       mipLevels = 1,
       arrayLayers = 1,
       samples = VK_SAMPLE_COUNT_1_BIT,
       tiling = VK_IMAGE_TILING_OPTIMAL,
-      usage = VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT | VK_IMAGE_USAGE_SAMPLED_BIT,
+      usage = depth ? VK_IMAGE_USAGE_DEPTH_STENCIL_ATTACHMENT_BIT :
+      VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT | VK_IMAGE_USAGE_SAMPLED_BIT,
       sharingMode = VK_SHARING_MODE_EXCLUSIVE,
       initialLayout = VK_IMAGE_LAYOUT_UNDEFINED,
     };
@@ -134,13 +153,16 @@ impl VkRenderGraph {
       sType = VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO,
       image = t.image,
       viewType = VK_IMAGE_VIEW_TYPE_2D,
-      format = c.format,
-      subresourceRange = color_range(),
+      format = depth ? VK_FORMAT_D32_SFLOAT : c.format,
+      subresourceRange = depth ? depth_range() : color_range(),
     };
     _ = c.vk.CreateImageView(c.device, &view, nil, &t.view);
     t.width = c.extent.width;
     t.height = c.extent.height;
-    t.texture = self.quads.lend(t.view, t.width as i32, t.height as i32);
+    t.texture = GpuTexture{id = 0};
+    if !depth {
+      t.texture = self.quads.lend(t.view, t.width as i32, t.height as i32);
+    }
     // A new image holds nothing yet.
     self.graph.images.get_ptr(i).last = .Fresh;
     ret .Ok(i);
@@ -186,6 +208,10 @@ impl VkRenderGraph {
 
   pub writes(num pass, num image, flag clear, f32 r, f32 g, f32 b, f32 a) {
     self.graph.writes(pass, image, clear, r, g, b, a);
+  }
+
+  pub writes_depth(num pass, num image, flag clear) {
+    self.graph.writes_depth(pass, image, clear);
   }
 
   pub reads(num pass, num image) {
@@ -238,9 +264,10 @@ impl VkRenderGraph {
           t += 1;
           continue;
         }
-        c.barrier(
+        c.image_barrier(
           cmd,
           self.vk_image(tr.image),
+          self.graph.images.get(tr.image).depth ? depth_range() : color_range(),
           layout_of(from),
           layout_of(tr.to),
           access_of(from),
@@ -253,7 +280,21 @@ impl VkRenderGraph {
       RgPass* pass = self.graph.passes.get_ptr(p);
       VkRenderingAttachmentInfo[4] colors;
       num count = 0;
+      flag has_depth = false;
+      VkRenderingAttachmentInfo depth = VkRenderingAttachmentInfo{sType = 0};
       for u : pass.uses {
+        if u.access == .DepthWrite {
+          depth = VkRenderingAttachmentInfo{
+            sType = VK_STRUCTURE_TYPE_RENDERING_ATTACHMENT_INFO,
+            imageView = self.vk_view(u.image),
+            imageLayout = VK_IMAGE_LAYOUT_DEPTH_STENCIL_ATTACHMENT_OPTIMAL,
+            resolveMode = VK_RESOLVE_MODE_NONE,
+            loadOp = u.clear ? VK_ATTACHMENT_LOAD_OP_CLEAR : VK_ATTACHMENT_LOAD_OP_LOAD,
+            storeOp = VK_ATTACHMENT_STORE_OP_STORE,
+            clearValue = u.color,
+          };
+          has_depth = true;
+        }
         if u.access == .ColorWrite && count < 4 {
           colors[count] = VkRenderingAttachmentInfo{
             sType = VK_STRUCTURE_TYPE_RENDERING_ATTACHMENT_INFO,
@@ -274,6 +315,7 @@ impl VkRenderGraph {
           layerCount = 1,
           colorAttachmentCount = count as u32,
           pColorAttachments = &colors[0],
+          pDepthAttachment = has_depth ? & depth : nil,
         };
         c.vk.CmdBeginRendering(cmd, &info);
         c.set_viewport();
