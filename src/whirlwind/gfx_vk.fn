@@ -4,8 +4,8 @@
 // copies it to the window through the post shader, where effects on the
 // whole frame belong. GPU particles, when turned on, are moved by a compute
 // pass ahead of the scene and drawn under its sprites. With 3D turned on,
-// a world pass draws lit meshes with depth first, and the sprites go over
-// it.
+// a pass draws the sun's shadow map, a world pass draws lit meshes with
+// depth sampling it, and the sprites go over them.
 
 use types;
 use camera;
@@ -21,6 +21,7 @@ use ..gpu.vkpipeline;
 use ..gpu.rendergraph_vk;
 use ..gpu.particles_vk;
 use ..gpu.render3d_vk;
+use shadow;
 use ..gpu.shaders;
 use std.result;
 use std.string;
@@ -182,11 +183,25 @@ impl VkGfx {
     flag sprites_clear = true;
     if self.world != nil {
       let depth_made = self.graph.depth_target("depth");
-      if depth_made.is_ok() {
+      let shadow_made = self.graph.depth_target_sized(
+        "shadow",
+        (SHADOW_SIZE* CASCADES) as u32,
+        SHADOW_SIZE as u32
+      );
+      if depth_made.is_ok() && shadow_made.is_ok() {
+        // The sun's shadow map first, then the world sampling it.
+        num shadow = shadow_made.unwrap();
+        let draw_shadows = fun() {
+          me.world.record_shadows();
+        };
+        num shadow_pass = self.graph.pass("shadows", draw_shadows);
+        self.graph.writes_depth(shadow_pass, shadow, true);
+        self.world.use_shadow_map(self.graph.vk_view(shadow));
         let draw_world = fun() {
           me.world.record();
         };
         num world_pass = self.graph.pass("world", draw_world);
+        self.graph.reads(world_pass, shadow);
         self.graph.writes(
           world_pass,
           scene,

@@ -4,6 +4,8 @@
 // diffuse, a hemisphere of ambient light, emission, then ACES tone
 // mapping into the sRGB the window shows. Normal maps are applied in a
 // frame made from screen-space derivatives, so meshes need no tangents.
+// The sun's light is shadowed by three cascaded shadow maps side by side
+// in one atlas, each filtered over nine texels.
 layout(location = 0) in vec3 v_world;
 layout(location = 1) in vec3 v_normal;
 layout(location = 2) in vec2 v_uv;
@@ -14,7 +16,16 @@ layout(set = 0, binding = 0) uniform Frame {
   vec4 light_dir;
   vec4 light_color;
   vec4 ambient;
+  // Each shadow cascade's view from the light, where each ends along the
+  // camera's view, and which way the camera looks.
+  mat4 light_vp[3];
+  vec4 cascade_ends;
+  vec4 view_dir;
 } frame;
+
+// Depths as the sun sees them; compared here rather than by the sampler,
+// which not every Vulkan implementation allows.
+layout(set = 0, binding = 1) uniform sampler2D shadow_map;
 
 layout(set = 1, binding = 0) uniform sampler2D base_tex;
 layout(set = 1, binding = 1) uniform sampler2D metal_rough_tex;
@@ -47,6 +58,40 @@ vec3 mapped_normal(vec3 n) {
   vec3 m = texture(normal_tex, v_uv).xyz * 2.0 - 1.0;
   m.xy *= pc.params.z;
   return normalize(mat3(t * scale, b * scale, n) * m);
+}
+
+// How much of the sun reaches this point, with surface normal `n` and
+// facing the sun by `nl`, 0 to 1.
+float sunlight(vec3 n, float nl) {
+  float d = dot(v_world - frame.eye.xyz, frame.view_dir.xyz);
+  if (d > frame.cascade_ends.z) {
+    return 1.0;
+  }
+  int c = d < frame.cascade_ends.x ? 0 : (d < frame.cascade_ends.y ? 1 : 2);
+  // Looked up a little off the surface, along its normal, more so where
+  // the sun grazes it, so a surface doesn't shadow itself. The offset is
+  // a texel and a half of this cascade, whose size its scale gives.
+  mat4 lvp = frame.light_vp[c];
+  float texel_world = 2.0 / (float(textureSize(shadow_map, 0).y) * length(vec3(lvp[0][0], lvp[1][0], lvp[2][0])));
+  vec3 lifted = v_world + n * texel_world * 1.5 * (1.0 - nl * 0.5);
+  vec4 lp = lvp * vec4(lifted, 1.0);
+  vec3 ndc = lp.xyz / lp.w;
+  vec2 uv = vec2(ndc.x * 0.5 + 0.5, 0.5 - ndc.y * 0.5);
+  float depth = ndc.z * 0.5 + 0.5;
+  if (uv.x < 0.0 || uv.x > 1.0 || uv.y < 0.0 || uv.y > 1.0 || depth > 1.0) {
+    return 1.0;
+  }
+  vec2 size = vec2(textureSize(shadow_map, 0));
+  vec2 texel = 1.0 / size;
+  // Kept a texel inside this cascade's third of the atlas.
+  uv.x = clamp((uv.x + float(c)) / 3.0, (float(c) + 0.0) / 3.0 + texel.x, (float(c) + 1.0) / 3.0 - texel.x);
+  float lit = 0.0;
+  for (int y = -1; y <= 1; y++) {
+    for (int x = -1; x <= 1; x++) {
+      lit += depth <= texture(shadow_map, uv + vec2(x, y) * texel).r ? 1.0 : 0.0;
+    }
+  }
+  return lit / 9.0;
 }
 
 float ggx(float nh, float a) {
@@ -88,7 +133,7 @@ void main() {
   vec3 fresnel = f0 + (1.0 - f0) * pow(1.0 - vh, 5.0);
   vec3 specular = ggx(nh, rough * rough) * smith(nv, nl, rough) * fresnel / (4.0 * nv * max(nl, 1e-4));
   vec3 diffuse = (1.0 - fresnel) * (1.0 - metallic) * base.rgb / PI;
-  vec3 direct = (diffuse + specular) * frame.light_color.rgb * nl;
+  vec3 direct = (diffuse + specular) * frame.light_color.rgb * nl * sunlight(normalize(v_normal), nl);
   // The sky above and its light bounced off the ground below.
   vec3 sky = mix(frame.ambient.rgb * 0.35, frame.ambient.rgb, n.y * 0.5 + 0.5);
   vec3 ambient_fresnel = f0 + (max(vec3(1.0 - rough), f0) - f0) * pow(1.0 - nv, 5.0);

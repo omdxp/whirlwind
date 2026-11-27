@@ -65,6 +65,12 @@ pub compound PipelineDesc {
   flag depth;
   // Skips triangles facing away, wound counter-clockwise as front.
   flag cull_back;
+  // Draws depth alone, into no color attachment; `frag` may then be nil.
+  flag depth_only;
+  // Pushes each depth written away by this much, and by this much more
+  // per unit of slope, as shadow maps need.
+  f32 depth_bias;
+  f32 depth_slope_bias;
 }
 
 // Builds a pipeline drawing triangle lists with shaders `vert` and `frag`
@@ -127,11 +133,15 @@ pub fun gpu_pipeline_build(VkContext* c, PipelineDesc* d) Result<GpuPipeline, st
   u64 vmod = 0;
   u64 fmod = 0;
   if !shader_module(c, vert, vert_words, &vmod) ||
-    !shader_module(c, frag, frag_words, &fmod) {
+    (frag != nil && !shader_module(c, frag, frag_words, &fmod)) {
     ret .Err("could not load a shader");
   }
   defer c.vk.DestroyShaderModule(c.device, vmod, nil);
-  defer c.vk.DestroyShaderModule(c.device, fmod, nil);
+  defer {
+    if fmod != 0 {
+      c.vk.DestroyShaderModule(c.device, fmod, nil);
+    }
+  }
   VkPushConstantRange range = VkPushConstantRange{
     stageFlags = VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT,
     offset = 0,
@@ -186,6 +196,9 @@ pub fun gpu_pipeline_build(VkContext* c, PipelineDesc* d) Result<GpuPipeline, st
     sType = VK_STRUCTURE_TYPE_PIPELINE_RASTERIZATION_STATE_CREATE_INFO,
     polygonMode = VK_POLYGON_MODE_FILL,
     cullMode = d.cull_back ? VK_CULL_MODE_BACK_BIT : VK_CULL_MODE_NONE,
+    depthBiasEnable = d.depth_bias != 0 || d.depth_slope_bias != 0 ? VK_TRUE : 0,
+    depthBiasConstantFactor = d.depth_bias,
+    depthBiasSlopeFactor = d.depth_slope_bias,
     frontFace = VK_FRONT_FACE_COUNTER_CLOCKWISE,
     lineWidth = 1,
   };
@@ -205,7 +218,7 @@ pub fun gpu_pipeline_build(VkContext* c, PipelineDesc* d) Result<GpuPipeline, st
   };
   VkPipelineColorBlendStateCreateInfo blending = VkPipelineColorBlendStateCreateInfo{
     sType = VK_STRUCTURE_TYPE_PIPELINE_COLOR_BLEND_STATE_CREATE_INFO,
-    attachmentCount = 1,
+    attachmentCount = d.depth_only ? 0 : 1,
     pAttachments = &attachment,
   };
   u32[2] dynamic_states = [VK_DYNAMIC_STATE_VIEWPORT, VK_DYNAMIC_STATE_SCISSOR];
@@ -217,7 +230,7 @@ pub fun gpu_pipeline_build(VkContext* c, PipelineDesc* d) Result<GpuPipeline, st
   u32 color_format = c.format;
   VkPipelineRenderingCreateInfo rendering = VkPipelineRenderingCreateInfo{
     sType = VK_STRUCTURE_TYPE_PIPELINE_RENDERING_CREATE_INFO,
-    colorAttachmentCount = 1,
+    colorAttachmentCount = d.depth_only ? 0 : 1,
     pColorAttachmentFormats = &color_format,
     depthAttachmentFormat = d.depth ? VK_FORMAT_D32_SFLOAT : 0,
   };
@@ -231,7 +244,7 @@ pub fun gpu_pipeline_build(VkContext* c, PipelineDesc* d) Result<GpuPipeline, st
   VkGraphicsPipelineCreateInfo info = VkGraphicsPipelineCreateInfo{
     sType = VK_STRUCTURE_TYPE_GRAPHICS_PIPELINE_CREATE_INFO,
     pNext = &rendering,
-    stageCount = 2,
+    stageCount = frag != nil ? 2 : 1,
     pStages = &stages[0],
     pVertexInputState = &input,
     pInputAssemblyState = &assembly,

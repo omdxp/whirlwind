@@ -11,6 +11,11 @@ layout(set = 0, binding = 0) uniform Frame {
   vec4 light_dir;
   vec4 light_color;
   vec4 ambient;
+  // Each shadow cascade's view from the light, where each ends along the
+  // camera's view, and which way the camera looks.
+  mat4 light_vp[3];
+  vec4 cascade_ends;
+  vec4 view_dir;
 } frame;
 
 layout(push_constant) uniform Push {

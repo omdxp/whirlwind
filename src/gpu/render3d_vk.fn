@@ -4,6 +4,8 @@
 // metallic-roughness, normal and emissive) are set 1; each draw pushes its
 // model matrix and the material's factors. Draws are queued during the
 // frame and recorded in the render graph pass that owns the depth image.
+// The sun casts shadows through three cascades side by side in one shadow
+// map, drawn by a pass of their own ahead of the scene.
 
 use vkcontext;
 use vkpipeline;
@@ -13,12 +15,17 @@ use ..whirlwind.vmath;
 use ..whirlwind.mesh;
 use ..whirlwind.model;
 use ..whirlwind.png;
+use ..whirlwind.shadow;
 use std.c.mem;
 use std.result;
 use std.vec;
 
 // Material descriptor sets alive at once.
 const num MAX_MATERIALS = 256;
+
+// Texels across one shadow cascade; the shadow map holds three side by
+// side.
+pub const num SHADOW_SIZE = 2048;
 
 // The frame's uniform block, as the shaders lay it out.
 compound FrameBlock {
@@ -27,6 +34,9 @@ compound FrameBlock {
   f32[4] light_dir;
   f32[4] light_color;
   f32[4] ambient;
+  f32[48] light_vp;
+  f32[4] cascade_ends;
+  f32[4] view_dir;
 }
 
 // The per-draw push constants: where the mesh is, and its material's
@@ -86,34 +96,55 @@ pub compound Render3D {
   GpuImage white;
   GpuImage flat;
   u64 plain_set;
+  // Draws depth alone, from the light, into the shadow map.
+  GpuPipeline shadow_pipe;
+  u64 shadow_sampler;
+  // The shadow map each frame slot's descriptor set samples.
+  u64[2] shadow_views;
+  Cascades cascades;
+  Vec3 sun;
   FrameBlock block;
   Vec<MeshDraw> draws;
 }
 
 fun frame_descriptors(VkContext* c, Render3D* r) flag {
-  VkDescriptorSetLayoutBinding binding = VkDescriptorSetLayoutBinding{
-    binding = 0,
-    descriptorType = VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER,
-    descriptorCount = 1,
-    stageFlags = VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT,
-  };
+  VkDescriptorSetLayoutBinding[2] bindings = [
+    VkDescriptorSetLayoutBinding{
+      binding = 0,
+      descriptorType = VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER,
+      descriptorCount = 1,
+      stageFlags = VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT,
+    },
+    VkDescriptorSetLayoutBinding{
+      binding = 1,
+      descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER,
+      descriptorCount = 1,
+      stageFlags = VK_SHADER_STAGE_FRAGMENT_BIT,
+    }
+  ];
   VkDescriptorSetLayoutCreateInfo layout_info = VkDescriptorSetLayoutCreateInfo{
     sType = VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO,
-    bindingCount = 1,
-    pBindings = &binding,
+    bindingCount = 2,
+    pBindings = &bindings[0],
   };
   if c.vk.CreateDescriptorSetLayout(c.device, &layout_info, nil, &r.frame_layout) != 0 {
     ret false;
   }
-  VkDescriptorPoolSize size = VkDescriptorPoolSize{
-    kind = VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER,
-    descriptorCount = FRAMES_IN_FLIGHT as u32,
-  };
+  VkDescriptorPoolSize[2] sizes = [
+    VkDescriptorPoolSize{
+      kind = VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER,
+      descriptorCount = FRAMES_IN_FLIGHT as u32,
+    },
+    VkDescriptorPoolSize{
+      kind = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER,
+      descriptorCount = FRAMES_IN_FLIGHT as u32,
+    }
+  ];
   VkDescriptorPoolCreateInfo pool_info = VkDescriptorPoolCreateInfo{
     sType = VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO,
     maxSets = FRAMES_IN_FLIGHT as u32,
-    poolSizeCount = 1,
-    pPoolSizes = &size,
+    poolSizeCount = 2,
+    pPoolSizes = &sizes[0],
   };
   if c.vk.CreateDescriptorPool(c.device, &pool_info, nil, &r.frame_pool) != 0 {
     ret false;
@@ -256,6 +287,40 @@ pub fun render3d_new(VkContext* c) Result<Render3D*, str> {
     ret .Err(pipe.unwrap_err());
   }
   r.pipe = pipe.unwrap();
+  PipelineDesc sd = PipelineDesc{
+    vert = &SHADOW_VERT_SPV[0],
+    vert_words = SHADOW_VERT_SPV_WORDS,
+    frag = nil,
+    stride = (MESH_FLOATS * 4) as u32,
+    attrs = &attrs[0],
+    attr_count = 1,
+    push_size = 64,
+    depth = true,
+    depth_only = true,
+    depth_bias = 1.25,
+    depth_slope_bias = 1.75,
+  };
+  let shadow_pipe = gpu_pipeline_build(c, &sd);
+  if shadow_pipe.is_err() {
+    r.free();
+    ret .Err(shadow_pipe.unwrap_err());
+  }
+  r.shadow_pipe = shadow_pipe.unwrap();
+  // Reads depths as they are; the shader compares them.
+  VkSamplerCreateInfo shadow_info = VkSamplerCreateInfo{
+    sType = VK_STRUCTURE_TYPE_SAMPLER_CREATE_INFO,
+    magFilter = VK_FILTER_NEAREST,
+    minFilter = VK_FILTER_NEAREST,
+    mipmapMode = VK_SAMPLER_MIPMAP_MODE_NEAREST,
+    addressModeU = VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_EDGE,
+    addressModeV = VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_EDGE,
+    addressModeW = VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_EDGE,
+    maxAnisotropy = 1,
+  };
+  if c.vk.CreateSampler(c.device, &shadow_info, nil, &r.shadow_sampler) != 0 {
+    r.free();
+    ret .Err("could not create the shadow sampler");
+  }
   r.camera(mat4_identity(), vec3(0, 0, 0));
   r.light(
     vec3(-0.4, -1, -0.3),
@@ -488,15 +553,63 @@ impl Render3D {
     });
   }
 
-  // Sees the world through `view_proj` from `eye`.
+  // Sees the world through `view_proj` from `eye`, with no shadows.
   pub camera(Mat4 view_proj, Vec3 eye) {
     view_proj.store(&self.block.view_proj[0]);
     self.block.eye = [eye.x(), eye.y(), eye.z(), 1.0];
+    self.block.cascade_ends = [0, 0, 0, 0];
+  }
+
+  // Sees the world from `eye` through `view` and a perspective of
+  // vertical field of view `fov` and `aspect`, from `near` to `far`, and
+  // fits the sun's shadow cascades to it.
+  pub look(Mat4 view, f32 fov, f32 aspect, f32 near, f32 far, Vec3 eye) {
+    Mat4 proj = mat4_perspective(fov, aspect, near, far);
+    (proj * view).store(&self.block.view_proj[0]);
+    self.block.eye = [eye.x(), eye.y(), eye.z(), 1.0];
+    // The view matrix's third row, negated, is the way the camera looks.
+    Mat4 to_world = view.inverse();
+    Vec3 forward = to_world.transform_dir(vec3(0, 0, -1)).normalize();
+    self.block.view_dir = [forward.x(), forward.y(), forward.z(), 0];
+    self.cascades = cascades_fit(view, fov, aspect, near, far, self.sun, SHADOW_SIZE);
+    num i = 0;
+    for i < CASCADES {
+      self.cascades.view_proj[i].store(&self.block.light_vp[i * 16]);
+      i += 1;
+    }
+    self.block.cascade_ends = [self.cascades.ends[0], self.cascades.ends[1], self.cascades.ends[2], 0];
+  }
+
+  // Samples `view` as the shadow map from this frame on.
+  pub use_shadow_map(u64 view) {
+    VkContext* c = self.ctx;
+    num slot = c.slot();
+    // A slot's set is free to change: its last frame finished before this
+    // one began.
+    if self.shadow_views[slot] == view {
+      ret;
+    }
+    self.shadow_views[slot] = view;
+    VkDescriptorImageInfo info = VkDescriptorImageInfo{
+      sampler = self.shadow_sampler,
+      imageView = view,
+      imageLayout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL,
+    };
+    VkWriteDescriptorSet write = VkWriteDescriptorSet{
+      sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET,
+      dstSet = self.frame_sets[slot],
+      dstBinding = 1,
+      descriptorCount = 1,
+      descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER,
+      pImageInfo = &info,
+    };
+    c.vk.UpdateDescriptorSets(c.device, 1, &write, 0, nil);
   }
 
   // Lights the world from direction `dir` with `color`, and `ambient`
   // from the sky; colors are linear, and may be brighter than 1.
   pub light(Vec3 dir, Vec3 color, Vec3 ambient) {
+    self.sun = dir;
     self.block.light_dir = [dir.x(), dir.y(), dir.z(), 0.0];
     self.block.light_color = [color.x(), color.y(), color.z(), 1.0];
     self.block.ambient = [ambient.x(), ambient.y(), ambient.z(), 1.0];
@@ -538,6 +651,34 @@ impl Render3D {
     }
   }
 
+  // Records the queued draws' depth from the sun into each cascade's part
+  // of the shadow map, in the pass being recorded.
+  pub record_shadows() {
+    VkContext* c = self.ctx;
+    raw* cmd = c.cmd();
+    self.shadow_pipe.bind(c);
+    num i = 0;
+    for i < CASCADES {
+      c.set_viewport_area(
+        (i * SHADOW_SIZE) as u32,
+        0,
+        SHADOW_SIZE as u32,
+        SHADOW_SIZE as u32
+      );
+      Mat4 light = self.cascades.view_proj[i];
+      for d : self.draws {
+        f32[16] mvp;
+        (light * mat4_load(&d.push.model[0])).store(&mvp[0]);
+        self.shadow_pipe.push(c, &mvp[0]);
+        u64 offset = 0;
+        c.vk.CmdBindVertexBuffers(cmd, 0, 1, &d.mesh.vertices.buffer, &offset);
+        c.vk.CmdBindIndexBuffer(cmd, d.mesh.indices.buffer, 0, VK_INDEX_TYPE_UINT32);
+        c.vk.CmdDrawIndexed(cmd, d.mesh.index_count, 1, 0, 0, 0);
+      }
+      i += 1;
+    }
+  }
+
   // Records the queued draws into the pass being recorded.
   pub record() {
     VkContext* c = self.ctx;
@@ -575,6 +716,12 @@ impl Render3D {
     }
     c.free_image(&self.white);
     c.free_image(&self.flat);
+    if self.shadow_pipe.pipeline != 0 {
+      self.shadow_pipe.free(c);
+    }
+    if self.shadow_sampler != 0 {
+      c.vk.DestroySampler(c.device, self.shadow_sampler, nil);
+    }
     if self.sampler != 0 {
       c.vk.DestroySampler(c.device, self.sampler, nil);
     }

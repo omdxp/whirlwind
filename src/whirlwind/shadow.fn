@@ -1,0 +1,141 @@
+// Cascaded shadow maps for a directional light: the camera's view is cut
+// into slices by distance, nearer slices thinner, and each slice gets its
+// own shadow map seen from the light, fitted around a sphere holding the
+// slice so it keeps its size as the camera turns, and moved only in whole
+// shadow map texels so shadow edges don't crawl as the camera moves.
+
+use vmath;
+use std.math;
+
+pub const num CASCADES = 3;
+
+pub compound Cascades {
+  // What each cascade's shadow map sees, from the light.
+  Mat4[3] view_proj;
+  // Where each cascade ends, as a distance along the camera's view.
+  f32[3] ends;
+}
+
+// Where slice `i` of `count` between `near` and `far` ends: halfway between
+// even and logarithmic spacing, which keeps near slices sharp without
+// starving far ones.
+pub fun cascade_end(f32 near, f32 far, num i, num count) f32 {
+  f32 t = ((i + 1) as f32) / (count as f32);
+  f32 logarithmic = near * pow_f32(far / near, t);
+  f32 even = near + (far - near) * t;
+  ret 0.7 * logarithmic + 0.3 * even;
+}
+
+// Fits the cascades for a camera with `view`, vertical field of view
+// `fov`, `aspect`, seeing from `near` to `far`, lit along `light_dir`,
+// with shadow maps `resolution` texels across.
+pub fun cascades_fit(
+  Mat4 view,
+  f32 fov,
+  f32 aspect,
+  f32 near,
+  f32 far,
+  Vec3 light_dir,
+  num resolution
+) Cascades {
+  Cascades out;
+  Vec3 dir = light_dir.normalize();
+  Vec3 up = abs(dir.y()) > 0.99 ? vec3(0, 0, 1) : vec3(0, 1, 0);
+  f32 start = near;
+  num i = 0;
+  for i < CASCADES {
+    f32 end = cascade_end(near, far, i, CASCADES);
+    out.ends[i] = end;
+    Mat4 to_world = (mat4_perspective(fov, aspect, start, end) * view).inverse();
+    Vec3[8] corners;
+    Vec3 center = vec3_splat(0);
+    num k = 0;
+    for k < 8 {
+      Vec4 ndc = vec4(
+        (k & 1) == 0 ? - 1 : 1,
+        (k & 2) == 0 ? - 1 : 1,
+        (k & 4) == 0 ? - 1 : 1,
+        1
+      );
+      corners[k] = to_world.transform(ndc).xyz_over_w();
+      center = center + corners[k];
+      k += 1;
+    }
+    center = center.scale(0.125);
+    f32 radius = 0;
+    k = 0;
+    for k < 8 {
+      radius = max_f32(radius, (corners[k] - center).length());
+      k += 1;
+    }
+    // Rounded up, so small changes in the slice don't change its size.
+    radius = ceil_f32(radius * 16) / 16;
+    // Far enough back along the light to catch anything casting into it.
+    f32 back = radius + 60;
+    Mat4 light_view = mat4_look_at(center - dir.scale(back), center, up);
+    Mat4 vp = mat4_ortho(-radius, radius, -radius, radius, 0.1, back + radius) * light_view;
+    // Moves the map by whatever part of a texel the world origin lands
+    // off the texel grid.
+    f32 texels = (resolution as f32) / 2;
+    Vec4 origin = vp.transform(vec4(0, 0, 0, 1));
+    f32 dx = (round_f32(origin.x() * texels) - origin.x() * texels) / texels;
+    f32 dy = (round_f32(origin.y() * texels) - origin.y() * texels) / texels;
+    out.view_proj[i] = mat4_translation(vec3(dx, dy, 0)) * vp;
+    start = end;
+    i += 1;
+  }
+  ret out;
+}
+
+test "slices grow with distance and end at the far plane" {
+  f32 a = cascade_end(0.1, 60, 0, 3);
+  f32 b = cascade_end(0.1, 60, 1, 3);
+  f32 c = cascade_end(0.1, 60, 2, 3);
+  assert a > 0.1 && a < b && b < c, "expected the slices in order";
+  assert b - a > a - 0.1, "expected the second slice longer than the first";
+  assert abs(c - 60) < 0.001, "expected the last slice to end at the far plane";
+}
+
+test "a point in a slice lands inside that cascade's shadow map" {
+  Mat4 view = mat4_look_at(vec3(0, 5, 10), vec3(0, 0, 0), vec3(0, 1, 0));
+  Cascades cs = cascades_fit(
+    view,
+    0.9,
+    16.0 / 9.0,
+    0.1,
+    60,
+    vec3(-0.4, -1, -0.3),
+    2048
+  );
+  // Straight ahead of the camera, at a distance inside each slice.
+  Vec3 eye = vec3(0, 5, 10);
+  Vec3 forward = (vec3(0, 0, 0) - eye).normalize();
+  f32 start = 0.1;
+  num i = 0;
+  for i < CASCADES {
+    f32 mid = (start + cs.ends[i]) / 2;
+    Vec3 p = eye + forward.scale(mid);
+    Vec4 clip = cs.view_proj[i].transform(vec4(p.x(), p.y(), p.z(), 1));
+    assert abs(clip.x()) < 1 && abs(clip.y()) < 1 && abs(clip.z()) < 1, "expected the point inside its cascade";
+    start = cs.ends[i];
+    i += 1;
+  }
+}
+
+test "moving the camera a little keeps the maps on the texel grid" {
+  Vec3 light = vec3(-0.4, -1, -0.3);
+  Mat4 a = mat4_look_at(vec3(0, 5, 10), vec3(0, 0, 0), vec3(0, 1, 0));
+  Mat4 b = mat4_look_at(
+    vec3(0.013, 5, 10),
+    vec3(0.013, 0, 0),
+    vec3(0, 1, 0)
+  );
+  Cascades ca = cascades_fit(a, 0.9, 1.5, 0.1, 60, light, 2048);
+  Cascades cb = cascades_fit(b, 0.9, 1.5, 0.1, 60, light, 2048);
+  // The world origin lands on a whole texel in both.
+  f32 texels = 1024;
+  Vec4 oa = ca.view_proj[0].transform(vec4(0, 0, 0, 1));
+  Vec4 ob = cb.view_proj[0].transform(vec4(0, 0, 0, 1));
+  assert abs(oa.x() * texels - round_f32(oa.x() * texels)) < 0.01, "expected the first map snapped";
+  assert abs(ob.x() * texels - round_f32(ob.x() * texels)) < 0.01, "expected the moved map snapped";
+}

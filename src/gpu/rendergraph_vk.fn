@@ -95,22 +95,33 @@ impl VkRenderGraph {
   // The graph's own image named `name`, the size of the frame and in its
   // format, made or remade when the frame's size changes.
   pub target(str name) Result<num, str> {
-    ret self.make_target(name, false);
+    ret self.make_target(name, false, 0, 0);
   }
 
   // The graph's own depth image named `name`, the size of the frame,
   // made or remade when the frame's size changes.
   pub depth_target(str name) Result<num, str> {
-    ret self.make_target(name, true);
+    ret self.make_target(name, true, 0, 0);
   }
 
-  make_target(str name, flag depth) Result<num, str> {
+  // The graph's own depth image named `name`, `width` by `height`
+  // whatever the frame's size, which later passes can sample, as a
+  // shadow map.
+  pub depth_target_sized(str name, u32 width, u32 height) Result<num, str> {
+    ret self.make_target(name, true, width, height);
+  }
+
+  // An image of the graph's own, `width` by `height`, or the frame's size
+  // when they're 0.
+  make_target(str name, flag depth, u32 width, u32 height) Result<num, str> {
     num i = self.graph.image(name, false);
     self.graph.images.get_ptr(i).depth = depth;
     self.ensure_slot(i);
     VkGraphImage* t = self.targets.get_ptr(i);
     VkContext* c = self.ctx;
-    if t.image != 0 && t.width == c.extent.width && t.height == c.extent.height {
+    u32 w = width > 0 ? width : c.extent.width;
+    u32 h = height > 0 ? height : c.extent.height;
+    if t.image != 0 && t.width == w && t.height == h {
       ret .Ok(i);
     }
     // The old image is freed once the frames drawing with it are done.
@@ -121,12 +132,12 @@ impl VkRenderGraph {
       sType = VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO,
       imageType = VK_IMAGE_TYPE_2D,
       format = depth ? VK_FORMAT_D32_SFLOAT : c.format,
-      extent = VkExtent3D{width = c.extent.width, height = c.extent.height, depth = 1},
+      extent = VkExtent3D{width = w, height = h, depth = 1},
       mipLevels = 1,
       arrayLayers = 1,
       samples = VK_SAMPLE_COUNT_1_BIT,
       tiling = VK_IMAGE_TILING_OPTIMAL,
-      usage = depth ? VK_IMAGE_USAGE_DEPTH_STENCIL_ATTACHMENT_BIT :
+      usage = depth ? VK_IMAGE_USAGE_DEPTH_STENCIL_ATTACHMENT_BIT | VK_IMAGE_USAGE_SAMPLED_BIT :
       VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT | VK_IMAGE_USAGE_SAMPLED_BIT,
       sharingMode = VK_SHARING_MODE_EXCLUSIVE,
       initialLayout = VK_IMAGE_LAYOUT_UNDEFINED,
@@ -157,8 +168,8 @@ impl VkRenderGraph {
       subresourceRange = depth ? depth_range() : color_range(),
     };
     _ = c.vk.CreateImageView(c.device, &view, nil, &t.view);
-    t.width = c.extent.width;
-    t.height = c.extent.height;
+    t.width = w;
+    t.height = h;
     t.texture = GpuTexture{id = 0};
     if !depth {
       t.texture = self.quads.lend(t.view, t.width as i32, t.height as i32);
@@ -234,7 +245,7 @@ impl VkRenderGraph {
     ret self.targets.get(i).image;
   }
 
-  vk_view(num i) u64 {
+  pub vk_view(num i) u64 {
     if self.graph.images.get(i).backbuffer {
       ret self.ctx.views[self.ctx.image_index];
     }
@@ -308,21 +319,32 @@ impl VkRenderGraph {
           count += 1;
         }
       }
-      if count > 0 {
+      // A pass draws over the whole of what it draws into: the frame's
+      // size, or a sized image's own.
+      VkExtent2D area = c.extent;
+      for u : pass.uses {
+        if (u.access == .ColorWrite || u.access == .DepthWrite) &&
+          !self.graph.images.get(u.image).backbuffer {
+          VkGraphImage* sized = self.targets.get_ptr(u.image);
+          area = VkExtent2D{width = sized.width, height = sized.height};
+        }
+      }
+      flag renders = count > 0 || has_depth;
+      if renders {
         VkRenderingInfo info = VkRenderingInfo{
           sType = VK_STRUCTURE_TYPE_RENDERING_INFO,
-          renderArea = VkRect2D{offset = VkOffset2D{x = 0, y = 0}, extent = c.extent},
+          renderArea = VkRect2D{offset = VkOffset2D{x = 0, y = 0}, extent = area},
           layerCount = 1,
           colorAttachmentCount = count as u32,
           pColorAttachments = &colors[0],
           pDepthAttachment = has_depth ? & depth : nil,
         };
         c.vk.CmdBeginRendering(cmd, &info);
-        c.set_viewport();
+        c.set_viewport_area(0, 0, area.width, area.height);
       }
       closure() void record = self.records.get(p);
       record();
-      if count > 0 {
+      if renders {
         c.vk.CmdEndRendering(cmd);
       }
     }
