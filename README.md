@@ -52,7 +52,9 @@ one, which is how CI runs it.
   scattered with 8,000 rocks, lit by the sun and the sky, with shadows and
   depth, through Vulkan; it shows how many meshes were drawn, of how many,
   in how many draw calls. `-lights N` sets the sun and lights the dusk
-  with N drifting point lights. `-model FILE` stands
+  with N drifting point lights. The camera circles until a movement key is
+  pressed, then flies: WASD to move, Q and E down and up, the arrow keys
+  to turn, shift to hurry. `-model FILE` stands
   a glTF, glb or cooked model in the middle; `-uncapped` works as in
   `swarm`.
 - `ww cook IN OUT`: reads a glTF or glb model and writes it as a cooked
@@ -80,6 +82,7 @@ one, which is how CI runs it.
   stores, and a schedule of systems.
 - `png`: reads PNG files of every color type and bit depth into RGBA
   pixels, and writes them.
+- `camera3d`: a camera that flies, moved and turned by keys each frame.
 - `gltf`: loads glTF 2.0 and glb files, with buffers beside them or
   inline as base64, into a `model`: meshes, materials and the parts placing
   them. `model` also cooks a model to a file and loads it back.

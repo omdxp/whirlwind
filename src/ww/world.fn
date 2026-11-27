@@ -3,6 +3,8 @@
 // thousands of rocks, and the 2D overlay drawn over it. A model, glTF or
 // cooked, can stand in the middle. What the camera and each shadow
 // cascade can't see is culled, and copies of a mesh are drawn together.
+// The camera circles until a movement key is pressed, then flies: WASD to
+// move, Q and E down and up, the arrows to turn, shift to hurry.
 
 use ..whirlwind.types;
 use ..whirlwind.gfx;
@@ -13,6 +15,8 @@ use ..whirlwind.vmath;
 use ..whirlwind.mesh;
 use ..whirlwind.model;
 use ..whirlwind.gltf;
+use ..whirlwind.camera3d;
+use ..whirlwind.keys;
 use ..gpu.render3d_vk;
 use std.io;
 use std.rand;
@@ -48,6 +52,18 @@ compound Wisp {
   Vec3 at;
   Vec3 color;
   f32 phase;
+}
+
+// 1 while `plus` is held, -1 while `minus` is, 0 for both or neither.
+fun key_axis(Gfx g, i32 plus, i32 minus) f32 {
+  f32 v = 0;
+  if g.key_down(plus) {
+    v += 1;
+  }
+  if g.key_down(minus) {
+    v -= 1;
+  }
+  ret v;
 }
 
 // The model at `path`: cooked when it ends in `.wwm`, glTF otherwise.
@@ -226,20 +242,46 @@ pub fun run_world(num frames, flag uncapped, str shot, str model_path, num light
     stats.objects += m.parts.len();
   }
   Gfx gfx = host.gfx();
+  // Kept between frames: the drawing closure gets a copy of each value it
+  // captures, so what changes lives behind pointers.
+  Cam3D* cam = malloc(sizeof(Cam3D));
+  defer free(cam);
+  flag* flying = malloc(sizeof(flag));
+  defer free(flying);
+  *flying = false;
   let on_step = fun(f32 dt) {
     _ = dt;
   };
   let on_draw = fun(f32 alpha) {
     _ = alpha;
     f32 time = gfx.time() as f32;
-    f32 orbit = time * 0.25;
-    Vec3 eye = vec3(
-      (cos(orbit as f64) as f32) * 18,
-      8,
-      (sin(orbit as f64) as f32) * 18
-    );
-    Mat4 view = mat4_look_at(eye, vec3(0, 1, 0), vec3(0, 1, 0));
-    r.look(view, 0.9, gfx.width() / gfx.height(), 0.1, 160, eye);
+    Cam3DInput input = Cam3DInput{
+      forward = key_axis(gfx, KEY_W, KEY_S),
+      right = key_axis(gfx, KEY_D, KEY_A),
+      up = key_axis(gfx, KEY_E, KEY_Q),
+      turn_right = key_axis(gfx, KEY_RIGHT, KEY_LEFT),
+      turn_up = key_axis(gfx, KEY_UP, KEY_DOWN),
+      boost = gfx.key_down(KEY_LEFT_SHIFT) ? 4 : 1,
+    };
+    flag moved = input.forward != 0 || input.right != 0 || input.up != 0 ||
+      input.turn_right != 0 || input.turn_up != 0;
+    if !*flying && moved {
+      // Takes over from the orbit where it is, looking where it looked.
+      *flying = true;
+    }
+    if *flying {
+      cam.update(input, gfx.frame_time());
+    } else {
+      f32 orbit = time * 0.25;
+      Vec3 eye = vec3(
+        (cos(orbit as f64) as f32) * 18,
+        8,
+        (sin(orbit as f64) as f32) * 18
+      );
+      Vec3 ahead = (vec3(0, 1, 0) - eye).normalize();
+      *cam = cam3d(eye, atan2_f32(ahead.x(), -ahead.z()), asin_f32(ahead.y()));
+    }
+    r.look(cam.view(), 0.9, gfx.width() / gfx.height(), 0.1, 160, cam.position);
     r.draw(ground, mat4_identity(), 0.42, 0.55, 0.36);
     if shown != nil {
       r.draw_model(shown, placed);

@@ -1,0 +1,85 @@
+// A 3D camera that flies: a position and which way it faces, as yaw
+// around the vertical and pitch up or down, moved by keys each frame.
+// Pitch stops short of straight up and down, where yaw would lose its
+// meaning.
+
+use vmath;
+use std.math;
+
+// How far it may look up or down, in radians: just short of a right angle.
+const f32 PITCH_LIMIT = 1.5;
+
+pub compound Cam3D {
+  Vec3 position;
+  // Radians: yaw 0 faces -z, growing toward +x; pitch 0 faces level.
+  f32 yaw;
+  f32 pitch;
+  // Units a second, and radians a second turning.
+  f32 speed;
+  f32 turn_speed;
+}
+
+// A camera at `position` facing `yaw` and `pitch`.
+pub fun cam3d(Vec3 position, f32 yaw, f32 pitch) Cam3D {
+  ret Cam3D{position = position, yaw = yaw, pitch = pitch, speed = 12, turn_speed = 1.6};
+}
+
+// What a frame's held keys ask of the camera, each -1 to 1.
+pub compound Cam3DInput {
+  f32 forward;
+  f32 right;
+  f32 up;
+  f32 turn_right;
+  f32 turn_up;
+  // Moves this many times faster.
+  f32 boost;
+}
+
+impl Cam3D {
+  // The way it faces, of length 1.
+  pub forward() Vec3 {
+    f32 cp = cos_f32(self.pitch);
+    ret vec3(sin_f32(self.yaw) * cp, sin_f32(self.pitch), -cos_f32(self.yaw) * cp);
+  }
+
+  // Its right, level with the ground.
+  pub right() Vec3 {
+    ret vec3(cos_f32(self.yaw), 0, sin_f32(self.yaw));
+  }
+
+  // Turns and moves it `dt` seconds by `input`: forward along where it
+  // looks, sideways and up level with the ground.
+  pub update(Cam3DInput input, f32 dt) {
+    self.yaw += input.turn_right * self.turn_speed * dt;
+    self.pitch += input.turn_up * self.turn_speed * dt;
+    self.pitch = max_f32(-PITCH_LIMIT, min_f32(PITCH_LIMIT, self.pitch));
+    f32 step = self.speed * max_f32(input.boost, 1) * dt;
+    Vec3 move = self.forward().scale(input.forward) + self.right().scale(input.right) +
+      vec3(0, input.up, 0);
+    self.position = self.position + move.scale(step);
+  }
+
+  // The view matrix it sees through.
+  pub view() Mat4 {
+    ret mat4_look_at(self.position, self.position + self.forward(), vec3(0, 1, 0));
+  }
+}
+
+test "a camera with no yaw or pitch faces -z, its right +x" {
+  Cam3D c = cam3d(vec3(0, 0, 0), 0, 0);
+  Vec3 f = c.forward();
+  Vec3 r = c.right();
+  assert abs(f.z() + 1) < 0.0001 && abs(f.x()) < 0.0001, "expected forward along -z";
+  assert abs(r.x() - 1) < 0.0001, "expected right along +x";
+}
+
+test "moving forward goes where it looks, and pitch stops short of straight up" {
+  Cam3D c = cam3d(vec3(0, 0, 0), 1.5707963, 0);
+  c.speed = 2;
+  c.update(Cam3DInput{forward = 1, boost = 1}, 0.5);
+  assert abs(c.position.x() - 1) < 0.001 && abs(c.position.z()) < 0.001, "expected one unit along +x after turning right";
+  c.update(Cam3DInput{turn_up = 1}, 10);
+  assert c.pitch <= 1.5, "expected the pitch held below straight up";
+  c.update(Cam3DInput{up = 1, boost = 3}, 1);
+  assert abs(c.position.y() - 6) < 0.001, "expected up to rise level, three times as fast";
+}
