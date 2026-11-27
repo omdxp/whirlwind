@@ -16,12 +16,17 @@ use ..whirlwind.mesh;
 use ..whirlwind.model;
 use ..whirlwind.png;
 use ..whirlwind.shadow;
+use ..whirlwind.frustum;
+use std.math;
 use std.c.mem;
 use std.result;
 use std.vec;
 
 // Material descriptor sets alive at once.
 const num MAX_MATERIALS = 256;
+
+// Instances a frame can draw, across the shadow cascades and the camera.
+pub const num MAX_INSTANCES = 65536;
 
 // Texels across one shadow cascade; the shadow map holds three side by
 // side.
@@ -42,10 +47,11 @@ compound FrameBlock {
   f32[4] view_dir;
 }
 
-// The per-draw push constants: where the mesh is, and its material's
-// base color, emission, and metallic, roughness, normal scale and whether
-// it has a normal texture.
-compound DrawPush {
+// What one drawn copy of a mesh has of its own, as the shaders read it
+// from the instance buffer: where it is, and its material's base color,
+// emission, and metallic, roughness, normal scale and whether it has a
+// normal texture.
+compound InstanceData {
   f32[16] model;
   f32[4] base;
   f32[4] emissive;
@@ -57,6 +63,8 @@ pub compound GpuMesh {
   GpuBuffer vertices;
   GpuBuffer indices;
   u32 index_count;
+  // A sphere holding every vertex, as center and radius, for culling.
+  f32[4] bounds;
 }
 
 // A material's textures, as a descriptor set, and its factors.
@@ -76,11 +84,22 @@ pub compound GpuModel {
   Vec<ModelPart> parts;
 }
 
-// One queued draw.
+// One queued draw, and the sphere holding it in the world.
 compound MeshDraw {
   GpuMesh* mesh;
   u64 set;
-  DrawPush push;
+  InstanceData data;
+  Vec3 center;
+  f32 radius;
+}
+
+// Copies of one mesh, with one material, written to the instance buffer
+// from `first` on, drawn with one call.
+compound DrawRun {
+  GpuMesh* mesh;
+  u64 set;
+  u32 first;
+  u32 count;
 }
 
 pub compound Render3D {
@@ -91,6 +110,14 @@ pub compound Render3D {
   // One uniform buffer and descriptor set per frame slot.
   GpuBuffer[2] frames;
   u64[2] frame_sets;
+  // Each frame slot's instance buffer, and how many instances this frame
+  // has written to it.
+  GpuBuffer[2] instance_buffers;
+  num instance_count;
+  // Instances and draw calls the camera's pass drew last frame.
+  num drawn;
+  num calls;
+  Mat4 view_proj;
   u64 material_layout;
   u64 material_pool;
   u64 sampler;
@@ -113,7 +140,7 @@ pub compound Render3D {
 }
 
 fun frame_descriptors(VkContext* c, Render3D* r) flag {
-  VkDescriptorSetLayoutBinding[2] bindings = [
+  VkDescriptorSetLayoutBinding[3] bindings = [
     VkDescriptorSetLayoutBinding{
       binding = 0,
       descriptorType = VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER,
@@ -125,17 +152,23 @@ fun frame_descriptors(VkContext* c, Render3D* r) flag {
       descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER,
       descriptorCount = 1,
       stageFlags = VK_SHADER_STAGE_FRAGMENT_BIT,
+    },
+    VkDescriptorSetLayoutBinding{
+      binding = 2,
+      descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER,
+      descriptorCount = 1,
+      stageFlags = VK_SHADER_STAGE_VERTEX_BIT,
     }
   ];
   VkDescriptorSetLayoutCreateInfo layout_info = VkDescriptorSetLayoutCreateInfo{
     sType = VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO,
-    bindingCount = 2,
+    bindingCount = 3,
     pBindings = &bindings[0],
   };
   if c.vk.CreateDescriptorSetLayout(c.device, &layout_info, nil, &r.frame_layout) != 0 {
     ret false;
   }
-  VkDescriptorPoolSize[2] sizes = [
+  VkDescriptorPoolSize[3] sizes = [
     VkDescriptorPoolSize{
       kind = VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER,
       descriptorCount = FRAMES_IN_FLIGHT as u32,
@@ -143,12 +176,16 @@ fun frame_descriptors(VkContext* c, Render3D* r) flag {
     VkDescriptorPoolSize{
       kind = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER,
       descriptorCount = FRAMES_IN_FLIGHT as u32,
+    },
+    VkDescriptorPoolSize{
+      kind = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER,
+      descriptorCount = FRAMES_IN_FLIGHT as u32,
     }
   ];
   VkDescriptorPoolCreateInfo pool_info = VkDescriptorPoolCreateInfo{
     sType = VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO,
     maxSets = FRAMES_IN_FLIGHT as u32,
-    poolSizeCount = 2,
+    poolSizeCount = 3,
     pPoolSizes = &sizes[0],
   };
   if c.vk.CreateDescriptorPool(c.device, &pool_info, nil, &r.frame_pool) != 0 {
@@ -175,15 +212,38 @@ fun frame_descriptors(VkContext* c, Render3D* r) flag {
       offset = 0,
       range = sizeof(FrameBlock) as u64,
     };
-    VkWriteDescriptorSet write = VkWriteDescriptorSet{
-      sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET,
-      dstSet = r.frame_sets[f],
-      dstBinding = 0,
-      descriptorCount = 1,
-      descriptorType = VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER,
-      pBufferInfo = &info,
+    let instances = c.host_buffer(
+      (MAX_INSTANCES * sizeof(InstanceData)) as u64,
+      VK_BUFFER_USAGE_STORAGE_BUFFER_BIT
+    );
+    if instances.is_err() {
+      ret false;
+    }
+    r.instance_buffers[f] = instances.unwrap();
+    VkDescriptorBufferInfo instance_info = VkDescriptorBufferInfo{
+      buffer = r.instance_buffers[f].buffer,
+      offset = 0,
+      range = VK_WHOLE_SIZE,
     };
-    c.vk.UpdateDescriptorSets(c.device, 1, &write, 0, nil);
+    VkWriteDescriptorSet[2] writes = [
+      VkWriteDescriptorSet{
+        sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET,
+        dstSet = r.frame_sets[f],
+        dstBinding = 0,
+        descriptorCount = 1,
+        descriptorType = VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER,
+        pBufferInfo = &info,
+      },
+      VkWriteDescriptorSet{
+        sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET,
+        dstSet = r.frame_sets[f],
+        dstBinding = 2,
+        descriptorCount = 1,
+        descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER,
+        pBufferInfo = &instance_info,
+      }
+    ];
+    c.vk.UpdateDescriptorSets(c.device, 2, &writes[0], 0, nil);
     f += 1;
   }
   ret true;
@@ -280,7 +340,7 @@ pub fun render3d_new(VkContext* c) Result<Render3D*, str> {
     stride = (MESH_FLOATS * 4) as u32,
     attrs = &attrs[0],
     attr_count = 3,
-    push_size = sizeof(DrawPush) as u32,
+    push_size = 0,
     set_layouts = [r.frame_layout, r.material_layout, 0, 0],
     set_count = 2,
     depth = true,
@@ -300,6 +360,7 @@ pub fun render3d_new(VkContext* c) Result<Render3D*, str> {
     attrs = &attrs[0],
     attr_count = 1,
     push_size = 64,
+    set_layout = r.frame_layout,
     depth = true,
     depth_only = true,
     depth_bias = 1.25,
@@ -410,11 +471,50 @@ impl Render3D {
       c.free_buffer(&gone);
       ret .Err(i.unwrap_err());
     }
+    // A sphere around the middle of the vertices' box, out to the
+    // farthest of them.
+    num n = m.vertex_count();
+    Vec3 lo = vec3_splat(1000000000);
+    Vec3 hi = vec3_splat(-1000000000);
+    num k = 0;
+    for k < n {
+      num at = k * MESH_FLOATS;
+      Vec3 p = vec3(
+        m.vertices.get(at),
+        m.vertices.get(at + 1),
+        m.vertices.get(at + 2)
+      );
+      lo = vec3(
+        min_f32(lo.x(), p.x()),
+        min_f32(lo.y(), p.y()),
+        min_f32(lo.z(), p.z())
+      );
+      hi = vec3(
+        max_f32(hi.x(), p.x()),
+        max_f32(hi.y(), p.y()),
+        max_f32(hi.z(), p.z())
+      );
+      k += 1;
+    }
+    Vec3 center = n > 0 ? (lo + hi).scale(0.5) : vec3_splat(0);
+    f32 radius = 0;
+    k = 0;
+    for k < n {
+      num at = k * MESH_FLOATS;
+      Vec3 p = vec3(
+        m.vertices.get(at),
+        m.vertices.get(at + 1),
+        m.vertices.get(at + 2)
+      );
+      radius = max_f32(radius, (p - center).length());
+      k += 1;
+    }
     ret .Ok(
       GpuMesh{
         vertices = v.unwrap(),
         indices = i.unwrap(),
-        index_count = m.indices.len() as u32
+        index_count = m.indices.len() as u32,
+        bounds = [center.x(), center.y(), center.z(), radius],
       }
     );
   }
@@ -576,6 +676,7 @@ impl Render3D {
 
   // Sees the world through `view_proj` from `eye`, with no shadows.
   pub camera(Mat4 view_proj, Vec3 eye) {
+    self.view_proj = view_proj;
     view_proj.store(&self.block.view_proj[0]);
     view_proj.inverse().store(&self.block.inv_view_proj[0]);
     self.block.eye = [eye.x(), eye.y(), eye.z(), 1.0];
@@ -588,6 +689,7 @@ impl Render3D {
   pub look(Mat4 view, f32 fov, f32 aspect, f32 near, f32 far, Vec3 eye) {
     Mat4 proj = mat4_perspective(fov, aspect, near, far);
     Mat4 view_proj = proj * view;
+    self.view_proj = view_proj;
     view_proj.store(&self.block.view_proj[0]);
     view_proj.inverse().store(&self.block.inv_view_proj[0]);
     self.block.eye = [eye.x(), eye.y(), eye.z(), 1.0];
@@ -646,48 +748,126 @@ impl Render3D {
     self.block.ground = [ground.x(), ground.y(), ground.z(), 1.0];
   }
 
-  // Drops the last frame's draws.
+  // Drops the last frame's draws and instances.
   pub begin_frame() {
     self.draws.clear();
+    self.instance_count = 0;
+  }
+
+  // Queues `d`, `mesh` placed by `model`, with the sphere holding it in
+  // the world.
+  queue(MeshDraw d, GpuMesh* mesh, Mat4 model) {
+    MeshDraw q = d;
+    q.mesh = mesh;
+    model.store(&q.data.model[0]);
+    q.center = model.transform_point(
+      vec3(mesh.bounds[0], mesh.bounds[1], mesh.bounds[2])
+    );
+    // Scaled by the model's largest stretch along any axis.
+    f32 sx = model.transform_dir(vec3(1, 0, 0)).length();
+    f32 sy = model.transform_dir(vec3(0, 1, 0)).length();
+    f32 sz = model.transform_dir(vec3(0, 0, 1)).length();
+    q.radius = mesh.bounds[3] * max_f32(sx, max_f32(sy, sz));
+    self.draws.push(q);
   }
 
   // Queues `mesh` placed by `model` in plain sRGB color `r`, `g`, `b`.
   pub draw(GpuMesh* mesh, Mat4 model, f32 r, f32 g, f32 b) {
     MeshDraw d = MeshDraw{mesh = mesh, set = self.plain_set};
-    model.store(&d.push.model[0]);
-    d.push.base = [srgb_to_linear(r), srgb_to_linear(g), srgb_to_linear(b), 1];
-    d.push.emissive = [0, 0, 0, 0];
-    d.push.params = [0, 0.6, 1, 0];
-    self.draws.push(d);
+    d.data.base = [srgb_to_linear(r), srgb_to_linear(g), srgb_to_linear(b), 1];
+    d.data.emissive = [0, 0, 0, 0];
+    d.data.params = [0, 0.6, 1, 0];
+    self.queue(d, mesh, model);
   }
 
   // Queues every part of model `g`, the model placed by `world`.
   pub draw_model(GpuModel* g, Mat4 world) {
     for part : g.parts {
-      MeshDraw d = MeshDraw{mesh = g.meshes.get_ptr(part.mesh), set = self.plain_set};
-      (world * part.world).store(&d.push.model[0]);
+      GpuMesh* mesh = g.meshes.get_ptr(part.mesh);
+      MeshDraw d = MeshDraw{mesh = mesh, set = self.plain_set};
       if part.material >= 0 {
         GpuMaterial mat = g.materials.get(part.material);
         d.set = mat.set;
-        d.push.base = mat.base;
-        d.push.emissive = mat.emissive;
-        d.push.params = mat.params;
+        d.data.base = mat.base;
+        d.data.emissive = mat.emissive;
+        d.data.params = mat.params;
       } else {
         ModelMaterial plain = default_material();
-        d.push.base = plain.color;
-        d.push.emissive = [0, 0, 0, 0];
-        d.push.params = [plain.metallic, plain.roughness, 1, 0];
+        d.data.base = plain.color;
+        d.data.emissive = [0, 0, 0, 0];
+        d.data.params = [plain.metallic, plain.roughness, 1, 0];
       }
-      self.draws.push(d);
+      self.queue(d, mesh, world * part.world);
     }
   }
 
+  // The queued draws `f` sees, grouped into runs of one mesh (and, with
+  // `by_material`, one material), their instances written to this frame
+  // slot's instance buffer after what's already there.
+  runs(Frustum f, flag by_material) Vec<DrawRun> {
+    Vec<num> seen;
+    seen.init(self.draws.len());
+    defer seen.free();
+    num i = 0;
+    for i < self.draws.len() {
+      MeshDraw* d = self.draws.get_ptr(i);
+      if f.sees_sphere(d.center, d.radius) {
+        seen.push(i);
+      }
+      i += 1;
+    }
+    Render3D* me = self;
+    flag material = by_material;
+    seen.sort_by(fun(num a, num b) num {
+      MeshDraw* da = me.draws.get_ptr(a);
+      MeshDraw* db = me.draws.get_ptr(b);
+      if material && da.set != db.set {
+        ret da.set < db.set ? - 1 : 1;
+      }
+      num ma = da.mesh as num;
+      num mb = db.mesh as num;
+      if ma != mb {
+        ret ma < mb ? - 1 : 1;
+      }
+      ret a < b ? - 1 : (a > b ? 1 : 0);
+    });
+    Vec<DrawRun> out;
+    out.init(16);
+    InstanceData* slots = self.instance_buffers[self.ctx.slot()].mapped as InstanceData*;
+    for at : seen {
+      if self.instance_count >= MAX_INSTANCES {
+        break;
+      }
+      MeshDraw* d = self.draws.get_ptr(at);
+      slots[self.instance_count] = d.data;
+      num last = out.len() - 1;
+      flag joins = last >= 0 && out.get(last).mesh == d.mesh &&
+        (!by_material || out.get(last).set == d.set);
+      if joins {
+        out.get_ptr(last).count += 1;
+      } else {
+        out.push(
+          DrawRun{
+            mesh = d.mesh,
+            set = d.set,
+            first = self.instance_count as u32,
+            count = 1
+          }
+        );
+      }
+      self.instance_count += 1;
+    }
+    ret out;
+  }
+
   // Records the queued draws' depth from the sun into each cascade's part
-  // of the shadow map, in the pass being recorded.
+  // of the shadow map, in the pass being recorded: what each cascade sees,
+  // one instanced draw per mesh.
   pub record_shadows() {
     VkContext* c = self.ctx;
     raw* cmd = c.cmd();
     self.shadow_pipe.bind(c);
+    self.shadow_pipe.bind_set(c, self.frame_sets[c.slot()]);
     num i = 0;
     for i < CASCADES {
       c.set_viewport_area(
@@ -697,20 +877,23 @@ impl Render3D {
         SHADOW_SIZE as u32
       );
       Mat4 light = self.cascades.view_proj[i];
-      for d : self.draws {
-        f32[16] mvp;
-        (light * mat4_load(&d.push.model[0])).store(&mvp[0]);
-        self.shadow_pipe.push(c, &mvp[0]);
+      f32[16] light_cols;
+      light.store(&light_cols[0]);
+      self.shadow_pipe.push(c, &light_cols[0]);
+      Vec<DrawRun> runs = self.runs(frustum_of(light), false);
+      for run : runs {
         u64 offset = 0;
-        c.vk.CmdBindVertexBuffers(cmd, 0, 1, &d.mesh.vertices.buffer, &offset);
-        c.vk.CmdBindIndexBuffer(cmd, d.mesh.indices.buffer, 0, VK_INDEX_TYPE_UINT32);
-        c.vk.CmdDrawIndexed(cmd, d.mesh.index_count, 1, 0, 0, 0);
+        c.vk.CmdBindVertexBuffers(cmd, 0, 1, &run.mesh.vertices.buffer, &offset);
+        c.vk.CmdBindIndexBuffer(cmd, run.mesh.indices.buffer, 0, VK_INDEX_TYPE_UINT32);
+        c.vk.CmdDrawIndexed(cmd, run.mesh.index_count, run.count, 0, 0, run.first);
       }
+      runs.free();
       i += 1;
     }
   }
 
-  // Records the queued draws into the pass being recorded.
+  // Records the queued draws into the pass being recorded: what the
+  // camera sees, one instanced draw per mesh and material.
   pub record() {
     VkContext* c = self.ctx;
     raw* cmd = c.cmd();
@@ -718,18 +901,21 @@ impl Render3D {
     memcpy(self.frames[slot].mapped, &self.block, sizeof(FrameBlock));
     self.pipe.bind(c);
     self.pipe.bind_set_at(c, 0, self.frame_sets[slot]);
+    Vec<DrawRun> runs = self.runs(frustum_of(self.view_proj), true);
+    defer runs.free();
     u64 bound = 0;
-    for d : self.draws {
-      if d.set != bound {
-        self.pipe.bind_set_at(c, 1, d.set);
-        bound = d.set;
+    self.drawn = 0;
+    self.calls = runs.len();
+    for run : runs {
+      if run.set != bound {
+        self.pipe.bind_set_at(c, 1, run.set);
+        bound = run.set;
       }
-      DrawPush push = d.push;
-      self.pipe.push(c, &push);
       u64 offset = 0;
-      c.vk.CmdBindVertexBuffers(cmd, 0, 1, &d.mesh.vertices.buffer, &offset);
-      c.vk.CmdBindIndexBuffer(cmd, d.mesh.indices.buffer, 0, VK_INDEX_TYPE_UINT32);
-      c.vk.CmdDrawIndexed(cmd, d.mesh.index_count, 1, 0, 0, 0);
+      c.vk.CmdBindVertexBuffers(cmd, 0, 1, &run.mesh.vertices.buffer, &offset);
+      c.vk.CmdBindIndexBuffer(cmd, run.mesh.indices.buffer, 0, VK_INDEX_TYPE_UINT32);
+      c.vk.CmdDrawIndexed(cmd, run.mesh.index_count, run.count, 0, 0, run.first);
+      self.drawn += run.count as num;
     }
     // The sky last, where nothing in front of it was drawn.
     self.sky_pipe.bind(c);
@@ -747,6 +933,7 @@ impl Render3D {
     num f = 0;
     for f < FRAMES_IN_FLIGHT {
       c.free_buffer(&self.frames[f]);
+      c.free_buffer(&self.instance_buffers[f]);
       f += 1;
     }
     c.free_image(&self.white);

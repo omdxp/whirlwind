@@ -13,6 +13,11 @@
 layout(location = 0) in vec3 v_world;
 layout(location = 1) in vec3 v_normal;
 layout(location = 2) in vec2 v_uv;
+// The instance's material: base color, emission, and metallic,
+// roughness, normal scale and 1 when there is a normal texture.
+layout(location = 3) flat in vec4 v_base;
+layout(location = 4) flat in vec4 v_emissive;
+layout(location = 5) flat in vec4 v_params;
 
 #include "frame.glsl"
 #include "sky.glsl"
@@ -27,14 +32,6 @@ layout(set = 1, binding = 1) uniform sampler2D metal_rough_tex;
 layout(set = 1, binding = 2) uniform sampler2D normal_tex;
 layout(set = 1, binding = 3) uniform sampler2D emissive_tex;
 
-// `params`: metallic, roughness, normal scale, and 1 when there is a
-// normal texture.
-layout(push_constant) uniform Push {
-  mat4 model;
-  vec4 base;
-  vec4 emissive;
-  vec4 params;
-} pc;
 
 layout(location = 0) out vec4 frag;
 
@@ -51,7 +48,7 @@ vec3 mapped_normal(vec3 n) {
   vec3 b = dp2perp * duv1.y + dp1perp * duv2.y;
   float scale = inversesqrt(max(max(dot(t, t), dot(b, b)), 1e-12));
   vec3 m = texture(normal_tex, v_uv).xyz * 2.0 - 1.0;
-  m.xy *= pc.params.z;
+  m.xy *= v_params.z;
   return normalize(mat3(t * scale, b * scale, n) * m);
 }
 
@@ -101,12 +98,12 @@ float smith(float nv, float nl, float rough) {
 }
 
 void main() {
-  vec4 base = texture(base_tex, v_uv) * pc.base;
+  vec4 base = texture(base_tex, v_uv) * v_base;
   vec3 mr = texture(metal_rough_tex, v_uv).rgb;
-  float metallic = clamp(pc.params.x * mr.b, 0.0, 1.0);
-  float rough = clamp(pc.params.y * mr.g, 0.04, 1.0);
+  float metallic = clamp(v_params.x * mr.b, 0.0, 1.0);
+  float rough = clamp(v_params.y * mr.g, 0.04, 1.0);
   vec3 n = normalize(v_normal);
-  if (pc.params.w > 0.5) {
+  if (v_params.w > 0.5) {
     n = mapped_normal(n);
   }
   vec3 v = normalize(frame.eye.xyz - v_world);
@@ -129,6 +126,6 @@ void main() {
   vec3 env = mix(sky_color(reflected), sky_irradiance(reflected), rough * rough);
   vec3 ambient = (1.0 - metallic) * base.rgb * sky_irradiance(n) +
     env * (f0 * env_brdf.x + env_brdf.y);
-  vec3 emitted = texture(emissive_tex, v_uv).rgb * pc.emissive.rgb;
+  vec3 emitted = texture(emissive_tex, v_uv).rgb * v_emissive.rgb;
   frag = vec4(to_display(direct + ambient + emitted), base.a);
 }

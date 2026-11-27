@@ -1,0 +1,82 @@
+// What a camera or a shadow cascade sees: the six planes bounding the
+// space a view-projection matrix maps inside its clip volume, and whether
+// a sphere reaches inside them. Clip space is OpenGL's, with depth from
+// -1 to 1, as the matrices here are built.
+
+use vmath;
+
+pub compound Frustum {
+  // Each plane as (a, b, c, d): a point p is inside when
+  // a*p.x + b*p.y + c*p.z + d >= 0. The normal (a, b, c) has length 1.
+  Vec4[6] planes;
+}
+
+// The frustum `view_proj` sees.
+pub fun frustum_of(Mat4 view_proj) Frustum {
+  Frustum f;
+  Vec4 r0 = vec4(
+    view_proj.at(0, 0),
+    view_proj.at(0, 1),
+    view_proj.at(0, 2),
+    view_proj.at(0, 3)
+  );
+  Vec4 r1 = vec4(
+    view_proj.at(1, 0),
+    view_proj.at(1, 1),
+    view_proj.at(1, 2),
+    view_proj.at(1, 3)
+  );
+  Vec4 r2 = vec4(
+    view_proj.at(2, 0),
+    view_proj.at(2, 1),
+    view_proj.at(2, 2),
+    view_proj.at(2, 3)
+  );
+  Vec4 r3 = vec4(
+    view_proj.at(3, 0),
+    view_proj.at(3, 1),
+    view_proj.at(3, 2),
+    view_proj.at(3, 3)
+  );
+  // Left, right, bottom, top, near, far.
+  Vec4[6] raw_planes = [r3 + r0, r3 - r0, r3 + r1, r3 - r1, r3 + r2, r3 - r2];
+  num i = 0;
+  for i < 6 {
+    Vec4 p = raw_planes[i];
+    f32 n = vec3(p.x(), p.y(), p.z()).length();
+    f.planes[i] = n > 0 ? p.scale(1 / n) : p;
+    i += 1;
+  }
+  ret f;
+}
+
+impl Frustum {
+  // Whether any of the sphere at `center` with `radius` is inside.
+  pub sees_sphere(Vec3 center, f32 radius) flag {
+    num i = 0;
+    for i < 6 {
+      Vec4 p = self.planes[i];
+      if p.x() * center.x() + p.y() * center.y() + p.z() * center.z() + p.w() < -radius {
+        ret false;
+      }
+      i += 1;
+    }
+    ret true;
+  }
+}
+
+test "a camera sees what is in front of it and not what is behind" {
+  Mat4 view = mat4_look_at(vec3(0, 0, 10), vec3(0, 0, 0), vec3(0, 1, 0));
+  Frustum f = frustum_of(mat4_perspective(0.9, 1.5, 0.1, 100) * view);
+  assert f.sees_sphere(vec3(0, 0, 0), 1), "expected the origin seen";
+  assert !f.sees_sphere(vec3(0, 0, 20), 1), "expected behind the camera unseen";
+  assert !f.sees_sphere(vec3(0, 0, -200), 1), "expected past the far plane unseen";
+  assert !f.sees_sphere(vec3(100, 0, 0), 1), "expected far to the side unseen";
+  assert f.sees_sphere(vec3(0, 0, -95), 10), "expected a sphere reaching back inside the far plane seen";
+}
+
+test "a sphere straddling a side is still seen" {
+  Frustum f = frustum_of(mat4_ortho(-5, 5, -5, 5, -5, 5));
+  assert f.sees_sphere(vec3(5.5, 0, 0), 1), "expected a sphere poking in from the right seen";
+  assert !f.sees_sphere(vec3(6.5, 0, 0), 1), "expected one wholly outside unseen";
+}

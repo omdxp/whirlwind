@@ -48,8 +48,10 @@ one, which is how CI runs it.
 - `ww vk`: the same spinning triangle as `ww gl`, drawn through Vulkan 1.3
   from the same shader source; it names the GPU and the Vulkan version it
   found.
-- `ww world`: a camera circling cubes and spheres on a ground plane, lit
-  by the sun and the sky, with depth, through Vulkan. `-model FILE` stands
+- `ww world`: a camera circling cubes and spheres on a wide ground
+  scattered with 8,000 rocks, lit by the sun and the sky, with shadows and
+  depth, through Vulkan; it shows how many meshes were drawn, of how many,
+  in how many draw calls. `-model FILE` stands
   a glTF, glb or cooked model in the middle; `-uncapped` works as in
   `swarm`.
 - `ww cook IN OUT`: reads a glTF or glb model and writes it as a cooked
@@ -111,7 +113,11 @@ normal and emissive textures, mipmapped) and depth in a world pass ahead
 of the sprites, shadowed by the sun through three cascaded shadow maps
 (`shadow` fits them) drawn in a pass of their own, and lit by a sky drawn
 behind the world: its colors light surfaces from every side, and shiny
-ones reflect it, blurred as they roughen, and `particles_vk` adds a
+ones reflect it, blurred as they roughen. Draws are culled against the
+camera's view and each cascade's (`frustum` tests a bounding sphere
+against a view's six planes), and the copies of a mesh left are drawn in
+one instanced call, each reading where it is and its material from an
+instance buffer, and `particles_vk` adds a
 compute pass ahead of the scene that moves GPU particles and writes the
 draw for the ones on screen. The
 Vulkan backend draws every frame through it: the scene into an image of
