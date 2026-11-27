@@ -1,0 +1,55 @@
+#version 450
+#extension GL_GOOGLE_include_directive : require
+// Lists, for each cluster of the view, the point lights whose range
+// reaches its box in view space.
+layout(local_size_x = 64) in;
+
+#include "frame.glsl"
+#define CLUSTER_WRITER
+#include "lights.glsl"
+
+// The view-space direction through normalized device point `ndc`, scaled
+// so it goes one unit into the view.
+vec3 ray(vec2 ndc) {
+  vec4 v = frame.inv_proj * vec4(ndc, 1.0, 1.0);
+  vec3 p = v.xyz / v.w;
+  return p / -p.z;
+}
+
+void main() {
+  uint cluster = gl_GlobalInvocationID.x;
+  if (cluster >= CLUSTER_COUNT) {
+    return;
+  }
+  uint cx = cluster % CLUSTERS_X;
+  uint cy = (cluster / CLUSTERS_X) % CLUSTERS_Y;
+  uint cz = cluster / (CLUSTERS_X * CLUSTERS_Y);
+  float near = frame.screen.z;
+  float far = frame.screen.w;
+  float z0 = near * pow(far / near, float(cz) / float(CLUSTERS_Z));
+  float z1 = near * pow(far / near, float(cz + 1u) / float(CLUSTERS_Z));
+  // Row 0 is the top of the frame, where clip space's y is 1.
+  float x0 = float(cx) / float(CLUSTERS_X) * 2.0 - 1.0;
+  float x1 = float(cx + 1u) / float(CLUSTERS_X) * 2.0 - 1.0;
+  float y0 = 1.0 - float(cy + 1u) / float(CLUSTERS_Y) * 2.0;
+  float y1 = 1.0 - float(cy) / float(CLUSTERS_Y) * 2.0;
+  vec3 r[4] = vec3[4](ray(vec2(x0, y0)), ray(vec2(x1, y0)), ray(vec2(x0, y1)), ray(vec2(x1, y1)));
+  vec3 lo = vec3(1e30);
+  vec3 hi = vec3(-1e30);
+  for (int i = 0; i < 4; i++) {
+    lo = min(lo, min(r[i] * z0, r[i] * z1));
+    hi = max(hi, max(r[i] * z0, r[i] * z1));
+  }
+  uint count = 0u;
+  for (uint l = 0u; l < frame.light_info.x && count < CLUSTER_LIGHTS; l++) {
+    vec3 p = (frame.view * vec4(lights[l].pos_range.xyz, 1.0)).xyz;
+    vec3 nearest = clamp(p, lo, hi);
+    vec3 d = p - nearest;
+    float range = lights[l].pos_range.w;
+    if (dot(d, d) <= range * range) {
+      cluster_lights[cluster * CLUSTER_LIGHTS + count] = l;
+      count++;
+    }
+  }
+  cluster_counts[cluster] = count;
+}

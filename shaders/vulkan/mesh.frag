@@ -9,7 +9,8 @@
 // window shows. Normal maps are applied in a
 // frame made from screen-space derivatives, so meshes need no tangents.
 // The sun's light is shadowed by three cascaded shadow maps side by side
-// in one atlas, each filtered over nine texels.
+// in one atlas, each filtered over nine texels. Point lights add their own
+// light, unshadowed, read from the cluster this fragment falls in.
 layout(location = 0) in vec3 v_world;
 layout(location = 1) in vec3 v_normal;
 layout(location = 2) in vec2 v_uv;
@@ -22,6 +23,7 @@ layout(location = 5) flat in vec4 v_params;
 #include "frame.glsl"
 #include "sky.glsl"
 #include "tonemap.glsl"
+#include "lights.glsl"
 
 // Depths as the sun sees them; compared here rather than by the sampler,
 // which not every Vulkan implementation allows.
@@ -86,6 +88,12 @@ float sunlight(vec3 n, float nl) {
   return lit / 9.0;
 }
 
+// The light of one point light reaching a surface facing `n`, seen along
+// `v`, with base color `base`, `metallic`, roughness `rough` and normal
+// reflectance `f0`: falling off with the square of the distance, and
+// smoothly to nothing at the light's range.
+vec3 point_light(PointLight light, vec3 n, vec3 v, vec3 base, float metallic, float rough, vec3 f0);
+
 float ggx(float nh, float a) {
   float a2 = a * a;
   float d = nh * nh * (a2 - 1.0) + 1.0;
@@ -95,6 +103,25 @@ float ggx(float nh, float a) {
 float smith(float nv, float nl, float rough) {
   float k = (rough + 1.0) * (rough + 1.0) / 8.0;
   return nv / (nv * (1.0 - k) + k) * nl / (nl * (1.0 - k) + k);
+}
+
+vec3 point_light(PointLight light, vec3 n, vec3 v, vec3 base, float metallic, float rough, vec3 f0) {
+  vec3 to_light = light.pos_range.xyz - v_world;
+  float d2 = dot(to_light, to_light);
+  float range = light.pos_range.w;
+  float fade = clamp(1.0 - (d2 * d2) / (range * range * range * range), 0.0, 1.0);
+  float falloff = fade * fade / (d2 + 1.0);
+  if (falloff <= 0.0) {
+    return vec3(0.0);
+  }
+  vec3 l = to_light * inversesqrt(d2);
+  vec3 h = normalize(l + v);
+  float nl = max(dot(n, l), 0.0);
+  float nv = max(dot(n, v), 1e-4);
+  vec3 fresnel = f0 + (1.0 - f0) * pow(1.0 - max(dot(v, h), 0.0), 5.0);
+  vec3 specular = ggx(max(dot(n, h), 0.0), rough * rough) * smith(nv, nl, rough) * fresnel / (4.0 * nv * max(nl, 1e-4));
+  vec3 diffuse = (1.0 - fresnel) * (1.0 - metallic) * base / PI;
+  return (diffuse + specular) * light.color.rgb * nl * falloff;
 }
 
 void main() {
@@ -126,6 +153,14 @@ void main() {
   vec3 env = mix(sky_color(reflected), sky_irradiance(reflected), rough * rough);
   vec3 ambient = (1.0 - metallic) * base.rgb * sky_irradiance(n) +
     env * (f0 * env_brdf.x + env_brdf.y);
+  // The point lights listed for this fragment's cluster.
+  uvec2 tile = min(uvec2(gl_FragCoord.xy / frame.screen.xy * vec2(CLUSTERS_X, CLUSTERS_Y)), uvec2(CLUSTERS_X - 1u, CLUSTERS_Y - 1u));
+  float depth = dot(v_world - frame.eye.xyz, frame.view_dir.xyz);
+  uint cluster = (cluster_slice(depth) * CLUSTERS_Y + tile.y) * CLUSTERS_X + tile.x;
+  uint listed = frame.light_info.x > 0u ? cluster_counts[cluster] : 0u;
+  for (uint i = 0u; i < listed; i++) {
+    direct += point_light(lights[cluster_lights[cluster * CLUSTER_LIGHTS + i]], n, v, base.rgb, metallic, rough, f0);
+  }
   vec3 emitted = texture(emissive_tex, v_uv).rgb * v_emissive.rgb;
   frag = vec4(to_display(direct + ambient + emitted), base.a);
 }

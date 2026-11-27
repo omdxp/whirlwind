@@ -17,4 +17,11 @@ layout(set = 0, binding = 0) uniform Frame {
   mat4 light_vp[3];
   vec4 cascade_ends;
   vec4 view_dir;
+  // The camera's view and its projection's inverse, the frame's size in
+  // pixels and the camera's near and far planes, and how many point
+  // lights there are.
+  mat4 view;
+  mat4 inv_proj;
+  vec4 screen;
+  uvec4 light_info;
 } frame;

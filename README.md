@@ -51,7 +51,8 @@ one, which is how CI runs it.
 - `ww world`: a camera circling cubes and spheres on a wide ground
   scattered with 8,000 rocks, lit by the sun and the sky, with shadows and
   depth, through Vulkan; it shows how many meshes were drawn, of how many,
-  in how many draw calls. `-model FILE` stands
+  in how many draw calls. `-lights N` sets the sun and lights the dusk
+  with N drifting point lights. `-model FILE` stands
   a glTF, glb or cooked model in the middle; `-uncapped` works as in
   `swarm`.
 - `ww cook IN OUT`: reads a glTF or glb model and writes it as a cooked
@@ -117,7 +118,9 @@ ones reflect it, blurred as they roughen. Draws are culled against the
 camera's view and each cascade's (`frustum` tests a bounding sphere
 against a view's six planes), and the copies of a mesh left are drawn in
 one instanced call, each reading where it is and its material from an
-instance buffer, and `particles_vk` adds a
+instance buffer. Point lights are clustered: a compute pass cuts the view
+into tiles by slices of depth and lists the lights reaching each, and
+shading reads only its own cluster's list, and `particles_vk` adds a
 compute pass ahead of the scene that moves GPU particles and writes the
 draw for the ones on screen. The
 Vulkan backend draws every frame through it: the scene into an image of

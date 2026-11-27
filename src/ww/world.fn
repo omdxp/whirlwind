@@ -42,6 +42,14 @@ compound Prop {
   f32 b;
 }
 
+// A point light drifting over the ground: where it hovers, its color, and
+// how fast it bobs.
+compound Wisp {
+  Vec3 at;
+  Vec3 color;
+  f32 phase;
+}
+
 // The model at `path`: cooked when it ends in `.wwm`, glTF otherwise.
 pub fun load_model(str path) Result<Model, Error> {
   if equals(extname(path), ".wwm") {
@@ -54,7 +62,7 @@ pub fun load_model(str path) Result<Model, Error> {
 // `frames` is 0, with the model at `model_path` in the middle when it
 // isn't empty. `uncapped` turns vsync off to measure; a non-empty `shot`
 // saves the last frame.
-pub fun run_world(num frames, flag uncapped, str shot, str model_path) WorldStats {
+pub fun run_world(num frames, flag uncapped, str shot, str model_path, num light_count) WorldStats {
   WorldStats stats = WorldStats{frames = 0, seconds = 0, objects = 0, error = ""};
   GfxHost* host = malloc(sizeof(GfxHost));
   defer free(host);
@@ -145,6 +153,41 @@ pub fun run_world(num frames, flag uncapped, str shot, str model_path) WorldStat
     i += 1;
   }
   stats.objects = count + 1 + rock_count;
+  // With point lights, the sun sets and they light the dusk.
+  Wisp* wisps = malloc(max_num(light_count, 1) * sizeof(Wisp));
+  defer free(wisps);
+  i = 0;
+  for i < light_count {
+    f32 angle = (rng.range(0, 6283) as f32) / 1000;
+    f32 dist = 4 + (rng.range(0, 600) as f32) / 10;
+    f32 hue = (rng.range(0, 1000) as f32) / 1000;
+    wisps[i] = Wisp{
+      at = vec3(
+        (cos(angle as f64) as f32) * dist,
+        1.2,
+        (sin(angle as f64) as f32) * dist
+      ),
+      color = vec3(
+        0.55 + 0.45 * (cos((6.2831853 * hue) as f64) as f32),
+        0.55 + 0.45 * (cos((6.2831853 * (hue + 0.33)) as f64) as f32),
+        0.55 + 0.45 * (cos((6.2831853 * (hue + 0.67)) as f64) as f32)
+      ),
+      phase = (rng.range(0, 6283) as f32) / 1000,
+    };
+    i += 1;
+  }
+  if light_count > 0 {
+    r.light(
+      vec3(-0.8, -0.22, -0.3),
+      vec3(0.35, 0.2, 0.12)
+    );
+    r.sky(
+      vec3(0.02, 0.03, 0.08),
+      vec3(0.14, 0.08, 0.1),
+      vec3(0.015, 0.015, 0.02)
+    );
+    stats.objects += light_count;
+  }
   // The model, scaled to stand six units tall in the middle of the ring.
   GpuModel* shown = nil;
   Mat4 placed = mat4_identity();
@@ -211,6 +254,22 @@ pub fun run_world(num frames, flag uncapped, str shot, str model_path) WorldStat
         p.r,
         p.g,
         p.b
+      );
+      k += 1;
+    }
+    k = 0;
+    for k < light_count {
+      Wisp w = wisps[k];
+      Vec3 at = w.at + vec3(
+        0,
+        (sin((time * 1.3 + w.phase) as f64) as f32) * 0.6,
+        0
+      );
+      r.point_light(at, w.color.scale(8), 9);
+      r.draw_glow(
+        sphere,
+        mat4_trs(at, quat_identity(), vec3_splat(0.25)),
+        w.color.scale(1.6)
       );
       k += 1;
     }

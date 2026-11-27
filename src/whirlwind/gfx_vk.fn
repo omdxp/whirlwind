@@ -197,11 +197,25 @@ impl VkGfx {
         num shadow_pass = self.graph.pass("shadows", draw_shadows);
         self.graph.writes_depth(shadow_pass, shadow, true);
         self.world.use_shadow_map(self.graph.vk_view(shadow));
+        // Then each cluster's point lights, listed by a compute pass.
+        u64 counts_buffer = 0;
+        u64 lists_buffer = 0;
+        self.world.cluster_buffers(&counts_buffer, &lists_buffer);
+        num counts = self.graph.buffer("cluster counts", counts_buffer);
+        num lists = self.graph.buffer("cluster lights", lists_buffer);
+        let list_lights = fun() {
+          me.world.record_clusters();
+        };
+        num cluster_pass = self.graph.pass("clusters", list_lights);
+        self.graph.computes(cluster_pass, counts);
+        self.graph.computes(cluster_pass, lists);
         let draw_world = fun() {
           me.world.record();
         };
         num world_pass = self.graph.pass("world", draw_world);
         self.graph.reads(world_pass, shadow);
+        self.graph.draws_from(world_pass, counts);
+        self.graph.draws_from(world_pass, lists);
         self.graph.writes(
           world_pass,
           scene,

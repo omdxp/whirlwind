@@ -28,6 +28,21 @@ const num MAX_MATERIALS = 256;
 // Instances a frame can draw, across the shadow cascades and the camera.
 pub const num MAX_INSTANCES = 65536;
 
+// Point lights a frame can have.
+pub const num MAX_LIGHTS = 1024;
+
+// The clusters the view is cut into for point lights, and the lights each
+// lists at most, as the shaders have them.
+const num CLUSTER_COUNT = 16 * 9 * 24;
+const num CLUSTER_LIGHTS = 64;
+
+// A point light as the shaders read it: position and range, then color
+// times intensity.
+compound PointLightData {
+  f32[4] pos_range;
+  f32[4] color;
+}
+
 // Texels across one shadow cascade; the shadow map holds three side by
 // side.
 pub const num SHADOW_SIZE = 2048;
@@ -45,6 +60,10 @@ compound FrameBlock {
   f32[48] light_vp;
   f32[4] cascade_ends;
   f32[4] view_dir;
+  f32[16] view;
+  f32[16] inv_proj;
+  f32[4] screen;
+  u32[4] light_info;
 }
 
 // What one drawn copy of a mesh has of its own, as the shaders read it
@@ -114,6 +133,12 @@ pub compound Render3D {
   // has written to it.
   GpuBuffer[2] instance_buffers;
   num instance_count;
+  // Each frame slot's point lights, and the cluster lists shared by all.
+  GpuBuffer[2] light_buffers;
+  Vec<PointLightData> lights;
+  GpuBuffer cluster_counts;
+  GpuBuffer cluster_lists;
+  GpuPipeline cluster_pipe;
   // Instances and draw calls the camera's pass drew last frame.
   num drawn;
   num calls;
@@ -140,29 +165,39 @@ pub compound Render3D {
 }
 
 fun frame_descriptors(VkContext* c, Render3D* r) flag {
-  VkDescriptorSetLayoutBinding[3] bindings = [
-    VkDescriptorSetLayoutBinding{
-      binding = 0,
-      descriptorType = VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER,
-      descriptorCount = 1,
-      stageFlags = VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT,
-    },
-    VkDescriptorSetLayoutBinding{
-      binding = 1,
-      descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER,
-      descriptorCount = 1,
-      stageFlags = VK_SHADER_STAGE_FRAGMENT_BIT,
-    },
-    VkDescriptorSetLayoutBinding{
-      binding = 2,
-      descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER,
-      descriptorCount = 1,
-      stageFlags = VK_SHADER_STAGE_VERTEX_BIT,
-    }
+  // The frame's block, the shadow map, the instances, the point
+  // lights, and each cluster's light count and list.
+  u32[6] kinds = [
+    VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER,
+    VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER,
+    VK_DESCRIPTOR_TYPE_STORAGE_BUFFER,
+    VK_DESCRIPTOR_TYPE_STORAGE_BUFFER,
+    VK_DESCRIPTOR_TYPE_STORAGE_BUFFER,
+    VK_DESCRIPTOR_TYPE_STORAGE_BUFFER,
   ];
+  u32 lit = VK_SHADER_STAGE_FRAGMENT_BIT | VK_SHADER_STAGE_COMPUTE_BIT;
+  u32[6] stages = [
+    VK_SHADER_STAGE_VERTEX_BIT | lit,
+    VK_SHADER_STAGE_FRAGMENT_BIT,
+    VK_SHADER_STAGE_VERTEX_BIT,
+    lit,
+    lit,
+    lit,
+  ];
+  VkDescriptorSetLayoutBinding[6] bindings;
+  u32 b = 0;
+  for b < 6 {
+    bindings[b] = VkDescriptorSetLayoutBinding{
+      binding = b,
+      descriptorType = kinds[b],
+      descriptorCount = 1,
+      stageFlags = stages[b],
+    };
+    b += 1;
+  }
   VkDescriptorSetLayoutCreateInfo layout_info = VkDescriptorSetLayoutCreateInfo{
     sType = VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO,
-    bindingCount = 3,
+    bindingCount = 6,
     pBindings = &bindings[0],
   };
   if c.vk.CreateDescriptorSetLayout(c.device, &layout_info, nil, &r.frame_layout) != 0 {
@@ -179,7 +214,7 @@ fun frame_descriptors(VkContext* c, Render3D* r) flag {
     },
     VkDescriptorPoolSize{
       kind = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER,
-      descriptorCount = FRAMES_IN_FLIGHT as u32,
+      descriptorCount = (FRAMES_IN_FLIGHT * 4) as u32,
     }
   ];
   VkDescriptorPoolCreateInfo pool_info = VkDescriptorPoolCreateInfo{
@@ -191,6 +226,18 @@ fun frame_descriptors(VkContext* c, Render3D* r) flag {
   if c.vk.CreateDescriptorPool(c.device, &pool_info, nil, &r.frame_pool) != 0 {
     ret false;
   }
+  // One set of cluster lists, written each frame before it's read; the
+  // render graph orders a frame's writes after the last one's reads.
+  let counts = c.device_buffer((CLUSTER_COUNT * 4) as u64, VK_BUFFER_USAGE_STORAGE_BUFFER_BIT);
+  let lists = c.device_buffer(
+    (CLUSTER_COUNT * CLUSTER_LIGHTS * 4) as u64,
+    VK_BUFFER_USAGE_STORAGE_BUFFER_BIT
+  );
+  if counts.is_err() || lists.is_err() {
+    ret false;
+  }
+  r.cluster_counts = counts.unwrap();
+  r.cluster_lists = lists.unwrap();
   num f = 0;
   for f < FRAMES_IN_FLIGHT {
     let made = c.host_buffer(sizeof(FrameBlock) as u64, VK_BUFFER_USAGE_UNIFORM_BUFFER_BIT);
@@ -207,11 +254,6 @@ fun frame_descriptors(VkContext* c, Render3D* r) flag {
     if c.vk.AllocateDescriptorSets(c.device, &alloc, &r.frame_sets[f]) != 0 {
       ret false;
     }
-    VkDescriptorBufferInfo info = VkDescriptorBufferInfo{
-      buffer = r.frames[f].buffer,
-      offset = 0,
-      range = sizeof(FrameBlock) as u64,
-    };
     let instances = c.host_buffer(
       (MAX_INSTANCES * sizeof(InstanceData)) as u64,
       VK_BUFFER_USAGE_STORAGE_BUFFER_BIT
@@ -220,30 +262,42 @@ fun frame_descriptors(VkContext* c, Render3D* r) flag {
       ret false;
     }
     r.instance_buffers[f] = instances.unwrap();
-    VkDescriptorBufferInfo instance_info = VkDescriptorBufferInfo{
-      buffer = r.instance_buffers[f].buffer,
-      offset = 0,
-      range = VK_WHOLE_SIZE,
-    };
-    VkWriteDescriptorSet[2] writes = [
-      VkWriteDescriptorSet{
-        sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET,
-        dstSet = r.frame_sets[f],
-        dstBinding = 0,
-        descriptorCount = 1,
-        descriptorType = VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER,
-        pBufferInfo = &info,
-      },
-      VkWriteDescriptorSet{
-        sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET,
-        dstSet = r.frame_sets[f],
-        dstBinding = 2,
-        descriptorCount = 1,
-        descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER,
-        pBufferInfo = &instance_info,
-      }
+    let light_buffer = c.host_buffer(
+      (MAX_LIGHTS * sizeof(PointLightData)) as u64,
+      VK_BUFFER_USAGE_STORAGE_BUFFER_BIT
+    );
+    if light_buffer.is_err() {
+      ret false;
+    }
+    r.light_buffers[f] = light_buffer.unwrap();
+    u32[5] slots = [0, 2, 3, 4, 5];
+    u64[5] buffers = [
+      r.frames[f].buffer,
+      r.instance_buffers[f].buffer,
+      r.light_buffers[f].buffer,
+      r.cluster_counts.buffer,
+      r.cluster_lists.buffer,
     ];
-    c.vk.UpdateDescriptorSets(c.device, 2, &writes[0], 0, nil);
+    VkDescriptorBufferInfo[5] infos;
+    VkWriteDescriptorSet[5] writes;
+    num w = 0;
+    for w < 5 {
+      infos[w] = VkDescriptorBufferInfo{
+        buffer = buffers[w],
+        offset = 0,
+        range = VK_WHOLE_SIZE
+      };
+      writes[w] = VkWriteDescriptorSet{
+        sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET,
+        dstSet = r.frame_sets[f],
+        dstBinding = slots[w],
+        descriptorCount = 1,
+        descriptorType = kinds[slots[w]],
+        pBufferInfo = &infos[w],
+      };
+      w += 1;
+    }
+    c.vk.UpdateDescriptorSets(c.device, 5, &writes[0], 0, nil);
     f += 1;
   }
   ret true;
@@ -303,6 +357,7 @@ pub fun render3d_new(VkContext* c) Result<Render3D*, str> {
   memset(r, 0, sizeof(Render3D));
   r.ctx = c;
   r.draws.init(64);
+  r.lights.init(16);
   if !frame_descriptors(c, r) || !material_descriptors(c, r) {
     r.free();
     ret .Err("could not set up 3D drawing's descriptors");
@@ -387,6 +442,18 @@ pub fun render3d_new(VkContext* c) Result<Render3D*, str> {
     ret .Err(sky_pipe.unwrap_err());
   }
   r.sky_pipe = sky_pipe.unwrap();
+  let cluster_pipe = gpu_compute_new(
+    c,
+    &CLUSTER_COMP_SPV[0],
+    CLUSTER_COMP_SPV_WORDS,
+    0,
+    r.frame_layout
+  );
+  if cluster_pipe.is_err() {
+    r.free();
+    ret .Err(cluster_pipe.unwrap_err());
+  }
+  r.cluster_pipe = cluster_pipe.unwrap();
   // Reads depths as they are; the shader compares them.
   VkSamplerCreateInfo shadow_info = VkSamplerCreateInfo{
     sType = VK_STRUCTURE_TYPE_SAMPLER_CREATE_INFO,
@@ -688,6 +755,10 @@ impl Render3D {
   // fits the sun's shadow cascades to it.
   pub look(Mat4 view, f32 fov, f32 aspect, f32 near, f32 far, Vec3 eye) {
     Mat4 proj = mat4_perspective(fov, aspect, near, far);
+    view.store(&self.block.view[0]);
+    proj.inverse().store(&self.block.inv_proj[0]);
+    self.block.screen[2] = near;
+    self.block.screen[3] = far;
     Mat4 view_proj = proj * view;
     self.view_proj = view_proj;
     view_proj.store(&self.block.view_proj[0]);
@@ -748,10 +819,60 @@ impl Render3D {
     self.block.ground = [ground.x(), ground.y(), ground.z(), 1.0];
   }
 
-  // Drops the last frame's draws and instances.
+  // Drops the last frame's draws, instances and point lights.
   pub begin_frame() {
     self.draws.clear();
     self.instance_count = 0;
+    self.lights.clear();
+  }
+
+  // Adds a point light this frame at `pos`, its linear `color` times its
+  // brightness, reaching out to `range`. Lights past `MAX_LIGHTS` are
+  // dropped.
+  pub point_light(Vec3 pos, Vec3 color, f32 range) {
+    if self.lights.len() >= MAX_LIGHTS {
+      ret;
+    }
+    self.lights.push(
+      PointLightData{
+        pos_range = [pos.x(), pos.y(), pos.z(), range],
+        color = [color.x(), color.y(), color.z(), 0],
+      }
+    );
+  }
+
+  // The cluster lists, as the render graph tracks them.
+  pub cluster_buffers(u64* counts, u64* lists) {
+    *counts = self.cluster_counts.buffer;
+    *lists = self.cluster_lists.buffer;
+  }
+
+  // Uploads the frame's block and point lights to this frame slot's
+  // buffers.
+  upload_frame() {
+    VkContext* c = self.ctx;
+    num slot = c.slot();
+    self.block.screen[0] = c.extent.width as f32;
+    self.block.screen[1] = c.extent.height as f32;
+    self.block.light_info[0] = self.lights.len() as u32;
+    memcpy(self.frames[slot].mapped, &self.block, sizeof(FrameBlock));
+    if self.lights.len() > 0 {
+      memcpy(
+        self.light_buffers[slot].mapped,
+        self.lights.data,
+        self.lights.len() * sizeof(PointLightData)
+      );
+    }
+  }
+
+  // Records, in the compute pass being recorded, the listing of each
+  // cluster's point lights.
+  pub record_clusters() {
+    VkContext* c = self.ctx;
+    self.upload_frame();
+    self.cluster_pipe.bind(c);
+    self.cluster_pipe.bind_set(c, self.frame_sets[c.slot()]);
+    c.vk.CmdDispatch(c.cmd(), ((CLUSTER_COUNT + 63) / 64) as u32, 1, 1);
   }
 
   // Queues `d`, `mesh` placed by `model`, with the sphere holding it in
@@ -777,6 +898,16 @@ impl Render3D {
     d.data.base = [srgb_to_linear(r), srgb_to_linear(g), srgb_to_linear(b), 1];
     d.data.emissive = [0, 0, 0, 0];
     d.data.params = [0, 0.6, 1, 0];
+    self.queue(d, mesh, model);
+  }
+
+  // Queues `mesh` placed by `model`, black but glowing with linear
+  // `color`, as a light's bulb.
+  pub draw_glow(GpuMesh* mesh, Mat4 model, Vec3 color) {
+    MeshDraw d = MeshDraw{mesh = mesh, set = self.plain_set};
+    d.data.base = [0, 0, 0, 1];
+    d.data.emissive = [color.x(), color.y(), color.z(), 0];
+    d.data.params = [0, 1, 1, 0];
     self.queue(d, mesh, model);
   }
 
@@ -898,7 +1029,7 @@ impl Render3D {
     VkContext* c = self.ctx;
     raw* cmd = c.cmd();
     num slot = c.slot();
-    memcpy(self.frames[slot].mapped, &self.block, sizeof(FrameBlock));
+    self.upload_frame();
     self.pipe.bind(c);
     self.pipe.bind_set_at(c, 0, self.frame_sets[slot]);
     Vec<DrawRun> runs = self.runs(frustum_of(self.view_proj), true);
@@ -934,6 +1065,7 @@ impl Render3D {
     for f < FRAMES_IN_FLIGHT {
       c.free_buffer(&self.frames[f]);
       c.free_buffer(&self.instance_buffers[f]);
+      c.free_buffer(&self.light_buffers[f]);
       f += 1;
     }
     c.free_image(&self.white);
@@ -944,6 +1076,12 @@ impl Render3D {
     if self.sky_pipe.pipeline != 0 {
       self.sky_pipe.free(c);
     }
+    if self.cluster_pipe.pipeline != 0 {
+      self.cluster_pipe.free(c);
+    }
+    c.free_buffer(&self.cluster_counts);
+    c.free_buffer(&self.cluster_lists);
+    self.lights.free();
     if self.shadow_sampler != 0 {
       c.vk.DestroySampler(c.device, self.shadow_sampler, nil);
     }
