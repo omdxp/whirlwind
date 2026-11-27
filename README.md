@@ -109,7 +109,9 @@ it implies, in images it sizes to the window. `render3d_vk` draws meshes with
 glTF's metallic-roughness materials (base color, metallic-roughness,
 normal and emissive textures, mipmapped) and depth in a world pass ahead
 of the sprites, shadowed by the sun through three cascaded shadow maps
-(`shadow` fits them) drawn in a pass of their own, and `particles_vk` adds a
+(`shadow` fits them) drawn in a pass of their own, and lit by a sky drawn
+behind the world: its colors light surfaces from every side, and shiny
+ones reflect it, blurred as they roughen, and `particles_vk` adds a
 compute pass ahead of the scene that moves GPU particles and writes the
 draw for the ones on screen. The
 Vulkan backend draws every frame through it: the scene into an image of

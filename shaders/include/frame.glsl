@@ -1,0 +1,20 @@
+// The frame's uniform block every 3D shader reads: the camera, the sun,
+// the sky's colors, and the sun's shadow cascades.
+layout(set = 0, binding = 0) uniform Frame {
+  mat4 view_proj;
+  // Clip space back to the world, for the sky.
+  mat4 inv_view_proj;
+  vec4 eye;
+  // The way the sun's light travels, and its color and brightness.
+  vec4 light_dir;
+  vec4 light_color;
+  // The sky straight up, at the horizon, and the ground below it.
+  vec4 zenith;
+  vec4 horizon;
+  vec4 ground;
+  // Each shadow cascade's view from the light, where each ends along the
+  // camera's view, and which way the camera looks.
+  mat4 light_vp[3];
+  vec4 cascade_ends;
+  vec4 view_dir;
+} frame;

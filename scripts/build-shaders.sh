@@ -4,7 +4,7 @@
 # source. Shaders are written once, in Vulkan's GLSL (version 450), with
 # per-draw values in a push constant block. Those in shaders/vulkan/ use
 # what only Vulkan offers here, as compute and storage buffers, and get no
-# GLSL.
+# GLSL. Shaders may `#include` files from shaders/include/.
 #
 # Needs glslangValidator and spirv-cross (Homebrew: glslang spirv-cross;
 # Debian and Ubuntu: glslang-tools spirv-cross). The output is committed,
@@ -23,7 +23,7 @@ trap 'rm -rf "$TMP"' EXIT
     base="$(basename "$src")"
     name="$(echo "${base%.*}_${base##*.}" | tr '[:lower:]' '[:upper:]')"
     spv="$TMP/$base.spv"
-    glslangValidator -V "$src" -o "$spv" >/dev/null
+    glslangValidator -V -Ishaders/include "$src" -o "$spv" >/dev/null
     if [[ "$src" != shaders/vulkan/* ]]; then
       glsl="$(spirv-cross "$spv" --version 330 --no-es --no-420pack-extension)"
       echo ""

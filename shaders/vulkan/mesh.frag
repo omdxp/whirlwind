@@ -1,8 +1,12 @@
 #version 450
-// A glTF metallic-roughness material lit by one directional light and the
-// sky: GGX specular with Smith shadowing and Schlick's Fresnel, Lambert
-// diffuse, a hemisphere of ambient light, emission, then ACES tone
-// mapping into the sRGB the window shows. Normal maps are applied in a
+#extension GL_GOOGLE_include_directive : require
+// A glTF metallic-roughness material lit by the sun and the sky: GGX
+// specular with Smith shadowing and Schlick's Fresnel and Lambert diffuse
+// from the sun; from the sky, its irradiance for diffuse and, for
+// specular, the sky along the reflection blurred toward that irradiance as
+// roughness grows, weighted by an analytic fit of the split-sum
+// environment BRDF; emission; then ACES tone mapping into the sRGB the
+// window shows. Normal maps are applied in a
 // frame made from screen-space derivatives, so meshes need no tangents.
 // The sun's light is shadowed by three cascaded shadow maps side by side
 // in one atlas, each filtered over nine texels.
@@ -10,18 +14,9 @@ layout(location = 0) in vec3 v_world;
 layout(location = 1) in vec3 v_normal;
 layout(location = 2) in vec2 v_uv;
 
-layout(set = 0, binding = 0) uniform Frame {
-  mat4 view_proj;
-  vec4 eye;
-  vec4 light_dir;
-  vec4 light_color;
-  vec4 ambient;
-  // Each shadow cascade's view from the light, where each ends along the
-  // camera's view, and which way the camera looks.
-  mat4 light_vp[3];
-  vec4 cascade_ends;
-  vec4 view_dir;
-} frame;
+#include "frame.glsl"
+#include "sky.glsl"
+#include "tonemap.glsl"
 
 // Depths as the sun sees them; compared here rather than by the sampler,
 // which not every Vulkan implementation allows.
@@ -105,14 +100,6 @@ float smith(float nv, float nl, float rough) {
   return nv / (nv * (1.0 - k) + k) * nl / (nl * (1.0 - k) + k);
 }
 
-vec3 aces(vec3 x) {
-  return clamp((x * (2.51 * x + 0.03)) / (x * (2.43 * x + 0.59) + 0.14), 0.0, 1.0);
-}
-
-vec3 to_srgb(vec3 c) {
-  return mix(c * 12.92, 1.055 * pow(c, vec3(1.0 / 2.4)) - 0.055, step(0.0031308, c));
-}
-
 void main() {
   vec4 base = texture(base_tex, v_uv) * pc.base;
   vec3 mr = texture(metal_rough_tex, v_uv).rgb;
@@ -134,10 +121,14 @@ void main() {
   vec3 specular = ggx(nh, rough * rough) * smith(nv, nl, rough) * fresnel / (4.0 * nv * max(nl, 1e-4));
   vec3 diffuse = (1.0 - fresnel) * (1.0 - metallic) * base.rgb / PI;
   vec3 direct = (diffuse + specular) * frame.light_color.rgb * nl * sunlight(normalize(v_normal), nl);
-  // The sky above and its light bounced off the ground below.
-  vec3 sky = mix(frame.ambient.rgb * 0.35, frame.ambient.rgb, n.y * 0.5 + 0.5);
-  vec3 ambient_fresnel = f0 + (max(vec3(1.0 - rough), f0) - f0) * pow(1.0 - nv, 5.0);
-  vec3 ambient = sky * ((1.0 - metallic) * base.rgb + ambient_fresnel * (1.0 - rough) * 0.5);
+  // Karis's fit of the split-sum environment BRDF.
+  vec4 rr = rough * vec4(-1.0, -0.0275, -0.572, 0.022) + vec4(1.0, 0.0425, 1.04, -0.04);
+  float a004 = min(rr.x * rr.x, exp2(-9.28 * nv)) * rr.x + rr.y;
+  vec2 env_brdf = vec2(-1.04, 1.04) * a004 + rr.zw;
+  vec3 reflected = reflect(-v, n);
+  vec3 env = mix(sky_color(reflected), sky_irradiance(reflected), rough * rough);
+  vec3 ambient = (1.0 - metallic) * base.rgb * sky_irradiance(n) +
+    env * (f0 * env_brdf.x + env_brdf.y);
   vec3 emitted = texture(emissive_tex, v_uv).rgb * pc.emissive.rgb;
-  frag = vec4(to_srgb(aces(direct + ambient + emitted)), base.a);
+  frag = vec4(to_display(direct + ambient + emitted), base.a);
 }
