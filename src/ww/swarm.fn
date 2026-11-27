@@ -16,6 +16,7 @@ use ..whirlwind.camera;
 use ..whirlwind.tilemap;
 use ..whirlwind.input;
 use ..whirlwind.audio;
+use ..whirlwind.jobs;
 use std.rand;
 use std.math;
 use std.io;
@@ -72,6 +73,8 @@ compound Game {
   num score;
   f32 time;
   num drawn;
+  // Runs the critters' steps across threads.
+  JobSystem* jobs;
 }
 
 fun paint_atlas(Gfx gfx) Tex2D {
@@ -160,10 +163,11 @@ fun spawn_coin(Game* g) {
   g.coins.insert(e, COIN);
 }
 
-fun new_game(Gfx gfx, num critters, f32 zoom) Game* {
+fun new_game(Gfx gfx, num critters, f32 zoom, num threads) Game* {
   Game* g = malloc(sizeof(Game));
   g.gfx = gfx;
   g.world = world_new();
+  g.jobs = job_system_new(threads);
   g.movers = store_new<Mover>();
   g.coins = store_new<num>();
   g.rng = rand_init(1234);
@@ -218,6 +222,7 @@ fun new_game(Gfx gfx, num critters, f32 zoom) Game* {
 }
 
 fun free_game(Game* g) {
+  g.jobs.free();
   g.audio.unload(&g.pickup);
   g.audio.close();
   g.gfx.unload(g.atlas.texture);
@@ -256,10 +261,18 @@ fun step_player(Game* g, f32 dt) {
   }
 }
 
+// Moves every critter `dt` on, bouncing off walls. Each critter touches
+// only its own mover and reads the map, so slices run on the job system's
+// threads at once.
 fun step_critters(Game* g, f32 dt) {
-  num n = g.movers.len();
-  num i = 0;
-  for i < n {
+  g.jobs.parallel_for(g.movers.len(), 2048, fun(num lo, num hi) {
+    step_slice(g, dt, lo, hi);
+  });
+}
+
+fun step_slice(Game* g, f32 dt, num lo, num hi) {
+  num i = lo;
+  for i < hi {
     Mover* m = g.movers.at(i);
     m.prev = m.pos;
     m.phase += dt;
@@ -383,16 +396,18 @@ fun draw(Game* g, f32 alpha) {
 }
 
 // Runs the swarm with `critters` critters seen at `zoom`, drawn through
-// backend `gpu`. `frames` above zero stops it after that many frames,
-// `uncapped` turns vsync off to measure, and a non-empty `screenshot`
-// saves the last frame.
+// backend `gpu`, stepping them on `threads` job threads besides this
+// one. `frames` above zero stops it after that many frames, `uncapped`
+// turns vsync off to measure, and a non-empty `screenshot` saves the last
+// frame.
 pub fun run_swarm(
   num critters,
   f32 zoom,
   num frames,
   flag uncapped,
   str screenshot,
-  str gpu
+  str gpu,
+  num threads
 ) SwarmStats {
   SwarmStats stats = SwarmStats{
     frames = 0,
@@ -410,7 +425,7 @@ pub fun run_swarm(
     ret stats;
   }
   Gfx gfx = host.gfx();
-  Game* g = new_game(gfx, critters, zoom);
+  Game* g = new_game(gfx, critters, zoom, threads);
   let on_step = fun(f32 dt) {
     fixed_update(g, dt);
   };

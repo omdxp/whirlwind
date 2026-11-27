@@ -40,7 +40,9 @@ one, which is how CI runs it.
   `-count N` sets how many critters, `-zoom 0.19` shows the whole map, and
   `-uncapped` turns vsync off so the closing line reports the real average
   frame rate. `-gpu vulkan` draws it through Vulkan instead of OpenGL;
-  `demo` takes `-gpu` too.
+  `demo` takes `-gpu` too. Critters step in slices on a job system;
+  `-threads N` sets its worker threads (default one fewer than the CPU
+  count, 0 runs every slice on the main thread).
 - `ww gl`: a spinning triangle, the smallest check that a window, an
   OpenGL 3.3 core context and a shader all work.
 - `ww batch`: 20,000 bouncing sprites through the sprite batcher, with text

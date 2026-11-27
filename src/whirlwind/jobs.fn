@@ -1,0 +1,280 @@
+// A job system: worker threads, each with a queue of its own, that run
+// closures handed to them. A worker takes from the back of its own queue
+// and, with that empty, steals from the front of another's, so work
+// spreads to whichever threads are free. A job is counted on a
+// `JobCounter`, and a thread waiting on one runs jobs itself until it
+// reaches zero, so waiting never sits idle or deadlocks.
+
+use std.thread_spawn;
+use std.thread_runtime;
+use std.sync;
+use std.atomic;
+use std.vec;
+use std.time;
+use std.c.mem;
+
+// Jobs not yet finished; `JobSystem.wait` returns once it reaches zero.
+pub compound JobCounter {
+  Atomic<num> left;
+}
+
+pub fun job_counter() JobCounter {
+  ret JobCounter{left = atomic_new(0)};
+}
+
+compound Job {
+  closure() void run;
+  JobCounter* counter;
+}
+
+// A worker's queue: its owner pushes and takes at the back, thieves take
+// from the front.
+compound WorkerQueue {
+  Mutex lock;
+  Vec<Job> jobs;
+}
+
+pub compound JobSystem {
+  // Queues, one per worker thread and one for the threads outside them
+  // (index 0) that submit and wait.
+  num queue_count;
+  WorkerQueue* queues;
+  Vec<RuntimeAsyncTask> threads;
+  // Where outside submissions go next, round robin.
+  Atomic<num> next;
+  // Jobs queued and not yet taken, and the sleep of workers with none.
+  Atomic<num> queued;
+  Mutex sleep_lock;
+  CondVar wake;
+  Atomic<num> stopping;
+}
+
+// A job system with `workers` threads besides the ones that use it; with
+// 0 workers every job runs on whichever thread waits for it.
+pub fun job_system_new(num workers) JobSystem* {
+  JobSystem* js = malloc(sizeof(JobSystem));
+  memset(js, 0, sizeof(JobSystem));
+  js.queue_count = workers + 1;
+  js.queues = malloc(js.queue_count * sizeof(WorkerQueue));
+  num i = 0;
+  for i < js.queue_count {
+    js.queues[i].lock = mutex_new();
+    _ = js.queues[i].lock.init();
+    js.queues[i].jobs.init(64);
+    i += 1;
+  }
+  js.next = atomic_new(0);
+  js.queued = atomic_new(0);
+  js.stopping = atomic_new(0);
+  js.sleep_lock = mutex_new();
+  _ = js.sleep_lock.init();
+  js.wake = condvar_new();
+  _ = js.wake.init();
+  js.threads.init(workers);
+  i = 1;
+  for i <= workers {
+    num own = i;
+    JobSystem* sys = js;
+    js.threads.push(spawn(fun() {
+      sys.work(own);
+    }));
+    i += 1;
+  }
+  ret js;
+}
+
+impl JobSystem {
+  // The job at the back of queue `own`, else the front of another's.
+  take(num own, Job* out) flag {
+    WorkerQueue* mine = &self.queues[own];
+    _ = mine.lock.lock();
+    if mine.jobs.len() > 0 {
+      *out = mine.jobs.pop();
+      _ = mine.lock.unlock();
+      _ = self.queued.fetch_sub(1);
+      ret true;
+    }
+    _ = mine.lock.unlock();
+    num k = 1;
+    for k < self.queue_count {
+      WorkerQueue* other = &self.queues[(own + k) % self.queue_count];
+      _ = other.lock.lock();
+      if other.jobs.len() > 0 {
+        *out = other.jobs.remove_at(0);
+        _ = other.lock.unlock();
+        _ = self.queued.fetch_sub(1);
+        ret true;
+      }
+      _ = other.lock.unlock();
+      k += 1;
+    }
+    ret false;
+  }
+
+  run(Job job) {
+    job.run();
+    job.run.free();
+    _ = job.counter.left.fetch_sub(1);
+  }
+
+  // A worker thread's life: run what it can take, sleep while there's
+  // nothing queued anywhere, until the system stops.
+  work(num own) {
+    for self.stopping.load() == 0 {
+      Job job;
+      if self.take(own, &job) {
+        self.run(job);
+        continue;
+      }
+      _ = self.sleep_lock.lock();
+      for self.queued.load() == 0 && self.stopping.load() == 0 {
+        _ = self.wake.wait(&self.sleep_lock);
+      }
+      _ = self.sleep_lock.unlock();
+    }
+  }
+
+  // Queues `run`, counted on `counter`. The system owns `run` from here
+  // and frees what it captured once it has run.
+  pub submit(closure() void run, JobCounter* counter) {
+    _ = counter.left.fetch_add(1);
+    WorkerQueue* q = &self.queues[self.next.fetch_add(1) % self.queue_count];
+    _ = q.lock.lock();
+    q.jobs.push(Job{run = run, counter = counter});
+    _ = q.lock.unlock();
+    _ = self.queued.fetch_add(1);
+    _ = self.sleep_lock.lock();
+    _ = self.wake.signal();
+    _ = self.sleep_lock.unlock();
+  }
+
+  // Runs jobs until every one counted on `counter` has finished.
+  pub wait(JobCounter* counter) {
+    for counter.left.load() > 0 {
+      Job job;
+      if self.take(0, &job) {
+        self.run(job);
+      } else {
+        // What's left is running on a worker.
+        sleep_ms(0);
+      }
+    }
+  }
+
+  // Calls `body(start, end)` over `0` to `count` in slices of at most
+  // `grain`, spread across the workers, and returns once all are done.
+  pub parallel_for(num count, num grain, closure(num, num) void body) {
+    JobCounter counter = job_counter();
+    num step = grain > 0 ? grain : 1;
+    num start = 0;
+    for start < count {
+      num lo = start;
+      num hi = start + step < count ? start + step : count;
+      closure(num, num) void each = body;
+      self.submit(fun() {
+        each(lo, hi);
+      }, &counter);
+      start = hi;
+    }
+    self.wait(&counter);
+  }
+
+  // How many threads run jobs, counting the one that waits.
+  pub threads_count() num {
+    ret self.queue_count;
+  }
+
+  // Stops the workers, once they finish what they're running, and frees
+  // everything. Jobs still queued are dropped.
+  pub free() {
+    self.stopping.store(1);
+    _ = self.sleep_lock.lock();
+    _ = self.wake.broadcast();
+    _ = self.sleep_lock.unlock();
+    for t : self.threads {
+      RuntimeAsyncTask task = t;
+      _ = task.join(nil);
+    }
+    self.threads.free();
+    num i = 0;
+    for i < self.queue_count {
+      for job : self.queues[i].jobs {
+        job.run.free();
+      }
+      self.queues[i].jobs.free();
+      _ = self.queues[i].lock.destroy();
+      i += 1;
+    }
+    free(self.queues);
+    _ = self.sleep_lock.destroy();
+    _ = self.wake.destroy();
+    free(self);
+  }
+}
+
+test "parallel_for covers every index exactly once" {
+  JobSystem* js = job_system_new(3);
+  defer js.free();
+  num n = 100000;
+  u8* hits = malloc(n);
+  defer free(hits);
+  memset(hits, 0, n);
+  Atomic<num> total = atomic_new(0);
+  Atomic<num>* sum = &total;
+  js.parallel_for(n, 1000, fun(num lo, num hi) {
+    num local = 0;
+    num i = lo;
+    for i < hi {
+      hits[i] = hits[i] + 1;
+      local += i;
+      i += 1;
+    }
+    _ = sum.fetch_add(local);
+  });
+  num i = 0;
+  flag once = true;
+  for i < n {
+    if hits[i] != 1 {
+      once = false;
+    }
+    i += 1;
+  }
+  assert once, "expected every index visited once";
+  assert total.load() == n * (n - 1) / 2, "expected the slices' sums to add up";
+}
+
+test "jobs submitted from a job finish before the outer wait returns" {
+  JobSystem* js = job_system_new(2);
+  defer js.free();
+  JobCounter counter = job_counter();
+  JobCounter* c = &counter;
+  Atomic<num> done = atomic_new(0);
+  Atomic<num>* d = &done;
+  num k = 0;
+  for k < 8 {
+    js.submit(fun() {
+      num j = 0;
+      for j < 4 {
+        js.submit(fun() {
+          _ = d.fetch_add(1);
+        }, c);
+        j += 1;
+      }
+      _ = d.fetch_add(1);
+    }, c);
+    k += 1;
+  }
+  js.wait(c);
+  assert done.load() == 8 + 32, "expected every job and every job it queued run";
+}
+
+test "with no workers, waiting runs every job on the waiting thread" {
+  JobSystem* js = job_system_new(0);
+  defer js.free();
+  Atomic<num> done = atomic_new(0);
+  Atomic<num>* d = &done;
+  js.parallel_for(10, 3, fun(num lo, num hi) {
+    _ = d.fetch_add(hi - lo);
+  });
+  assert done.load() == 10, "expected all ten indices run";
+}

@@ -12,6 +12,7 @@ use ..whirlwind.gltf;
 use ..whirlwind.app;
 use ..vulkan.vk;
 use std.io;
+use std.sys;
 use std.cli;
 use std.vec;
 use std.string;
@@ -31,10 +32,10 @@ fun _usage() {
   );
   println("                                 -shot saves the last frame as a PNG");
   println(
-    "  swarm [-count N] [-zoom Z] [-frames N] [-uncapped] [-shot FILE] [-gpu gl|vulkan]"
+    "  swarm [-count N] [-zoom Z] [-frames N] [-uncapped] [-shot FILE] [-gpu gl|vulkan] [-threads N]"
   );
   println(
-    "                                 critters wander a tilemap while you collect coins; -zoom 0.19\n                                 shows the whole map, -uncapped turns vsync off to measure,\n                                 -gpu vulkan draws through Vulkan instead of OpenGL"
+    "                                 critters wander a tilemap while you collect coins; -zoom 0.19\n                                 shows the whole map, -uncapped turns vsync off to measure,\n                                 -gpu vulkan draws through Vulkan instead of OpenGL,\n                                 -threads sets the job threads stepping critters (one fewer than the CPUs)"
   );
   println(
     "  gl [-frames N] [-shot FILE]   a triangle through Whirlwind's own window and OpenGL loader"
@@ -69,6 +70,7 @@ fun main(str[] args) num {
   value_flags.push("gpu");
   value_flags.push("model");
   value_flags.push("lights");
+  value_flags.push("threads");
   let cli = cli_parse_flags(args, &value_flags);
   value_flags.free();
   str command = cli.at_positional(0).unwrap_or("help");
@@ -92,7 +94,8 @@ fun main(str[] args) num {
       frames,
       cli.has("uncapped"),
       cli.get_or("shot", ""),
-      cli.get_or("gpu", "gl")
+      cli.get_or("gpu", "gl"),
+      parse_int(cli.get_or("threads", format("{num}", cpu_count() - 1)))
     );
     if stats.frames == NO_WINDOW {
       println_fmt("ww: could not start ({str})", stats.error);
