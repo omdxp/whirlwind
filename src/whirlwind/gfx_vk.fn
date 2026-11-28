@@ -189,13 +189,21 @@ impl VkGfx {
         SHADOW_SIZE as u32
       );
       if depth_made.is_ok() && shadow_made.is_ok() {
-        // The sun's shadow map first, then the world sampling it.
+        // Skinned meshes bent first, for both passes drawing them.
+        num bent = self.graph.buffer("bent vertices", self.world.bent_vertices());
+        let bend_meshes = fun() {
+          me.world.record_skinning();
+        };
+        num skin_pass = self.graph.pass("skinning", bend_meshes);
+        self.graph.computes(skin_pass, bent);
+        // The sun's shadow map next, then the world sampling it.
         num shadow = shadow_made.unwrap();
         let draw_shadows = fun() {
           me.world.record_shadows();
         };
         num shadow_pass = self.graph.pass("shadows", draw_shadows);
         self.graph.writes_depth(shadow_pass, shadow, true);
+        self.graph.draws_from(shadow_pass, bent);
         self.world.use_shadow_map(self.graph.vk_view(shadow));
         // Then each cluster's point lights, listed by a compute pass.
         u64 counts_buffer = 0;
@@ -215,6 +223,7 @@ impl VkGfx {
         num world_pass = self.graph.pass("world", draw_world);
         self.graph.reads(world_pass, shadow);
         self.graph.draws_from(world_pass, counts);
+        self.graph.draws_from(world_pass, bent);
         self.graph.draws_from(world_pass, lists);
         self.graph.writes(
           world_pass,

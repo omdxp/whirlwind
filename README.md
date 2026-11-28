@@ -72,8 +72,9 @@ one, which is how CI runs it.
   physics engine and drawn through Vulkan, with how many bodies are awake.
   `-balls N` sets how many fall (400 by default); `-uncapped` works as in
   `swarm`.
-- `ww walk`: a character in third person on a level of stairs, a
-  platform, a ramp and a pile of crates to shove through. WASD walks
+- `ww walk`: a fox in third person on a level of stairs, a platform, a
+  ramp and a pile of crates to shove through, looking about while it
+  stands and walking or running by how fast it goes. WASD walks
   relative to the camera, the arrow keys turn it and space jumps; left
   alone, the character tours the level itself, jumping when stuck.
   `-uncapped` works as in `swarm`.
@@ -105,7 +106,7 @@ one, which is how CI runs it.
 - `camera3d`: a camera that flies, moved and turned by keys each frame.
 - `gltf`: loads glTF 2.0 and glb files, with buffers beside them or
   inline as base64, into a `model`: meshes, materials and the parts placing
-  them. `model` also cooks a model to a file and loads it back.
+  them, and for a skinned model its skeleton and animation clips. `model` also cooks a model to a file and loads it back.
 - `mesh`: triangle meshes on the CPU, eight floats a vertex, with cubes,
   planes, spheres and capsules made in code.
 - `sprite`: texture atlases, frame animation, and a canvas for drawing
@@ -118,6 +119,10 @@ one, which is how CI runs it.
   lights. `render3d_vk` in `src/gpu/` implements it on Vulkan, and
   `scene3d_host` picks the renderer at build time, so scenes call it
   directly and changing renderers is one line.
+- `animation`: skeletal animation: clips sampled into poses, poses
+  blended, and an animator whose states play a clip or blend several by a
+  parameter, crossfading when a parameter crosses a threshold. A pose ends
+  as one matrix a joint, which `Scene3D` draws a skinned model with.
 - `jobs`: a job system with work stealing: worker threads with a queue
   each, `parallel_for` over slices, and counters to wait on.
 - `physics`: what scenes simulate rigid bodies through: boxes, spheres and
@@ -161,7 +166,10 @@ against a view's six planes), and the copies of a mesh left are drawn in
 one instanced call, each reading where it is and its material from an
 instance buffer. Point lights are clustered: a compute pass cuts the view
 into tiles by slices of depth and lists the lights reaching each, and
-shading reads only its own cluster's list, and `particles_vk` adds a
+shading reads only its own cluster's list. Skinned meshes are bent by
+`skin_vk`, a compute pass ahead of the shadows writing each one's posed
+vertices to a buffer of the frame's own, which every later pass draws as
+it would any mesh. `particles_vk` adds a
 compute pass ahead of the scene that moves GPU particles and writes the
 draw for the ones on screen. The
 Vulkan backend draws every frame through it: the scene into an image of
@@ -183,10 +191,16 @@ Ubuntu `glslang-tools spirv-cross`).
 ## Assets
 
 `assets/models/` holds sample models from the Khronos glTF Sample Assets,
-each with its own `LICENSE.md`; all of them are CC0. The Lantern's
+each with its own `LICENSE.md`; all of them are CC0 but the fox, credited
+below. The Lantern's
 textures are too large to keep here, so `scripts/fetch-assets.sh`
 downloads them from a pinned commit and checks each one's SHA-256; run it
 before drawing the textured Lantern.
+
+The fox in `assets/models/fox` walks `ww walk`. Its model is CC0, by
+PixelMannen; its rigging and animation are CC-BY 4.0, by tomkranis
+(https://sketchfab.com/tomkranis); its conversion to glTF is CC-BY 4.0,
+by AsoboStudio and scurest. `assets/models/simple-skin` is CC0.
 
 ## License
 

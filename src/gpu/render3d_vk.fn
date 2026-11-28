@@ -10,6 +10,7 @@
 use vkcontext;
 use vkpipeline;
 use shaders;
+use skin_vk;
 use ..vulkan.vk;
 use ..whirlwind.vmath;
 use ..whirlwind.mesh;
@@ -85,7 +86,16 @@ pub compound GpuMesh {
   u32 index_count;
   // A sphere holding every vertex, as center and radius, for culling.
   f32[4] bounds;
+  // Where its vertices start in `vertices`, in bytes.
+  u64 vertex_offset;
+  u32 vertex_count;
+  // For a skinned mesh, where its rest vertices start in the skinning's
+  // shared buffers; -1 for a rigid one.
+  num skin_first;
 }
+
+// Skinned draws a frame may bend.
+const num MAX_BENT_DRAWS = 128;
 
 // A material's textures, as a descriptor set, and its factors.
 pub compound GpuMaterial {
@@ -167,6 +177,10 @@ pub compound Render3D {
   // stays put while frames queue draws of it, nil once unloaded.
   Vec<GpuMesh*> meshes;
   Vec<GpuModel*> models;
+  GpuSkinning* skinning;
+  // This frame's bent copies of skinned meshes, drawn like any other.
+  GpuMesh[128] bent_meshes;
+  num bent_count;
 }
 
 fun frame_descriptors(VkContext* c, Render3D* r) flag {
@@ -369,6 +383,12 @@ pub fun render3d_new(VkContext* c) Result<Render3D*, str> {
     r.free();
     ret .Err("could not set up 3D drawing's descriptors");
   }
+  let skinning = gpu_skinning_new(c);
+  if skinning.is_err() {
+    r.free();
+    ret .Err(skinning.unwrap_err());
+  }
+  r.skinning = skinning.unwrap();
   u8[4] white = [255, 255, 255, 255];
   u8[4] flat = [128, 128, 255, 255];
   let w = c.upload_image(&white[0], 1, 1, VK_FORMAT_R8G8B8A8_UNORM, false);
@@ -589,6 +609,9 @@ impl Render3D {
         indices = i.unwrap(),
         index_count = m.indices.len() as u32,
         bounds = [center.x(), center.y(), center.z(), radius],
+        vertex_offset = 0,
+        vertex_count = n as u32,
+        skin_first = m.skinned() ? self.skinning.add(m) : -1,
       }
     );
   }
@@ -596,8 +619,12 @@ impl Render3D {
   // Frees `m` once the GPU is done with the frames drawing it.
   unload_gpu(GpuMesh m) {
     VkContext* c = self.ctx;
+    GpuSkinning* skinning = self.skinning;
     c.later(fun() {
       GpuMesh gone = m;
+      if gone.skin_first >= 0 {
+        skinning.release(gone.skin_first, gone.vertex_count as num);
+      }
       c.free_buffer(&gone.vertices);
       c.free_buffer(&gone.indices);
     });
@@ -828,6 +855,8 @@ impl Render3D {
 
   // Drops the last frame's draws, instances and point lights.
   pub begin_frame() {
+    self.skinning.begin_frame();
+    self.bent_count = 0;
     self.draws.clear();
     self.instance_count = 0;
     self.lights.clear();
@@ -918,25 +947,67 @@ impl Render3D {
     self.queue(d, mesh, model);
   }
 
+  // A draw of `part` of model `g` with its material, `mesh` not yet set.
+  part_draw(GpuModel* g, ModelPart part) MeshDraw {
+    MeshDraw d = MeshDraw{set = self.plain_set};
+    if part.material >= 0 {
+      GpuMaterial mat = g.materials.get(part.material);
+      d.set = mat.set;
+      d.data.base = mat.base;
+      d.data.emissive = mat.emissive;
+      d.data.params = mat.params;
+    } else {
+      ModelMaterial plain = default_material();
+      d.data.base = plain.color;
+      d.data.emissive = [0, 0, 0, 0];
+      d.data.params = [plain.metallic, plain.roughness, 1, 0];
+    }
+    ret d;
+  }
+
   // Queues every part of model `g`, the model placed by `world`.
   draw_gpu_model(GpuModel* g, Mat4 world) {
     for part : g.parts {
       GpuMesh* mesh = g.meshes.get_ptr(part.mesh);
-      MeshDraw d = MeshDraw{mesh = mesh, set = self.plain_set};
-      if part.material >= 0 {
-        GpuMaterial mat = g.materials.get(part.material);
-        d.set = mat.set;
-        d.data.base = mat.base;
-        d.data.emissive = mat.emissive;
-        d.data.params = mat.params;
-      } else {
-        ModelMaterial plain = default_material();
-        d.data.base = plain.color;
-        d.data.emissive = [0, 0, 0, 0];
-        d.data.params = [plain.metallic, plain.roughness, 1, 0];
+      self.queue(self.part_draw(g, part), mesh, world * part.world);
+    }
+  }
+
+  // Queues model `g` posed by `count` skinning matrices, placed by
+  // `world`: each skinned part bent on the GPU this frame, each rigid one
+  // as it is. Past the frame's room for bending, a part is drawn as bound.
+  draw_gpu_skinned(GpuModel* g, Mat4 world, Mat4* joints, num count) {
+    num base = self.skinning.put_joints(joints, count);
+    for part : g.parts {
+      GpuMesh* mesh = g.meshes.get_ptr(part.mesh);
+      MeshDraw d = self.part_draw(g, part);
+      if mesh.skin_first >= 0 && base >= 0 && self.bent_count < MAX_BENT_DRAWS {
+        num at = self.skinning.bend(mesh.skin_first, mesh.vertex_count as num, base);
+        if at >= 0 {
+          GpuMesh* bent = &self.bent_meshes[self.bent_count];
+          self.bent_count += 1;
+          *bent = *mesh;
+          bent.vertices = self.skinning.bent_buffer();
+          bent.vertex_offset = (at * MESH_FLOATS * 4) as u64;
+          // A pose reaches past the bound mesh's sphere.
+          bent.bounds[3] = mesh.bounds[3] * 1.5;
+          // Its joints already place it in the model.
+          self.queue(d, bent, world);
+          continue;
+        }
       }
       self.queue(d, mesh, world * part.world);
     }
+  }
+
+  // Records this frame's skinning into the compute pass being recorded.
+  pub record_skinning() {
+    self.skinning.record();
+  }
+
+  // The buffer this frame's bent vertices are written to.
+  pub bent_vertices() u64 {
+    ret self.skinning.bent_buffer().buffer;
   }
 
   // The queued draws `f` sees, grouped into runs of one mesh (and, with
@@ -1020,7 +1091,7 @@ impl Render3D {
       self.shadow_pipe.push(c, &light_cols[0]);
       Vec<DrawRun> runs = self.runs(frustum_of(light), false);
       for run : runs {
-        u64 offset = 0;
+        u64 offset = run.mesh.vertex_offset;
         c.vk.CmdBindVertexBuffers(cmd, 0, 1, &run.mesh.vertices.buffer, &offset);
         c.vk.CmdBindIndexBuffer(cmd, run.mesh.indices.buffer, 0, VK_INDEX_TYPE_UINT32);
         c.vk.CmdDrawIndexed(cmd, run.mesh.index_count, run.count, 0, 0, run.first);
@@ -1049,7 +1120,7 @@ impl Render3D {
         self.pipe.bind_set_at(c, 1, run.set);
         bound = run.set;
       }
-      u64 offset = 0;
+      u64 offset = run.mesh.vertex_offset;
       c.vk.CmdBindVertexBuffers(cmd, 0, 1, &run.mesh.vertices.buffer, &offset);
       c.vk.CmdBindIndexBuffer(cmd, run.mesh.indices.buffer, 0, VK_INDEX_TYPE_UINT32);
       c.vk.CmdDrawIndexed(cmd, run.mesh.index_count, run.count, 0, 0, run.first);
@@ -1080,6 +1151,9 @@ impl Render3D {
       m += 1;
     }
     c.drain();
+    if self.skinning != nil {
+      self.skinning.free();
+    }
     if self.pipe.pipeline != 0 {
       self.pipe.free(c);
     }
@@ -1201,6 +1275,10 @@ impl Render3D as Scene3D {
 
   pub draw_model(ModelId model, Mat4 world) {
     self.draw_gpu_model(self.models.get(model.id as num), world);
+  }
+
+  pub draw_skinned(ModelId model, Mat4 world, Mat4* joints, num count) {
+    self.draw_gpu_skinned(self.models.get(model.id as num), world, joints, count);
   }
 
   pub drawn_meshes() num {

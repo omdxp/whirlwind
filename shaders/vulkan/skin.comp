@@ -1,0 +1,54 @@
+#version 450
+// Bends one skinned mesh's vertices by its joints: each vertex moved by up
+// to four joint matrices, weighted, its normal turned with it, written out
+// in the same layout a rigid mesh's vertices have so every pass draws it
+// as one.
+layout(local_size_x = 64) in;
+
+// What moves each vertex: four joints, and how much each does.
+struct Influence {
+  uvec4 joints;
+  vec4 weights;
+};
+
+// Every skinned mesh's vertices at rest, eight floats each, and their
+// influences, one after another.
+layout(std430, set = 0, binding = 0) readonly buffer Source { float src[]; };
+layout(std430, set = 0, binding = 1) readonly buffer Influences { Influence influences[]; };
+// This frame's joint matrices, every skinned draw's after the last's.
+layout(std430, set = 0, binding = 2) readonly buffer Joints { mat4 joints[]; };
+// This frame's bent vertices.
+layout(std430, set = 0, binding = 3) writeonly buffer Bent { float dst[]; };
+
+layout(push_constant) uniform Push {
+  uint src_first;
+  uint count;
+  uint dst_first;
+  uint joint_base;
+} pc;
+
+void main() {
+  uint i = gl_GlobalInvocationID.x;
+  if (i >= pc.count) {
+    return;
+  }
+  uint s = (pc.src_first + i) * 8u;
+  Influence f = influences[pc.src_first + i];
+  mat4 m = f.weights.x * joints[pc.joint_base + f.joints.x] +
+    f.weights.y * joints[pc.joint_base + f.joints.y] +
+    f.weights.z * joints[pc.joint_base + f.joints.z] +
+    f.weights.w * joints[pc.joint_base + f.joints.w];
+  vec3 pos = (m * vec4(src[s], src[s + 1u], src[s + 2u], 1.0)).xyz;
+  vec3 n = mat3(m) * vec3(src[s + 3u], src[s + 4u], src[s + 5u]);
+  float l = length(n);
+  n = l > 0.0 ? n / l : vec3(0.0, 1.0, 0.0);
+  uint d = (pc.dst_first + i) * 8u;
+  dst[d] = pos.x;
+  dst[d + 1u] = pos.y;
+  dst[d + 2u] = pos.z;
+  dst[d + 3u] = n.x;
+  dst[d + 4u] = n.y;
+  dst[d + 5u] = n.z;
+  dst[d + 6u] = src[s + 6u];
+  dst[d + 7u] = src[s + 7u];
+}

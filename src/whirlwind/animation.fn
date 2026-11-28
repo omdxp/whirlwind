@@ -1,0 +1,593 @@
+// Skeletal animation: a model's clips sampled into poses, poses blended,
+// and an animator that moves between states as the game's parameters
+// change, crossfading as it goes. A pose ends as one matrix a joint, what
+// a renderer bends a skinned mesh with. Nothing here knows which renderer
+// draws it.
+
+use vmath;
+use model;
+use gltf;
+use std.fs;
+use std.vec;
+use std.map;
+use std.string;
+use std.io;
+use std.math;
+use std.c.mem;
+
+// Every joint's own pose, relative to its parent.
+pub compound Pose {
+  Vec<JointPose> joints;
+}
+
+// A skeleton's rest pose.
+pub fun pose_rest(Skeleton* s) Pose {
+  Pose p;
+  p.joints.init(s.rest.len());
+  p.joints.push_many(s.rest.data, s.rest.len());
+  ret p;
+}
+
+impl Pose {
+  pub free() {
+    self.joints.free();
+  }
+}
+
+// The key at or before `t` in `times`, and how far toward the next one `t`
+// is, from 0 to 1.
+fun key_at(Vec<f32>* times, f32 t, num* key, f32* toward) {
+  num n = times.len();
+  if n == 0 || t <= times.get(0) {
+    *key = 0;
+    *toward = 0;
+    ret;
+  }
+  if t >= times.get(n - 1) {
+    *key = n - 1;
+    *toward = 0;
+    ret;
+  }
+  // The keys are in order, so halving finds the pair around `t`.
+  num lo = 0;
+  num hi = n - 1;
+  for hi - lo > 1 {
+    num mid = (lo + hi) / 2;
+    if times.get(mid) <= t {
+      lo = mid;
+    } else {
+      hi = mid;
+    }
+  }
+  *key = lo;
+  f32 span = times.get(hi) - times.get(lo);
+  *toward = span > 0 ? (t - times.get(lo)) / span : 0;
+}
+
+fun vec3_key(Vec<f32>* values, num k) Vec3 {
+  ret vec3(values.get(k * 3), values.get(k * 3 + 1), values.get(k * 3 + 2));
+}
+
+fun quat_key(Vec<f32>* values, num k) Quat {
+  ret quat(
+    values.get(k * 4),
+    values.get(k * 4 + 1),
+    values.get(k * 4 + 2),
+    values.get(k * 4 + 3)
+  );
+}
+
+// Writes `clip` at `time` seconds into `out`, over the rest pose for joints
+// it doesn't move. `out` must hold one pose per joint.
+pub fun clip_sample(AnimClip* clip, Skeleton* s, f32 time, Pose* out) {
+  memcpy(out.joints.data, s.rest.data, s.rest.len() * sizeof(JointPose));
+  for ch : clip.channels {
+    if ch.times.len() == 0 || ch.joint >= out.joints.len() {
+      continue;
+    }
+    num k = 0;
+    f32 toward = 0;
+    key_at(&ch.times, time, &k, &toward);
+    num next = k + 1 < ch.times.len() ? k + 1 : k;
+    if ch.step {
+      toward = 0;
+    }
+    JointPose* j = out.joints.get_ptr(ch.joint);
+    if ch.path == CHANNEL_ROTATION {
+      j.r = quat_key(&ch.values, k)
+        .slerp(quat_key(&ch.values, next), toward)
+        .normalize();
+    } elif ch.path == CHANNEL_TRANSLATION {
+      j.t = vec3_key(&ch.values, k).lerp(vec3_key(&ch.values, next), toward);
+    } else {
+      j.s = vec3_key(&ch.values, k).lerp(vec3_key(&ch.values, next), toward);
+    }
+  }
+}
+
+// `a` toward `b` by `w`, 0 for all `a` and 1 for all `b`, into `out`,
+// which may be either of them.
+pub fun pose_blend(Pose* a, Pose* b, f32 w, Pose* out) {
+  num i = 0;
+  for i < a.joints.len() {
+    JointPose pa = a.joints.get(i);
+    JointPose pb = b.joints.get(i);
+    out.joints.set(
+      i,
+      JointPose{
+        t = pa.t.lerp(pb.t, w),
+        r = pa.r.slerp(pb.r, w).normalize(),
+        s = pa.s.lerp(pb.s, w)
+      }
+    );
+    i += 1;
+  }
+}
+
+// The matrix bending each joint's vertices for `pose`, into `out`, one a
+// joint: from the mesh as bound to where the joint has moved it.
+pub fun pose_skin(Skeleton* s, Pose* pose, Mat4* out) {
+  num n = s.parents.len();
+  // Each joint's place in the model, worked out parents first.
+  Mat4* world = malloc(n * sizeof(Mat4));
+  flag* done = malloc(n * sizeof(flag));
+  defer free(world);
+  defer free(done);
+  memset(done, 0, n * sizeof(flag));
+  num left = n;
+  num rounds = 0;
+  for left > 0 && rounds <= n {
+    num j = 0;
+    for j < n {
+      num parent = s.parents.get(j);
+      if !done[j] && (parent < 0 || done[parent]) {
+        JointPose p = pose.joints.get(j);
+        Mat4 local = mat4_trs(p.t, p.r, p.s);
+        world[j] = (parent < 0 ? s.base : world[parent]) * local;
+        done[j] = true;
+        left -= 1;
+      }
+      j += 1;
+    }
+    rounds += 1;
+  }
+  num j = 0;
+  for j < n {
+    out[j] = world[j] * s.inverse_bind.get(j);
+    j += 1;
+  }
+}
+
+// A state the animator can be in: one clip, or clips blended by a
+// parameter, each placed at the parameter's value where it plays alone.
+pub compound AnimState {
+  str name;
+  Vec<num> clips;
+  Vec<f32> at;
+  // The parameter blending them; "" for a single clip.
+  str param;
+  f32 speed;
+  flag loops;
+}
+
+// Moves from state `from` (-1 for any) to `to` when parameter `param` is
+// above `value`, or below it when `below`, fading over `fade` seconds.
+pub compound AnimTransition {
+  num from;
+  num to;
+  str param;
+  flag below;
+  f32 value;
+  f32 fade;
+}
+
+pub compound Animator {
+  Model* model;
+  Vec<AnimState> states;
+  Vec<AnimTransition> transitions;
+  Map<str, f32> params;
+  num current;
+  num previous;
+  // How far through a cycle each state is, from 0 to 1: blended clips
+  // share it, so a walk and a run stay in step.
+  f32 phase;
+  f32 previous_phase;
+  // Seconds into the crossfade from `previous`, and how long it lasts.
+  f32 fading;
+  f32 fade_length;
+  Pose a;
+  Pose b;
+  Pose pose;
+}
+
+// An animator for `model`, with no states yet.
+pub fun animator_new(Model* model) Animator {
+  Animator an;
+  an.model = model;
+  an.states.init(4);
+  an.transitions.init(4);
+  an.params.init(8);
+  an.current = -1;
+  an.previous = -1;
+  an.phase = 0;
+  an.previous_phase = 0;
+  an.fading = 0;
+  an.fade_length = 0;
+  an.a = pose_rest(&model.skeleton);
+  an.b = pose_rest(&model.skeleton);
+  an.pose = pose_rest(&model.skeleton);
+  ret an;
+}
+
+impl Animator {
+  // Adds a state playing clip `clip` (by name) and returns it; the first
+  // state added is where the animator starts.
+  pub add_state(str name, str clip, f32 speed, flag loops) num {
+    AnimState st = AnimState{name = name, param = "", speed = speed, loops = loops};
+    st.clips.init(1);
+    st.at.init(1);
+    st.clips.push(self.model.clip(clip));
+    st.at.push(0);
+    ret self.push_state(st);
+  }
+
+  // Adds a state blending `clips` by parameter `param`, clip `i` alone
+  // where the parameter is `at[i]` (rising), and returns it.
+  pub add_blend(str name, str param, Vec<str>* clips, Vec<f32>* at) num {
+    AnimState st = AnimState{name = name, param = param, speed = 1, loops = true};
+    st.clips.init(clips.len());
+    st.at.init(at.len());
+    num i = 0;
+    for i < clips.len() && i < at.len() {
+      st.clips.push(self.model.clip(clips.get(i)));
+      st.at.push(at.get(i));
+      i += 1;
+    }
+    ret self.push_state(st);
+  }
+
+  push_state(AnimState st) num {
+    self.states.push(st);
+    if self.current < 0 {
+      self.current = 0;
+    }
+    ret self.states.len() - 1;
+  }
+
+  pub add_transition(num from, num to, str param, flag below, f32 value, f32 fade) {
+    self.transitions.push(
+      AnimTransition{
+        from = from,
+        to = to,
+        param = param,
+        below = below,
+        value = value,
+        fade = fade
+      }
+    );
+  }
+
+  pub set(str param, f32 value) {
+    self.params.put(param, value);
+  }
+
+  pub get(str param) f32 {
+    ret self.params.get_or(param, 0);
+  }
+
+  // The state it's in, by name.
+  pub state_name() str {
+    ret self.current < 0 ? "" : self.states.get(self.current).name;
+  }
+
+  // Fades to state `to` over `fade` seconds, starting it from its start.
+  pub play(num to, f32 fade) {
+    if to == self.current || to < 0 || to >= self.states.len() {
+      ret;
+    }
+    self.previous = self.current;
+    self.previous_phase = self.phase;
+    self.current = to;
+    self.phase = 0;
+    self.fading = 0;
+    self.fade_length = fade;
+  }
+
+  // A state's clips and their weights for the parameters now: the two
+  // clips around the blend parameter's value, or the one clip.
+  weights(num state, num* first, num* second, f32* w) {
+    AnimState* st = self.states.get_ptr(state);
+    *first = 0;
+    *second = 0;
+    *w = 0;
+    if equals(st.param, "") || st.clips.len() < 2 {
+      ret;
+    }
+    f32 v = self.get(st.param);
+    num last = st.clips.len() - 1;
+    if v <= st.at.get(0) {
+      ret;
+    }
+    if v >= st.at.get(last) {
+      *first = last;
+      *second = last;
+      ret;
+    }
+    num i = 0;
+    for i < last && v > st.at.get(i + 1) {
+      i += 1;
+    }
+    *first = i;
+    *second = i + 1;
+    f32 span = st.at.get(i + 1) - st.at.get(i);
+    *w = span > 0 ? (v - st.at.get(i)) / span : 0;
+  }
+
+  // How long a state's cycle lasts now: its clips' lengths weighted.
+  cycle(num state) f32 {
+    AnimState* st = self.states.get_ptr(state);
+    num first = 0;
+    num second = 0;
+    f32 w = 0;
+    self.weights(state, &first, &second, &w);
+    f32 la = self.clip_length(st.clips.get(first));
+    f32 lb = self.clip_length(st.clips.get(second));
+    ret la + (lb - la) * w;
+  }
+
+  clip_length(num clip) f32 {
+    if clip < 0 || clip >= self.model.clips.len() {
+      ret 0;
+    }
+    ret self.model.clips.get_ptr(clip).duration;
+  }
+
+  advance(num state, f32* phase, f32 dt) {
+    AnimState* st = self.states.get_ptr(state);
+    f32 length = self.cycle(state);
+    if length <= 0 {
+      ret;
+    }
+    *phase += dt * st.speed / length;
+    if st.loops {
+      *phase -= floor_f32(*phase);
+    } elif *phase > 1 {
+      *phase = 1;
+    }
+  }
+
+  // Writes state `state` at `phase` into `out`.
+  sample_state(num state, f32 phase, Pose* out, Pose* scratch) {
+    AnimState* st = self.states.get_ptr(state);
+    num first = 0;
+    num second = 0;
+    f32 w = 0;
+    self.weights(state, &first, &second, &w);
+    num ca = st.clips.get(first);
+    if ca < 0 {
+      memcpy(
+        out.joints.data,
+        self.model.skeleton.rest.data,
+        out.joints.len() * sizeof(JointPose)
+      );
+      ret;
+    }
+    AnimClip* clip_a = self.model.clips.get_ptr(ca);
+    clip_sample(clip_a, &self.model.skeleton, phase * clip_a.duration, out);
+    num cb = st.clips.get(second);
+    if second != first && cb >= 0 && w > 0 {
+      AnimClip* clip_b = self.model.clips.get_ptr(cb);
+      clip_sample(clip_b, &self.model.skeleton, phase * clip_b.duration, scratch);
+      pose_blend(out, scratch, w, out);
+    }
+  }
+
+  // Moves `dt` seconds on: takes the first transition whose condition
+  // holds, advances the states playing, and works out the pose.
+  pub update(f32 dt) {
+    if self.current < 0 {
+      ret;
+    }
+    for tr : self.transitions {
+      if (tr.from == self.current || tr.from < 0) && tr.to != self.current {
+        f32 v = self.get(tr.param);
+        if (tr.below && v < tr.value) || (!tr.below && v > tr.value) {
+          self.play(tr.to, tr.fade);
+          break;
+        }
+      }
+    }
+    self.advance(self.current, &self.phase, dt);
+    self.sample_state(self.current, self.phase, &self.pose, &self.b);
+    if self.previous >= 0 {
+      self.fading += dt;
+      if self.fading >= self.fade_length {
+        self.previous = -1;
+      } else {
+        self.advance(self.previous, &self.previous_phase, dt);
+        self.sample_state(self.previous, self.previous_phase, &self.a, &self.b);
+        pose_blend(
+          &self.a,
+          &self.pose,
+          self.fading / self.fade_length,
+          &self.pose
+        );
+      }
+    }
+  }
+
+  // The skinning matrices for the pose now, one a joint, into `out`.
+  pub skin(Mat4* out) {
+    pose_skin(&self.model.skeleton, &self.pose, out);
+  }
+
+  pub free() {
+    for st : self.states {
+      st.clips.free();
+      st.at.free();
+    }
+    self.states.free();
+    self.transitions.free();
+    self.params.free();
+    self.a.free();
+    self.b.free();
+    self.pose.free();
+  }
+}
+
+fun near(f32 a, f32 b) flag {
+  ret a - b < 0.001 && b - a < 0.001;
+}
+
+test "a simple skin loads its two joints, its clip and its weights" {
+  let loaded = gltf_load("assets/models/simple-skin/SimpleSkin.gltf");
+  assert loaded.is_ok(), "expected the skin to load";
+  Model m = loaded.unwrap();
+  defer m.free();
+  Skeleton* s = &m.skeleton;
+  assert s.parents.len() == 2, "expected two joints";
+  assert s.parents.get(0) == -1 && s.parents.get(1) == 0, "expected the second joint under the first";
+  assert m.clips.len() == 1 && m.clips.get(0).channels.len() == 1, "expected one clip moving one joint";
+  assert near(m.clips.get(0).duration, 5.5), "expected the clip 5.5 seconds long";
+  MeshData* mesh = m.meshes.get_ptr(0);
+  assert mesh.skinned() && mesh.joints.len() == mesh.vertex_count() * 4, "expected four joints a vertex";
+  // At rest, every joint bends the mesh nowhere.
+  Mat4[2] skin;
+  Pose rest = pose_rest(s);
+  defer rest.free();
+  pose_skin(s, &rest, &skin[0]);
+  Vec3 p = skin[1].transform_point(vec3(0.5, 1.5, 0));
+  assert near(p.x(), 0.5) && near(p.y(), 1.5), "expected the rest pose to leave the mesh as bound";
+}
+
+test "a clip sampled at a key gives that key, and between keys eases" {
+  let loaded = gltf_load("assets/models/simple-skin/SimpleSkin.gltf");
+  assert loaded.is_ok(), "expected the skin to load";
+  Model m = loaded.unwrap();
+  defer m.free();
+  AnimClip* clip = m.clips.get_ptr(0);
+  AnimChannel* ch = clip.channels.get_ptr(0);
+  Pose p = pose_rest(&m.skeleton);
+  defer p.free();
+  clip_sample(clip, &m.skeleton, ch.times.get(2), &p);
+  Quat at_key = p.joints.get(1).r;
+  assert near(at_key.v[2], ch.values.get(2 * 4 + 2)) &&
+    near(at_key.v[3], ch.values.get(2 * 4 + 3)), "expected the key's rotation";
+  f32 mid = (ch.times.get(2) + ch.times.get(3)) / 2;
+  clip_sample(clip, &m.skeleton, mid, &p);
+  f32 z = p.joints.get(1).r.v[2];
+  f32 za = ch.values.get(2 * 4 + 2);
+  f32 zb = ch.values.get(3 * 4 + 2);
+  f32 lo = za < zb ? za : zb;
+  f32 hi = za < zb ? zb : za;
+  assert z >= lo - 0.001 && z <= hi + 0.001, "expected the rotation between the two keys";
+  // Past the end it holds the last key.
+  clip_sample(clip, &m.skeleton, 100, &p);
+  num last = ch.times.len() - 1;
+  assert near(p.joints.get(1).r.v[3], ch.values.get(last * 4 + 3)), "expected the last key held";
+}
+
+test "the fox's skeleton and clips load and cook" {
+  let loaded = gltf_load("assets/models/fox/Fox.gltf");
+  assert loaded.is_ok(), "expected the fox to load";
+  Model m = loaded.unwrap();
+  defer m.free();
+  assert m.skeleton.parents.len() == 24, "expected 24 joints";
+  assert m.clip("Survey") >= 0 && m.clip("Walk") >= 0 && m.clip("Run") >= 0, "expected its three clips";
+  assert near(m.clips.get(m.clip("Walk")).duration, 0.7083), "expected the walk's length";
+  str path = "fun-out/fox-test.wwm";
+  assert m.save(path).is_ok(), "expected the fox cooked";
+  let back = model_load(path);
+  _ = remove_file(path);
+  assert back.is_ok(), "expected the cooked fox to load";
+  Model b = back.unwrap();
+  defer b.free();
+  assert b.skeleton.parents.len() == 24 && b.clips.len() == 3, "expected the skeleton and clips kept";
+  assert equals(b.clips.get(1).name, m.clips.get(1).name), "expected the clip names kept";
+  assert b.clips.get(2).channels.len() == m.clips.get(2).channels.len(), "expected every channel kept";
+  assert b.meshes.get(0).joints.len() == m.meshes.get(0).joints.len(), "expected the joints kept";
+  num j = 0;
+  flag same = true;
+  for j < 24 {
+    if b.skeleton.parents.get(j) != m.skeleton.parents.get(j) {
+      same = false;
+    }
+    j += 1;
+  }
+  assert same, "expected the same parents";
+}
+
+test "an animator blends by speed and crossfades between states" {
+  let loaded = gltf_load("assets/models/fox/Fox.gltf");
+  assert loaded.is_ok(), "expected the fox to load";
+  Model m = loaded.unwrap();
+  defer m.free();
+  Animator an = animator_new(&m);
+  defer an.free();
+  num idle = an.add_state("idle", "Survey", 1, true);
+  Vec<str> clips;
+  clips.init(2);
+  clips.push("Walk");
+  clips.push("Run");
+  Vec<f32> at;
+  at.init(2);
+  at.push(1);
+  at.push(4);
+  num moving = an.add_blend("moving", "speed", &clips, &at);
+  clips.free();
+  at.free();
+  an.add_transition(idle, moving, "speed", false, 0.1, 0.25);
+  an.add_transition(moving, idle, "speed", true, 0.1, 0.25);
+  an.update(0.1);
+  assert equals(an.state_name(), "idle"), "expected it to start idle";
+  an.set("speed", 2.5);
+  an.update(0.1);
+  assert equals(an.state_name(), "moving"), "expected it moving once fast";
+  assert an.previous == idle, "expected the idle pose still fading out";
+  an.update(0.2);
+  assert an.previous == -1, "expected the fade over after its quarter second";
+  // Halfway between walk and run, a cycle lasts halfway between theirs.
+  f32 walk = m.clips.get(m.clip("Walk")).duration;
+  f32 run = m.clips.get(m.clip("Run")).duration;
+  assert near(an.cycle(moving), (walk + run) / 2), "expected the blended cycle length";
+  an.set("speed", 0);
+  an.update(0.1);
+  assert equals(an.state_name(), "idle"), "expected it idle once stopped";
+  Mat4* skin = malloc(24 * sizeof(Mat4));
+  defer free(skin);
+  an.skin(skin);
+  assert skin[0].at(3, 3) > 0.99, "expected skinning matrices worked out";
+}
+
+test "blending two poses halfway lands between them" {
+  Skeleton s;
+  s.parents.init(1);
+  s.inverse_bind.init(1);
+  s.rest.init(1);
+  s.base = mat4_identity();
+  s.parents.push(-1);
+  s.inverse_bind.push(mat4_identity());
+  s.rest.push(joint_pose_identity());
+  Pose a = pose_rest(&s);
+  Pose b = pose_rest(&s);
+  b.joints.set(
+    0,
+    JointPose{
+      t = vec3(2, 0, 0),
+      r = quat_axis_angle(vec3(0, 1, 0), 1),
+      s = vec3_splat(3)
+    }
+  );
+  Pose out = pose_rest(&s);
+  pose_blend(&a, &b, 0.5, &out);
+  JointPose mid = out.joints.get(0);
+  assert near(mid.t.x(), 1) && near(mid.s.y(), 2), "expected half the move and scale";
+  Quat half = quat_axis_angle(vec3(0, 1, 0), 0.5);
+  assert near(mid.r.dot(half), 1), "expected half the turn";
+  a.free();
+  b.free();
+  out.free();
+  s.parents.free();
+  s.inverse_bind.free();
+  s.rest.free();
+}

@@ -103,6 +103,46 @@ fun component_size(num kind) num {
   ret 4;
 }
 
+// The rotation turning the x, y and z axes onto `x`, `y` and `z`, which
+// must be at right angles and of length 1.
+fun quat_from_axes(Vec3 x, Vec3 y, Vec3 z) Quat {
+  f32 trace = x.x() + y.y() + z.z();
+  if trace > 0 {
+    f32 s = sqrt_f32(trace + 1) * 2;
+    ret quat(
+      (y.z() - z.y()) / s,
+      (z.x() - x.z()) / s,
+      (x.y() - y.x()) / s,
+      s / 4
+    ).normalize();
+  }
+  if x.x() > y.y() && x.x() > z.z() {
+    f32 s = sqrt_f32(1 + x.x() - y.y() - z.z()) * 2;
+    ret quat(
+      s / 4,
+      (y.x() + x.y()) / s,
+      (z.x() + x.z()) / s,
+      (y.z() - z.y()) / s
+    ).normalize();
+  }
+  if y.y() > z.z() {
+    f32 s = sqrt_f32(1 + y.y() - x.x() - z.z()) * 2;
+    ret quat(
+      (y.x() + x.y()) / s,
+      s / 4,
+      (z.y() + y.z()) / s,
+      (z.x() - x.z()) / s
+    ).normalize();
+  }
+  f32 s = sqrt_f32(1 + z.z() - x.x() - y.y()) * 2;
+  ret quat(
+    (z.x() + x.z()) / s,
+    (z.y() + y.z()) / s,
+    s / 4,
+    (x.y() - y.x()) / s
+  ).normalize();
+}
+
 impl Gltf {
   fail(str why) {
     if equals(self.error, "") {
@@ -225,6 +265,76 @@ impl Gltf {
     ret out;
   }
 
+  // Accessor `index` as joint numbers, four to an element.
+  joint_ids(num index) Vec<u16> {
+    Vec<u16> out;
+    out.init(16);
+    u8* base = nil;
+    num stride = 0;
+    num kind = 0;
+    num comps = 0;
+    num count = 0;
+    if !self.locate(index, &base, &stride, &kind, &comps, &count) || comps != 4 ||
+      (kind != 5121 && kind != 5123) {
+      self.fail("a mesh's joints aren't four small integers inside their buffer");
+      ret out;
+    }
+    num i = 0;
+    for i < count {
+      num c = 0;
+      for c < 4 {
+        u8* at = &base[i * stride + c * component_size(kind)];
+        if kind == 5121 {
+          out.push(at[0] as u16);
+        } else {
+          u16 v = 0;
+          memcpy(&v, at, 2);
+          out.push(v);
+        }
+        c += 1;
+      }
+      i += 1;
+    }
+    ret out;
+  }
+
+  // Accessor `index` as joint weights, four to an element: floats, or
+  // bytes or shorts scaled to 0 through 1.
+  weights(num index) Vec<f32> {
+    Vec<f32> out;
+    out.init(16);
+    u8* base = nil;
+    num stride = 0;
+    num kind = 0;
+    num comps = 0;
+    num count = 0;
+    if !self.locate(index, &base, &stride, &kind, &comps, &count) || comps != 4 {
+      self.fail("a mesh's weights aren't four to a vertex inside their buffer");
+      ret out;
+    }
+    num i = 0;
+    for i < count {
+      num c = 0;
+      for c < 4 {
+        u8* at = &base[i * stride + c * component_size(kind)];
+        f32 w = 0;
+        if kind == 5126 {
+          memcpy(&w, at, 4);
+        } elif kind == 5121 {
+          w = (at[0] as f32) / 255;
+        } else {
+          u16 v = 0;
+          memcpy(&v, at, 2);
+          w = (v as f32) / 65535;
+        }
+        out.push(w);
+        c += 1;
+      }
+      i += 1;
+    }
+    ret out;
+  }
+
   // Adds every glTF mesh's triangle primitives to `m`.
   load_meshes(Model* m) {
     JsonValue list = list_of(self.doc, "meshes");
@@ -275,6 +385,28 @@ impl Gltf {
     }
     defer uvs.free();
     MeshData mesh = mesh_new();
+    num joints_at = num_of(attrs, "JOINTS_0", -1) as num;
+    num weights_at = num_of(attrs, "WEIGHTS_0", -1) as num;
+    if joints_at >= 0 && weights_at >= 0 {
+      Vec<u16> ids = self.joint_ids(joints_at);
+      Vec<f32> ws = self.weights(weights_at);
+      if ids.len() == n * 4 && ws.len() == n * 4 {
+        num w = 0;
+        for w < n {
+          // The four weights scaled to add up to 1.
+          f32 sum = ws.get(w * 4) + ws.get(w * 4 + 1) + ws.get(w * 4 + 2) + ws.get(w * 4 + 3);
+          num c = 0;
+          for c < 4 {
+            mesh.joints.push(ids.get(w * 4 + c));
+            mesh.weights.push(sum > 0 ? ws.get(w * 4 + c) / sum : (c == 0 ? 1 : 0));
+            c += 1;
+          }
+          w += 1;
+        }
+      }
+      ids.free();
+      ws.free();
+    }
     num v = 0;
     for v < n {
       Vec3 p = vec3(pos.get(v * 3), pos.get(v * 3 + 1), pos.get(v * 3 + 2));
@@ -425,6 +557,54 @@ impl Gltf {
     }
   }
 
+  // A node's own transform as a translation, rotation and scale, taken
+  // apart from its matrix when it gives one.
+  pose(JsonValue node) JointPose {
+    JointPose p = joint_pose_identity();
+    JsonValue matrix = list_of(node, "matrix");
+    if matrix.len() == 16 {
+      f32[16] cols;
+      num i = 0;
+      for i < 16 {
+        cols[i] = item(matrix, i).as_num().unwrap_or(0) as f32;
+        i += 1;
+      }
+      Vec3 x = vec3(cols[0], cols[1], cols[2]);
+      Vec3 y = vec3(cols[4], cols[5], cols[6]);
+      Vec3 z = vec3(cols[8], cols[9], cols[10]);
+      p.t = vec3(cols[12], cols[13], cols[14]);
+      p.s = vec3(x.length(), y.length(), z.length());
+      p.r = quat_from_axes(x.normalize(), y.normalize(), z.normalize());
+      ret p;
+    }
+    JsonValue t = list_of(node, "translation");
+    JsonValue r = list_of(node, "rotation");
+    JsonValue s = list_of(node, "scale");
+    if t.len() == 3 {
+      p.t = vec3(
+        item(t, 0).as_num().unwrap_or(0) as f32,
+        item(t, 1).as_num().unwrap_or(0) as f32,
+        item(t, 2).as_num().unwrap_or(0) as f32
+      );
+    }
+    if r.len() == 4 {
+      p.r = quat(
+        item(r, 0).as_num().unwrap_or(0) as f32,
+        item(r, 1).as_num().unwrap_or(0) as f32,
+        item(r, 2).as_num().unwrap_or(0) as f32,
+        item(r, 3).as_num().unwrap_or(1) as f32
+      );
+    }
+    if s.len() == 3 {
+      p.s = vec3(
+        item(s, 0).as_num().unwrap_or(1) as f32,
+        item(s, 1).as_num().unwrap_or(1) as f32,
+        item(s, 2).as_num().unwrap_or(1) as f32
+      );
+    }
+    ret p;
+  }
+
   // Node `index`'s own transform.
   local(JsonValue node) Mat4 {
     JsonValue matrix = list_of(node, "matrix");
@@ -437,35 +617,179 @@ impl Gltf {
       }
       ret mat4_load(&cols[0]);
     }
-    JsonValue t = list_of(node, "translation");
-    JsonValue r = list_of(node, "rotation");
-    JsonValue s = list_of(node, "scale");
-    Vec3 tv = vec3(0, 0, 0);
-    Quat rq = quat_identity();
-    Vec3 sv = vec3(1, 1, 1);
-    if t.len() == 3 {
-      tv = vec3(
-        item(t, 0).as_num().unwrap_or(0) as f32,
-        item(t, 1).as_num().unwrap_or(0) as f32,
-        item(t, 2).as_num().unwrap_or(0) as f32
-      );
+    JointPose p = self.pose(node);
+    ret mat4_trs(p.t, p.r, p.s);
+  }
+
+  // Each node's parent, -1 for a root.
+  node_parents() Vec<num> {
+    JsonValue nodes = list_of(self.doc, "nodes");
+    Vec<num> parents;
+    parents.init(nodes.len());
+    num i = 0;
+    for i < nodes.len() {
+      parents.push(-1);
+      i += 1;
     }
-    if r.len() == 4 {
-      rq = quat(
-        item(r, 0).as_num().unwrap_or(0) as f32,
-        item(r, 1).as_num().unwrap_or(0) as f32,
-        item(r, 2).as_num().unwrap_or(0) as f32,
-        item(r, 3).as_num().unwrap_or(1) as f32
-      );
+    i = 0;
+    for i < nodes.len() {
+      JsonValue children = list_of(item(nodes, i), "children");
+      num c = 0;
+      for c < children.len() {
+        num child = item(children, c).as_num().unwrap_or(-1) as num;
+        if child >= 0 && child < nodes.len() {
+          parents.set(child, i);
+        }
+        c += 1;
+      }
+      i += 1;
     }
-    if s.len() == 3 {
-      sv = vec3(
-        item(s, 0).as_num().unwrap_or(1) as f32,
-        item(s, 1).as_num().unwrap_or(1) as f32,
-        item(s, 2).as_num().unwrap_or(1) as f32
-      );
+    ret parents;
+  }
+
+  // Node `index`'s transform in the model, through its parents.
+  node_world(num index, Vec<num>* parents) Mat4 {
+    Mat4 world = mat4_identity();
+    num at = index;
+    num depth = 0;
+    JsonValue nodes = list_of(self.doc, "nodes");
+    for at >= 0 && depth < 64 {
+      world = self.local(item(nodes, at)) * world;
+      at = parents.get(at);
+      depth += 1;
     }
-    ret mat4_trs(tv, rq, sv);
+    ret world;
+  }
+
+  // Reads the first skin: its joints, their parents among each other,
+  // their rest poses and inverse bind matrices; and every animation
+  // moving them. Nodes that aren't joints aren't animated.
+  load_skin(Model* m) {
+    JsonValue skins = list_of(self.doc, "skins");
+    if skins.len() == 0 {
+      ret;
+    }
+    JsonValue skin = item(skins, 0);
+    JsonValue joints = list_of(skin, "joints");
+    JsonValue nodes = list_of(self.doc, "nodes");
+    Vec<num> parents = self.node_parents();
+    defer parents.free();
+    // The joint each node is, or -1.
+    Vec<num> joint_of;
+    joint_of.init(nodes.len());
+    defer joint_of.free();
+    num i = 0;
+    for i < nodes.len() {
+      joint_of.push(-1);
+      i += 1;
+    }
+    i = 0;
+    for i < joints.len() {
+      num node = item(joints, i).as_num().unwrap_or(-1) as num;
+      if node < 0 || node >= nodes.len() {
+        self.fail("a skin names a joint past the node list");
+        ret;
+      }
+      joint_of.set(node, i);
+      i += 1;
+    }
+    num ibm = num_of(skin, "inverseBindMatrices", -1) as num;
+    Vec<f32> inverse;
+    if ibm >= 0 {
+      inverse = self.floats(ibm, 16);
+    } else {
+      inverse.init(0);
+    }
+    defer inverse.free();
+    num root_parent = -2;
+    i = 0;
+    for i < joints.len() {
+      num node = item(joints, i).as_num().unwrap_or(-1) as num;
+      num up = parents.get(node);
+      for up >= 0 && joint_of.get(up) < 0 {
+        up = parents.get(up);
+      }
+      num parent = up >= 0 ? joint_of.get(up) : -1;
+      if parent < 0 && root_parent == -2 {
+        root_parent = parents.get(node);
+      }
+      m.skeleton.parents.push(parent);
+      m.skeleton.rest.push(self.pose(item(nodes, node)));
+      if inverse.len() == joints.len() * 16 {
+        m.skeleton.inverse_bind.push(mat4_load(&inverse.data[i * 16]));
+      } else {
+        m.skeleton.inverse_bind.push(mat4_identity());
+      }
+      i += 1;
+    }
+    if root_parent >= 0 {
+      m.skeleton.base = self.node_world(root_parent, &parents);
+    }
+    JsonValue anims = list_of(self.doc, "animations");
+    num a = 0;
+    for a < anims.len() {
+      JsonValue anim = item(anims, a);
+      AnimClip clip;
+      clip.name = list_of(anim, "name").as_str().unwrap_or(format("clip {num}", a));
+      clip.name = substr(clip.name, 0, len(clip.name));
+      clip.duration = 0;
+      clip.channels.init(8);
+      JsonValue samplers = list_of(anim, "samplers");
+      JsonValue channels = list_of(anim, "channels");
+      num c = 0;
+      for c < channels.len() {
+        JsonValue channel = item(channels, c);
+        JsonValue target = list_of(channel, "target");
+        num node = num_of(target, "node", -1) as num;
+        str path = list_of(target, "path").as_str().unwrap_or("");
+        num kind = equals(path, "translation") ? CHANNEL_TRANSLATION :
+        (equals(path, "rotation") ? CHANNEL_ROTATION :
+          (equals(path, "scale") ? CHANNEL_SCALE : -1));
+        c += 1;
+        if node < 0 || node >= nodes.len() || joint_of.get(node) < 0 || kind < 0 {
+          continue;
+        }
+        JsonValue sampler = item(samplers, num_of(channel, "sampler", 0) as num);
+        str interpolation = list_of(sampler, "interpolation")
+          .as_str()
+          .unwrap_or("LINEAR");
+        num width = kind == CHANNEL_ROTATION ? 4 : 3;
+        AnimChannel ch;
+        ch.joint = joint_of.get(node);
+        ch.path = kind;
+        ch.step = equals(interpolation, "STEP");
+        ch.times = self.floats(num_of(sampler, "input", -1) as num, 1);
+        Vec<f32> raw_values = self.floats(num_of(sampler, "output", -1) as num, width);
+        if equals(interpolation, "CUBICSPLINE") {
+          // Each key holds an in-tangent, a value and an out-tangent; the
+          // values alone, eased between, are close enough.
+          ch.values.init(ch.times.len() * width);
+          num k = 0;
+          for k < ch.times.len() && (k * 3 + 2) * width <= raw_values.len() {
+            ch.values.push_many(&raw_values.data[(k * 3 + 1) * width], width);
+            k += 1;
+          }
+          raw_values.free();
+        } else {
+          ch.values = raw_values;
+        }
+        if ch.values.len() != ch.times.len() * width {
+          self.fail("an animation's keys and values don't match");
+          ch.times.free();
+          ch.values.free();
+          continue;
+        }
+        if ch.times.len() > 0 {
+          f32 last = ch.times.get(ch.times.len() - 1);
+          if last > clip.duration {
+            clip.duration = last;
+          }
+        }
+        clip.channels.push(ch);
+      }
+      m.clips.push(clip);
+      a += 1;
+    }
   }
 
   // Adds node `index` and its children under `parent`, `depth` levels
@@ -582,6 +906,7 @@ pub fun gltf_load(str path) Result<Model, Error> {
     g.load_images(&m, dirname(path));
     g.load_materials(&m);
     g.load_meshes(&m);
+    g.load_skin(&m);
     JsonValue scenes = list_of(g.doc, "scenes");
     JsonValue scene = item(scenes, num_of(g.doc, "scene", 0) as num);
     JsonValue roots = list_of(scene, "nodes");

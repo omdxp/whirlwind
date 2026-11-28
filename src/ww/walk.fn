@@ -1,5 +1,6 @@
-// `ww walk`: a character walking a level in third person: stairs up to a
-// platform, a ramp down, crates to shove. WASD walks, the arrows turn the
+// `ww walk`: a fox walking a level in third person: stairs up to a
+// platform, a ramp down, crates to shove. It looks about standing still,
+// and walks or runs by how fast it goes. WASD walks, the arrows turn the
 // camera, space jumps. Left alone, it walks itself round the level.
 
 use ..whirlwind.types;
@@ -15,12 +16,20 @@ use ..whirlwind.physics;
 use ..whirlwind.physics_host;
 use ..whirlwind.physics_jolt;
 use ..whirlwind.character;
+use ..whirlwind.animation;
+use ..whirlwind.model;
+use ..whirlwind.gltf;
 use ..whirlwind.scene3d;
 use ..whirlwind.scene3d_host;
 use std.math;
+use std.io;
 use std.string;
 use std.vec;
 use std.c.mem;
+
+const str FOX_PATH = "assets/models/fox/Fox.gltf";
+// How tall the fox stands, in meters.
+const f32 FOX_HEIGHT = 0.9;
 
 pub compound WalkStats {
   num frames;
@@ -191,19 +200,63 @@ pub fun run_walk(num frames, flag uncapped, str shot) WalkStats {
     ret stats;
   }
   MeshData cube_data = mesh_cube(1);
-  MeshData body_data = mesh_capsule(0.3, 0.6, 12, 20);
   defer cube_data.free();
-  defer body_data.free();
   let c = r.upload_mesh(&cube_data);
-  let b = r.upload_mesh(&body_data);
-  if c.is_err() || b.is_err() {
+  let loaded = gltf_load(FOX_PATH);
+  if c.is_err() || loaded.is_err() {
     host.close();
     stats.frames = NO_WINDOW;
-    stats.error = "could not upload the meshes";
+    stats.error = c.is_err() ? "could not upload the meshes" : format(
+      "could not load {str}",
+      FOX_PATH
+    );
     ret stats;
   }
   MeshId cube = c.unwrap();
-  MeshId body = b.unwrap();
+  Model* fox = malloc(sizeof(Model));
+  defer free(fox);
+  *fox = loaded.unwrap();
+  defer fox.free();
+  let up = r.upload_model(fox);
+  if up.is_err() {
+    host.close();
+    stats.frames = NO_WINDOW;
+    stats.error = up.unwrap_err();
+    ret stats;
+  }
+  ModelId fox_gpu = up.unwrap();
+  // Stood on its feet at the origin and scaled to stand FOX_HEIGHT tall.
+  Vec3 lo = vec3_splat(0);
+  Vec3 hi = vec3_splat(0);
+  fox.bounds(&lo, &hi);
+  f32 fox_scale = hi.y() - lo.y() > 0 ? FOX_HEIGHT / (hi.y() - lo.y()) : 1;
+  Vec3 fox_offset = vec3(
+    0 - (lo.x() + hi.x()) / 2,
+    0 - lo.y(),
+    0 - (lo.z() + hi.z()) / 2
+  ).scale(fox_scale);
+  // Standing still it looks about; moving it walks, then runs, by speed.
+  Animator* moves = malloc(sizeof(Animator));
+  defer free(moves);
+  *moves = animator_new(fox);
+  defer moves.free();
+  num idle = moves.add_state("idle", "Survey", 1, true);
+  Vec<str> gaits;
+  gaits.init(2);
+  gaits.push("Walk");
+  gaits.push("Run");
+  Vec<f32> gait_speeds;
+  gait_speeds.init(2);
+  gait_speeds.push(1.5);
+  gait_speeds.push(4.5);
+  num in_motion = moves.add_blend("moving", "speed", &gaits, &gait_speeds);
+  gaits.free();
+  gait_speeds.free();
+  moves.add_transition(idle, in_motion, "speed", false, 0.3, 0.25);
+  moves.add_transition(in_motion, idle, "speed", true, 0.2, 0.25);
+  num joint_count = fox.skeleton.parents.len();
+  Mat4* skin = malloc(max_num(joint_count, 1) * sizeof(Mat4));
+  defer free(skin);
 
   Vec<Block>* level = malloc(sizeof(Vec<Block>));
   defer free(level);
@@ -212,7 +265,14 @@ pub fun run_walk(num frames, flag uncapped, str shot) WalkStats {
   build_level(p, level);
   Walker* walker = malloc(sizeof(Walker));
   defer free(walker);
-  *walker = walker_new(p, vec3(0, 0, 5));
+  CharacterDesc fox_body = character_desc(vec3(0, 0, 5));
+  fox_body.height = 1;
+  fox_body.radius = 0.3;
+  *walker = walker_with(p, fox_body);
+  // The way it last walked, kept while it stands.
+  f32* facing = malloc(sizeof(f32));
+  defer free(facing);
+  *facing = 3.14159;
   Vec<Vec3> stops = tour();
   defer stops.free();
   // Kept between frames behind pointers: the closures get copies of what
@@ -289,12 +349,17 @@ pub fun run_walk(num frames, flag uncapped, str shot) WalkStats {
     }
     walker.step(p, wish, jump, dt);
     p.step(dt);
+    moves.set(
+      "speed",
+      vec3(walker.velocity.x(), 0, walker.velocity.z()).length()
+    );
+    moves.update(dt);
   };
   let on_draw = fun(f32 alpha) {
     _ = alpha;
     Vec3 feet = walker.position(p);
     Vec3 forward = vec3(sin(*yaw as f64) as f32, 0, 0 - (cos(*yaw as f64) as f32));
-    Vec3 target = feet + vec3(0, 1.3, 0);
+    Vec3 target = feet + vec3(0, 0.8, 0);
     Vec3 eye = target - forward.scale(6) + vec3(0, 2.2, 0);
     r.look(
       mat4_look_at(eye, target, vec3(0, 1, 0)),
@@ -316,21 +381,23 @@ pub fun run_walk(num frames, flag uncapped, str shot) WalkStats {
       i += 1;
     }
     Vec3 heading = vec3(walker.velocity.x(), 0, walker.velocity.z());
-    f32 facing = heading.length() > 0.2 ? atan2_f32(heading.x(), heading.z()) : *yaw;
-    r.draw(
-      body,
-      mat4_trs(
-        feet + vec3(0, 0.9, 0),
-        quat_axis_angle(vec3(0, 1, 0), facing),
-        vec3_splat(1)
-      ),
-      vec3(0.85, 0.3, 0.25)
+    if heading.length() > 0.2 {
+      *facing = atan2_f32(heading.x(), heading.z());
+    }
+    moves.skin(skin);
+    r.draw_skinned(
+      fox_gpu,
+      mat4_trs(feet, quat_axis_angle(vec3(0, 1, 0), *facing), vec3_splat(1)) *
+      mat4_trs(fox_offset, quat_identity(), vec3_splat(fox_scale)),
+      skin,
+      joint_count
     );
     Color ink = rgba(240, 240, 240, 255);
     str line1 = format("{num} fps on {str}", gfx.fps(), gfx.name());
     defer free(line1);
     str line2 = format(
-      "{str}, {str}, {num} stops reached",
+      "{str}, {str}, {str}, {num} stops reached",
+      moves.state_name(),
       walker.grounded(p) ? "on the ground" : "in the air",
       *steered ? "you steer" : "walking itself",
       *reached
@@ -367,7 +434,7 @@ pub fun run_walk(num frames, flag uncapped, str shot) WalkStats {
   on_step.free();
   on_draw.free();
   r.unload_mesh(cube);
-  r.unload_mesh(body);
+  r.unload_model(fox_gpu);
   host.close();
   ret stats;
 }

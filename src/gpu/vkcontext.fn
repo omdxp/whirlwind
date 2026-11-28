@@ -1096,19 +1096,30 @@ impl VkContext {
       ret made;
     }
     GpuBuffer dst = made.unwrap();
+    str failed = self.upload_into(&dst, 0, data, size);
+    if len(failed) > 0 {
+      self.free_buffer(&dst);
+      ret .Err(failed);
+    }
+    ret .Ok(dst);
+  }
+
+  // Copies `size` bytes at `data` into `dst` from byte `offset` on, through
+  // a staging buffer; done when this returns. `dst` must allow transfers
+  // into it. Returns why it failed, or "".
+  pub upload_into(GpuBuffer* dst, u64 offset, raw* data, u64 size) str {
     let staged = self.host_buffer(size, VK_BUFFER_USAGE_TRANSFER_SRC_BIT);
     if staged.is_err() {
-      self.free_buffer(&dst);
-      ret staged;
+      ret staged.unwrap_err();
     }
     GpuBuffer staging = staged.unwrap();
     memcpy(staging.mapped, data, size as num);
     raw* cmd = self.run_once_begin();
-    VkBufferCopy region = VkBufferCopy{srcOffset = 0, dstOffset = 0, size = size};
+    VkBufferCopy region = VkBufferCopy{srcOffset = 0, dstOffset = offset, size = size};
     self.vk.CmdCopyBuffer(cmd, staging.buffer, dst.buffer, 1, &region);
     self.run_once_end(cmd);
     self.free_buffer(&staging);
-    ret .Ok(dst);
+    ret "";
   }
 
   // Records a barrier making `buffer`'s earlier accesses visible to later

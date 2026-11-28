@@ -1,9 +1,10 @@
 // A model: meshes, the images its materials read, the materials they're
-// drawn with, and the parts that place a mesh in the model with a
-// material. A model loads from glTF (`gltf`), and `ww cook` writes it as a
-// cooked file, which loads with no parsing: little-endian, a header, then
-// each mesh's floats and indices, each image's encoded bytes, the
-// materials, then the parts.
+// drawn with, the parts that place a mesh in the model with a material,
+// and, for a model that moves, a skeleton and the clips animating it. A
+// model loads from glTF (`gltf`), and `ww cook` writes it as a cooked
+// file, which loads with no parsing: little-endian, a header, then each
+// mesh's floats, indices, joints and weights, each image's encoded bytes,
+// the materials, the parts, the skeleton and the clips.
 
 use vmath;
 use mesh;
@@ -13,9 +14,10 @@ use std.result;
 use std.error;
 use std.math;
 use std.c.mem;
+use std.string;
 
-// "WWM2", the first four bytes of a cooked model.
-const u32 COOKED_MAGIC = 0x324D5757;
+// "WWM3", the first four bytes of a cooked model.
+const u32 COOKED_MAGIC = 0x334D5757;
 
 // An image a material reads, as its file held it: PNG bytes.
 pub compound ModelImage {
@@ -46,8 +48,55 @@ pub compound ModelPart {
   num mesh;
   // Index into `materials`, or -1 for the default.
   num material;
-  // Where the mesh sits in the model.
+  // Where the mesh sits in the model. A skinned mesh ignores it: its
+  // joints place it.
   Mat4 world;
+}
+
+// A joint's place relative to its parent: moved, then turned, then scaled.
+pub compound JointPose {
+  Vec3 t;
+  Quat r;
+  Vec3 s;
+}
+
+pub fun joint_pose_identity() JointPose {
+  ret JointPose{t = vec3_splat(0), r = quat_identity(), s = vec3_splat(1)};
+}
+
+// The joints a skinned model's meshes bend with.
+pub compound Skeleton {
+  // Each joint's parent among the joints, -1 for a root.
+  Vec<num> parents;
+  // From the model's space into each joint's own, as the mesh was bound.
+  Vec<Mat4> inverse_bind;
+  // Each joint's pose when no clip moves it.
+  Vec<JointPose> rest;
+  // Where the roots hang in the model.
+  Mat4 base;
+}
+
+// What a channel of a clip moves.
+pub const num CHANNEL_TRANSLATION = 0;
+pub const num CHANNEL_ROTATION = 1;
+pub const num CHANNEL_SCALE = 2;
+
+// One joint's translation, rotation or scale over time: a value for each
+// key, three floats a key, or four for a rotation.
+pub compound AnimChannel {
+  num joint;
+  num path;
+  // Holds each value until the next key rather than easing between them.
+  flag step;
+  Vec<f32> times;
+  Vec<f32> values;
+}
+
+// A named animation: the channels moving joints, `duration` seconds long.
+pub compound AnimClip {
+  str name;
+  f32 duration;
+  Vec<AnimChannel> channels;
 }
 
 pub compound Model {
@@ -55,6 +104,9 @@ pub compound Model {
   Vec<ModelImage> images;
   Vec<ModelMaterial> materials;
   Vec<ModelPart> parts;
+  // A skeleton has joints only when the model is skinned.
+  Skeleton skeleton;
+  Vec<AnimClip> clips;
 }
 
 pub fun model_new() Model {
@@ -63,6 +115,11 @@ pub fun model_new() Model {
   m.images.init(4);
   m.materials.init(4);
   m.parts.init(4);
+  m.skeleton.parents.init(0);
+  m.skeleton.inverse_bind.init(0);
+  m.skeleton.rest.init(0);
+  m.skeleton.base = mat4_identity();
+  m.clips.init(0);
   ret m;
 }
 
@@ -189,6 +246,11 @@ impl Model {
       put_u32(&out, m.indices.len() as u32);
       put_f32s(&out, m.vertices.data, m.vertices.len());
       out.push_many(m.indices.data as u8*, m.indices.len() * 4);
+      put_u32(&out, m.joints.len() as u32);
+      if m.joints.len() > 0 {
+        out.push_many(m.joints.data as u8*, m.joints.len() * 2);
+        put_f32s(&out, m.weights.data, m.weights.len());
+      }
     }
     for img : self.images {
       put_u32(&out, img.encoded.len() as u32);
@@ -215,6 +277,43 @@ impl Model {
       part.world.store(&world[0]);
       put_f32s(&out, &world[0], 16);
     }
+    Skeleton* sk = &self.skeleton;
+    put_u32(&out, sk.parents.len() as u32);
+    num j = 0;
+    for j < sk.parents.len() {
+      put_u32(&out, (sk.parents.get(j) + 1) as u32);
+      f32[16] inv;
+      sk.inverse_bind.get(j).store(&inv[0]);
+      put_f32s(&out, &inv[0], 16);
+      JointPose pose = sk.rest.get(j);
+      f32[10] trs = [
+        pose.t.x(), pose.t.y(), pose.t.z(),
+        pose.r.v[0], pose.r.v[1], pose.r.v[2], pose.r.v[3],
+        pose.s.x(), pose.s.y(), pose.s.z(),
+      ];
+      put_f32s(&out, &trs[0], 10);
+      j += 1;
+    }
+    f32[16] base;
+    sk.base.store(&base[0]);
+    put_f32s(&out, &base[0], 16);
+    put_u32(&out, self.clips.len() as u32);
+    for clip : self.clips {
+      put_u32(&out, len(clip.name) as u32);
+      out.push_many(clip.name as u8*, len(clip.name));
+      f32 duration = clip.duration;
+      put_f32s(&out, &duration, 1);
+      put_u32(&out, clip.channels.len() as u32);
+      for ch : clip.channels {
+        put_u32(&out, ch.joint as u32);
+        put_u32(&out, ch.path as u32);
+        put_u32(&out, ch.step ? 1 : 0);
+        put_u32(&out, ch.times.len() as u32);
+        put_f32s(&out, ch.times.data, ch.times.len());
+        put_u32(&out, ch.values.len() as u32);
+        put_f32s(&out, ch.values.data, ch.values.len());
+      }
+    }
     ret write_binary(path, out.data, out.len());
   }
 
@@ -229,6 +328,30 @@ impl Model {
     self.images.free();
     self.materials.free();
     self.parts.free();
+    self.skeleton.parents.free();
+    self.skeleton.inverse_bind.free();
+    self.skeleton.rest.free();
+    for clip : self.clips {
+      for ch : clip.channels {
+        ch.times.free();
+        ch.values.free();
+      }
+      clip.channels.free();
+      free(clip.name);
+    }
+    self.clips.free();
+  }
+
+  // The clip named `name`, or -1.
+  pub clip(str name) num {
+    num i = 0;
+    for i < self.clips.len() {
+      if equals(self.clips.get(i).name, name) {
+        ret i;
+      }
+      i += 1;
+    }
+    ret -1;
   }
 }
 
@@ -264,6 +387,19 @@ pub fun model_load(str path) Result<Model, Error> {
     c.bytes_into(&chunk, indices * 4);
     if !c.ended && indices > 0 {
       mesh.indices.push_many(chunk.data as u32*, indices);
+    }
+    num joints = c.u32() as num;
+    if joints > 0 {
+      chunk.clear();
+      c.bytes_into(&chunk, joints * 2);
+      if !c.ended {
+        mesh.joints.push_many(chunk.data as u16*, joints);
+      }
+      chunk.clear();
+      c.bytes_into(&chunk, joints * 4);
+      if !c.ended {
+        mesh.weights.push_many(chunk.data as f32*, joints);
+      }
     }
     chunk.free();
     m.meshes.push(mesh);
@@ -309,6 +445,77 @@ pub fun model_load(str path) Result<Model, Error> {
     m.parts.push(
       ModelPart{mesh = mesh_index, material = material, world = mat4_load(&world[0])}
     );
+    i += 1;
+  }
+  num joint_count = c.u32() as num;
+  i = 0;
+  for i < joint_count && !c.ended {
+    num parent = c.index();
+    f32[16] inv;
+    c.take(&inv[0], 64);
+    f32[10] trs;
+    c.take(&trs[0], 40);
+    if parent >= joint_count {
+      c.ended = true;
+    }
+    m.skeleton.parents.push(parent);
+    m.skeleton.inverse_bind.push(mat4_load(&inv[0]));
+    m.skeleton.rest.push(
+      JointPose{
+        t = vec3(trs[0], trs[1], trs[2]),
+        r = quat(trs[3], trs[4], trs[5], trs[6]),
+        s = vec3(trs[7], trs[8], trs[9])
+      }
+    );
+    i += 1;
+  }
+  f32[16] base;
+  c.take(&base[0], 64);
+  m.skeleton.base = mat4_load(&base[0]);
+  num clip_count = c.u32() as num;
+  i = 0;
+  for i < clip_count && !c.ended {
+    num name_len = c.u32() as num;
+    Vec<u8> name_bytes;
+    name_bytes.init(name_len + 1);
+    c.bytes_into(&name_bytes, name_len);
+    name_bytes.push(0);
+    AnimClip clip;
+    str read_name = name_bytes.data as str;
+    clip.name = substr(read_name, 0, len(read_name));
+    name_bytes.free();
+    c.take(&clip.duration, 4);
+    num channels = c.u32() as num;
+    clip.channels.init(channels);
+    num k = 0;
+    for k < channels && !c.ended {
+      AnimChannel ch;
+      ch.joint = c.u32() as num;
+      ch.path = c.u32() as num;
+      ch.step = c.u32() == 1;
+      ch.times.init(0);
+      ch.values.init(0);
+      Vec<u8> chunk;
+      chunk.init(0);
+      num times = c.u32() as num;
+      c.bytes_into(&chunk, times * 4);
+      if !c.ended && times > 0 {
+        ch.times.push_many(chunk.data as f32*, times);
+      }
+      chunk.clear();
+      num values = c.u32() as num;
+      c.bytes_into(&chunk, values * 4);
+      if !c.ended && values > 0 {
+        ch.values.push_many(chunk.data as f32*, values);
+      }
+      chunk.free();
+      if ch.joint >= joint_count {
+        c.ended = true;
+      }
+      clip.channels.push(ch);
+      k += 1;
+    }
+    m.clips.push(clip);
     i += 1;
   }
   if c.ended {
