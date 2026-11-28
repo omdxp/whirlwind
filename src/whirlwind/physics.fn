@@ -1,0 +1,105 @@
+// What game code simulates rigid bodies through, whichever engine runs
+// underneath: `JoltPhysics` on Jolt Physics today. Each engine implements
+// this shape, so the compiler holds it to the contract; physics_host picks
+// one at build time, so scenes call it directly rather than through the
+// shape, and swapping engines, Whirlwind's own included, is one line.
+//
+// Units are meters, seconds and kilograms, y up.
+
+use vmath;
+
+// A body as the engine that made it knows it. Only meaningful to that
+// engine.
+pub compound BodyId {
+  u32 id;
+}
+
+// How a body moves: never, only where it's put, or under forces.
+pub enum Motion {
+  Static,
+  Kinematic,
+  Dynamic,
+}
+
+// A body's shape, centered on its position.
+pub enum Collider {
+  // Half its size along each axis.
+  Box(Vec3),
+  // Its radius.
+  Sphere(f32),
+  // Half the length of its straight middle, standing along y, and its
+  // radius.
+  Capsule(f32, f32),
+}
+
+// What to make a body from.
+pub compound BodyDesc {
+  Collider collider;
+  Vec3 position;
+  Quat rotation;
+  Motion motion;
+  // Velocity it starts with.
+  Vec3 velocity;
+  // From 0 (ice) up; 0.5 is wood on wood.
+  f32 friction;
+  // From 0 (no bounce) to 1 (bounces back as fast as it hit).
+  f32 restitution;
+}
+
+// A body of `collider` at `position`, upright and still, with everyday
+// friction and no bounce.
+pub fun body_desc(Collider collider, Vec3 position, Motion motion) BodyDesc {
+  ret BodyDesc{
+    collider = collider,
+    position = position,
+    rotation = quat_identity(),
+    motion = motion,
+    velocity = vec3_splat(0),
+    friction = 0.5,
+    restitution = 0
+  };
+}
+
+// Where a ray first met a body. `hit` is false when it met none.
+pub compound RayHit {
+  flag hit;
+  BodyId body;
+  Vec3 point;
+  // How far along the ray it hit, from 0 at its start to 1 at its end.
+  f32 fraction;
+}
+
+pub shape Physics {
+  // Adds a body and returns it.
+  add(BodyDesc desc) BodyId;
+  // Takes a body out of the world.
+  remove(BodyId body);
+  // Moves the world `dt` seconds on.
+  step(f32 dt);
+
+  position(BodyId body) Vec3;
+  rotation(BodyId body) Quat;
+  velocity(BodyId body) Vec3;
+  set_velocity(BodyId body, Vec3 velocity);
+  // Changes a dynamic body's momentum at once, as a hit would.
+  impulse(BodyId body, Vec3 impulse);
+  // Moves a kinematic body so it reaches `position` and `rotation` after
+  // `dt` seconds, pushing what's in its way.
+  move_kinematic(BodyId body, Vec3 position, Quat rotation, f32 dt);
+  // False once a body has come to rest; a resting body costs nothing to
+  // step until something touches it.
+  awake(BodyId body) flag;
+  // How many bodies are awake.
+  awake_count() num;
+  // Every one of `count` bodies' position and rotation at once, the way a
+  // frame reads them to draw.
+  poses(BodyId* bodies, num count, Vec3* positions, Quat* rotations);
+
+  // The first body along the segment from `from` to `from + along`.
+  raycast(Vec3 from, Vec3 along) RayHit;
+  set_gravity(Vec3 gravity);
+  // How many bodies the world holds.
+  count() num;
+  // The engine's name, for logs.
+  name() str;
+}

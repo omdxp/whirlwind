@@ -1,0 +1,275 @@
+// `ww physics`: a pyramid of crates on the ground and balls raining on it,
+// simulated on the build's physics engine and drawn on Vulkan.
+
+use ..whirlwind.types;
+use ..whirlwind.gfx;
+use ..whirlwind.gfx_host;
+use ..whirlwind.app;
+use ..whirlwind.color;
+use ..whirlwind.vmath;
+use ..whirlwind.mesh;
+use ..whirlwind.physics;
+use ..whirlwind.physics_host;
+use ..whirlwind.physics_jolt;
+use ..gpu.render3d_vk;
+use std.rand;
+use std.math;
+use std.string;
+use std.vec;
+use std.c.mem;
+
+pub compound PhysicsStats {
+  num frames;
+  f64 seconds;
+  num bodies;
+  num awake;
+  str engine;
+  str error;
+}
+
+// A body and how it's drawn.
+compound Thing {
+  BodyId body;
+  flag ball;
+  // The mesh's scale: a crate's edge, a ball's diameter.
+  f32 size;
+  Vec3 color;
+}
+
+const num PYRAMID_LEVELS = 6;
+const f32 CRATE = 1;
+const f32 BALL_RADIUS = 0.35;
+
+// Stacks the pyramid: each level one crate narrower each way than the one
+// under it, `levels` levels, centered on the origin.
+fun stack_pyramid(PhysicsEngine* p, Vec<Thing>* things, num levels) {
+  num level = 0;
+  for level < levels {
+    num side = levels - level;
+    f32 start = 0 - ((side - 1) as f32) * CRATE / 2;
+    num row = 0;
+    for row < side {
+      num col = 0;
+      for col < side {
+        Vec3 at = vec3(
+          start + (col as f32) * CRATE,
+          CRATE / 2 + (level as f32) * CRATE,
+          start + (row as f32) * CRATE
+        );
+        BodyDesc d = body_desc(.Box(vec3_splat(CRATE / 2)), at, .Dynamic);
+        d.friction = 0.6;
+        f32 warm = (level as f32) / (levels as f32);
+        // A checker of two shades, so each crate reads on its own.
+        f32 shade = (row + col + level) % 2 == 0 ? 1 : 0.82;
+        things.push(
+          Thing{
+            body = p.add(d),
+            ball = false,
+            size = CRATE,
+            color = vec3(0.72 + warm * 0.2, 0.5 + warm * 0.15, 0.3).scale(shade)
+          }
+        );
+        col += 1;
+      }
+      row += 1;
+    }
+    level += 1;
+  }
+}
+
+// Runs the scene with `balls` balls falling, one every two steps.
+pub fun run_physics(num frames, flag uncapped, str shot, num balls) PhysicsStats {
+  PhysicsStats stats = PhysicsStats{
+    frames = 0,
+    seconds = 0,
+    bodies = 0,
+    awake = 0,
+    engine = "",
+    error = ""
+  };
+  PhysicsEngine* p = malloc(sizeof(PhysicsEngine));
+  defer free(p);
+  str failed = physics_open(p, 4096);
+  if len(failed) > 0 {
+    stats.frames = NO_WINDOW;
+    stats.error = failed;
+    ret stats;
+  }
+  defer physics_close(p);
+  stats.engine = p.name();
+  GfxHost* host = malloc(sizeof(GfxHost));
+  defer free(host);
+  str opened = gfx_open(host, "vulkan", 1280, 720, "Whirlwind physics", !uncapped);
+  if len(opened) > 0 {
+    stats.frames = NO_WINDOW;
+    stats.error = opened;
+    ret stats;
+  }
+  str why = "";
+  Render3D* r = host.vk.world_on(&why);
+  if r == nil {
+    host.close();
+    stats.frames = NO_WINDOW;
+    stats.error = why;
+    ret stats;
+  }
+  MeshData cube_data = mesh_cube(1);
+  MeshData sphere_data = mesh_sphere(0.5, 16, 24);
+  defer cube_data.free();
+  defer sphere_data.free();
+  let c = r.upload(&cube_data);
+  let s = r.upload(&sphere_data);
+  if c.is_err() || s.is_err() {
+    host.close();
+    stats.frames = NO_WINDOW;
+    stats.error = "could not upload the meshes";
+    ret stats;
+  }
+  GpuMesh* cube = malloc(sizeof(GpuMesh));
+  GpuMesh* sphere = malloc(sizeof(GpuMesh));
+  defer free(cube);
+  defer free(sphere);
+  *cube = c.unwrap();
+  *sphere = s.unwrap();
+
+  // The ground: a slab whose top is at y = 0.
+  Vec3 ground_half = vec3(30, 0.5, 30);
+  _ = p.add(body_desc(.Box(ground_half), vec3(0, -0.5, 0), .Static));
+  // Kept between frames behind pointers: the closures get copies of what
+  // they capture.
+  Vec<Thing>* things = malloc(sizeof(Vec<Thing>));
+  defer free(things);
+  things.init(512);
+  defer things.free();
+  stack_pyramid(p, things, PYRAMID_LEVELS);
+  Rand* rng = malloc(sizeof(Rand));
+  defer free(rng);
+  *rng = rand_init(7);
+  num* dropped = malloc(sizeof(num));
+  defer free(dropped);
+  *dropped = 0;
+  num* steps = malloc(sizeof(num));
+  defer free(steps);
+  *steps = 0;
+  // Each frame reads every body's pose in one call into these.
+  num most = PYRAMID_LEVELS * PYRAMID_LEVELS * PYRAMID_LEVELS + balls;
+  BodyId* ids = malloc(most * sizeof(BodyId));
+  Vec3* positions = malloc(most * sizeof(Vec3));
+  Quat* rotations = malloc(most * sizeof(Quat));
+  defer free(ids);
+  defer free(positions);
+  defer free(rotations);
+  Gfx gfx = host.gfx();
+
+  let on_step = fun(f32 dt) {
+    if *dropped < balls && *steps % 2 == 0 {
+      Vec3 at = vec3(
+        ((rng.range(0, 800) as f32) - 400) / 100,
+        12 + (rng.range(0, 400) as f32) / 100,
+        ((rng.range(0, 800) as f32) - 400) / 100
+      );
+      BodyDesc d = body_desc(.Sphere(BALL_RADIUS), at, .Dynamic);
+      d.restitution = 0.35;
+      d.velocity = vec3(0, -4, 0);
+      f32 hue = (rng.range(0, 1000) as f32) / 1000;
+      things.push(
+        Thing{
+          body = p.add(d),
+          ball = true,
+          size = BALL_RADIUS * 2,
+          color = vec3(
+            0.5 + 0.45 * (cos((6.2831853 * hue) as f64) as f32),
+            0.5 + 0.45 * (cos((6.2831853 * (hue + 0.33)) as f64) as f32),
+            0.5 + 0.45 * (cos((6.2831853 * (hue + 0.67)) as f64) as f32)
+          )
+        }
+      );
+      *dropped += 1;
+    }
+    p.step(dt);
+    *steps += 1;
+  };
+  let on_draw = fun(f32 alpha) {
+    _ = alpha;
+    f32 orbit = (gfx.time() as f32) * 0.15 + 0.6;
+    Vec3 eye = vec3(
+      (cos(orbit as f64) as f32) * 16,
+      9,
+      (sin(orbit as f64) as f32) * 16
+    );
+    r.look(
+      mat4_look_at(eye, vec3(0, 2, 0), vec3(0, 1, 0)),
+      0.9,
+      gfx.width() / gfx.height(),
+      0.1,
+      200,
+      eye
+    );
+    r.draw(
+      cube,
+      mat4_trs(vec3(0, -0.5, 0), quat_identity(), ground_half.scale(2)),
+      0.42,
+      0.52,
+      0.38
+    );
+    num n = things.len();
+    num k = 0;
+    for k < n {
+      ids[k] = things.get_ptr(k).body;
+      k += 1;
+    }
+    p.poses(ids, n, positions, rotations);
+    k = 0;
+    for k < n {
+      Thing* t = things.get_ptr(k);
+      r.draw(
+        t.ball ? sphere : cube,
+        mat4_trs(positions[k], rotations[k], vec3_splat(t.size)),
+        t.color.x(),
+        t.color.y(),
+        t.color.z()
+      );
+      k += 1;
+    }
+    num awake = p.awake_count();
+    Color ink = rgba(240, 240, 240, 255);
+    str line1 = format("{num} fps on {str}", gfx.fps(), gfx.name());
+    defer free(line1);
+    str line2 = format(
+      "{num} bodies on {str}, {num} awake",
+      p.count(),
+      p.name(),
+      awake
+    );
+    defer free(line2);
+    f32 widest = gfx.text_width(line1, 20);
+    if gfx.text_width(line2, 10) > widest {
+      widest = gfx.text_width(line2, 10);
+    }
+    gfx.rect(
+      Rectangle{x = 8, y = 8, width = widest + 16, height = 54},
+      rgba(0, 0, 0, 160)
+    );
+    gfx.text(line1, 16, 14, 20, ink);
+    gfx.text(line2, 16, 40, 10, ink);
+  };
+  f64 started = gfx.time();
+  stats.frames = loop_gfx(
+    gfx,
+    rgba(150, 185, 220, 255),
+    frames,
+    shot,
+    60,
+    on_step,
+    on_draw
+  );
+  stats.seconds = gfx.time() - started;
+  stats.bodies = p.count();
+  stats.awake = p.awake_count();
+  on_step.free();
+  on_draw.free();
+  r.unload(*cube);
+  r.unload(*sphere);
+  host.close();
+  ret stats;
+}

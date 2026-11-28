@@ -7,6 +7,7 @@ use batchtest;
 use vktest;
 use particles;
 use world;
+use physicsdemo;
 use ..whirlwind.model;
 use ..whirlwind.gltf;
 use ..whirlwind.app;
@@ -54,6 +55,9 @@ fun _usage() {
     "  world [-model FILE] [-lights N] [-frames N] [-uncapped] [-shot FILE]   lit 3D meshes with\n                                 depth, drawn through Vulkan; -model stands a glTF or cooked model in\n                                 the middle, -lights sets the sun and lights the dusk with N point lights"
   );
   println(
+    "  physics [-balls N] [-frames N] [-uncapped] [-shot FILE]   balls raining on a pyramid of crates,\n                                 simulated by the physics engine and drawn through Vulkan"
+  );
+  println(
     "  cook IN OUT        cook the glTF or glb model IN into OUT, a file that loads with no parsing"
   );
   println("  version            print the Whirlwind version");
@@ -70,6 +74,7 @@ fun main(str[] args) num {
   value_flags.push("gpu");
   value_flags.push("model");
   value_flags.push("lights");
+  value_flags.push("balls");
   value_flags.push("threads");
   let cli = cli_parse_flags(args, &value_flags);
   value_flags.free();
@@ -213,6 +218,28 @@ fun main(str[] args) num {
       "ran {num} frames with {num} lit meshes, {dec} fps on average",
       stats.frames,
       stats.objects,
+      fps
+    );
+    ret 0;
+  }
+  if equals(command, "physics") {
+    let stats = run_physics(
+      parse_int(cli.get_or("frames", "0")),
+      cli.has("uncapped"),
+      cli.get_or("shot", ""),
+      parse_int(cli.get_or("balls", "400"))
+    );
+    if stats.frames == NO_WINDOW {
+      println_fmt("ww: could not start ({str})", stats.error);
+      ret EXIT_NO_WINDOW;
+    }
+    f64 fps = stats.seconds > 0 ? (stats.frames as f64) / stats.seconds : 0;
+    println_fmt(
+      "ran {num} frames with {num} bodies on {str} ({num} still awake), {dec} fps on average",
+      stats.frames,
+      stats.bodies,
+      stats.engine,
+      stats.awake,
       fps
     );
     ret 0;

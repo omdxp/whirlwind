@@ -25,8 +25,17 @@ Per platform:
   with the script run from Git Bash. For sound, OpenAL Soft's `soft_oal.dll`
   or `OpenAL32.dll` next to `ww.exe` or on `PATH`.
 
-OpenGL, Vulkan and OpenAL are loaded while `ww` runs rather than linked, so
-it starts on any machine; without OpenAL it plays silently.
+Physics runs on Jolt Physics through joltc, its C interface, which this
+script builds as a shared library in `vendor/joltc` (it needs git, cmake
+and a C++ compiler):
+
+```sh
+bash scripts/fetch-jolt.sh
+```
+
+OpenGL, Vulkan, OpenAL and joltc are loaded while `ww` runs rather than
+linked, so it starts on any machine; without OpenAL it plays silently, and
+without joltc only `ww physics` can't run.
 
 `ww demo -frames 120 -shot frame.png` stops after 120 frames and saves the last
 one, which is how CI runs it.
@@ -58,6 +67,10 @@ one, which is how CI runs it.
   pressed, then flies: WASD to move, Q and E down and up, the arrow keys
   to turn, shift to hurry. `-model FILE` stands
   a glTF, glb or cooked model in the middle; `-uncapped` works as in
+  `swarm`.
+- `ww physics`: balls raining on a pyramid of 91 crates, simulated by the
+  physics engine and drawn through Vulkan, with how many bodies are awake.
+  `-balls N` sets how many fall (400 by default); `-uncapped` works as in
   `swarm`.
 - `ww cook IN OUT`: reads a glTF or glb model and writes it as a cooked
   model, which loads with no parsing:
@@ -95,6 +108,15 @@ one, which is how CI runs it.
 - `camera` and `tilemap`: a following, zooming 2D camera, and tilemaps
   that draw only what the camera sees.
 - `input`: named actions bound to keys, mouse buttons and gamepad controls.
+- `jobs`: a job system with work stealing: worker threads with a queue
+  each, `parallel_for` over slices, and counters to wait on.
+- `physics`: what scenes simulate rigid bodies through: boxes, spheres and
+  capsules that are static, kinematic or dynamic, stepped, read back a
+  whole frame's poses at a time, and cast rays against. `physics_jolt`
+  implements it on Jolt Physics, and `physics_host` picks the engine at
+  build time, so scenes call it directly and changing engines is one line.
+  `src/jolt/` holds the joltc bindings, generated with `fun bindgen` by
+  `scripts/gen-jolt.sh`.
 - `audio`: sound effects on OpenAL, plus tones generated in code.
 - `types`, `keys` and `color`: the vectors, rectangles, colors and key
   codes every part shares.

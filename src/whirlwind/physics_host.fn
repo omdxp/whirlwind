@@ -1,0 +1,88 @@
+// The physics engine this build uses. Scenes hold a `PhysicsEngine*` and
+// call it directly: the engine is chosen here, at build time, so stepping
+// and reading thousands of bodies pays no dispatch through the `Physics`
+// shape. Each engine still implements that shape, so the compiler checks
+// it keeps the contract, and changing engines is changing this alias.
+
+use physics;
+use physics_jolt;
+
+pub als PhysicsEngine = JoltPhysics;
+
+// Opens a world of up to `max_bodies` bodies in `out`. Returns why it
+// failed, or "".
+pub fun physics_open(PhysicsEngine* out, num max_bodies) str {
+  ret jolt_physics_open(out, max_bodies);
+}
+
+// Takes every body out and closes the world.
+pub fun physics_close(PhysicsEngine* world) {
+  jolt_physics_close(world);
+}
+
+test "a ball dropped on the ground comes to rest on it" {
+  PhysicsEngine p;
+  str failed = physics_open(&p, 64);
+  if len(failed) > 0 {
+    // Without joltc built there is nothing to step.
+    ret;
+  }
+  defer physics_close(&p);
+  _ = p.add(body_desc(.Box(vec3(20, 1, 20)), vec3(0, -1, 0), .Static));
+  BodyId ball = p.add(body_desc(.Sphere(0.5), vec3(0, 10, 0), .Dynamic));
+  assert p.count() == 2, "expected both bodies in the world";
+  num steps = 0;
+  for steps < 30 {
+    p.step(1.0 / 60.0);
+    steps += 1;
+  }
+  // Half a second of free fall: 10 - 9.81 / 8, about 8.77.
+  f32 y = p.position(ball).y();
+  assert y > 8.6 && y < 8.9, format("expected free fall, got y = {f32}", y);
+  for steps < 600 && p.awake(ball) {
+    p.step(1.0 / 60.0);
+    steps += 1;
+  }
+  assert !p.awake(ball), "expected the ball to come to rest";
+  y = p.position(ball).y();
+  assert y > 0.45 && y < 0.55, format("expected it resting on the ground, got y = {f32}", y);
+}
+
+test "a ray down finds the ground" {
+  PhysicsEngine p;
+  if len(physics_open(&p, 16)) > 0 {
+    ret;
+  }
+  defer physics_close(&p);
+  BodyId ground = p.add(
+    body_desc(.Box(vec3(10, 1, 10)), vec3(0, -1, 0), .Static)
+  );
+  RayHit down = p.raycast(vec3(2, 5, 2), vec3(0, -10, 0));
+  assert down.hit, "expected the ray to hit";
+  assert down.body.id == ground.id, "expected the ground hit";
+  assert down.point.y() > -0.01 && down.point.y() < 0.01, format(
+    "expected the top face, got {f32}",
+    down.point.y()
+  );
+  RayHit up = p.raycast(vec3(2, 5, 2), vec3(0, 10, 0));
+  assert !up.hit, "expected nothing above";
+}
+
+test "poses read every body at once" {
+  PhysicsEngine p;
+  if len(physics_open(&p, 16)) > 0 {
+    ret;
+  }
+  defer physics_close(&p);
+  BodyId[2] bodies = [
+    p.add(body_desc(.Sphere(0.5), vec3(1, 2, 3), .Static)),
+    p.add(body_desc(.Box(vec3_splat(0.5)), vec3(-4, 5, 6), .Static))
+  ];
+  Vec3[2] at = [vec3_splat(0), vec3_splat(0)];
+  Quat[2] turn = [quat_identity(), quat_identity()];
+  p.poses(&bodies[0], 2, &at[0], &turn[0]);
+  assert at[0].x() == 1 && at[0].y() == 2 && at[0].z() == 3, "expected the first body's position";
+  assert at[1].x() == -4 && at[1].y() == 5 && at[1].z() == 6, "expected the second body's position";
+  assert turn[1].v[3] > 0.999, "expected it upright";
+  assert p.awake_count() == 0, "expected static bodies asleep";
+}

@@ -1,0 +1,293 @@
+// `Physics` on Jolt Physics, through joltc loaded while the program runs.
+// scripts/fetch-jolt.sh builds the library into vendor/joltc.
+
+use physics;
+use vmath;
+use ..jolt.jolt;
+use std.vec;
+use std.string;
+use std.result;
+use std.c.mem;
+use std.atomic;
+use std.sync;
+
+// Jolt sorts bodies into layers that decide what may touch what: what never
+// moves only meets what does.
+const JPH_ObjectLayer LAYER_STILL = 0;
+const JPH_ObjectLayer LAYER_MOVING = 1;
+
+pub compound JoltPhysics {
+  Jolt* jolt;
+  JPH_JobSystem* jobs;
+  JPH_ObjectLayerPairFilter* pairs;
+  JPH_BroadPhaseLayerInterface* broad;
+  JPH_ObjectVsBroadPhaseLayerFilter* broad_pairs;
+  JPH_PhysicsSystem* system;
+  JPH_BodyInterface* bodies;
+  JPH_NarrowPhaseQuery* query;
+}
+
+// Where joltc may be: the one scripts/fetch-jolt.sh built, then wherever
+// the system looks.
+fun joltc_paths() Vec<str> {
+  Vec<str> v;
+  v.init(6);
+  v.push("vendor/joltc/lib/libjoltc.dylib");
+  v.push("vendor/joltc/lib/libjoltc.so");
+  v.push("vendor/joltc/lib/joltc.dll");
+  v.push("libjoltc.dylib");
+  v.push("libjoltc.so");
+  v.push("joltc.dll");
+  ret v;
+}
+
+fun to_jolt(Vec3 v) JPH_Vec3 {
+  ret JPH_Vec3{x = v.x(), y = v.y(), z = v.z()};
+}
+
+fun from_jolt(JPH_Vec3 v) Vec3 {
+  ret vec3(v.x, v.y, v.z);
+}
+
+fun to_jolt_quat(Quat q) JPH_Quat {
+  ret JPH_Quat{x = q.v[0], y = q.v[1], z = q.v[2], w = q.v[3]};
+}
+
+// Jolt is started once for the whole program, the first time a world
+// opens, and stays up: starting it registers its types globally, so worlds
+// opened at once from several threads share it. joltc keeps every world in
+// one global list, so worlds open and close one at a time.
+Once jolt_started;
+Jolt* jolt_shared;
+str jolt_failed;
+Mutex jolt_worlds_lock;
+
+fun jolt_start() str {
+  if jolt_started.begin() {
+    jolt_failed = "";
+    jolt_worlds_lock = mutex_new();
+    _ = jolt_worlds_lock.init();
+    Vec<str> paths = joltc_paths();
+    defer paths.free();
+    str why = "";
+    for p : paths {
+      let loaded = jolt_load(p);
+      if loaded.is_ok() {
+        jolt_shared = loaded.unwrap();
+        break;
+      }
+      if equals(why, "") {
+        why = loaded.unwrap_err();
+      }
+    }
+    if jolt_shared == nil {
+      jolt_failed = format("joltc not found (run scripts/fetch-jolt.sh): {str}", why);
+    } elif !jolt_shared.Init() {
+      jolt_close(jolt_shared);
+      jolt_shared = nil;
+      jolt_failed = "Jolt failed to start";
+    }
+    jolt_started.finish();
+  }
+  ret jolt_failed;
+}
+
+// Opens a world on Jolt in `out` holding up to `max_bodies` bodies.
+// Returns why it failed, or "".
+pub fun jolt_physics_open(JoltPhysics* out, num max_bodies) str {
+  memset(out, 0, sizeof(JoltPhysics));
+  str failed = jolt_start();
+  if len(failed) > 0 {
+    ret failed;
+  }
+  out.jolt = jolt_shared;
+  Jolt* j = out.jolt;
+  out.jobs = j.JobSystemThreadPool_Create(nil);
+  out.pairs = j.ObjectLayerPairFilterTable_Create(2);
+  j.ObjectLayerPairFilterTable_EnableCollision(out.pairs, LAYER_STILL, LAYER_MOVING);
+  j.ObjectLayerPairFilterTable_EnableCollision(out.pairs, LAYER_MOVING, LAYER_MOVING);
+  out.broad = j.BroadPhaseLayerInterfaceTable_Create(2, 2);
+  j.BroadPhaseLayerInterfaceTable_MapObjectToBroadPhaseLayer(out.broad, LAYER_STILL, 0);
+  j.BroadPhaseLayerInterfaceTable_MapObjectToBroadPhaseLayer(out.broad, LAYER_MOVING, 1);
+  out.broad_pairs = j.ObjectVsBroadPhaseLayerFilterTable_Create(
+    out.broad,
+    2,
+    out.pairs,
+    2
+  );
+  JPH_PhysicsSystemSettings settings = JPH_PhysicsSystemSettings{
+    maxBodies = max_bodies as u32,
+    numBodyMutexes = 0,
+    maxBodyPairs = max_bodies as u32,
+    maxContactConstraints = max_bodies as u32,
+    _padding = 0,
+    broadPhaseLayerInterface = out.broad,
+    objectLayerPairFilter = out.pairs,
+    objectVsBroadPhaseLayerFilter = out.broad_pairs
+  };
+  _ = jolt_worlds_lock.lock();
+  out.system = j.PhysicsSystem_Create(&settings);
+  _ = jolt_worlds_lock.unlock();
+  out.bodies = j.PhysicsSystem_GetBodyInterface(out.system);
+  out.query = j.PhysicsSystem_GetNarrowPhaseQuery(out.system);
+  ret "";
+}
+
+// Takes every body out and closes the world. Jolt itself stays up for the
+// next one.
+pub fun jolt_physics_close(JoltPhysics* p) {
+  if p.jolt == nil {
+    ret;
+  }
+  Jolt* j = p.jolt;
+  // Destroying the system destroys its layer tables too.
+  _ = jolt_worlds_lock.lock();
+  j.PhysicsSystem_Destroy(p.system);
+  _ = jolt_worlds_lock.unlock();
+  j.JobSystem_Destroy(p.jobs);
+  p.jolt = nil;
+}
+
+impl JoltPhysics as Physics {
+  pub add(BodyDesc desc) BodyId {
+    Jolt* j = self.jolt;
+    JPH_Shape* collision_shape = nil;
+    fit desc.collider {
+      .Box(half) -> {
+        JPH_Vec3 h = to_jolt(half);
+        collision_shape = j.BoxShape_Create(&h, JPH_DEFAULT_CONVEX_RADIUS);
+      }
+      .Sphere(radius) -> { collision_shape = j.SphereShape_Create(radius); }
+      .Capsule(half_height, radius) -> {
+        collision_shape = j.CapsuleShape_Create(half_height, radius);
+      }
+    }
+    JPH_MotionType motion = JPH_MotionType_Dynamic;
+    JPH_ObjectLayer layer = LAYER_MOVING;
+    fit desc.motion {
+      .Static -> {
+        motion = JPH_MotionType_Static;
+        layer = LAYER_STILL;
+      }
+      .Kinematic -> { motion = JPH_MotionType_Kinematic; }
+      .Dynamic -> {}
+    }
+    JPH_RVec3 at = to_jolt(desc.position);
+    JPH_Quat turn = to_jolt_quat(desc.rotation);
+    JPH_BodyCreationSettings* s = j.BodyCreationSettings_Create3(
+      collision_shape,
+      &at,
+      &turn,
+      motion,
+      layer
+    );
+    j.BodyCreationSettings_SetFriction(s, desc.friction);
+    j.BodyCreationSettings_SetRestitution(s, desc.restitution);
+    JPH_Vec3 v = to_jolt(desc.velocity);
+    j.BodyCreationSettings_SetLinearVelocity(s, &v);
+    JPH_Activation wake = desc.motion == Motion.Static ? JPH_Activation_DontActivate : JPH_Activation_Activate;
+    JPH_BodyID id = j.BodyInterface_CreateAndAddBody(self.bodies, s, wake);
+    j.BodyCreationSettings_Destroy(s);
+    // The body holds the shape now.
+    j.Shape_Destroy(collision_shape);
+    ret BodyId{id = id};
+  }
+
+  pub remove(BodyId body) {
+    self.jolt.BodyInterface_RemoveAndDestroyBody(self.bodies, body.id);
+  }
+
+  pub step(f32 dt) {
+    _ = self.jolt.PhysicsSystem_Update(self.system, dt, 1, self.jobs);
+  }
+
+  pub position(BodyId body) Vec3 {
+    JPH_RVec3 at = JPH_Vec3{x = 0, y = 0, z = 0};
+    self.jolt.BodyInterface_GetPosition(self.bodies, body.id, &at);
+    ret from_jolt(at);
+  }
+
+  pub rotation(BodyId body) Quat {
+    JPH_Quat q = JPH_Quat{x = 0, y = 0, z = 0, w = 1};
+    self.jolt.BodyInterface_GetRotation(self.bodies, body.id, &q);
+    ret quat(q.x, q.y, q.z, q.w);
+  }
+
+  pub velocity(BodyId body) Vec3 {
+    JPH_Vec3 v = JPH_Vec3{x = 0, y = 0, z = 0};
+    self.jolt.BodyInterface_GetLinearVelocity(self.bodies, body.id, &v);
+    ret from_jolt(v);
+  }
+
+  pub set_velocity(BodyId body, Vec3 velocity) {
+    JPH_Vec3 v = to_jolt(velocity);
+    self.jolt.BodyInterface_SetLinearVelocity(self.bodies, body.id, &v);
+  }
+
+  pub impulse(BodyId body, Vec3 impulse) {
+    JPH_Vec3 v = to_jolt(impulse);
+    self.jolt.BodyInterface_AddImpulse(self.bodies, body.id, &v);
+  }
+
+  pub move_kinematic(BodyId body, Vec3 position, Quat rotation, f32 dt) {
+    JPH_RVec3 at = to_jolt(position);
+    JPH_Quat turn = to_jolt_quat(rotation);
+    self.jolt.BodyInterface_MoveKinematic(self.bodies, body.id, &at, &turn, dt);
+  }
+
+  pub awake(BodyId body) flag {
+    ret self.jolt.BodyInterface_IsActive(self.bodies, body.id);
+  }
+
+  pub awake_count() num {
+    ret self.jolt.PhysicsSystem_GetNumActiveBodies(self.system, JPH_BodyType_Rigid) as num;
+  }
+
+  pub poses(BodyId* bodies, num count, Vec3* positions, Quat* rotations) {
+    Jolt* j = self.jolt;
+    JPH_RVec3 at = JPH_Vec3{x = 0, y = 0, z = 0};
+    JPH_Quat q = JPH_Quat{x = 0, y = 0, z = 0, w = 1};
+    num i = 0;
+    for i < count {
+      j.BodyInterface_GetPositionAndRotation(self.bodies, bodies[i].id, &at, &q);
+      positions[i] = vec3(at.x, at.y, at.z);
+      rotations[i] = quat(q.x, q.y, q.z, q.w);
+      i += 1;
+    }
+  }
+
+  pub raycast(Vec3 from, Vec3 along) RayHit {
+    JPH_RVec3 origin = to_jolt(from);
+    JPH_Vec3 direction = to_jolt(along);
+    JPH_RayCastResult result = JPH_RayCastResult{bodyID = 0, fraction = 1, subShapeID2 = 0};
+    RayHit hit = RayHit{hit = false, body = BodyId{id = 0}, point = from + along, fraction = 1};
+    if self.jolt.NarrowPhaseQuery_CastRay(
+      self.query,
+      &origin,
+      &direction,
+      &result,
+      nil,
+      nil,
+      nil
+    ) {
+      hit.hit = true;
+      hit.body = BodyId{id = result.bodyID};
+      hit.fraction = result.fraction;
+      hit.point = from + along.scale(result.fraction);
+    }
+    ret hit;
+  }
+
+  pub set_gravity(Vec3 gravity) {
+    JPH_Vec3 g = to_jolt(gravity);
+    self.jolt.PhysicsSystem_SetGravity(self.system, &g);
+  }
+
+  pub count() num {
+    ret self.jolt.PhysicsSystem_GetNumBodies(self.system) as num;
+  }
+
+  pub name() str {
+    ret "Jolt Physics";
+  }
+}
