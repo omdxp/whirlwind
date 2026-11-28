@@ -17,6 +17,7 @@ use ..whirlwind.model;
 use ..whirlwind.png;
 use ..whirlwind.shadow;
 use ..whirlwind.frustum;
+use ..whirlwind.scene3d;
 use std.math;
 use std.c.mem;
 use std.result;
@@ -162,6 +163,10 @@ pub compound Render3D {
   Vec3 sun;
   FrameBlock block;
   Vec<MeshDraw> draws;
+  // What `MeshId` and `ModelId` handles index: each mesh and model where it
+  // stays put while frames queue draws of it, nil once unloaded.
+  Vec<GpuMesh*> meshes;
+  Vec<GpuModel*> models;
 }
 
 fun frame_descriptors(VkContext* c, Render3D* r) flag {
@@ -357,6 +362,8 @@ pub fun render3d_new(VkContext* c) Result<Render3D*, str> {
   memset(r, 0, sizeof(Render3D));
   r.ctx = c;
   r.draws.init(64);
+  r.meshes.init(16);
+  r.models.init(4);
   r.lights.init(16);
   if !frame_descriptors(c, r) || !material_descriptors(c, r) {
     r.free();
@@ -518,7 +525,7 @@ impl Render3D {
   }
 
   // Uploads `m` to the GPU.
-  pub upload(MeshData* m) Result<GpuMesh, str> {
+  upload_gpu(MeshData* m) Result<GpuMesh, str> {
     VkContext* c = self.ctx;
     let v = c.upload_buffer(
       m.vertices.data as raw*,
@@ -587,7 +594,7 @@ impl Render3D {
   }
 
   // Frees `m` once the GPU is done with the frames drawing it.
-  pub unload(GpuMesh m) {
+  unload_gpu(GpuMesh m) {
     VkContext* c = self.ctx;
     c.later(fun() {
       GpuMesh gone = m;
@@ -639,7 +646,7 @@ impl Render3D {
 
   // Uploads model `m`: its meshes, the images its materials read, and its
   // materials. An image that can't be decoded reads as untextured.
-  pub upload_model(Model* m) Result<GpuModel*, str> {
+  upload_gpu_model(Model* m) Result<GpuModel*, str> {
     GpuModel* g = malloc(sizeof(GpuModel));
     g.meshes.init(m.meshes.len());
     g.images.init(m.images.len());
@@ -647,9 +654,9 @@ impl Render3D {
     g.parts.init(m.parts.len());
     for md : m.meshes {
       MeshData data = md;
-      let up = self.upload(&data);
+      let up = self.upload_gpu(&data);
       if up.is_err() {
-        self.unload_model(g);
+        self.unload_gpu_model(g);
         ret .Err(up.unwrap_err());
       }
       g.meshes.push(up.unwrap());
@@ -698,7 +705,7 @@ impl Render3D {
       );
       u64 set = self.material_set(base, mr, normal, emissive);
       if set == 0 {
-        self.unload_model(g);
+        self.unload_gpu_model(g);
         ret .Err("too many materials");
       }
       g.materials.push(
@@ -717,9 +724,9 @@ impl Render3D {
   }
 
   // Frees model `g` once the GPU is done with the frames drawing it.
-  pub unload_model(GpuModel* g) {
+  unload_gpu_model(GpuModel* g) {
     for mesh : g.meshes {
-      self.unload(mesh);
+      self.unload_gpu(mesh);
     }
     VkContext* c = self.ctx;
     Render3D* me = self;
@@ -753,7 +760,7 @@ impl Render3D {
   // Sees the world from `eye` through `view` and a perspective of
   // vertical field of view `fov` and `aspect`, from `near` to `far`, and
   // fits the sun's shadow cascades to it.
-  pub look(Mat4 view, f32 fov, f32 aspect, f32 near, f32 far, Vec3 eye) {
+  look_through(Mat4 view, f32 fov, f32 aspect, f32 near, f32 far, Vec3 eye) {
     Mat4 proj = mat4_perspective(fov, aspect, near, far);
     view.store(&self.block.view[0]);
     proj.inverse().store(&self.block.inv_proj[0]);
@@ -805,7 +812,7 @@ impl Render3D {
 
   // Lights the world with the sun, its light travelling along `dir` in
   // `color`; colors are linear, and may be brighter than 1.
-  pub light(Vec3 dir, Vec3 color) {
+  sun_light(Vec3 dir, Vec3 color) {
     self.sun = dir;
     self.block.light_dir = [dir.x(), dir.y(), dir.z(), 0.0];
     self.block.light_color = [color.x(), color.y(), color.z(), 1.0];
@@ -813,7 +820,7 @@ impl Render3D {
 
   // Colors the sky straight up, at the horizon, and the ground below
   // it, in linear light; the world is lit by them as well as the sun.
-  pub sky(Vec3 zenith, Vec3 horizon, Vec3 ground) {
+  sky_colors(Vec3 zenith, Vec3 horizon, Vec3 ground) {
     self.block.zenith = [zenith.x(), zenith.y(), zenith.z(), 1.0];
     self.block.horizon = [horizon.x(), horizon.y(), horizon.z(), 1.0];
     self.block.ground = [ground.x(), ground.y(), ground.z(), 1.0];
@@ -829,7 +836,7 @@ impl Render3D {
   // Adds a point light this frame at `pos`, its linear `color` times its
   // brightness, reaching out to `range`. Lights past `MAX_LIGHTS` are
   // dropped.
-  pub point_light(Vec3 pos, Vec3 color, f32 range) {
+  add_point_light(Vec3 pos, Vec3 color, f32 range) {
     if self.lights.len() >= MAX_LIGHTS {
       ret;
     }
@@ -893,7 +900,7 @@ impl Render3D {
   }
 
   // Queues `mesh` placed by `model` in plain sRGB color `r`, `g`, `b`.
-  pub draw(GpuMesh* mesh, Mat4 model, f32 r, f32 g, f32 b) {
+  draw_gpu(GpuMesh* mesh, Mat4 model, f32 r, f32 g, f32 b) {
     MeshDraw d = MeshDraw{mesh = mesh, set = self.plain_set};
     d.data.base = [srgb_to_linear(r), srgb_to_linear(g), srgb_to_linear(b), 1];
     d.data.emissive = [0, 0, 0, 0];
@@ -903,7 +910,7 @@ impl Render3D {
 
   // Queues `mesh` placed by `model`, black but glowing with linear
   // `color`, as a light's bulb.
-  pub draw_glow(GpuMesh* mesh, Mat4 model, Vec3 color) {
+  draw_gpu_glow(GpuMesh* mesh, Mat4 model, Vec3 color) {
     MeshDraw d = MeshDraw{mesh = mesh, set = self.plain_set};
     d.data.base = [0, 0, 0, 1];
     d.data.emissive = [color.x(), color.y(), color.z(), 0];
@@ -912,7 +919,7 @@ impl Render3D {
   }
 
   // Queues every part of model `g`, the model placed by `world`.
-  pub draw_model(GpuModel* g, Mat4 world) {
+  draw_gpu_model(GpuModel* g, Mat4 world) {
     for part : g.parts {
       GpuMesh* mesh = g.meshes.get_ptr(part.mesh);
       MeshDraw d = MeshDraw{mesh = mesh, set = self.plain_set};
@@ -1057,6 +1064,21 @@ impl Render3D {
   // Frees everything, once the GPU is done with it.
   pub free() {
     VkContext* c = self.ctx;
+    // What a scene left uploaded goes with the renderer.
+    num m = 0;
+    for m < self.meshes.len() {
+      if self.meshes.get(m) != nil {
+        self.unload_mesh(MeshId{id = m as u32});
+      }
+      m += 1;
+    }
+    m = 0;
+    for m < self.models.len() {
+      if self.models.get(m) != nil {
+        self.unload_model(ModelId{id = m as u32});
+      }
+      m += 1;
+    }
     c.drain();
     if self.pipe.pipeline != 0 {
       self.pipe.free(c);
@@ -1099,6 +1121,93 @@ impl Render3D {
       }
     }
     self.draws.free();
+    self.meshes.free();
+    self.models.free();
     free(self);
+  }
+}
+
+impl Render3D as Scene3D {
+  pub upload_mesh(MeshData* m) Result<MeshId, str> {
+    let up = self.upload_gpu(m);
+    if up.is_err() {
+      ret .Err(up.unwrap_err());
+    }
+    GpuMesh* kept = malloc(sizeof(GpuMesh));
+    *kept = up.unwrap();
+    self.meshes.push(kept);
+    ret .Ok(MeshId{id = (self.meshes.len() - 1) as u32});
+  }
+
+  pub unload_mesh(MeshId mesh) {
+    GpuMesh* gone = self.meshes.get(mesh.id as num);
+    if gone == nil {
+      ret;
+    }
+    self.meshes.set(mesh.id as num, nil);
+    self.unload_gpu(*gone);
+    self.ctx.later(fun() {
+      free(gone);
+    });
+  }
+
+  pub upload_model(Model* m) Result<ModelId, str> {
+    let up = self.upload_gpu_model(m);
+    if up.is_err() {
+      ret .Err(up.unwrap_err());
+    }
+    self.models.push(up.unwrap());
+    ret .Ok(ModelId{id = (self.models.len() - 1) as u32});
+  }
+
+  pub unload_model(ModelId model) {
+    GpuModel* gone = self.models.get(model.id as num);
+    if gone == nil {
+      ret;
+    }
+    self.models.set(model.id as num, nil);
+    self.unload_gpu_model(gone);
+  }
+
+  pub look(Mat4 view, f32 fov, f32 aspect, f32 near, f32 far, Vec3 eye) {
+    self.look_through(view, fov, aspect, near, far, eye);
+  }
+
+  pub light(Vec3 dir, Vec3 color) {
+    self.sun_light(dir, color);
+  }
+
+  pub sky(Vec3 zenith, Vec3 horizon, Vec3 ground) {
+    self.sky_colors(zenith, horizon, ground);
+  }
+
+  pub point_light(Vec3 pos, Vec3 color, f32 range) {
+    self.add_point_light(pos, color, range);
+  }
+
+  pub draw(MeshId mesh, Mat4 world, Vec3 color) {
+    self.draw_gpu(
+      self.meshes.get(mesh.id as num),
+      world,
+      color.x(),
+      color.y(),
+      color.z()
+    );
+  }
+
+  pub draw_glow(MeshId mesh, Mat4 world, Vec3 color) {
+    self.draw_gpu_glow(self.meshes.get(mesh.id as num), world, color);
+  }
+
+  pub draw_model(ModelId model, Mat4 world) {
+    self.draw_gpu_model(self.models.get(model.id as num), world);
+  }
+
+  pub drawn_meshes() num {
+    ret self.drawn;
+  }
+
+  pub draw_calls() num {
+    ret self.calls;
   }
 }

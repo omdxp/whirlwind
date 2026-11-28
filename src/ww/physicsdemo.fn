@@ -11,7 +11,8 @@ use ..whirlwind.mesh;
 use ..whirlwind.physics;
 use ..whirlwind.physics_host;
 use ..whirlwind.physics_jolt;
-use ..gpu.render3d_vk;
+use ..whirlwind.scene3d;
+use ..whirlwind.scene3d_host;
 use std.rand;
 use std.math;
 use std.string;
@@ -106,7 +107,7 @@ pub fun run_physics(num frames, flag uncapped, str shot, num balls) PhysicsStats
     ret stats;
   }
   str why = "";
-  Render3D* r = host.vk.world_on(&why);
+  SceneRenderer* r = scene3d_open(host, &why);
   if r == nil {
     host.close();
     stats.frames = NO_WINDOW;
@@ -117,20 +118,18 @@ pub fun run_physics(num frames, flag uncapped, str shot, num balls) PhysicsStats
   MeshData sphere_data = mesh_sphere(0.5, 16, 24);
   defer cube_data.free();
   defer sphere_data.free();
-  let c = r.upload(&cube_data);
-  let s = r.upload(&sphere_data);
+  let c = r.upload_mesh(&cube_data);
+  let s = r.upload_mesh(&sphere_data);
   if c.is_err() || s.is_err() {
     host.close();
     stats.frames = NO_WINDOW;
     stats.error = "could not upload the meshes";
     ret stats;
   }
-  GpuMesh* cube = malloc(sizeof(GpuMesh));
-  GpuMesh* sphere = malloc(sizeof(GpuMesh));
-  defer free(cube);
-  defer free(sphere);
-  *cube = c.unwrap();
-  *sphere = s.unwrap();
+  MeshId cube = MeshId{id = 0};
+  MeshId sphere = MeshId{id = 0};
+  cube = c.unwrap();
+  sphere = s.unwrap();
 
   // The ground: a slab whose top is at y = 0.
   Vec3 ground_half = vec3(30, 0.5, 30);
@@ -208,9 +207,7 @@ pub fun run_physics(num frames, flag uncapped, str shot, num balls) PhysicsStats
     r.draw(
       cube,
       mat4_trs(vec3(0, -0.5, 0), quat_identity(), ground_half.scale(2)),
-      0.42,
-      0.52,
-      0.38
+      vec3(0.42, 0.52, 0.38)
     );
     num n = things.len();
     num k = 0;
@@ -225,9 +222,7 @@ pub fun run_physics(num frames, flag uncapped, str shot, num balls) PhysicsStats
       r.draw(
         t.ball ? sphere : cube,
         mat4_trs(positions[k], rotations[k], vec3_splat(t.size)),
-        t.color.x(),
-        t.color.y(),
-        t.color.z()
+        t.color
       );
       k += 1;
     }
@@ -268,8 +263,8 @@ pub fun run_physics(num frames, flag uncapped, str shot, num balls) PhysicsStats
   stats.awake = p.awake_count();
   on_step.free();
   on_draw.free();
-  r.unload(*cube);
-  r.unload(*sphere);
+  r.unload_mesh(cube);
+  r.unload_mesh(sphere);
   host.close();
   ret stats;
 }

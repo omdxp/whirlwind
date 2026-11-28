@@ -17,7 +17,8 @@ use ..whirlwind.model;
 use ..whirlwind.gltf;
 use ..whirlwind.camera3d;
 use ..whirlwind.keys;
-use ..gpu.render3d_vk;
+use ..whirlwind.scene3d;
+use ..whirlwind.scene3d_host;
 use std.io;
 use std.rand;
 use std.math;
@@ -37,7 +38,7 @@ pub compound WorldStats {
 
 // A thing standing on the ground: a mesh, where, how big, and its color.
 compound Prop {
-  GpuMesh* mesh;
+  MeshId mesh;
   Vec3 at;
   f32 size;
   f32 spin;
@@ -89,7 +90,7 @@ pub fun run_world(num frames, flag uncapped, str shot, str model_path, num light
     ret stats;
   }
   str why = "";
-  Render3D* r = host.vk.world_on(&why);
+  SceneRenderer* r = scene3d_open(host, &why);
   if r == nil {
     host.close();
     stats.frames = NO_WINDOW;
@@ -102,24 +103,21 @@ pub fun run_world(num frames, flag uncapped, str shot, str model_path, num light
   defer cube_data.free();
   defer sphere_data.free();
   defer ground_data.free();
-  GpuMesh* cube = malloc(sizeof(GpuMesh));
-  GpuMesh* sphere = malloc(sizeof(GpuMesh));
-  GpuMesh* ground = malloc(sizeof(GpuMesh));
-  defer free(cube);
-  defer free(sphere);
-  defer free(ground);
-  let c = r.upload(&cube_data);
-  let s = r.upload(&sphere_data);
-  let gr = r.upload(&ground_data);
+  MeshId cube = MeshId{id = 0};
+  MeshId sphere = MeshId{id = 0};
+  MeshId ground = MeshId{id = 0};
+  let c = r.upload_mesh(&cube_data);
+  let s = r.upload_mesh(&sphere_data);
+  let gr = r.upload_mesh(&ground_data);
   if c.is_err() || s.is_err() || gr.is_err() {
     host.close();
     stats.frames = NO_WINDOW;
     stats.error = "could not upload the meshes";
     ret stats;
   }
-  *cube = c.unwrap();
-  *sphere = s.unwrap();
-  *ground = gr.unwrap();
+  cube = c.unwrap();
+  sphere = s.unwrap();
+  ground = gr.unwrap();
   // A ring of props, alternating cubes and spheres, warm to cool.
   num count = 24;
   Prop* props = malloc(count * sizeof(Prop));
@@ -205,7 +203,8 @@ pub fun run_world(num frames, flag uncapped, str shot, str model_path, num light
     stats.objects += light_count;
   }
   // The model, scaled to stand six units tall in the middle of the ring.
-  GpuModel* shown = nil;
+  ModelId shown = ModelId{id = 0};
+  flag has_model = false;
   Mat4 placed = mat4_identity();
   if len(model_path) > 0 {
     let loaded = load_model(model_path);
@@ -229,6 +228,7 @@ pub fun run_world(num frames, flag uncapped, str shot, str model_path, num light
       ret stats;
     }
     shown = up.unwrap();
+    has_model = true;
     Vec3 lo = vec3_splat(0);
     Vec3 hi = vec3_splat(0);
     m.bounds(&lo, &hi);
@@ -293,8 +293,8 @@ pub fun run_world(num frames, flag uncapped, str shot, str model_path, num light
       160,
       cam.position
     );
-    r.draw(ground, mat4_identity(), 0.42, 0.55, 0.36);
-    if shown != nil {
+    r.draw(ground, mat4_identity(), vec3(0.42, 0.55, 0.36));
+    if has_model {
       r.draw_model(shown, placed);
     }
     num k = 0;
@@ -304,9 +304,7 @@ pub fun run_world(num frames, flag uncapped, str shot, str model_path, num light
       r.draw(
         p.mesh,
         mat4_trs(p.at, turn, vec3_splat(p.size)),
-        p.r,
-        p.g,
-        p.b
+        vec3(p.r, p.g, p.b)
       );
       k += 1;
     }
@@ -332,9 +330,7 @@ pub fun run_world(num frames, flag uncapped, str shot, str model_path, num light
       r.draw(
         k % 2 == 0 ? cube : sphere,
         rocks[k],
-        shade,
-        shade * 0.96,
-        shade * 0.9
+        vec3(shade, shade * 0.96, shade * 0.9)
       );
       k += 1;
     }
@@ -343,9 +339,9 @@ pub fun run_world(num frames, flag uncapped, str shot, str model_path, num light
     defer free(line1);
     str line2 = format(
       "{num} of {num} meshes drawn in {num} draw calls",
-      r.drawn,
+      r.drawn_meshes(),
       stats.objects,
-      r.calls
+      r.draw_calls()
     );
     defer free(line2);
     f32 widest = gfx.text_width(line1, 20);
@@ -372,10 +368,10 @@ pub fun run_world(num frames, flag uncapped, str shot, str model_path, num light
   stats.seconds = gfx.time() - started;
   on_step.free();
   on_draw.free();
-  r.unload(*cube);
-  r.unload(*sphere);
-  r.unload(*ground);
-  if shown != nil {
+  r.unload_mesh(cube);
+  r.unload_mesh(sphere);
+  r.unload_mesh(ground);
+  if has_model {
     r.unload_model(shown);
   }
   host.close();

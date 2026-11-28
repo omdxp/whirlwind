@@ -1,0 +1,54 @@
+// What game code draws a 3D world through, whichever renderer runs
+// underneath: `Render3D` on Vulkan today. Each renderer implements this
+// shape, so the compiler holds it to the contract; scene3d_host picks one
+// at build time, so scenes call it directly rather than through the shape,
+// and swapping renderers, Whirlwind's own included, is one line.
+//
+// Meshes and models are uploaded once and drawn by handle each frame; a
+// frame's draws are queued between the window's begin and end and drawn
+// together.
+
+use vmath;
+use mesh;
+use model;
+
+// A mesh as the renderer that uploaded it knows it.
+pub compound MeshId {
+  u32 id;
+}
+
+// A model, its meshes and materials, as the renderer that uploaded it
+// knows it.
+pub compound ModelId {
+  u32 id;
+}
+
+pub shape Scene3D {
+  // Uploads a mesh to draw by handle.
+  upload_mesh(MeshData* m) Result<MeshId, str>;
+  // Frees a mesh once nothing drawing it is in flight.
+  unload_mesh(MeshId mesh);
+  upload_model(Model* m) Result<ModelId, str>;
+  unload_model(ModelId model);
+
+  // Sees the world from `eye` through `view` and a perspective of vertical
+  // field of view `fov` (radians) and `aspect`, from `near` to `far`.
+  look(Mat4 view, f32 fov, f32 aspect, f32 near, f32 far, Vec3 eye);
+  // The sun: the way its light travels and its linear color.
+  light(Vec3 dir, Vec3 color);
+  // The sky's colors overhead, at the horizon and below it.
+  sky(Vec3 zenith, Vec3 horizon, Vec3 ground);
+  // A point light for this frame.
+  point_light(Vec3 pos, Vec3 color, f32 range);
+
+  // Queues `mesh` placed by `world` in plain sRGB `color`.
+  draw(MeshId mesh, Mat4 world, Vec3 color);
+  // Queues `mesh` black but glowing with linear `color`, as a bulb.
+  draw_glow(MeshId mesh, Mat4 world, Vec3 color);
+  // Queues every part of `model`, the model placed by `world`.
+  draw_model(ModelId model, Mat4 world);
+
+  // Meshes drawn last frame, and the draw calls they took.
+  drawn_meshes() num;
+  draw_calls() num;
+}

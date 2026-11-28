@@ -108,6 +108,11 @@ one, which is how CI runs it.
 - `camera` and `tilemap`: a following, zooming 2D camera, and tilemaps
   that draw only what the camera sees.
 - `input`: named actions bound to keys, mouse buttons and gamepad controls.
+- `scene3d`: what scenes draw a 3D world through: meshes and models
+  uploaded once and drawn by handle, a camera, the sun, the sky and point
+  lights. `render3d_vk` in `src/gpu/` implements it on Vulkan, and
+  `scene3d_host` picks the renderer at build time, so scenes call it
+  directly and changing renderers is one line.
 - `jobs`: a job system with work stealing: worker threads with a queue
   each, `parallel_for` over slices, and counters to wait on.
 - `physics`: what scenes simulate rigid bodies through: boxes, spheres and
