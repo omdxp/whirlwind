@@ -72,6 +72,11 @@ one, which is how CI runs it.
   physics engine and drawn through Vulkan, with how many bodies are awake.
   `-balls N` sets how many fall (400 by default); `-uncapped` works as in
   `swarm`.
+- `ww walk`: a character in third person on a level of stairs, a
+  platform, a ramp and a pile of crates to shove through. WASD walks
+  relative to the camera, the arrow keys turn it and space jumps; left
+  alone, the character tours the level itself, jumping when stuck.
+  `-uncapped` works as in `swarm`.
 - `ww cook IN OUT`: reads a glTF or glb model and writes it as a cooked
   model, which loads with no parsing:
   `ww cook assets/models/lantern/Lantern.gltf fun-out/lantern.wwm`.
@@ -102,7 +107,7 @@ one, which is how CI runs it.
   inline as base64, into a `model`: meshes, materials and the parts placing
   them. `model` also cooks a model to a file and loads it back.
 - `mesh`: triangle meshes on the CPU, eight floats a vertex, with cubes,
-  planes and spheres made in code.
+  planes, spheres and capsules made in code.
 - `sprite`: texture atlases, frame animation, and a canvas for drawing
   atlas images in code.
 - `camera` and `tilemap`: a following, zooming 2D camera, and tilemaps
@@ -120,6 +125,10 @@ one, which is how CI runs it.
   whole frame's poses at a time, and cast rays against. `physics_jolt`
   implements it on Jolt Physics, and `physics_host` picks the engine at
   build time, so scenes call it directly and changing engines is one line.
+  Characters are capsules the engine walks: they slide along walls,
+  climb steps, keep to the ground going down slopes and shove what they
+  walk into. `character` builds a walker on them, with gravity, jumping
+  and easing up to speed, the same on any engine.
   `src/jolt/` holds the joltc bindings, generated with `fun bindgen` by
   `scripts/gen-jolt.sh`.
 - `audio`: sound effects on OpenAL, plus tones generated in code.

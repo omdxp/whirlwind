@@ -44,6 +44,8 @@ pub compound BodyDesc {
   f32 friction;
   // From 0 (no bounce) to 1 (bounces back as fast as it hit).
   f32 restitution;
+  // In kilograms; 0 works it out from the collider as if it were water.
+  f32 mass;
 }
 
 // A body of `collider` at `position`, upright and still, with everyday
@@ -56,7 +58,47 @@ pub fun body_desc(Collider collider, Vec3 position, Motion motion) BodyDesc {
     motion = motion,
     velocity = vec3_splat(0),
     friction = 0.5,
-    restitution = 0
+    restitution = 0,
+    mass = 0
+  };
+}
+
+// A character the engine moves: an upright capsule that walks rather than
+// tumbles. It slides along walls, climbs steps and stays on the ground
+// going down slopes, but falls only as the velocity it's given says;
+// gravity and jumping are the game's to decide.
+pub compound CharacterId {
+  u32 id;
+}
+
+pub compound CharacterDesc {
+  // Where its feet are.
+  Vec3 position;
+  // From its feet to the top of its head, and its girth's radius.
+  f32 height;
+  f32 radius;
+  // The steepest ground it can stand on, in radians.
+  f32 max_slope;
+  // The highest step it walks up without jumping.
+  f32 step_height;
+  // Its weight, in kilograms, and the most force it pushes what it walks
+  // into with, in newtons.
+  f32 mass;
+  f32 strength;
+}
+
+// A person-sized character standing at `position`: 1.8 m tall, 0.3 m in
+// radius, 70 kg, walking up 50 degree slopes and 0.4 m steps and shoving
+// with up to 600 N.
+pub fun character_desc(Vec3 position) CharacterDesc {
+  ret CharacterDesc{
+    position = position,
+    height = 1.8,
+    radius = 0.3,
+    max_slope = 0.8727,
+    step_height = 0.4,
+    mass = 70,
+    strength = 600
   };
 }
 
@@ -94,6 +136,18 @@ pub shape Physics {
   // Every one of `count` bodies' position and rotation at once, the way a
   // frame reads them to draw.
   poses(BodyId* bodies, num count, Vec3* positions, Quat* rotations);
+
+  add_character(CharacterDesc desc) CharacterId;
+  remove_character(CharacterId character);
+  // Moves a character `dt` seconds at `velocity`, as far as the world lets
+  // it: blocked by walls, up steps, and kept on the ground going down.
+  move_character(CharacterId character, Vec3 velocity, f32 dt);
+  // Where its feet are.
+  character_position(CharacterId character) Vec3;
+  // The velocity it actually moved at, after what stopped it.
+  character_velocity(CharacterId character) Vec3;
+  // True while it stands on ground it can walk on.
+  character_grounded(CharacterId character) flag;
 
   // The first body along the segment from `from` to `from + along`.
   raycast(Vec3 from, Vec3 along) RayHit;

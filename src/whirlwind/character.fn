@@ -1,0 +1,173 @@
+// A walking character for game code: the way to walk and whether to jump
+// in, a character moved through the physics engine out. Gravity, jumping
+// and how quickly it gets up to speed live here, the same whichever
+// engine runs underneath.
+
+use vmath;
+use physics;
+use physics_host;
+use std.math;
+
+pub compound Walker {
+  CharacterId body;
+  // Its velocity after the last step, falling included.
+  Vec3 velocity;
+  // How fast it walks, in meters a second.
+  f32 speed;
+  // How fast it leaves the ground when it jumps.
+  f32 jump_speed;
+  f32 gravity;
+  // How quickly it reaches the speed it's asked for: higher is snappier.
+  f32 grip;
+}
+
+// A walker standing at `at`, person-sized, walking at 4.5 m/s and jumping
+// about a meter high.
+pub fun walker_new(PhysicsEngine* p, Vec3 at) Walker {
+  ret Walker{
+    body = p.add_character(character_desc(at)),
+    velocity = vec3_splat(0),
+    speed = 4.5,
+    jump_speed = 4.5,
+    gravity = 9.81,
+    grip = 12
+  };
+}
+
+impl Walker {
+  // Walks `dt` seconds toward `wish`, a direction on the ground no longer
+  // than 1 (shorter walks slower), jumping if `jump` and standing.
+  pub step(PhysicsEngine* p, Vec3 wish, flag jump, f32 dt) {
+    flag grounded = p.character_grounded(self.body);
+    Vec3 want = vec3(wish.x(), 0, wish.z());
+    if want.length() > 1 {
+      want = want.normalize();
+    }
+    want = want.scale(self.speed);
+    // Eases toward the wanted speed rather than jumping to it.
+    f32 ease = 1 - (exp((0 - self.grip * dt) as f64) as f32);
+    Vec3 flat = vec3(self.velocity.x(), 0, self.velocity.z()).lerp(want, ease);
+    f32 up = self.velocity.y();
+    if grounded && up <= 0 {
+      up = jump ? self.jump_speed : 0;
+    }
+    up -= self.gravity * dt;
+    p.move_character(self.body, vec3(flat.x(), up, flat.z()), dt);
+    self.velocity = p.character_velocity(self.body);
+  }
+
+  // Where its feet are.
+  pub position(PhysicsEngine* p) Vec3 {
+    ret p.character_position(self.body);
+  }
+
+  pub grounded(PhysicsEngine* p) flag {
+    ret p.character_grounded(self.body);
+  }
+}
+
+// A world with a floor, for the tests below; false without an engine.
+fun floor_world(PhysicsEngine* p) flag {
+  if len(physics_open(p, 64)) > 0 {
+    ret false;
+  }
+  _ = p.add(
+    body_desc(.Box(vec3(20, 0.5, 20)), vec3(0, -0.5, 0), .Static)
+  );
+  ret true;
+}
+
+fun walk(Walker* w, PhysicsEngine* p, Vec3 wish, num steps) {
+  num i = 0;
+  for i < steps {
+    w.step(p, wish, false, 1.0 / 60.0);
+    p.step(1.0 / 60.0);
+    i += 1;
+  }
+}
+
+test "a walker dropped above the floor lands and stands on it" {
+  PhysicsEngine p;
+  if !floor_world(&p) {
+    ret;
+  }
+  defer physics_close(&p);
+  Walker w = walker_new(&p, vec3(0, 2, 0));
+  walk(&w, &p, vec3_splat(0), 120);
+  assert w.grounded(&p), "expected it standing";
+  f32 y = w.position(&p).y();
+  assert y > -0.05 && y < 0.1, format("expected its feet on the floor, got {f32}", y);
+}
+
+test "a walker walks, and stops at a wall" {
+  PhysicsEngine p;
+  if !floor_world(&p) {
+    ret;
+  }
+  defer physics_close(&p);
+  _ = p.add(body_desc(.Box(vec3(0.5, 2, 5)), vec3(4, 2, 0), .Static));
+  Walker w = walker_new(&p, vec3(0, 0, 0));
+  walk(&w, &p, vec3_splat(0), 30);
+  walk(&w, &p, vec3(1, 0, 0), 240);
+  f32 x = w.position(&p).x();
+  // The wall's near face is at 3.5, less the walker's radius.
+  assert x > 3.0 && x < 3.25, format("expected it stopped by the wall, got x = {f32}", x);
+}
+
+test "a walker climbs a step but not a wall" {
+  PhysicsEngine p;
+  if !floor_world(&p) {
+    ret;
+  }
+  defer physics_close(&p);
+  // A 0.25 m step from x = 2 on, and a 1.5 m ledge from z = 3 on.
+  _ = p.add(
+    body_desc(.Box(vec3(3, 0.125, 1)), vec3(5, 0.125, 0), .Static)
+  );
+  _ = p.add(
+    body_desc(.Box(vec3(1, 0.75, 3)), vec3(0, 0.75, 6), .Static)
+  );
+  Walker w = walker_new(&p, vec3(0, 0, 0));
+  walk(&w, &p, vec3_splat(0), 30);
+  walk(&w, &p, vec3(1, 0, 0), 90);
+  Vec3 on_step = w.position(&p);
+  assert on_step.x() > 3 && on_step.y() > 0.2, format(
+    "expected it up the step, at ({f32}, {f32})",
+    on_step.x(),
+    on_step.y()
+  );
+  Walker v = walker_new(&p, vec3(0, 0, 0));
+  walk(&v, &p, vec3_splat(0), 30);
+  walk(&v, &p, vec3(0, 0, 1), 120);
+  Vec3 at_ledge = v.position(&p);
+  assert at_ledge.z() < 3 && at_ledge.y() < 0.1, format(
+    "expected it stopped below the ledge, at z = {f32}, y = {f32}",
+    at_ledge.z(),
+    at_ledge.y()
+  );
+}
+
+test "a walker jumps and comes back down" {
+  PhysicsEngine p;
+  if !floor_world(&p) {
+    ret;
+  }
+  defer physics_close(&p);
+  Walker w = walker_new(&p, vec3(0, 0, 0));
+  walk(&w, &p, vec3_splat(0), 30);
+  w.step(&p, vec3_splat(0), true, 1.0 / 60.0);
+  f32 top = 0;
+  num i = 0;
+  for i < 90 {
+    w.step(&p, vec3_splat(0), false, 1.0 / 60.0);
+    p.step(1.0 / 60.0);
+    f32 y = w.position(&p).y();
+    if y > top {
+      top = y;
+    }
+    i += 1;
+  }
+  // 4.5 m/s up under 9.81 m/s/s rises about a meter.
+  assert top > 0.9 && top < 1.15, format("expected a meter-high jump, got {f32}", top);
+  assert w.grounded(&p), "expected it landed";
+}

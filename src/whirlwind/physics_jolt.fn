@@ -19,12 +19,22 @@ const JPH_ObjectLayer LAYER_MOVING = 1;
 pub compound JoltPhysics {
   Jolt* jolt;
   JPH_JobSystem* jobs;
+  // Scratch memory for stepping this world: Jolt's own is shared by the
+  // whole program and is not safe to use from two threads at once.
+  JPH_TempAllocator* scratch;
   JPH_ObjectLayerPairFilter* pairs;
   JPH_BroadPhaseLayerInterface* broad;
   JPH_ObjectVsBroadPhaseLayerFilter* broad_pairs;
   JPH_PhysicsSystem* system;
   JPH_BodyInterface* bodies;
   JPH_NarrowPhaseQuery* query;
+  // What `CharacterId`s index, nil once removed.
+  Vec<JoltCharacter> characters;
+}
+
+compound JoltCharacter {
+  JPH_CharacterVirtual* jolt;
+  f32 step_height;
 }
 
 // Where joltc may be: the one scripts/fetch-jolt.sh built, then wherever
@@ -61,12 +71,15 @@ Once jolt_started;
 Jolt* jolt_shared;
 str jolt_failed;
 Mutex jolt_worlds_lock;
+Mutex jolt_scratch_lock;
 
 fun jolt_start() str {
   if jolt_started.begin() {
     jolt_failed = "";
     jolt_worlds_lock = mutex_new();
     _ = jolt_worlds_lock.init();
+    jolt_scratch_lock = mutex_new();
+    _ = jolt_scratch_lock.init();
     Vec<str> paths = joltc_paths();
     defer paths.free();
     str why = "";
@@ -103,6 +116,7 @@ pub fun jolt_physics_open(JoltPhysics* out, num max_bodies) str {
   out.jolt = jolt_shared;
   Jolt* j = out.jolt;
   out.jobs = j.JobSystemThreadPool_Create(nil);
+  out.scratch = j.TempAllocator_Create(8 * 1024 * 1024);
   out.pairs = j.ObjectLayerPairFilterTable_Create(2);
   j.ObjectLayerPairFilterTable_EnableCollision(out.pairs, LAYER_STILL, LAYER_MOVING);
   j.ObjectLayerPairFilterTable_EnableCollision(out.pairs, LAYER_MOVING, LAYER_MOVING);
@@ -130,6 +144,7 @@ pub fun jolt_physics_open(JoltPhysics* out, num max_bodies) str {
   _ = jolt_worlds_lock.unlock();
   out.bodies = j.PhysicsSystem_GetBodyInterface(out.system);
   out.query = j.PhysicsSystem_GetNarrowPhaseQuery(out.system);
+  out.characters.init(4);
   ret "";
 }
 
@@ -140,11 +155,18 @@ pub fun jolt_physics_close(JoltPhysics* p) {
     ret;
   }
   Jolt* j = p.jolt;
+  for ch : p.characters {
+    if ch.jolt != nil {
+      j.CharacterBase_Destroy(ch.jolt);
+    }
+  }
+  p.characters.free();
   // Destroying the system destroys its layer tables too.
   _ = jolt_worlds_lock.lock();
   j.PhysicsSystem_Destroy(p.system);
   _ = jolt_worlds_lock.unlock();
   j.JobSystem_Destroy(p.jobs);
+  j.TempAllocator_Destroy(p.scratch);
   p.jolt = nil;
 }
 
@@ -185,6 +207,17 @@ impl JoltPhysics as Physics {
     j.BodyCreationSettings_SetRestitution(s, desc.restitution);
     JPH_Vec3 v = to_jolt(desc.velocity);
     j.BodyCreationSettings_SetLinearVelocity(s, &v);
+    if desc.mass > 0 && desc.motion == Motion.Dynamic {
+      // The shape's own spread of mass, scaled to weigh what was asked.
+      JPH_MassProperties weighed;
+      j.Shape_GetMassProperties(collision_shape, &weighed);
+      j.MassProperties_ScaleToMass(&weighed, desc.mass);
+      j.BodyCreationSettings_SetMassPropertiesOverride(s, &weighed);
+      j.BodyCreationSettings_SetOverrideMassProperties(
+        s,
+        JPH_OverrideMassProperties_MassAndInertiaProvided
+      );
+    }
     JPH_Activation wake = desc.motion == Motion.Static ? JPH_Activation_DontActivate : JPH_Activation_Activate;
     JPH_BodyID id = j.BodyInterface_CreateAndAddBody(self.bodies, s, wake);
     j.BodyCreationSettings_Destroy(s);
@@ -198,7 +231,7 @@ impl JoltPhysics as Physics {
   }
 
   pub step(f32 dt) {
-    _ = self.jolt.PhysicsSystem_Update(self.system, dt, 1, self.jobs);
+    _ = self.jolt.PhysicsSystem_Update2(self.system, dt, 1, self.scratch, self.jobs);
   }
 
   pub position(BodyId body) Vec3 {
@@ -254,6 +287,103 @@ impl JoltPhysics as Physics {
       rotations[i] = quat(q.x, q.y, q.z, q.w);
       i += 1;
     }
+  }
+
+  pub add_character(CharacterDesc desc) CharacterId {
+    Jolt* j = self.jolt;
+    f32 half = (desc.height - 2 * desc.radius) / 2;
+    if half < 0.01 {
+      half = 0.01;
+    }
+    // A capsule lifted so the character's position is its feet.
+    JPH_CapsuleShape* capsule = j.CapsuleShape_Create(half, desc.radius);
+    JPH_Vec3 lift = JPH_Vec3{x = 0, y = desc.height / 2, z = 0};
+    JPH_RotatedTranslatedShape* body = j.RotatedTranslatedShape_Create(&lift, nil, capsule);
+    JPH_CharacterVirtualSettings settings;
+    j.CharacterVirtualSettings_Init(&settings);
+    settings.base.shape_ = body;
+    settings.base.maxSlopeAngle = desc.max_slope;
+    // Only contacts below the lower sphere's middle hold it up.
+    settings.base.supportingVolume = JPH_Plane{
+      normal = JPH_Vec3{x = 0, y = 1, z = 0},
+      distance = 0 - desc.radius
+    };
+    settings.mass = desc.mass;
+    settings.maxStrength = desc.strength;
+    JPH_RVec3 at = to_jolt(desc.position);
+    JPH_Quat upright = JPH_Quat{x = 0, y = 0, z = 0, w = 1};
+    JPH_CharacterVirtual* made = j.CharacterVirtual_Create(
+      &settings,
+      &at,
+      &upright,
+      0,
+      self.system
+    );
+    // The character holds its shape, and the shape the capsule.
+    j.Shape_Destroy(body);
+    j.Shape_Destroy(capsule);
+    self.characters.push(JoltCharacter{jolt = made, step_height = desc.step_height});
+    ret CharacterId{id = (self.characters.len() - 1) as u32};
+  }
+
+  pub remove_character(CharacterId character) {
+    JoltCharacter* ch = self.characters.get_ptr(character.id as num);
+    if ch.jolt != nil {
+      self.jolt.CharacterBase_Destroy(ch.jolt);
+      ch.jolt = nil;
+    }
+  }
+
+  pub move_character(CharacterId character, Vec3 velocity, f32 dt) {
+    Jolt* j = self.jolt;
+    JoltCharacter* ch = self.characters.get_ptr(character.id as num);
+    JPH_Vec3 v = to_jolt(velocity);
+    j.CharacterVirtual_SetLinearVelocity(ch.jolt, &v);
+    JPH_ExtendedUpdateSettings walk = JPH_ExtendedUpdateSettings{
+      stickToFloorStepDown = JPH_Vec3{x = 0, y = -0.5, z = 0},
+      walkStairsStepUp = JPH_Vec3{x = 0, y = ch.step_height, z = 0},
+      walkStairsMinStepForward = 0.02,
+      walkStairsStepForwardTest = 0.15,
+      // A step's face must be within 75 degrees of facing the way it walks.
+      walkStairsCosAngleForwardContact = 0.2588,
+      walkStairsStepDownExtra = JPH_Vec3{x = 0, y = 0, z = 0}
+    };
+    // joltc moves characters with the scratch memory the whole program
+    // shares, so one character moves at a time.
+    _ = jolt_scratch_lock.lock();
+    j.CharacterVirtual_ExtendedUpdate(
+      ch.jolt,
+      dt,
+      &walk,
+      LAYER_MOVING,
+      self.system,
+      nil,
+      nil
+    );
+    _ = jolt_scratch_lock.unlock();
+  }
+
+  pub character_position(CharacterId character) Vec3 {
+    JPH_RVec3 at = JPH_Vec3{x = 0, y = 0, z = 0};
+    self.jolt.CharacterVirtual_GetPosition(
+      self.characters.get_ptr(character.id as num).jolt,
+      &at
+    );
+    ret from_jolt(at);
+  }
+
+  pub character_velocity(CharacterId character) Vec3 {
+    JPH_Vec3 v = JPH_Vec3{x = 0, y = 0, z = 0};
+    self.jolt.CharacterVirtual_GetLinearVelocity(
+      self.characters.get_ptr(character.id as num).jolt,
+      &v
+    );
+    ret from_jolt(v);
+  }
+
+  pub character_grounded(CharacterId character) flag {
+    JPH_CharacterVirtual* c = self.characters.get_ptr(character.id as num).jolt;
+    ret self.jolt.CharacterBase_GetGroundState(c) == JPH_GroundState_OnGround;
   }
 
   pub raycast(Vec3 from, Vec3 along) RayHit {

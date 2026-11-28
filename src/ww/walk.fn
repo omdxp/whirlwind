@@ -1,0 +1,373 @@
+// `ww walk`: a character walking a level in third person: stairs up to a
+// platform, a ramp down, crates to shove. WASD walks, the arrows turn the
+// camera, space jumps. Left alone, it walks itself round the level.
+
+use ..whirlwind.types;
+use ..whirlwind.gfx;
+use ..whirlwind.gfx_host;
+use ..whirlwind.app;
+use ..whirlwind.color;
+use ..whirlwind.vmath;
+use ..whirlwind.mesh;
+use ..whirlwind.keys;
+use ..whirlwind.input;
+use ..whirlwind.physics;
+use ..whirlwind.physics_host;
+use ..whirlwind.physics_jolt;
+use ..whirlwind.character;
+use ..whirlwind.scene3d;
+use ..whirlwind.scene3d_host;
+use std.math;
+use std.string;
+use std.vec;
+use std.c.mem;
+
+pub compound WalkStats {
+  num frames;
+  f64 seconds;
+  // How many of the tour's stops the walker reached on its own.
+  num reached;
+  Vec3 at;
+  str error;
+}
+
+// A box in the level: still, or a crate the walker can shove.
+compound Block {
+  BodyId body;
+  Vec3 half;
+  Vec3 color;
+  flag moves;
+}
+
+// Where the walker goes when nobody steers it, in order, round and round.
+fun tour() Vec<Vec3> {
+  Vec<Vec3> stops;
+  stops.init(6);
+  stops.push(vec3(2, 0, 0));
+  stops.push(vec3(11, 2, 0));
+  stops.push(vec3(12, 2, -1.2));
+  stops.push(vec3(12, 0, -10));
+  stops.push(vec3(-4, 0, 1.8));
+  // Through the crate pile, shoving it aside.
+  stops.push(vec3(-9, 0, 1.8));
+  stops.push(vec3(0, 0, 5));
+  ret stops;
+}
+
+fun add_block(
+  PhysicsEngine* p,
+  Vec<Block>* level,
+  Vec3 center,
+  Vec3 half,
+  Quat turn,
+  Vec3 color,
+  flag moves
+) {
+  BodyDesc d = body_desc(.Box(half), center, moves ? .Dynamic : .Static);
+  d.rotation = turn;
+  d.friction = 0.7;
+  if moves {
+    // Light enough for the walker to shove.
+    d.mass = 10;
+  }
+  level.push(Block{body = p.add(d), half = half, color = color, moves = moves});
+}
+
+// Builds the level: the ground, eight steps up to a platform, a ramp down
+// its far side, a wall to walk along, and a pile of crates.
+fun build_level(PhysicsEngine* p, Vec<Block>* level) {
+  Quat level_turn = quat_identity();
+  add_block(
+    p,
+    level,
+    vec3(0, -0.5, 0),
+    vec3(40, 0.5, 40),
+    level_turn,
+    vec3(0.42, 0.5, 0.38),
+    false
+  );
+  num i = 0;
+  for i < 8 {
+    f32 rise = ((i + 1) as f32) * 0.125;
+    add_block(
+      p,
+      level,
+      vec3(4.3 + (i as f32) * 0.6, rise, 0),
+      vec3(0.3, rise, 1.5),
+      level_turn,
+      vec3(0.62 + (i as f32) * 0.02, 0.58, 0.52),
+      false
+    );
+    i += 1;
+  }
+  add_block(
+    p,
+    level,
+    vec3(12, 1, 0),
+    vec3(3, 1, 1.5),
+    level_turn,
+    vec3(0.55, 0.52, 0.6),
+    false
+  );
+  // Tilted down toward -z, its high end against the platform's side.
+  add_block(
+    p,
+    level,
+    vec3(12, 0.95, -4.85),
+    vec3(1.5, 0.1, 3.5),
+    quat_axis_angle(vec3(1, 0, 0), -0.3),
+    vec3(0.5, 0.56, 0.62),
+    false
+  );
+  add_block(
+    p,
+    level,
+    vec3(-2, 1, -6),
+    vec3(6, 1, 0.3),
+    level_turn,
+    vec3(0.6, 0.5, 0.42),
+    false
+  );
+  num x = 0;
+  for x < 3 {
+    num z = 0;
+    for z < 3 {
+      num y = 0;
+      for y < 2 {
+        add_block(
+          p,
+          level,
+          vec3(
+            -7 + (x as f32) * 0.82,
+            0.4 + (y as f32) * 0.8,
+            1 + (z as f32) * 0.82
+          ),
+          vec3_splat(0.4),
+          level_turn,
+          vec3(0.78, 0.55 + ((x + z + y) % 2) as f32 * 0.1, 0.3),
+          true
+        );
+        y += 1;
+      }
+      z += 1;
+    }
+    x += 1;
+  }
+}
+
+// Runs the scene: `frames` above zero stops it after that many,
+// `uncapped` turns vsync off, and a non-empty `shot` saves the last frame.
+pub fun run_walk(num frames, flag uncapped, str shot) WalkStats {
+  WalkStats stats = WalkStats{
+    frames = 0,
+    seconds = 0,
+    reached = 0,
+    at = vec3_splat(0),
+    error = ""
+  };
+  PhysicsEngine* p = malloc(sizeof(PhysicsEngine));
+  defer free(p);
+  str failed = physics_open(p, 1024);
+  if len(failed) > 0 {
+    stats.frames = NO_WINDOW;
+    stats.error = failed;
+    ret stats;
+  }
+  defer physics_close(p);
+  GfxHost* host = malloc(sizeof(GfxHost));
+  defer free(host);
+  str opened = gfx_open(host, "vulkan", 1280, 720, "Whirlwind walk", !uncapped);
+  if len(opened) > 0 {
+    stats.frames = NO_WINDOW;
+    stats.error = opened;
+    ret stats;
+  }
+  str why = "";
+  SceneRenderer* r = scene3d_open(host, &why);
+  if r == nil {
+    host.close();
+    stats.frames = NO_WINDOW;
+    stats.error = why;
+    ret stats;
+  }
+  MeshData cube_data = mesh_cube(1);
+  MeshData body_data = mesh_capsule(0.3, 0.6, 12, 20);
+  defer cube_data.free();
+  defer body_data.free();
+  let c = r.upload_mesh(&cube_data);
+  let b = r.upload_mesh(&body_data);
+  if c.is_err() || b.is_err() {
+    host.close();
+    stats.frames = NO_WINDOW;
+    stats.error = "could not upload the meshes";
+    ret stats;
+  }
+  MeshId cube = c.unwrap();
+  MeshId body = b.unwrap();
+
+  Vec<Block>* level = malloc(sizeof(Vec<Block>));
+  defer free(level);
+  level.init(64);
+  defer level.free();
+  build_level(p, level);
+  Walker* walker = malloc(sizeof(Walker));
+  defer free(walker);
+  *walker = walker_new(p, vec3(0, 0, 5));
+  Vec<Vec3> stops = tour();
+  defer stops.free();
+  // Kept between frames behind pointers: the closures get copies of what
+  // they capture.
+  num* stop = malloc(sizeof(num));
+  defer free(stop);
+  *stop = 0;
+  num* reached = malloc(sizeof(num));
+  defer free(reached);
+  *reached = 0;
+  // The camera's heading round the walker, and whether a person steers.
+  f32* yaw = malloc(sizeof(f32));
+  defer free(yaw);
+  *yaw = 0.5;
+  flag* steered = malloc(sizeof(flag));
+  defer free(steered);
+  *steered = false;
+  // Seconds it has wanted to move but barely has: it jumps once stuck.
+  f32* stuck = malloc(sizeof(f32));
+  defer free(stuck);
+  *stuck = 0;
+  BodyId* ids = malloc(level.len() * sizeof(BodyId));
+  Vec3* positions = malloc(level.len() * sizeof(Vec3));
+  Quat* rotations = malloc(level.len() * sizeof(Quat));
+  defer free(ids);
+  defer free(positions);
+  defer free(rotations);
+  num k = 0;
+  for k < level.len() {
+    ids[k] = level.get_ptr(k).body;
+    k += 1;
+  }
+  Gfx gfx = host.gfx();
+
+  let on_step = fun(f32 dt) {
+    *yaw += key_axis(gfx, KEY_RIGHT, KEY_LEFT) * 1.8 * dt;
+    f32 ahead = key_axis(gfx, KEY_W, KEY_S);
+    f32 aside = key_axis(gfx, KEY_D, KEY_A);
+    flag jump = gfx.key_down(KEY_SPACE);
+    if ahead != 0 || aside != 0 || jump {
+      *steered = true;
+    }
+    // Walking is relative to where the camera looks.
+    Vec3 forward = vec3(sin(*yaw as f64) as f32, 0, 0 - (cos(*yaw as f64) as f32));
+    Vec3 right = vec3(0 - forward.z(), 0, forward.x());
+    Vec3 wish = forward.scale(ahead) + right.scale(aside);
+    Vec3 at = walker.position(p);
+    if !*steered {
+      Vec3 to = stops.get(*stop) - at;
+      Vec3 flat = vec3(to.x(), 0, to.z());
+      if flat.length() < 0.6 {
+        *stop = (*stop + 1) % stops.len();
+        *reached += 1;
+      }
+      wish = flat.length() > 0.01 ? flat.normalize() : vec3_splat(0);
+      f32 moving = vec3(walker.velocity.x(), 0, walker.velocity.z()).length();
+      *stuck = moving < 0.5 ? * stuck + dt : 0;
+      if *stuck > 0.5 {
+        jump = true;
+        *stuck = 0;
+      }
+      // The camera swings round behind the way it walks.
+      if flat.length() > 0.5 {
+        f32 heading = atan2_f32(flat.x(), 0 - flat.z());
+        f32 turn = heading - *yaw;
+        for turn > 3.14159 {
+          turn -= 6.28318;
+        }
+        for turn < -3.14159 {
+          turn += 6.28318;
+        }
+        *yaw += turn * min_f32(1, 2 * dt);
+      }
+    }
+    walker.step(p, wish, jump, dt);
+    p.step(dt);
+  };
+  let on_draw = fun(f32 alpha) {
+    _ = alpha;
+    Vec3 feet = walker.position(p);
+    Vec3 forward = vec3(sin(*yaw as f64) as f32, 0, 0 - (cos(*yaw as f64) as f32));
+    Vec3 target = feet + vec3(0, 1.3, 0);
+    Vec3 eye = target - forward.scale(6) + vec3(0, 2.2, 0);
+    r.look(
+      mat4_look_at(eye, target, vec3(0, 1, 0)),
+      0.95,
+      gfx.width() / gfx.height(),
+      0.1,
+      200,
+      eye
+    );
+    p.poses(ids, level.len(), positions, rotations);
+    num i = 0;
+    for i < level.len() {
+      Block* blk = level.get_ptr(i);
+      r.draw(
+        cube,
+        mat4_trs(positions[i], rotations[i], blk.half.scale(2)),
+        blk.color
+      );
+      i += 1;
+    }
+    Vec3 heading = vec3(walker.velocity.x(), 0, walker.velocity.z());
+    f32 facing = heading.length() > 0.2 ? atan2_f32(heading.x(), heading.z()) : *yaw;
+    r.draw(
+      body,
+      mat4_trs(
+        feet + vec3(0, 0.9, 0),
+        quat_axis_angle(vec3(0, 1, 0), facing),
+        vec3_splat(1)
+      ),
+      vec3(0.85, 0.3, 0.25)
+    );
+    Color ink = rgba(240, 240, 240, 255);
+    str line1 = format("{num} fps on {str}", gfx.fps(), gfx.name());
+    defer free(line1);
+    str line2 = format(
+      "{str}, {str}, {num} stops reached",
+      walker.grounded(p) ? "on the ground" : "in the air",
+      *steered ? "you steer" : "walking itself",
+      *reached
+    );
+    defer free(line2);
+    str line3 = "WASD walks, arrows turn, space jumps";
+    f32 widest = gfx.text_width(line1, 20);
+    for w : [gfx.text_width(line2, 10), gfx.text_width(line3, 10)] {
+      if w > widest {
+        widest = w;
+      }
+    }
+    gfx.rect(
+      Rectangle{x = 8, y = 8, width = widest + 16, height = 70},
+      rgba(0, 0, 0, 160)
+    );
+    gfx.text(line1, 16, 14, 20, ink);
+    gfx.text(line2, 16, 40, 10, ink);
+    gfx.text(line3, 16, 56, 10, ink);
+  };
+  f64 started = gfx.time();
+  stats.frames = loop_gfx(
+    gfx,
+    rgba(150, 185, 220, 255),
+    frames,
+    shot,
+    60,
+    on_step,
+    on_draw
+  );
+  stats.seconds = gfx.time() - started;
+  stats.reached = *reached;
+  stats.at = walker.position(p);
+  on_step.free();
+  on_draw.free();
+  r.unload_mesh(cube);
+  r.unload_mesh(body);
+  host.close();
+  ret stats;
+}

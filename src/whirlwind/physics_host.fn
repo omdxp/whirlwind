@@ -86,3 +86,25 @@ test "poses read every body at once" {
   assert turn[1].v[3] > 0.999, "expected it upright";
   assert p.awake_count() == 0, "expected static bodies asleep";
 }
+
+test "a body weighs the mass it was given" {
+  PhysicsEngine p;
+  if len(physics_open(&p, 16)) > 0 {
+    ret;
+  }
+  defer physics_close(&p);
+  p.set_gravity(vec3_splat(0));
+  BodyDesc light = body_desc(.Box(vec3_splat(0.5)), vec3(0, 0, 0), .Dynamic);
+  light.mass = 2;
+  BodyDesc heavy = body_desc(.Box(vec3_splat(0.5)), vec3(5, 0, 0), .Dynamic);
+  heavy.mass = 20;
+  BodyId a = p.add(light);
+  BodyId b = p.add(heavy);
+  p.impulse(a, vec3(10, 0, 0));
+  p.impulse(b, vec3(10, 0, 0));
+  // The same push moves the lighter one ten times as fast.
+  f32 va = p.velocity(a).x();
+  f32 vb = p.velocity(b).x();
+  assert va > 4.9 && va < 5.1, format("expected 5 m/s, got {f32}", va);
+  assert vb > 0.49 && vb < 0.51, format("expected 0.5 m/s, got {f32}", vb);
+}

@@ -6,6 +6,7 @@
 use vmath;
 use std.vec;
 use std.math;
+use std.io;
 
 // Floats per vertex: position, normal, texture coordinate.
 pub const num MESH_FLOATS = 8;
@@ -227,6 +228,76 @@ pub fun mesh_sphere(f32 radius, num rings, num segments) MeshData {
     r += 1;
   }
   ret m;
+}
+
+// A capsule standing along y, centered on the origin: two half spheres of
+// radius `radius` joined by a straight band `2 * half_height` tall.
+// `rings` bands from pole to pole across both halves (rounded up to even)
+// and `segments` around.
+pub fun mesh_capsule(f32 radius, f32 half_height, num rings, num segments) MeshData {
+  MeshData m = mesh_new();
+  f32 pi = PI as f32;
+  num half_rings = (rings + 1) / 2;
+  // The equator's row twice, once for each half, with the band between.
+  num rows = 2 * half_rings + 2;
+  num r = 0;
+  for r < rows {
+    flag top = r <= half_rings;
+    num ring = top ? r : r - 1;
+    f32 theta = (ring as f32) / ((2 * half_rings) as f32) * pi;
+    f32 lift = top ? half_height : 0 - half_height;
+    f32 v = (r as f32) / ((rows - 1) as f32);
+    num s = 0;
+    for s <= segments {
+      f32 u = (s as f32) / (segments as f32);
+      f32 phi = u * 2 * pi;
+      Vec3 n = vec3(
+        (sin(theta as f64) * cos(phi as f64)) as f32,
+        cos(theta as f64) as f32,
+        (sin(theta as f64) * sin(phi as f64)) as f32
+      );
+      _ = m.vertex(n.scale(radius) + vec3(0, lift, 0), n, u, v);
+      s += 1;
+    }
+    r += 1;
+  }
+  num row = segments + 1;
+  r = 0;
+  for r < rows - 1 {
+    num s = 0;
+    for s < segments {
+      u32 a = (r * row + s) as u32;
+      u32 b = a + row as u32;
+      m.triangle(a, a + 1, b);
+      m.triangle(a + 1, b + 1, b);
+      s += 1;
+    }
+    r += 1;
+  }
+  ret m;
+}
+
+test "a capsule reaches its radius past its middle at each end" {
+  MeshData m = mesh_capsule(0.5, 1, 8, 12);
+  defer m.free();
+  f32 top = -100;
+  f32 bottom = 100;
+  num i = 0;
+  for i < m.vertex_count() {
+    f32 y = m.vertices.get(i * 8 + 1);
+    if y > top {
+      top = y;
+    }
+    if y < bottom {
+      bottom = y;
+    }
+    i += 1;
+  }
+  assert top > 1.49 && top < 1.51, format("expected the top at 1.5, got {f32}", top);
+  assert bottom > -1.51 && bottom < -1.49, format(
+    "expected the bottom at -1.5, got {f32}",
+    bottom
+  );
 }
 
 test "a cube has four corners and two triangles per face" {
