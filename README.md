@@ -74,7 +74,8 @@ one, which is how CI runs it.
   `swarm`.
 - `ww walk`: a fox in third person on a level of stairs, a platform, a
   ramp and a pile of crates to shove through, looking about while it
-  stands and walking or running by how fast it goes. WASD walks
+  stands and walking or running by how fast it goes. The level is the
+  scene file `assets/scenes/walk.toml`; `-scene FILE` loads another. WASD walks
   relative to the camera, the arrow keys turn it and space jumps; left
   alone, the character tours the level itself, jumping when stuck.
   `-uncapped` works as in `swarm`.
@@ -119,6 +120,8 @@ one, which is how CI runs it.
   lights. `render3d_vk` in `src/gpu/` implements it on Vulkan, and
   `scene3d_host` picks the renderer at build time, so scenes call it
   directly and changing renderers is one line.
+- `scene`: a level as data, its boxes, where the player starts and a tour
+  of stops, saved and loaded as TOML a person or a tool can edit.
 - `animation`: skeletal animation: clips sampled into poses, poses
   blended, and an animator whose states play a clip or blend several by a
   parameter, crossfading when a parameter crosses a threshold. A pose ends

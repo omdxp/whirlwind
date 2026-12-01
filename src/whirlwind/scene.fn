@@ -1,0 +1,321 @@
+// A level as data: where the player starts, the boxes it's built from, and
+// the stops a character tours when nobody steers it. Saved and loaded as
+// TOML, so a level is edited in a text editor, or by tools that write the
+// same file:
+//
+// name = "walk"
+// spawn = [0, 0, 5]
+// tour = [[2, 0, 0], [11, 2, 0]]
+//
+// [[box]]
+// name = "ground"
+// at = [0, -0.5, 0]
+// size = [80, 1, 80]
+// color = [0.42, 0.5, 0.38]
+//
+// A box may also say `turn = [x, y, z]` (degrees about each axis, applied
+// x, then y, then z), `moves = true` for one physics pushes about, `mass`
+// in kilograms and `friction`.
+
+use vmath;
+use std.toml;
+use std.vec;
+use std.fs;
+use std.string;
+use std.io;
+use std.result;
+use std.option;
+use std.math;
+
+pub compound SceneBox {
+  str name;
+  // Its middle, and its full size along each axis.
+  Vec3 at;
+  Vec3 size;
+  // Degrees about x, y and z.
+  Vec3 turn;
+  // sRGB.
+  Vec3 color;
+  flag moves;
+  // Kilograms; 0 for what its size weighs as water.
+  f32 mass;
+  f32 friction;
+}
+
+pub compound Scene {
+  str name;
+  Vec3 spawn;
+  Vec<SceneBox> boxes;
+  Vec<Vec3> tour;
+}
+
+pub fun scene_new(str name) Scene {
+  Scene s;
+  s.name = name;
+  s.spawn = vec3_splat(0);
+  s.boxes.init(16);
+  s.tour.init(4);
+  ret s;
+}
+
+// A still box named `name` at `at`, `size` across, in `color`, with
+// everyday friction.
+pub fun scene_box(str name, Vec3 at, Vec3 size, Vec3 color) SceneBox {
+  ret SceneBox{
+    name = name,
+    at = at,
+    size = size,
+    turn = vec3_splat(0),
+    color = color,
+    moves = false,
+    mass = 0,
+    friction = 0.7
+  };
+}
+
+impl SceneBox {
+  // Its rotation, from `turn`.
+  pub rotation() Quat {
+    f32 rad = (PI as f32) / 180;
+    Quat qx = quat_axis_angle(vec3(1, 0, 0), self.turn.x() * rad);
+    Quat qy = quat_axis_angle(vec3(0, 1, 0), self.turn.y() * rad);
+    Quat qz = quat_axis_angle(vec3(0, 0, 1), self.turn.z() * rad);
+    ret (qz * qy * qx).normalize();
+  }
+}
+
+// `v` as a TOML array of its three numbers.
+fun vec3_toml(Vec3 v) TomlValue {
+  Vec<TomlValue> items;
+  items.init(3);
+  items.push(.Float(v.x() as dec));
+  items.push(.Float(v.y() as dec));
+  items.push(.Float(v.z() as dec));
+  ret toml_array(items);
+}
+
+// The three numbers of array `v` as a vector; false when it isn't one.
+fun vec3_of(TomlValue v, Vec3* out) flag {
+  let items = v.as_array();
+  if items.is_none() || items.unwrap().len() != 3 {
+    ret false;
+  }
+  Vec<TomlValue> xs = items.unwrap();
+  let x = xs.get(0).as_num();
+  let y = xs.get(1).as_num();
+  let z = xs.get(2).as_num();
+  if x.is_none() || y.is_none() || z.is_none() {
+    ret false;
+  }
+  *out = vec3(x.unwrap() as f32, y.unwrap() as f32, z.unwrap() as f32);
+  ret true;
+}
+
+fun owned(str s) str {
+  ret substr(s, 0, len(s));
+}
+
+impl Scene {
+  // The scene as TOML text.
+  pub to_toml() str {
+    TomlDoc doc = toml_doc_init();
+    defer doc.free();
+    doc.set(owned("name"), .Str(owned(self.name)));
+    doc.set(owned("spawn"), vec3_toml(self.spawn));
+    Vec<TomlValue> stops;
+    stops.init(self.tour.len());
+    for stop : self.tour {
+      stops.push(vec3_toml(stop));
+    }
+    doc.set(owned("tour"), toml_array(stops));
+    for b : self.boxes {
+      TomlTable t = toml_table_init(owned("box"));
+      t.set(owned("name"), .Str(owned(b.name)));
+      t.set(owned("at"), vec3_toml(b.at));
+      t.set(owned("size"), vec3_toml(b.size));
+      if b.turn.x() != 0 || b.turn.y() != 0 || b.turn.z() != 0 {
+        t.set(owned("turn"), vec3_toml(b.turn));
+      }
+      t.set(owned("color"), vec3_toml(b.color));
+      if b.moves {
+        t.set(owned("moves"), .Bool(true));
+      }
+      if b.mass > 0 {
+        t.set(owned("mass"), .Float(b.mass as dec));
+      }
+      t.set(owned("friction"), .Float(b.friction as dec));
+      doc.add_array_table(t);
+    }
+    ret doc.stringify();
+  }
+
+  // Writes the scene to `path`; why it failed, or "".
+  pub save(str path) str {
+    str text = self.to_toml();
+    defer free(text);
+    if !write_string(path, text) {
+      ret format("could not write {str}", path);
+    }
+    ret "";
+  }
+
+  pub free() {
+    self.boxes.free();
+    self.tour.free();
+  }
+}
+
+// Reads a scene from TOML `text`; `origin` names it in errors.
+pub fun scene_parse(str text, str origin) Result<Scene, str> {
+  TomlDoc doc = parse_document(text);
+  defer doc.free();
+  let name = doc.get("name");
+  Scene s = scene_new(
+    name.is_some() ? owned(name.unwrap().as_str().unwrap_or("")) : ""
+  );
+  let spawn = doc.get("spawn");
+  if spawn.is_some() && !vec3_of(spawn.unwrap(), &s.spawn) {
+    s.free();
+    ret .Err(format("{str}: spawn must be three numbers", origin));
+  }
+  let tour = doc.get("tour");
+  if tour.is_some() {
+    let stops = tour.unwrap().as_array();
+    if stops.is_none() {
+      s.free();
+      ret .Err(format("{str}: tour must be a list of points", origin));
+    }
+    for stop : stops.unwrap() {
+      Vec3 at = vec3_splat(0);
+      if !vec3_of(stop, &at) {
+        s.free();
+        ret .Err(format("{str}: each tour stop must be three numbers", origin));
+      }
+      s.tour.push(at);
+    }
+  }
+  Vec<TomlTable> boxes = doc.array("box");
+  defer boxes.free();
+  num i = 0;
+  for t : boxes {
+    i += 1;
+    SceneBox b = scene_box(
+      owned(t.get_str("name")),
+      vec3_splat(0),
+      vec3_splat(1),
+      vec3_splat(0.6)
+    );
+    let at = t.get("at");
+    let size = t.get("size");
+    if at.is_none() || !vec3_of(at.unwrap(), &b.at) || size.is_none() ||
+      !vec3_of(size.unwrap(), &b.size) {
+      s.free();
+      ret .Err(
+        format("{str}: box {num} needs `at` and `size`, three numbers each", origin, i)
+      );
+    }
+    for field : ["turn", "color"] {
+      let v = t.get(field);
+      if v.is_some() {
+        Vec3 read = vec3_splat(0);
+        if !vec3_of(v.unwrap(), &read) {
+          s.free();
+          ret .Err(
+            format("{str}: box {num}'s {str} must be three numbers", origin, i, field)
+          );
+        }
+        if equals(field, "turn") {
+          b.turn = read;
+        } else {
+          b.color = read;
+        }
+      }
+    }
+    let moves = t.get("moves");
+    if moves.is_some() {
+      b.moves = moves.unwrap().as_bool().unwrap_or(false);
+    }
+    let mass = t.get("mass");
+    if mass.is_some() {
+      b.mass = mass.unwrap().as_num().unwrap_or(0) as f32;
+    }
+    let friction = t.get("friction");
+    if friction.is_some() {
+      b.friction = friction.unwrap().as_num().unwrap_or(0.7) as f32;
+    }
+    s.boxes.push(b);
+  }
+  ret .Ok(s);
+}
+
+// Reads the scene at `path`.
+pub fun scene_load(str path) Result<Scene, str> {
+  if !exists(path) {
+    ret .Err(format("no scene at {str}", path));
+  }
+  str text = read_to_string(path);
+  defer free(text);
+  ret scene_parse(text, path);
+}
+
+fun near(f32 a, f32 b) flag {
+  ret a - b < 0.0001 && b - a < 0.0001;
+}
+
+test "a scene writes as TOML and reads back the same" {
+  Scene s = scene_new("test");
+  defer s.free();
+  s.spawn = vec3(0, 0, 5);
+  s.tour.push(vec3(2, 0, 0));
+  s.tour.push(vec3(11, 2, -1.25));
+  s.boxes.push(
+    scene_box(
+      "ground",
+      vec3(0, -0.5, 0),
+      vec3(80, 1, 80),
+      vec3(0.42, 0.5, 0.38)
+    )
+  );
+  SceneBox crate = scene_box(
+    "crate",
+    vec3(1, 0.4, 2),
+    vec3_splat(0.8),
+    vec3(0.8, 0.6, 0.3)
+  );
+  crate.moves = true;
+  crate.mass = 10;
+  crate.turn = vec3(0, 45, 0);
+  s.boxes.push(crate);
+  str text = s.to_toml();
+  defer free(text);
+  assert contains(text, "spawn = [0.0, 0.0, 5.0]"), text;
+  assert contains(text, "[[box]]\nname = \"crate\""), text;
+  let back = scene_parse(text, "test");
+  assert back.is_ok(), back.is_err() ? back.unwrap_err() : "";
+  Scene b = back.unwrap();
+  defer b.free();
+  assert equals(b.name, "test") && near(b.spawn.z(), 5), "expected the name and spawn";
+  assert b.tour.len() == 2 && near(b.tour.get(1).z(), -1.25), "expected the tour";
+  assert b.boxes.len() == 2, "expected both boxes";
+  SceneBox c = b.boxes.get(1);
+  assert c.moves && near(c.mass, 10) && near(c.turn.y(), 45), "expected the crate's motion, mass and turn";
+  assert !b.boxes.get(0).moves && near(b.boxes.get(0).size.x(), 80), "expected the ground still and wide";
+}
+
+test "a box's turn is degrees about each axis" {
+  SceneBox b = scene_box("ramp", vec3_splat(0), vec3_splat(1), vec3_splat(1));
+  b.turn = vec3(0, 90, 0);
+  Vec3 x = b.rotation().rotate(vec3(1, 0, 0));
+  assert near(x.x(), 0) && near(x.z(), -1), "expected x turned to -z by 90 degrees about y";
+}
+
+test "a scene missing what a box needs says which box" {
+  let bad = scene_parse(
+    "[[box]]\nname = \"a\"\nat = [0, 0, 0]\nsize = [1, 1, 1]\n\n[[box]]\nat = [1, 2]\n",
+    "level.toml"
+  );
+  assert bad.is_err(), "expected the short point refused";
+  assert contains(bad.unwrap_err(), "level.toml: box 2 needs"), bad.unwrap_err();
+  assert scene_parse("spawn = 3\n", "x").is_err(), "expected a spawn that isn't a point refused";
+  assert scene_load("no/such.toml").is_err(), "expected a missing file refused";
+}

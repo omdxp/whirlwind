@@ -1,5 +1,6 @@
-// `ww walk`: a fox walking a level in third person: stairs up to a
-// platform, a ramp down, crates to shove. It looks about standing still,
+// `ww walk`: a fox walking a level in third person, the level read from a
+// scene file (assets/scenes/walk.toml: stairs up to a platform, a ramp
+// down, crates to shove). It looks about standing still,
 // and walks or runs by how fast it goes. WASD walks, the arrows turn the
 // camera, space jumps. Left alone, it walks itself round the level.
 
@@ -16,6 +17,7 @@ use ..whirlwind.physics;
 use ..whirlwind.physics_host;
 use ..whirlwind.physics_jolt;
 use ..whirlwind.character;
+use ..whirlwind.scene;
 use ..whirlwind.animation;
 use ..whirlwind.model;
 use ..whirlwind.gltf;
@@ -48,125 +50,21 @@ compound Block {
   flag moves;
 }
 
-// Where the walker goes when nobody steers it, in order, round and round.
-fun tour() Vec<Vec3> {
-  Vec<Vec3> stops;
-  stops.init(6);
-  stops.push(vec3(2, 0, 0));
-  stops.push(vec3(11, 2, 0));
-  stops.push(vec3(12, 2, -1.2));
-  stops.push(vec3(12, 0, -10));
-  stops.push(vec3(-4, 0, 1.8));
-  // Through the crate pile, shoving it aside.
-  stops.push(vec3(-9, 0, 1.8));
-  stops.push(vec3(0, 0, 5));
-  ret stops;
-}
-
-fun add_block(
-  PhysicsEngine* p,
-  Vec<Block>* level,
-  Vec3 center,
-  Vec3 half,
-  Quat turn,
-  Vec3 color,
-  flag moves
-) {
-  BodyDesc d = body_desc(.Box(half), center, moves ? .Dynamic : .Static);
-  d.rotation = turn;
-  d.friction = 0.7;
-  if moves {
-    // Light enough for the walker to shove.
-    d.mass = 10;
-  }
-  level.push(Block{body = p.add(d), half = half, color = color, moves = moves});
-}
-
-// Builds the level: the ground, eight steps up to a platform, a ramp down
-// its far side, a wall to walk along, and a pile of crates.
-fun build_level(PhysicsEngine* p, Vec<Block>* level) {
-  Quat level_turn = quat_identity();
-  add_block(
-    p,
-    level,
-    vec3(0, -0.5, 0),
-    vec3(40, 0.5, 40),
-    level_turn,
-    vec3(0.42, 0.5, 0.38),
-    false
-  );
-  num i = 0;
-  for i < 8 {
-    f32 rise = ((i + 1) as f32) * 0.125;
-    add_block(
-      p,
-      level,
-      vec3(4.3 + (i as f32) * 0.6, rise, 0),
-      vec3(0.3, rise, 1.5),
-      level_turn,
-      vec3(0.62 + (i as f32) * 0.02, 0.58, 0.52),
-      false
-    );
-    i += 1;
-  }
-  add_block(
-    p,
-    level,
-    vec3(12, 1, 0),
-    vec3(3, 1, 1.5),
-    level_turn,
-    vec3(0.55, 0.52, 0.6),
-    false
-  );
-  // Tilted down toward -z, its high end against the platform's side.
-  add_block(
-    p,
-    level,
-    vec3(12, 0.95, -4.85),
-    vec3(1.5, 0.1, 3.5),
-    quat_axis_angle(vec3(1, 0, 0), -0.3),
-    vec3(0.5, 0.56, 0.62),
-    false
-  );
-  add_block(
-    p,
-    level,
-    vec3(-2, 1, -6),
-    vec3(6, 1, 0.3),
-    level_turn,
-    vec3(0.6, 0.5, 0.42),
-    false
-  );
-  num x = 0;
-  for x < 3 {
-    num z = 0;
-    for z < 3 {
-      num y = 0;
-      for y < 2 {
-        add_block(
-          p,
-          level,
-          vec3(
-            -7 + (x as f32) * 0.82,
-            0.4 + (y as f32) * 0.8,
-            1 + (z as f32) * 0.82
-          ),
-          vec3_splat(0.4),
-          level_turn,
-          vec3(0.78, 0.55 + ((x + z + y) % 2) as f32 * 0.1, 0.3),
-          true
-        );
-        y += 1;
-      }
-      z += 1;
-    }
-    x += 1;
+// Adds every box of `scene` to the world, and to `level` to draw.
+fun build_scene(PhysicsEngine* p, Scene* scene, Vec<Block>* level) {
+  for b : scene.boxes {
+    Vec3 half = b.size.scale(0.5);
+    BodyDesc d = body_desc(.Box(half), b.at, b.moves ? .Dynamic : .Static);
+    d.rotation = b.rotation();
+    d.friction = b.friction;
+    d.mass = b.mass;
+    level.push(Block{body = p.add(d), half = half, color = b.color, moves = b.moves});
   }
 }
 
 // Runs the scene: `frames` above zero stops it after that many,
 // `uncapped` turns vsync off, and a non-empty `shot` saves the last frame.
-pub fun run_walk(num frames, flag uncapped, str shot) WalkStats {
+pub fun run_walk(num frames, flag uncapped, str shot, str scene_path) WalkStats {
   WalkStats stats = WalkStats{
     frames = 0,
     seconds = 0,
@@ -258,14 +156,25 @@ pub fun run_walk(num frames, flag uncapped, str shot) WalkStats {
   Mat4* skin = malloc(max_num(joint_count, 1) * sizeof(Mat4));
   defer free(skin);
 
+  let loaded_scene = scene_load(scene_path);
+  if loaded_scene.is_err() {
+    host.close();
+    stats.frames = NO_WINDOW;
+    stats.error = loaded_scene.unwrap_err();
+    ret stats;
+  }
+  Scene* scene = malloc(sizeof(Scene));
+  defer free(scene);
+  *scene = loaded_scene.unwrap();
+  defer scene.free();
   Vec<Block>* level = malloc(sizeof(Vec<Block>));
   defer free(level);
   level.init(64);
   defer level.free();
-  build_level(p, level);
+  build_scene(p, scene, level);
   Walker* walker = malloc(sizeof(Walker));
   defer free(walker);
-  CharacterDesc fox_body = character_desc(vec3(0, 0, 5));
+  CharacterDesc fox_body = character_desc(scene.spawn);
   fox_body.height = 1;
   fox_body.radius = 0.3;
   *walker = walker_with(p, fox_body);
@@ -273,8 +182,7 @@ pub fun run_walk(num frames, flag uncapped, str shot) WalkStats {
   f32* facing = malloc(sizeof(f32));
   defer free(facing);
   *facing = 3.14159;
-  Vec<Vec3> stops = tour();
-  defer stops.free();
+  Vec<Vec3>* stops = &scene.tour;
   // Kept between frames behind pointers: the closures get copies of what
   // they capture.
   num* stop = malloc(sizeof(num));
@@ -320,8 +228,8 @@ pub fun run_walk(num frames, flag uncapped, str shot) WalkStats {
     Vec3 right = vec3(0 - forward.z(), 0, forward.x());
     Vec3 wish = forward.scale(ahead) + right.scale(aside);
     Vec3 at = walker.position(p);
-    if !*steered {
-      Vec3 to = stops.get(*stop) - at;
+    if !*steered && stops.len() > 0 {
+      Vec3 to = stops.get(*stop % stops.len()) - at;
       Vec3 flat = vec3(to.x(), 0, to.z());
       if flat.length() < 0.6 {
         *stop = (*stop + 1) % stops.len();
