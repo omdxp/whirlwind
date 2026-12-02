@@ -13,6 +13,17 @@
 // u16 ack        the newest packet number heard from the other side
 // u32 ack_bits   which of the 32 before `ack` were heard too
 //
+// Encryption: the client's connect request carries an X25519 public key,
+// and the server's accept carries its own, made for that connection. Each
+// side derives a key per direction from the secret they then share, and
+// every packet after that, but for the handshake's own, is sealed with
+// AES-256-GCM: its payload encrypted, its header authenticated, under a
+// nonce made from a counter that never repeats. A packet that fails the
+// check, or comes unsealed on a sealed link, is dropped. This keeps
+// packets private and untampered; it doesn't prove who the server is,
+// which needs its key known ahead, as a matchmaking service would hand
+// out.
+//
 // Both sides call `update` once a frame: it reads what arrived, reports
 // it as events, resends what wasn't acknowledged, keeps quiet connections
 // alive and drops dead ones.
@@ -38,6 +49,7 @@ use std.option;
 use std.time;
 use std.c.mem;
 use std.math;
+use std.crypto;
 
 // "WWN1": Whirlwind networking, first version.
 pub const num NET_PROTOCOL = 0x57574E31;
@@ -48,6 +60,11 @@ const f64 KEEPALIVE_EVERY = 0.1;
 // Seconds between a joining client's connect requests.
 const f64 CONNECT_EVERY = 0.1;
 const num HEADER_SIZE = 13;
+// What sealing adds to a packet: the counter its nonce comes from, then
+// the authentication tag.
+const num SEAL_OVERHEAD = 20;
+// The room a packet's own payload has, sealed.
+const num PACKET_ROOM = MAX_PACKET - SEAL_OVERHEAD;
 // Sent packets remembered to match acknowledgements against.
 const num SENT_WINDOW = 256;
 // The channel `send` uses.
@@ -191,6 +208,87 @@ fun reliable_free(Reliable* r) {
   free(r);
 }
 
+// A link's encryption: this side's X25519 key pair, and once the other
+// side's public value is known, a key for each direction and a count of
+// packets sealed.
+compound Secure {
+  X25519Key mine;
+  flag on;
+  AeadKey send;
+  AeadKey recv;
+  num sealed;
+}
+
+// A fresh key pair for a link, not yet sealing.
+fun secure_new() Secure* {
+  let made = x25519_generate();
+  if made.is_err() {
+    ret nil;
+  }
+  Secure* s = malloc(sizeof(Secure));
+  s.mine = made.unwrap();
+  s.on = false;
+  s.sealed = 0;
+  ret s;
+}
+
+// The key for one direction, from the shared secret.
+fun direction_key(u8* shared, str label) Result<AeadKey, Error> {
+  u8[32] key;
+  if !hmac_sha256_bytes(shared, 32, label as u8*, len(label), &key[0]) {
+    ret .Err(
+      err_kind(.Unexpected, "could not derive a key", AeadKey{handle = nil}).unwrap_err()
+    );
+  }
+  let made = aes256gcm_key(&key[0]);
+  memset(&key[0], 0, 32);
+  ret made;
+}
+
+// Starts sealing with the other side's public value `theirs`, `client`
+// saying which side this is. False when the keys couldn't be made.
+fun secure_start(Secure* s, u8* theirs, flag client) flag {
+  u8[32] shared;
+  if !x25519_shared(&s.mine, theirs, &shared[0]) {
+    ret false;
+  }
+  let up = direction_key(&shared[0], "whirlwind client to server");
+  let down = direction_key(&shared[0], "whirlwind server to client");
+  memset(&shared[0], 0, 32);
+  if up.is_err() || down.is_err() {
+    ret false;
+  }
+  s.send = client ? up.unwrap() : down.unwrap();
+  s.recv = client ? down.unwrap() : up.unwrap();
+  s.on = true;
+  ret true;
+}
+
+fun secure_free(Secure* s) {
+  if s.on {
+    s.send.free();
+    s.recv.free();
+  }
+  memset(&s.mine.secret[0], 0, 32);
+  free(s);
+}
+
+// True for kinds sealed once a link has keys; the handshake's own go in
+// the clear, since they carry what the keys come from.
+fun sealed_kind(PacketKind k) flag {
+  ret k == .Data || k == .Keepalive || k == .Disconnect || k == .Reliable;
+}
+
+// The nonce for packet number `count` of one direction.
+fun nonce_of(num count, u8* out) {
+  memset(out, 0, 12);
+  num i = 0;
+  for i < 8 {
+    out[i] = ((count >>(i * 8)) & 255) as u8;
+    i += 1;
+  }
+}
+
 // One side of a link to a peer.
 pub compound Link {
   NetAddr addr;
@@ -215,6 +313,8 @@ pub compound Link {
   num sent;
   // Reliable messages, once the link is up; nil before.
   Reliable* rel;
+  // Keys, once the handshake has given them; nil before.
+  Secure* sec;
   // Flow control: whether the link is congested, since when conditions
   // were last bad or it last changed, and how long good conditions must
   // last before it eases off again.
@@ -245,6 +345,7 @@ fun link_new(NetAddr addr, f64 now) Link {
   l.delivered = 0;
   l.sent = 0;
   l.rel = nil;
+  l.sec = nil;
   l.congested = false;
   l.flow_since = now;
   l.recover_after = RECOVER_FIRST;
@@ -344,9 +445,13 @@ impl Link {
     }
   }
 
-  // Marks the link down and lets go of its messages.
+  // Marks the link down and lets go of its messages and keys.
   drop() {
     self.up = false;
+    if self.sec != nil {
+      secure_free(self.sec);
+      self.sec = nil;
+    }
     if self.rel != nil {
       reliable_free(self.rel);
       self.rel = nil;
@@ -360,7 +465,7 @@ impl Link {
     if self.rel == nil || len > MAX_RELIABLE {
       ret false;
     }
-    num pieces = max_num(1, (len + PIECE - 1) / PIECE);
+    num pieces = max(1, (len + PIECE - 1) / PIECE);
     if self.rel.outbox.len() + pieces > MAX_OUTBOX {
       ret false;
     }
@@ -368,7 +473,7 @@ impl Link {
     num k = 0;
     for k < pieces {
       num from = k * PIECE;
-      num n = min_num(PIECE, len - from);
+      num n = min(PIECE, len - from);
       u8* copy = malloc(n + 1);
       copy[0] = (pieces == 1 ? PIECE_WHOLE : (k == pieces - 1 ? PIECE_LAST : PIECE_PART)) as u8;
       if n > 0 {
@@ -387,9 +492,9 @@ impl Link {
   // is whole. Owns `data`.
   take_piece(u8* data, num len, Vec<NetEvent>* events, num peer) {
     num kind = len > 0 ? data[0] as num : PIECE_WHOLE;
-    num n = max_num(len - 1, 0);
+    num n = max(len - 1, 0);
     if kind == PIECE_WHOLE && self.rel.partial.len() == 0 {
-      u8* whole = malloc(max_num(n, 1));
+      u8* whole = malloc(max(n, 1));
       if n > 0 {
         memcpy(whole, &data[1], n);
       }
@@ -414,7 +519,7 @@ impl Link {
       ret;
     }
     num total = self.rel.partial.len();
-    u8* joined = malloc(max_num(total, 1));
+    u8* joined = malloc(max(total, 1));
     if total > 0 {
       memcpy(joined, self.rel.partial.data, total);
     }
@@ -460,7 +565,7 @@ impl Link {
     self.header(w, .Reliable, now);
     num slot = ((self.next_seq - 1) & 0xFFFF) % SENT_WINDOW;
     f64 wait = self.resend_after();
-    num room = MAX_PACKET - HEADER_SIZE - 1;
+    num room = PACKET_ROOM - HEADER_SIZE - 1;
     num count_at = w.len();
     w.put_u8(0);
     num count = 0;
@@ -513,7 +618,7 @@ impl Link {
         k += 1;
         continue;
       }
-      u8* copy = malloc(max_num(n, 1));
+      u8* copy = malloc(max(n, 1));
       _ = r.get_bytes(copy as raw*, n);
       spot.id = id;
       spot.data = copy;
@@ -537,9 +642,82 @@ impl Link {
     num packets = 0;
     for packets < 4 && self.reliable_due(now) {
       self.pack_reliable(w, now);
-      _ = t.send(self.addr, w.ptr() as raw*, w.len());
+      _ = self.transmit(t, w);
       packets += 1;
     }
+  }
+
+  // Sends the packet in `w`, sealed once the link has keys.
+  transmit(NetTransport* t, ByteWriter* w) flag {
+    PacketKind[7] kinds = [.Connect, .Accept, .Deny, .Data, .Keepalive, .Disconnect, .Reliable];
+    PacketKind kind = kinds[w.ptr()[4] as num];
+    if self.sec == nil || !self.sec.on || !sealed_kind(kind) {
+      ret t.send(self.addr, w.ptr() as raw*, w.len());
+    }
+    // The header in the clear, then the counter, then the sealed payload;
+    // header and counter are authenticated with it.
+    u8[1300] packet;
+    num payload = w.len() - HEADER_SIZE;
+    memcpy(&packet[0], w.ptr(), HEADER_SIZE);
+    num count = self.sec.sealed;
+    self.sec.sealed += 1;
+    num i = 0;
+    for i < 4 {
+      packet[HEADER_SIZE + i] = ((count >>(i * 8)) & 255) as u8;
+      i += 1;
+    }
+    u8[12] nonce;
+    nonce_of(count, &nonce[0]);
+    if !self.sec.send.seal(
+      &nonce[0],
+      &packet[0],
+      HEADER_SIZE + 4,
+      &w.ptr()[HEADER_SIZE],
+      payload,
+      &packet[HEADER_SIZE + 4]
+    ) {
+      ret false;
+    }
+    ret t.send(self.addr, &packet[0] as raw*, HEADER_SIZE + 4 + payload + 16);
+  }
+
+  // Opens a sealed packet of `n` bytes at `data` into `plain`, a reader
+  // over its payload in `out`. False when it isn't sealed with this
+  // link's key, or was tampered with: drop it. Packets that needn't be
+  // sealed pass through as they are.
+  unseal(u8* data, num n, PacketKind kind, u8* plain, ByteReader* out) flag {
+    if !sealed_kind(kind) || self.sec == nil || !self.sec.on {
+      // Once sealed, a link takes nothing it should have sealed in clear.
+      if sealed_kind(kind) && self.sec != nil {
+        ret false;
+      }
+      *out = byte_reader(&data[HEADER_SIZE], n - HEADER_SIZE);
+      ret true;
+    }
+    if n < HEADER_SIZE + 4 + 16 {
+      ret false;
+    }
+    num count = 0;
+    num i = 0;
+    for i < 4 {
+      count = count | ((data[HEADER_SIZE + i] as num) << (i * 8));
+      i += 1;
+    }
+    u8[12] nonce;
+    nonce_of(count, &nonce[0]);
+    num sealed = n - HEADER_SIZE - 4;
+    if !self.sec.recv.open(
+      &nonce[0],
+      data,
+      HEADER_SIZE + 4,
+      &data[HEADER_SIZE + 4],
+      sealed,
+      plain
+    ) {
+      ret false;
+    }
+    *out = byte_reader(plain, sealed - 16);
+    ret true;
   }
 
   // Seconds a packet takes there and back, smoothed.
@@ -625,7 +803,7 @@ fun push_message(Vec<NetEvent>* events, num peer, ByteReader* r) {
   if !r.ok() {
     ret;
   }
-  u8* copy = malloc(max_num(n, 1));
+  u8* copy = malloc(max(n, 1));
   _ = r.get_bytes(copy as raw*, n);
   events.push(
     NetEvent{
@@ -647,6 +825,8 @@ pub compound NetServer {
   num max_clients;
   ByteWriter out;
   u8[1200] buf;
+  // A received packet's payload, opened.
+  u8[1200] plain;
 }
 
 // Opens a server for up to `max_clients` on `port` (0 picks a free one)
@@ -719,6 +899,11 @@ impl NetServer {
       }
       num peer = self.find(d.from);
       if kind == .Connect {
+        // The client's public value follows the header.
+        u8[32] theirs;
+        if !r.get_bytes(&theirs[0] as raw*, 32) {
+          continue;
+        }
         if peer < 0 {
           peer = self.free_slot();
           if peer < 0 {
@@ -727,20 +912,30 @@ impl NetServer {
           }
           self.clients.get_ptr(peer).drop();
           *self.clients.get_ptr(peer) = link_new(d.from, now);
-          self.clients.get_ptr(peer).open();
+          Link* fresh = self.clients.get_ptr(peer);
+          fresh.sec = secure_new();
+          if fresh.sec == nil || !secure_start(fresh.sec, &theirs[0], false) {
+            fresh.drop();
+            continue;
+          }
+          fresh.open();
           push_event(events, .Connected, peer);
         }
         Link* l = self.clients.get_ptr(peer);
         l.heard(seq, ack, bits, now);
         l.header(&self.out, .Accept, now);
         self.out.put_u16(peer);
-        _ = self.transport.send(l.addr, self.out.ptr() as raw*, self.out.len());
+        self.out.put_bytes(&l.sec.mine.public[0] as raw*, 32);
+        _ = l.transmit(&self.transport, &self.out);
         continue;
       }
       if peer < 0 {
         continue;
       }
       Link* l = self.clients.get_ptr(peer);
+      if !l.unseal(&self.buf[0], d.len, kind, &self.plain[0], &r) {
+        continue;
+      }
       l.heard(seq, ack, bits, now);
       if kind == .Data {
         push_message(events, peer, &r);
@@ -763,7 +958,7 @@ impl NetServer {
       }
       if l.up && now - l.last_sent > KEEPALIVE_EVERY {
         l.header(&self.out, .Keepalive, now);
-        _ = self.transport.send(l.addr, self.out.ptr() as raw*, self.out.len());
+        _ = l.transmit(&self.transport, &self.out);
       }
       i += 1;
     }
@@ -778,7 +973,7 @@ impl NetServer {
 
   // `send` on `channel`.
   pub send_on(num peer, num channel, raw* data, num len) flag {
-    if peer < 0 || peer >= self.clients.len() || len > MAX_PACKET - HEADER_SIZE - 1 {
+    if peer < 0 || peer >= self.clients.len() || len > PACKET_ROOM - HEADER_SIZE - 1 {
       ret false;
     }
     Link* l = self.clients.get_ptr(peer);
@@ -788,7 +983,7 @@ impl NetServer {
     l.header(&self.out, .Data, monotonic_seconds());
     self.out.put_u8(channel);
     self.out.put_bytes(data, len);
-    ret self.transport.send(l.addr, self.out.ptr() as raw*, self.out.len());
+    ret l.transmit(&self.transport, &self.out);
   }
 
   // Queues the `len` bytes at `data` for client `peer`, to arrive once
@@ -810,7 +1005,7 @@ impl NetServer {
       Link* l = self.clients.get_ptr(i);
       if l.up {
         l.header(&self.out, .Disconnect, now);
-        _ = self.transport.send(l.addr, self.out.ptr() as raw*, self.out.len());
+        _ = l.transmit(&self.transport, &self.out);
       }
       l.drop();
       i += 1;
@@ -861,6 +1056,8 @@ pub compound NetClient {
   num slot;
   ByteWriter out;
   u8[1200] buf;
+  // A received packet's payload, opened.
+  u8[1200] plain;
 }
 
 // Opens a client in `out` and starts joining the server at `server`. Why
@@ -882,6 +1079,11 @@ pub fun net_client_open_with(
   }
   f64 now = monotonic_seconds();
   out.server = link_new(server, now);
+  out.server.sec = secure_new();
+  if out.server.sec == nil {
+    out.transport.close();
+    ret "could not make a key pair for the connection";
+  }
   out.joining = true;
   out.joining_since = now;
   out.slot = -1;
@@ -928,13 +1130,28 @@ impl NetClient {
       if !self.joining && !self.server.up {
         continue;
       }
-      self.server.heard(seq, ack, bits, now);
-      if kind == .Accept && self.joining {
+      if kind == .Accept {
+        if !self.joining {
+          continue;
+        }
+        num slot = r.get_u16();
+        u8[32] theirs;
+        if !r.get_bytes(&theirs[0] as raw*, 32) ||
+          !secure_start(self.server.sec, &theirs[0], true) {
+          continue;
+        }
+        self.server.heard(seq, ack, bits, now);
         self.joining = false;
         self.server.open();
-        self.slot = r.get_u16();
+        self.slot = slot;
         push_event(events, .Connected, 0);
-      } elif kind == .Data && self.server.up {
+        continue;
+      }
+      if !self.server.unseal(&self.buf[0], d.len, kind, &self.plain[0], &r) {
+        continue;
+      }
+      self.server.heard(seq, ack, bits, now);
+      if kind == .Data && self.server.up {
         push_message(events, 0, &r);
       } elif kind == .Reliable && self.server.up {
         self.server.receive_reliable(&r, events, 0);
@@ -971,17 +1188,13 @@ impl NetClient {
 
   // `send` on `channel`.
   pub send_on(num channel, raw* data, num len) flag {
-    if !self.server.up || len > MAX_PACKET - HEADER_SIZE - 1 {
+    if !self.server.up || len > PACKET_ROOM - HEADER_SIZE - 1 {
       ret false;
     }
     self.server.header(&self.out, .Data, monotonic_seconds());
     self.out.put_u8(channel);
     self.out.put_bytes(data, len);
-    ret self.transport.send(
-      self.server.addr,
-      self.out.ptr() as raw*,
-      self.out.len()
-    );
+    ret self.server.transmit(&self.transport, &self.out);
   }
 
   // Queues the `len` bytes at `data` for the server, to arrive once and
@@ -1006,11 +1219,11 @@ impl NetClient {
 
   send_kind(PacketKind kind, f64 now) {
     self.server.header(&self.out, kind, now);
-    _ = self.transport.send(
-      self.server.addr,
-      self.out.ptr() as raw*,
-      self.out.len()
-    );
+    if kind == .Connect {
+      // Asking in, with this side's public value.
+      self.out.put_bytes(&self.server.sec.mine.public[0] as raw*, 32);
+    }
+    _ = self.server.transmit(&self.transport, &self.out);
   }
 }
 
@@ -1251,4 +1464,60 @@ test "a link turns congested when packets go missing, and eases off once they st
   l.rtt = 0.4;
   l.watch_flow(20);
   assert l.is_congested(), "expected a slow link congested";
+}
+
+test "a sealed link drops a packet sent in the clear, and opens one sealed" {
+  NetServer server;
+  assert len(net_server_open(&server, 0, 1)) == 0, "expected the server open";
+  defer server.close();
+  NetClient client;
+  NetAddr at = net_addr("127.0.0.1", server.port()).unwrap();
+  assert len(net_client_open(&client, at)) == 0, "expected the client open";
+  defer client.close();
+  Vec<NetEvent> a;
+  a.init(8);
+  defer a.free();
+  Vec<NetEvent> b;
+  b.init(8);
+  defer b.free();
+  f64 until = monotonic_seconds() + 2;
+  for !client.connected() && monotonic_seconds() < until {
+    server.update(&a);
+    client.update(&b);
+    net_events_clear(&a);
+    net_events_clear(&b);
+    sleep_ms(1);
+  }
+  assert client.connected(), "expected the client in";
+  // A data packet built by hand and sent unsealed, as an attacker on the
+  // path could.
+  client.server.header(&client.out, .Data, monotonic_seconds());
+  client.out.put_u8(CHANNEL_GAME);
+  str forged = "forged";
+  client.out.put_bytes(forged as raw*, len(forged));
+  _ = client.transport.send(
+    client.server.addr,
+    client.out.ptr() as raw*,
+    client.out.len()
+  );
+  str real = "real";
+  assert client.send(real as raw*, len(real)), "expected the real message sent";
+  num forged_seen = 0;
+  num real_seen = 0;
+  until = monotonic_seconds() + 1;
+  for real_seen == 0 && monotonic_seconds() < until {
+    server.update(&a);
+    for e : a {
+      if e.kind == .Message && e.len == 6 {
+        forged_seen += 1;
+      }
+      if e.kind == .Message && e.len == 4 {
+        real_seen += 1;
+      }
+    }
+    net_events_clear(&a);
+    sleep_ms(1);
+  }
+  assert real_seen == 1, "expected the sealed message delivered";
+  assert forged_seen == 0, "expected the unsealed one dropped";
 }
