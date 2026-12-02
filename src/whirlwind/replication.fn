@@ -18,6 +18,13 @@
 // u16 changed    then that many: u32 id, u16 length, that many bytes
 //
 // and the acknowledgement back is just the u32 tick.
+//
+// Interest: an object given a place with `place` reaches a client only
+// while it's within that client's radius of its focus (`focus`); out of
+// it, the object is removed on that client, and comes back when it's near
+// again. It must come a little closer to appear than it went to vanish,
+// so one hovering at the edge doesn't flicker. Objects without a place
+// reach every client, as does everything for a client without a focus.
 
 use connection;
 use transport;
@@ -27,6 +34,7 @@ use std.option;
 use std.c.mem;
 use std.math;
 use std.time;
+use vmath;
 
 const num NO_BASELINE = 0xFFFFFFFF;
 // Snapshots each side remembers, by tick.
@@ -194,12 +202,28 @@ compound PeerView {
   History sent;
   // The newest tick it acknowledged, or -1.
   num acked;
+  // Where its interest centers, and how far it reaches; a radius of 0
+  // means everything.
+  Vec3 focus;
+  f32 radius;
 }
+
+// Where a placed object is.
+compound Placed {
+  num id;
+  Vec3 at;
+}
+
+// How much further an object shown to a client may go before it's taken
+// away, against how close it must come to appear.
+const f32 LEAVE_FACTOR = 1.2;
 
 pub compound ReplicationServer {
   num tick;
   Snapshot current;
   Vec<PeerView> peers;
+  // Placed objects, by id.
+  Vec<Placed> places;
   ByteWriter out;
   // The size of the last snapshot sent to each client, for tests and tools.
   Vec<num> last_size;
@@ -214,15 +238,70 @@ pub fun replication_server(num max_clients) ReplicationServer {
   r.last_size.init(max_clients);
   num i = 0;
   for i < max_clients {
-    r.peers.push(PeerView{sent = history_new(), acked = -1});
+    r.peers.push(
+      PeerView{sent = history_new(), acked = -1, focus = vec3_splat(0), radius = 0}
+    );
     r.last_size.push(0);
     i += 1;
   }
+  r.places.init(64);
   r.out = byte_writer(MAX_PACKET);
   ret r;
 }
 
 impl ReplicationServer {
+  // Gives object `id` a place, so only clients near it are sent it.
+  pub place(num id, Vec3 at) {
+    num i = self.place_index(id);
+    if i >= 0 {
+      self.places.get_ptr(i).at = at;
+    } else {
+      self.places.insert(-1 - i, Placed{id = id, at = at});
+    }
+  }
+
+  // Sends client `peer` only placed objects within `radius` of `at`; a
+  // radius of 0 sends it everything.
+  pub focus(num peer, Vec3 at, f32 radius) {
+    if peer >= 0 && peer < self.peers.len() {
+      PeerView* p = self.peers.get_ptr(peer);
+      p.focus = at;
+      p.radius = radius;
+    }
+  }
+
+  // Where `id` is in `places`, or where it would go (as -1 - place).
+  place_index(num id) num {
+    num lo = 0;
+    num hi = self.places.len();
+    for lo < hi {
+      num mid = (lo + hi) / 2;
+      num at = self.places.get(mid).id;
+      if at == id {
+        ret mid;
+      }
+      if at < id {
+        lo = mid + 1;
+      } else {
+        hi = mid;
+      }
+    }
+    ret -1 - lo;
+  }
+
+  // True when object `id` should be on client `p`, which has it already
+  // when `shown`.
+  relevant(PeerView* p, num id, flag shown) flag {
+    if p.radius <= 0 {
+      ret true;
+    }
+    num i = self.place_index(id);
+    if i < 0 {
+      ret true;
+    }
+    f32 reach = shown ? p.radius * LEAVE_FACTOR : p.radius;
+    ret (self.places.get(i).at - p.focus).length() <= reach;
+  }
   // Sets object `id`'s state to the `len` bytes at `data`.
   pub set(num id, raw* data, num len) {
     self.current.put(id, data as u8*, len);
@@ -237,6 +316,10 @@ impl ReplicationServer {
   // Takes object `id` out of the world.
   pub remove(num id) {
     self.current.take_out(id);
+    num i = self.place_index(id);
+    if i >= 0 {
+      _ = self.places.remove_at(i);
+    }
   }
 
   // Takes acknowledgements out of `events`, and starts a joining or
@@ -247,6 +330,7 @@ impl ReplicationServer {
         PeerView* p = self.peers.get_ptr(e.peer);
         p.sent.forget();
         p.acked = -1;
+        p.radius = 0;
       }
     }
     let on_ack = fun(NetEvent e) {
@@ -296,7 +380,8 @@ impl ReplicationServer {
     w.put_u16(0);
     num removed = 0;
     for b : base.items {
-      if self.current.find(b.id) < 0 && w.len() + 4 <= SNAPSHOT_ROOM - 2 {
+      flag gone = self.current.find(b.id) < 0 || !self.relevant(p, b.id, true);
+      if gone && w.len() + 4 <= SNAPSHOT_ROOM - 2 {
         w.put_u32(b.id);
         after.take_out(b.id);
         removed += 1;
@@ -309,6 +394,9 @@ impl ReplicationServer {
     num changed = 0;
     for b : self.current.items {
       num was = base.find(b.id);
+      if !self.relevant(p, b.id, was >= 0) {
+        continue;
+      }
       if was >= 0 && blob_same(base.items.get(was), b.data, b.len) {
         continue;
       }
@@ -335,6 +423,7 @@ impl ReplicationServer {
       copy.sent.free();
     }
     self.peers.free();
+    self.places.free();
     self.last_size.free();
     self.out.free();
   }
@@ -657,4 +746,42 @@ test "a moment falls between the two snapshots around the time drawn" {
   // Far back past everything: the oldest, standing still.
   m = view.moment(0.1, 5);
   assert m.older == 10 && m.newer == 10 && m.t == 0, "expected the oldest snapshot";
+}
+
+test "a client is sent only what's near its focus, and what comes near later" {
+  NetServer server;
+  assert len(net_server_open(&server, 0, 1)) == 0, "expected the server open";
+  defer server.close();
+  NetClient client;
+  NetAddr at = net_addr("127.0.0.1", server.port()).unwrap();
+  assert len(net_client_open(&client, at)) == 0, "expected the client open";
+  defer client.close();
+  ReplicationServer rep = replication_server(1);
+  defer rep.free();
+  ReplicationClient view = replication_client();
+  defer view.free();
+  set_str(&rep, 1, "near crate");
+  rep.place(1, vec3(2, 0, 0));
+  set_str(&rep, 2, "far crate");
+  rep.place(2, vec3(100, 0, 0));
+  set_str(&rep, 3, "the sky, placed nowhere");
+  run_frames(&server, &client, &rep, &view, 20);
+  rep.focus(client.slot, vec3(0, 0, 0), 20);
+  run_frames(&server, &client, &rep, &view, 40);
+  assert holds(&view, 1, "near crate") && holds(&view, 3, "the sky, placed nowhere"), "expected the near crate and the unplaced object";
+  assert view.get(2).is_none(), "expected the far crate left out";
+  // Walking over to it brings it in, and leaves the first behind.
+  rep.focus(client.slot, vec3(95, 0, 0), 20);
+  run_frames(&server, &client, &rep, &view, 40);
+  assert holds(&view, 2, "far crate"), "expected the far crate once near it";
+  assert view.get(1).is_none(), "expected the first crate gone once far from it";
+  // At the edge: in at 20, still in at 23, gone past 24.
+  rep.focus(client.slot, vec3(2 + 23, 0, 0), 20);
+  run_frames(&server, &client, &rep, &view, 40);
+  assert view.get(1).is_none(), "expected nothing at 23 to appear that wasn't shown";
+  rep.focus(client.slot, vec3(2 + 19, 0, 0), 20);
+  run_frames(&server, &client, &rep, &view, 40);
+  rep.focus(client.slot, vec3(2 + 23, 0, 0), 20);
+  run_frames(&server, &client, &rep, &view, 40);
+  assert holds(&view, 1, "near crate"), "expected a shown crate kept at 23";
 }

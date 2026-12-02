@@ -217,18 +217,18 @@ impl WalkServer {
   }
 
   // Puts every player and crate in this tick's snapshot and sends it.
-  publish(PhysicsEngine* p, Vec<Block>* level, ByteWriter* w) {
+  // Each player is sent what's within `interest` meters of it; 0 sends
+  // everything.
+  publish(PhysicsEngine* p, Vec<Block>* level, ByteWriter* w, f32 interest) {
     num i = 0;
     for i < self.players.len() {
       Player* pl = self.players.get_ptr(i);
       if pl.here {
-        write_player(
-          w,
-          pl.walker.position(p),
-          pl.walker.velocity,
-          pl.current.seq
-        );
+        Vec3 at = pl.walker.position(p);
+        write_player(w, at, pl.walker.velocity, pl.current.seq);
         self.rep.set(PLAYER_ID + i, w.ptr() as raw*, w.len());
+        self.rep.place(PLAYER_ID + i, at);
+        self.rep.focus(i, at, interest);
       }
       i += 1;
     }
@@ -247,6 +247,7 @@ impl WalkServer {
         w.put_f32(turn.v[2]);
         w.put_f32(turn.v[3]);
         self.rep.set(i, w.ptr() as raw*, w.len());
+        self.rep.place(i, at);
       }
       i += 1;
     }
@@ -358,6 +359,9 @@ pub compound NetWalkSetup {
   f64 latency;
   f64 loss;
   str scene_path;
+  // When hosting: meters around each player it's sent the world within;
+  // 0 sends it everything.
+  f32 interest;
 }
 
 // A whole run: the server's world and network when hosting, and every
@@ -370,6 +374,7 @@ compound NetWalk {
   Vec<Bot> bots;
   ByteWriter w;
   num crates;
+  f32 interest;
 }
 
 // "host:port" as an address; why it isn't one, or "".
@@ -402,6 +407,7 @@ fun netwalk_open(NetWalk* nw, NetWalkSetup setup) str {
   nw.bots.init(max_num(setup.clients, 1));
   nw.w = byte_writer(64);
   nw.crates = 0;
+  nw.interest = setup.interest;
   let loaded = scene_load(setup.scene_path);
   if loaded.is_err() {
     ret loaded.unwrap_err();
@@ -492,7 +498,7 @@ impl NetWalk {
       }
       if monotonic_seconds() >= self.server.next_send {
         self.server.next_send = monotonic_seconds() + TICK_SECONDS;
-        self.server.publish(self.p, &self.level, &self.w);
+        self.server.publish(self.p, &self.level, &self.w, self.interest);
       }
     }
     num i = 0;
@@ -585,7 +591,8 @@ pub fun run_netwalk(num players, num frames, f64 latency, f64 loss, str scene_pa
       clients = players,
       latency = latency,
       loss = loss,
-      scene_path = scene_path
+      scene_path = scene_path,
+      interest = 0
     }
   );
   if len(failed) > 0 {
@@ -964,10 +971,13 @@ pub fun run_netwalk_window(
     num k = 0;
     for b : nw.scene.boxes {
       if b.moves {
+        // Only where the server says it is: one this client isn't sent,
+        // out of its interest, could be anywhere by now.
         Vec3 at = b.at;
         Quat turn = b.rotation();
-        _ = blend_crate(&me.view, m, k, &at, &turn);
-        r.draw(cube, mat4_trs(at, turn, b.size), b.color);
+        if blend_crate(&me.view, m, k, &at, &turn) {
+          r.draw(cube, mat4_trs(at, turn, b.size), b.color);
+        }
       } else {
         r.draw(cube, mat4_trs(b.at, b.rotation(), b.size), b.color);
       }
