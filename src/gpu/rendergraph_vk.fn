@@ -47,6 +47,7 @@ fun layout_of(RgAccess a) u32 {
     .Fresh -> { ret VK_IMAGE_LAYOUT_UNDEFINED; }
     .ColorWrite -> { ret VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL; }
     .Sampled -> { ret VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL; }
+    .ComputeRead -> { ret VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL; }
     .DepthWrite -> { ret VK_IMAGE_LAYOUT_DEPTH_STENCIL_ATTACHMENT_OPTIMAL; }
     _ -> { ret VK_IMAGE_LAYOUT_UNDEFINED; }
   }
@@ -58,6 +59,7 @@ fun access_of(RgAccess a) u32 {
     .Fresh -> { ret 0; }
     .ColorWrite -> { ret VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT; }
     .Sampled -> { ret VK_ACCESS_SHADER_READ_BIT; }
+    .ComputeRead -> { ret VK_ACCESS_SHADER_READ_BIT; }
     .ComputeWrite -> {
       ret VK_ACCESS_SHADER_READ_BIT | VK_ACCESS_SHADER_WRITE_BIT | VK_ACCESS_TRANSFER_WRITE_BIT;
     }
@@ -77,6 +79,7 @@ fun stage_of(RgAccess a) u32 {
     .Fresh -> { ret VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT; }
     .ColorWrite -> { ret VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT; }
     .Sampled -> { ret VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT; }
+    .ComputeRead -> { ret VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT; }
     .ComputeWrite -> { ret VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT | VK_PIPELINE_STAGE_TRANSFER_BIT; }
     .DrawRead -> {
       ret VK_PIPELINE_STAGE_VERTEX_SHADER_BIT | VK_PIPELINE_STAGE_DRAW_INDIRECT_BIT |
@@ -134,46 +137,23 @@ impl VkRenderGraph {
     if t.image != 0 {
       self.free_target(t);
     }
-    VkImageCreateInfo info = VkImageCreateInfo{
-      sType = VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO,
-      imageType = VK_IMAGE_TYPE_2D,
-      format = depth ? VK_FORMAT_D32_SFLOAT : c.format,
-      extent = VkExtent3D{width = w, height = h, depth = 1},
-      mipLevels = 1,
-      arrayLayers = 1,
-      samples = VK_SAMPLE_COUNT_1_BIT,
-      tiling = VK_IMAGE_TILING_OPTIMAL,
-      usage = depth ? VK_IMAGE_USAGE_DEPTH_STENCIL_ATTACHMENT_BIT | VK_IMAGE_USAGE_SAMPLED_BIT :
+    let made = c.create_image(
+      w,
+      h,
+      depth ? VK_FORMAT_D32_SFLOAT : c.format,
+      1,
+      depth ? VK_IMAGE_USAGE_DEPTH_STENCIL_ATTACHMENT_BIT | VK_IMAGE_USAGE_SAMPLED_BIT :
       VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT | VK_IMAGE_USAGE_SAMPLED_BIT,
-      sharingMode = VK_SHARING_MODE_EXCLUSIVE,
-      initialLayout = VK_IMAGE_LAYOUT_UNDEFINED,
-    };
-    if c.vk.CreateImage(c.device, &info, nil, &t.image) != 0 {
+      depth ? VK_IMAGE_ASPECT_DEPTH_BIT : VK_IMAGE_ASPECT_COLOR_BIT
+    );
+    if made.is_err() {
       t.image = 0;
-      ret .Err("could not create a render graph image");
+      ret .Err(made.unwrap_err());
     }
-    VkMemoryRequirements req = VkMemoryRequirements{size = 0};
-    c.vk.GetImageMemoryRequirements(c.device, t.image, &req);
-    num kind = c.memory_type(req.memoryTypeBits, VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT);
-    VkMemoryAllocateInfo alloc = VkMemoryAllocateInfo{
-      sType = VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO,
-      allocationSize = req.size,
-      memoryTypeIndex = kind as u32,
-    };
-    if kind < 0 || c.vk.AllocateMemory(c.device, &alloc, nil, &t.memory) != 0 {
-      c.vk.DestroyImage(c.device, t.image, nil);
-      t.image = 0;
-      ret .Err("no GPU memory for a render graph image");
-    }
-    _ = c.vk.BindImageMemory(c.device, t.image, t.memory, 0);
-    VkImageViewCreateInfo view = VkImageViewCreateInfo{
-      sType = VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO,
-      image = t.image,
-      viewType = VK_IMAGE_VIEW_TYPE_2D,
-      format = depth ? VK_FORMAT_D32_SFLOAT : c.format,
-      subresourceRange = depth ? depth_range() : color_range(),
-    };
-    _ = c.vk.CreateImageView(c.device, &view, nil, &t.view);
+    GpuImage img = made.unwrap();
+    t.image = img.image;
+    t.memory = img.memory;
+    t.view = img.view;
     t.width = w;
     t.height = h;
     t.texture = GpuTexture{id = 0};
@@ -241,6 +221,10 @@ impl VkRenderGraph {
 
   pub draws_from(num pass, num buffer) {
     self.graph.draws_from(pass, buffer);
+  }
+
+  pub compute_reads(num pass, num image) {
+    self.graph.compute_reads(pass, image);
   }
 
   // The Vulkan image behind graph image `i`.

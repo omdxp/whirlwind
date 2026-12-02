@@ -938,16 +938,38 @@ impl Render3D {
     self.virtual_draws.push(d);
   }
 
-  // The buffers the virtual geometry's culling pass writes and the world
-  // pass draws from, as the render graph tracks them.
-  pub virtual_buffers(u64* picked, u64* draw) {
+  // The buffers the virtual geometry's culling passes write and the world
+  // passes draw from, and the visibility both culling passes keep, as the
+  // render graph tracks them.
+  pub virtual_buffers(u64* picked, u64* draw, u64* seen) {
     *picked = self.virtual_geometry.picked.buffer;
     *draw = self.virtual_geometry.draw.buffer;
+    *seen = self.virtual_geometry.seen.buffer;
+  }
+
+  // Pixels a unit spans one unit away from the camera.
+  pixels_per_unit() f32 {
+    ret self.ctx.extent.height as f32 * 0.5 * self.focal;
+  }
+
+  // Records, in the compute pass being recorded, the depth pyramid built
+  // from depth image `depth_view` and the picking of the virtual meshes'
+  // clusters it doesn't hide that the world pass didn't draw.
+  pub record_virtual_occlusion(u64 depth_view) {
+    VkContext* c = self.ctx;
+    self.virtual_geometry.record_occlusion(
+      self.frame_sets[c.slot()],
+      self.pixels_per_unit(),
+      depth_view,
+      c.extent.width,
+      c.extent.height
+    );
   }
 
   // Records, in the compute pass being recorded, the picking of the
-  // clusters this frame draws of the virtual meshes in view.
-  pub record_virtual_culling() {
+  // clusters this frame draws first of the virtual meshes in view: those
+  // seen last frame. Returns what went wrong, or "".
+  pub record_virtual_culling() str {
     VkContext* c = self.ctx;
     self.upload_frame();
     Frustum f = frustum_of(self.view_proj);
@@ -963,8 +985,10 @@ impl Render3D {
       self.virtual_geometry.queue(d.mesh, self.instance_count as u32);
       self.instance_count += 1;
     }
-    f32 pixels_per_unit = c.extent.height as f32 * 0.5 * self.focal;
-    self.virtual_geometry.record_cull(self.frame_sets[c.slot()], pixels_per_unit);
+    ret self.virtual_geometry.record_cull(
+      self.frame_sets[c.slot()],
+      self.pixels_per_unit()
+    );
   }
 
   // Queues `mesh` placed by `model` in plain sRGB color `r`, `g`, `b`.
@@ -1141,7 +1165,9 @@ impl Render3D {
   }
 
   // Records the queued draws into the pass being recorded: what the
-  // camera sees, one instanced draw per mesh and material.
+  // camera sees, one instanced draw per mesh and material, and the
+  // virtual meshes' clusters seen last frame. `record_late` finishes the
+  // frame.
   pub record() {
     VkContext* c = self.ctx;
     raw* cmd = c.cmd();
@@ -1165,11 +1191,20 @@ impl Render3D {
       c.vk.CmdDrawIndexed(cmd, run.mesh.index_count, run.count, 0, 0, run.first);
       self.drawn += run.count as num;
     }
-    self.virtual_geometry.record_draw(self.frame_sets[slot], self.plain_set);
+    self.virtual_geometry.record_draw(self.frame_sets[slot], self.plain_set, 0);
+  }
+
+  // Records into the pass being recorded, after `record` and the
+  // occlusion test, the virtual meshes' clusters found only by that, then
+  // the sky.
+  pub record_late() {
+    VkContext* c = self.ctx;
+    num slot = c.slot();
+    self.virtual_geometry.record_draw(self.frame_sets[slot], self.plain_set, 1);
     // The sky last, where nothing in front of it was drawn.
     self.sky_pipe.bind(c);
     self.sky_pipe.bind_set_at(c, 0, self.frame_sets[slot]);
-    c.vk.CmdDraw(cmd, 3, 1, 0, 0);
+    c.vk.CmdDraw(c.cmd(), 3, 1, 0, 0);
   }
 
   // Frees everything, once the GPU is done with it.
@@ -1358,6 +1393,10 @@ impl Render3D as Scene3D {
 
   pub draw_virtual(VirtualId mesh, Mat4 world, Vec3 color) {
     self.draw_gpu_virtual(self.virtual_meshes.get(mesh.id as num), world, color);
+  }
+
+  pub occlusion_culling(flag on) {
+    self.virtual_geometry.occlusion = on;
   }
 
   pub drawn_clusters() num {

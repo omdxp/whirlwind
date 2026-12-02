@@ -1,9 +1,11 @@
 // The virtual geometry pool every virtual mesh lives in, as descriptor
 // set 2: its clusters, each cluster's triangle corners as vertex numbers,
 // and the vertices; then the clusters picked this frame, as which copy
-// and which cluster, the indirect draw drawing them, and this frame's
-// copies of virtual meshes. Only the culling shader writes; define
-// `CULLING` before including it there.
+// and which cluster, the two indirect draws drawing them (those seen last
+// frame, drawn first, then those found only after), this frame's copies
+// of virtual meshes, and a bit per cluster of each copy saying whether it
+// was seen last frame. Only the culling shader writes; define `CULLING`
+// before including it there.
 #ifdef CULLING
 #define PICKED_ACCESS
 #else
@@ -24,12 +26,22 @@ struct VCluster {
 };
 
 // A copy of a virtual mesh: its instance in the frame's instance buffer,
-// and its clusters in the pool.
+// its clusters in the pool, and where its clusters' bits start in
+// `seen`, or `NO_BITS`.
 struct VCopy {
   uint instance;
   uint first_cluster;
   uint cluster_count;
-  uint pad;
+  uint first_bit;
+};
+
+const uint NO_BITS = 0xFFFFFFFFu;
+
+struct DrawCommand {
+  uint vertex_count;
+  uint instance_count;
+  uint first_vertex;
+  uint first_instance;
 };
 
 layout(std430, set = 2, binding = 0) readonly buffer Clusters {
@@ -45,12 +57,12 @@ layout(std430, set = 2, binding = 2) readonly buffer Vertices {
 layout(std430, set = 2, binding = 3) PICKED_ACCESS buffer Picked {
   uvec2 picked[];
 };
-layout(std430, set = 2, binding = 4) PICKED_ACCESS buffer PickedDraw {
-  uint draw_vertex_count;
-  uint draw_instance_count;
-  uint draw_first_vertex;
-  uint draw_first_instance;
+layout(std430, set = 2, binding = 4) PICKED_ACCESS buffer PickedDraws {
+  DrawCommand draws[2];
 };
 layout(std430, set = 2, binding = 5) readonly buffer Copies {
   VCopy copies[];
+};
+layout(std430, set = 2, binding = 6) PICKED_ACCESS buffer Seen {
+  uint seen[];
 };

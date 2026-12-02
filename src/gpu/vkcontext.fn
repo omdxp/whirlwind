@@ -891,39 +891,40 @@ impl VkContext {
     ret self.make_buffer(size, usage, VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT, false);
   }
 
-  // A `width` by `height` image in GPU memory holding the RGBA pixels at
-  // `rgba`, in `format`, sampled by shaders. With `mips`, every smaller
-  // level down to one pixel is made from the one above by linear blits.
-  pub upload_image(u8* rgba, num width, num height, u32 format, flag mips) Result<GpuImage, str> {
+  // An image in GPU memory, `width` by `height` in `format` with `levels`
+  // mip levels, for `usage`, with a view of all its levels as `aspect`
+  // (color or depth); its contents start undefined.
+  pub create_image(
+    u32 width,
+    u32 height,
+    u32 format,
+    u32 levels,
+    u32 usage,
+    u32 aspect
+  ) Result<GpuImage, str> {
     GpuImage g = GpuImage{
       image = 0,
       memory = 0,
       view = 0,
-      width = width as u32,
-      height = height as u32,
-      levels = 1
+      width = width,
+      height = height,
+      levels = levels
     };
-    if mips {
-      num side = max(width, height);
-      for side > 1 {
-        side = side / 2;
-        g.levels += 1;
-      }
-    }
     VkImageCreateInfo info = VkImageCreateInfo{
       sType = VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO,
       imageType = VK_IMAGE_TYPE_2D,
       format = format,
-      extent = VkExtent3D{width = g.width, height = g.height, depth = 1},
-      mipLevels = g.levels,
+      extent = VkExtent3D{width = width, height = height, depth = 1},
+      mipLevels = levels,
       arrayLayers = 1,
       samples = VK_SAMPLE_COUNT_1_BIT,
       tiling = VK_IMAGE_TILING_OPTIMAL,
-      usage = VK_IMAGE_USAGE_TRANSFER_SRC_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT | VK_IMAGE_USAGE_SAMPLED_BIT,
+      usage = usage,
       sharingMode = VK_SHARING_MODE_EXCLUSIVE,
       initialLayout = VK_IMAGE_LAYOUT_UNDEFINED,
     };
     if self.vk.CreateImage(self.device, &info, nil, &g.image) != 0 {
+      g.image = 0;
       ret .Err("could not create an image");
     }
     VkMemoryRequirements req = VkMemoryRequirements{size = 0};
@@ -936,10 +937,53 @@ impl VkContext {
     };
     if kind < 0 ||
       self.vk.AllocateMemory(self.device, &alloc, nil, &g.memory) != 0 {
-      self.vk.DestroyImage(self.device, g.image, nil);
+      g.memory = 0;
+      self.free_image(&g);
       ret .Err("no GPU memory for an image");
     }
     _ = self.vk.BindImageMemory(self.device, g.image, g.memory, 0);
+    VkImageSubresourceRange all = color_range();
+    all.aspectMask = aspect;
+    all.levelCount = levels;
+    VkImageViewCreateInfo view = VkImageViewCreateInfo{
+      sType = VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO,
+      image = g.image,
+      viewType = VK_IMAGE_VIEW_TYPE_2D,
+      format = format,
+      subresourceRange = all,
+    };
+    if self.vk.CreateImageView(self.device, &view, nil, &g.view) != 0 {
+      g.view = 0;
+      self.free_image(&g);
+      ret .Err("could not create an image view");
+    }
+    ret .Ok(g);
+  }
+
+  // A `width` by `height` image in GPU memory holding the RGBA pixels at
+  // `rgba`, in `format`, sampled by shaders. With `mips`, every smaller
+  // level down to one pixel is made from the one above by linear blits.
+  pub upload_image(u8* rgba, num width, num height, u32 format, flag mips) Result<GpuImage, str> {
+    u32 levels = 1;
+    if mips {
+      num side = max(width, height);
+      for side > 1 {
+        side = side / 2;
+        levels += 1;
+      }
+    }
+    let made = self.create_image(
+      width as u32,
+      height as u32,
+      format,
+      levels,
+      VK_IMAGE_USAGE_TRANSFER_SRC_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT | VK_IMAGE_USAGE_SAMPLED_BIT,
+      VK_IMAGE_ASPECT_COLOR_BIT
+    );
+    if made.is_err() {
+      ret .Err(made.unwrap_err());
+    }
+    GpuImage g = made.unwrap();
     u64 bytes = (width as u64) * (height as u64) * 4;
     let staged = self.host_buffer(bytes, VK_BUFFER_USAGE_TRANSFER_SRC_BIT);
     if staged.is_err() {
@@ -1057,17 +1101,6 @@ impl VkContext {
     );
     self.run_once_end(cmd);
     self.free_buffer(&staging);
-    VkImageViewCreateInfo view = VkImageViewCreateInfo{
-      sType = VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO,
-      image = g.image,
-      viewType = VK_IMAGE_VIEW_TYPE_2D,
-      format = format,
-      subresourceRange = all,
-    };
-    if self.vk.CreateImageView(self.device, &view, nil, &g.view) != 0 {
-      self.free_image(&g);
-      ret .Err("could not create an image view");
-    }
     ret .Ok(g);
   }
 

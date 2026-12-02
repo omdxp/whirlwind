@@ -5,6 +5,13 @@
 // suits their distance, inside the view and not wholly facing away; one
 // indirect draw then draws each picked cluster as an instance, its
 // triangles pulled straight from the pool, lit like any other mesh.
+//
+// What's hidden behind something nearer is left out too, in two phases.
+// The clusters seen last frame are drawn first, laying down most of the
+// frame's depth; a depth pyramid is built from it, every cluster is
+// tested against that, and those seen now but not drawn yet are drawn
+// second. Whether each cluster of each copy was seen is kept for the next
+// frame, a bit each.
 
 use vkcontext;
 use vkpipeline;
@@ -15,6 +22,7 @@ use ..whirlwind.mesh;
 use ..whirlwind.cluster;
 use ..whirlwind.virtual_mesh;
 use ..whirlwind.ranges;
+use pyramid_vk;
 use std.vec;
 use std.result;
 use std.c.mem;
@@ -24,9 +32,15 @@ use std.c.mem;
 pub const num MAX_VIRTUAL_CLUSTERS = 1 << 17;
 pub const num MAX_VIRTUAL_CORNERS = 1 << 23;
 pub const num MAX_VIRTUAL_VERTICES = 1 << 21;
-// Clusters a frame can pick, and copies of virtual meshes it can draw.
+// Clusters a frame can pick in each phase, and copies of virtual meshes
+// it can draw.
 pub const num MAX_PICKED = 1 << 20;
 pub const num MAX_COPIES = 65535;
+// Clusters of copies whose visibility is remembered between frames;
+// copies past it are tested afresh every frame.
+pub const num MAX_SEEN = 1 << 27;
+// A copy with no visibility bits.
+const u32 NO_BITS = 0xFFFFFFFF;
 
 // Bytes of one vertex: position, normal and texture coordinates.
 const num VERTEX_BYTES = MESH_FLOATS * 4;
@@ -44,12 +58,13 @@ compound GpuCluster {
 }
 
 // A copy of a virtual mesh as the shaders read it: its instance in the
-// frame's instance buffer and its clusters in the pool.
+// frame's instance buffer, its clusters in the pool, and where its
+// visibility bits start.
 compound GpuCopy {
   u32 instance;
   u32 first_cluster;
   u32 cluster_count;
-  u32 pad;
+  u32 first_bit;
 }
 
 // The culling shader's push constants.
@@ -58,6 +73,10 @@ compound CullPush {
   f32 pixels_per_unit;
   f32 threshold;
   u32 max_picked;
+  u32 phase;
+  u32 pyramid_width;
+  u32 pyramid_height;
+  u32 pyramid_levels;
 }
 
 // The indirect draw, as Vulkan reads it.
@@ -95,10 +114,16 @@ pub compound GpuVirtualGeometry {
   Ranges cluster_slots;
   Ranges corner_slots;
   Ranges vertex_slots;
-  // The clusters picked this frame and the draw drawing them, written by
-  // the culling pass; the draw is host-visible so the count can be read.
+  // The clusters picked this frame, each phase's in its own half, and
+  // the two draws drawing them, written by the culling passes; the draws
+  // are host-visible so the counts can be read.
   GpuBuffer picked;
   GpuBuffer draw;
+  // Whether each cluster of each copy was seen, a bit each.
+  GpuBuffer seen;
+  DepthPyramid* pyramid;
+  // Clusters in the copy with the most, this frame.
+  num widest;
   // Each frame slot's copies.
   GpuBuffer[2] copy_buffers;
   u64 layout;
@@ -109,13 +134,15 @@ pub compound GpuVirtualGeometry {
   Vec<VirtualCopy> copies;
   // The most pixels a cluster's error may cover.
   f32 threshold;
+  // Whether what's hidden behind nearer things is left out.
+  flag occlusion;
 }
 
 fun geometry_descriptors(VkContext* c, GpuVirtualGeometry* g) flag {
   u32 both = VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_COMPUTE_BIT;
-  VkDescriptorSetLayoutBinding[6] bindings;
+  VkDescriptorSetLayoutBinding[7] bindings;
   u32 b = 0;
-  for b < 6 {
+  for b < 7 {
     bindings[b] = VkDescriptorSetLayoutBinding{
       binding = b,
       descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER,
@@ -126,7 +153,7 @@ fun geometry_descriptors(VkContext* c, GpuVirtualGeometry* g) flag {
   }
   VkDescriptorSetLayoutCreateInfo layout_info = VkDescriptorSetLayoutCreateInfo{
     sType = VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO,
-    bindingCount = 6,
+    bindingCount = 7,
     pBindings = &bindings[0],
   };
   if c.vk.CreateDescriptorSetLayout(c.device, &layout_info, nil, &g.layout) != 0 {
@@ -134,7 +161,7 @@ fun geometry_descriptors(VkContext* c, GpuVirtualGeometry* g) flag {
   }
   VkDescriptorPoolSize size = VkDescriptorPoolSize{
     kind = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER,
-    descriptorCount = 6 * FRAMES_IN_FLIGHT as u32,
+    descriptorCount = 7 * FRAMES_IN_FLIGHT as u32,
   };
   VkDescriptorPoolCreateInfo pool_info = VkDescriptorPoolCreateInfo{
     sType = VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO,
@@ -156,18 +183,19 @@ fun geometry_descriptors(VkContext* c, GpuVirtualGeometry* g) flag {
     if c.vk.AllocateDescriptorSets(c.device, &alloc, &g.sets[f]) != 0 {
       ret false;
     }
-    u64[6] buffers = [
+    u64[7] buffers = [
       g.clusters.buffer,
       g.corners.buffer,
       g.vertices.buffer,
       g.picked.buffer,
       g.draw.buffer,
       g.copy_buffers[f].buffer,
+      g.seen.buffer,
     ];
-    VkDescriptorBufferInfo[6] infos;
-    VkWriteDescriptorSet[6] writes;
+    VkDescriptorBufferInfo[7] infos;
+    VkWriteDescriptorSet[7] writes;
     b = 0;
-    for b < 6 {
+    for b < 7 {
       infos[b] = VkDescriptorBufferInfo{
         buffer = buffers[b],
         offset = 0,
@@ -183,7 +211,7 @@ fun geometry_descriptors(VkContext* c, GpuVirtualGeometry* g) flag {
       };
       b += 1;
     }
-    c.vk.UpdateDescriptorSets(c.device, 6, &writes[0], 0, nil);
+    c.vk.UpdateDescriptorSets(c.device, 7, &writes[0], 0, nil);
     f += 1;
   }
   ret true;
@@ -197,9 +225,13 @@ fun geometry_buffers(VkContext* c, GpuVirtualGeometry* g) flag {
   );
   let corners = c.device_buffer((MAX_VIRTUAL_CORNERS * 4) as u64, pooled);
   let vertices = c.device_buffer((MAX_VIRTUAL_VERTICES* VERTEX_BYTES) as u64, pooled);
-  let picked = c.device_buffer((MAX_PICKED * 8) as u64, VK_BUFFER_USAGE_STORAGE_BUFFER_BIT);
+  let picked = c.device_buffer(
+    (2 * MAX_PICKED * 8) as u64,
+    VK_BUFFER_USAGE_STORAGE_BUFFER_BIT
+  );
+  let seen = c.device_buffer((MAX_SEEN / 8) as u64, pooled);
   let draw = c.host_buffer(
-    sizeof(DrawCommand) as u64,
+    (2 * sizeof(DrawCommand)) as u64,
     VK_BUFFER_USAGE_STORAGE_BUFFER_BIT | VK_BUFFER_USAGE_INDIRECT_BUFFER_BIT | VK_BUFFER_USAGE_TRANSFER_DST_BIT
   );
   if clusters.is_ok() {
@@ -217,18 +249,30 @@ fun geometry_buffers(VkContext* c, GpuVirtualGeometry* g) flag {
   if draw.is_ok() {
     g.draw = draw.unwrap();
   }
+  if seen.is_ok() {
+    g.seen = seen.unwrap();
+  }
   if clusters.is_err() || corners.is_err() || vertices.is_err() || picked.is_err() ||
-    draw.is_err() {
+    draw.is_err() || seen.is_err() {
     ret false;
   }
-  // Every picked cluster is drawn with room for its most triangles.
-  DrawCommand* cmd = g.draw.mapped as DrawCommand*;
-  *cmd = DrawCommand{
-    vertex_count = (CLUSTER_TRIANGLES * 3) as u32,
-    instance_count = 0,
-    first_vertex = 0,
-    first_instance = 0,
-  };
+  // Every picked cluster is drawn with room for its most triangles; the
+  // second phase's clusters are in the second half of the list.
+  DrawCommand* cmds = g.draw.mapped as DrawCommand*;
+  num phase = 0;
+  for phase < 2 {
+    cmds[phase] = DrawCommand{
+      vertex_count = (CLUSTER_TRIANGLES * 3) as u32,
+      instance_count = 0,
+      first_vertex = 0,
+      first_instance = (phase * MAX_PICKED) as u32,
+    };
+    phase += 1;
+  }
+  // Nothing seen before the first frame.
+  raw* cmd = c.run_once_begin();
+  c.vk.CmdFillBuffer(cmd, g.seen.buffer, 0, VK_WHOLE_SIZE, 0);
+  c.run_once_end(cmd);
   num f = 0;
   for f < FRAMES_IN_FLIGHT {
     let copies = c.host_buffer(
@@ -259,6 +303,7 @@ pub fun gpu_virtual_geometry_new(
   g.vertex_slots = ranges(MAX_VIRTUAL_VERTICES);
   g.copies.init(16);
   g.threshold = 1;
+  g.occlusion = true;
   if !geometry_buffers(c, g) {
     g.free();
     ret .Err("no GPU memory for virtual geometry");
@@ -267,14 +312,20 @@ pub fun gpu_virtual_geometry_new(
     g.free();
     ret .Err("could not set up virtual geometry's descriptors");
   }
-  u64[3] layouts = [frame_layout, material_layout, g.layout];
+  let pyramid = depth_pyramid_new(c);
+  if pyramid.is_err() {
+    g.free();
+    ret .Err(pyramid.unwrap_err());
+  }
+  g.pyramid = pyramid.unwrap();
+  u64[4] layouts = [frame_layout, material_layout, g.layout, g.pyramid.read_layout];
   let cull = gpu_compute_new(
     c,
     &VCULL_COMP_SPV[0],
     VCULL_COMP_SPV_WORDS,
     sizeof(CullPush) as u32,
     &layouts[0],
-    3
+    4
   );
   if cull.is_err() {
     g.free();
@@ -418,36 +469,52 @@ impl GpuVirtualGeometry {
     ret self.copies.len();
   }
 
-  // Clusters the last frame read back picked.
+  // Clusters a recent frame drew, both phases together.
   pub picked_count() num {
-    DrawCommand* cmd = self.draw.mapped as DrawCommand*;
-    ret cmd.instance_count as num;
+    DrawCommand* cmds = self.draw.mapped as DrawCommand*;
+    ret (cmds[0].instance_count + cmds[1].instance_count) as num;
   }
 
-  // Records, in the compute pass being recorded, the picking of this
-  // frame's clusters, seen through the frame descriptor set `frame_set`
-  // from a camera spanning `pixels_per_unit` pixels per unit one unit
-  // away.
-  pub record_cull(u64 frame_set, f32 pixels_per_unit) {
+  // Records, in the compute pass being recorded, the first phase of
+  // picking this frame's clusters, those seen last frame, through frame
+  // descriptor set `frame_set` from a camera spanning `pixels_per_unit`
+  // pixels per unit one unit away. Returns what went wrong, or "".
+  pub record_cull(u64 frame_set, f32 pixels_per_unit) str {
     VkContext* c = self.ctx;
+    // Sized to this frame's depth before either phase binds it.
+    str ready = self.pyramid.prepare(c.extent.width, c.extent.height);
+    if len(ready) > 0 {
+      ret ready;
+    }
     raw* cmd = c.cmd();
     num slot = c.slot();
     GpuCopy* out = self.copy_buffers[slot].mapped as GpuCopy*;
-    num widest = 0;
+    self.widest = 0;
+    num bits = 0;
     num i = 0;
     for i < self.copies.len() {
       VirtualCopy q = self.copies.get(i);
+      num count = q.mesh.cluster_count;
+      // Copies queued in the same order frame after frame keep the same
+      // bits; any that move are only drawn a phase late, never missed,
+      // since the second phase tests everything.
+      u32 first_bit = NO_BITS;
+      if bits + count <= MAX_SEEN {
+        first_bit = bits as u32;
+        bits += count;
+      }
       out[i] = GpuCopy{
         instance = q.instance,
         first_cluster = q.mesh.first_cluster as u32,
-        cluster_count = q.mesh.cluster_count as u32,
-        pad = 0,
+        cluster_count = count as u32,
+        first_bit = first_bit,
       };
-      widest = max(widest, q.mesh.cluster_count);
+      self.widest = max(self.widest, count);
       i += 1;
     }
-    // The count starts at zero; the shader adds each cluster it picks.
+    // Both counts start at zero; the shader adds each cluster it picks.
     c.vk.CmdFillBuffer(cmd, self.draw.buffer, 4, 4, 0);
+    c.vk.CmdFillBuffer(cmd, self.draw.buffer, sizeof(DrawCommand) as u64 + 4, 4, 0);
     c.buffer_barrier(
       cmd,
       self.draw.buffer,
@@ -456,30 +523,61 @@ impl GpuVirtualGeometry {
       VK_PIPELINE_STAGE_TRANSFER_BIT,
       VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT
     );
+    self.dispatch(frame_set, pixels_per_unit, 0);
+    ret "";
+  }
+
+  // Records, in the compute pass being recorded, the building of the
+  // depth pyramid from depth image `depth_view` (`width` by `height`,
+  // holding what the first phase drew) and the second phase of picking.
+  pub record_occlusion(
+    u64 frame_set,
+    f32 pixels_per_unit,
+    u64 depth_view,
+    u32 width,
+    u32 height
+  ) {
     if self.copies.len() == 0 {
       ret;
     }
+    self.pyramid.record_build(depth_view, width, height);
+    self.dispatch(frame_set, pixels_per_unit, 1);
+  }
+
+  // Runs the culling shader's phase `phase` over every cluster of every
+  // copy.
+  dispatch(u64 frame_set, f32 pixels_per_unit, u32 phase) {
+    if self.copies.len() == 0 {
+      ret;
+    }
+    VkContext* c = self.ctx;
     self.cull_pipe.bind(c);
     self.cull_pipe.bind_set_at(c, 0, frame_set);
-    self.cull_pipe.bind_set_at(c, 2, self.sets[slot]);
+    self.cull_pipe.bind_set_at(c, 2, self.sets[c.slot()]);
+    self.cull_pipe.bind_set_at(c, 3, self.pyramid.read_set());
     CullPush push = CullPush{
       copy_count = self.copies.len() as u32,
       pixels_per_unit = pixels_per_unit,
       threshold = self.threshold,
       max_picked = MAX_PICKED as u32,
+      phase = phase,
+      pyramid_width = self.pyramid.width(),
+      pyramid_height = self.pyramid.height(),
+      pyramid_levels = self.occlusion ? self.pyramid.levels() : 0,
     };
     self.cull_pipe.push(c, &push);
     c.vk.CmdDispatch(
-      cmd,
-      ((widest + CULL_GROUP - 1) / CULL_GROUP) as u32,
+      c.cmd(),
+      ((self.widest + CULL_GROUP - 1) / CULL_GROUP) as u32,
       self.copies.len() as u32,
       1
     );
   }
 
-  // Records the draw of the picked clusters into the pass being recorded,
-  // with frame descriptor set `frame_set` and material set `material_set`.
-  pub record_draw(u64 frame_set, u64 material_set) {
+  // Records the draw of phase `phase`'s picked clusters into the pass
+  // being recorded, with frame descriptor set `frame_set` and material set
+  // `material_set`.
+  pub record_draw(u64 frame_set, u64 material_set, num phase) {
     if self.copies.len() == 0 {
       ret;
     }
@@ -491,7 +589,7 @@ impl GpuVirtualGeometry {
     c.vk.CmdDrawIndirect(
       c.cmd(),
       self.draw.buffer,
-      0,
+      (phase * sizeof(DrawCommand)) as u64,
       1,
       sizeof(DrawCommand) as u32
     );
@@ -518,6 +616,10 @@ impl GpuVirtualGeometry {
     c.free_buffer(&self.vertices);
     c.free_buffer(&self.picked);
     c.free_buffer(&self.draw);
+    c.free_buffer(&self.seen);
+    if self.pyramid != nil {
+      self.pyramid.free();
+    }
     num f = 0;
     for f < FRAMES_IN_FLIGHT {
       c.free_buffer(&self.copy_buffers[f]);

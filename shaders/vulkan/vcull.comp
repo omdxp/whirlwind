@@ -4,14 +4,23 @@
 // frame, one invocation per copy and cluster: the cluster whose own error
 // looks small enough from the eye but whose parent's doesn't, so exactly
 // one level is drawn on every part of the mesh, then only if it's inside
-// the view and not wholly facing away. Each one picked is appended to the
-// picked list and counted into the indirect draw's instances.
+// the view and not wholly facing away.
+//
+// In two phases. The first picks those also seen last frame, drawn first
+// to lay down most of the depth. The second tests every cluster against
+// the depth pyramid built from that, remembers which are seen for the
+// next frame, and picks those seen now but not drawn in the first. Each
+// one picked is appended to its phase's list and counted into its
+// indirect draw's instances.
 layout(local_size_x = 64) in;
 
 #define CULLING
 #include "frame.glsl"
 #include "instances.glsl"
 #include "vgeometry.glsl"
+
+// The depth pyramid: each level the farthest depth under each texel.
+layout(set = 3, binding = 0) uniform sampler2D pyramid;
 
 layout(push_constant) uniform Push {
   uint copy_count;
@@ -20,6 +29,13 @@ layout(push_constant) uniform Push {
   float pixels_per_unit;
   float threshold;
   uint max_picked;
+  // 0 for the first phase, 1 for the second.
+  uint phase;
+  // The pyramid's first level, in texels, and how many levels it has; no
+  // levels when occlusion culling is off.
+  uint pyramid_width;
+  uint pyramid_height;
+  uint pyramid_levels;
 } pc;
 
 const float NO_PARENT = 1e30;
@@ -52,6 +68,68 @@ bool in_view(vec3 center, float radius) {
     }
   }
   return true;
+}
+
+// The smallest and largest of the slopes, sideways over forward, of the
+// two lines from the eye just touching the circle at `c` (sideways,
+// forward) of radius `r`.
+vec2 tangents(vec2 c, float r) {
+  float l = sqrt(max(dot(c, c) - r * r, 0.0));
+  vec2 a = mat2(l, r, -r, l) * c;
+  vec2 b = mat2(l, -r, r, l) * c;
+  float sa = a.x / a.y;
+  float sb = b.x / b.y;
+  return vec2(min(sa, sb), max(sa, sb));
+}
+
+// True when the sphere is wholly behind what the depth pyramid holds.
+bool hidden(vec3 center, float radius) {
+  if (pc.pyramid_levels == 0u) {
+    return false;
+  }
+  // In the camera's space, forward as +z.
+  vec3 c = (frame.view * vec4(center, 1.0)).xyz;
+  c.z = -c.z;
+  float near = frame.screen.z;
+  float far = frame.screen.w;
+  if (c.z - radius <= near) {
+    return false;
+  }
+  float p00 = 1.0 / frame.inv_proj[0][0];
+  float p11 = 1.0 / frame.inv_proj[1][1];
+  vec2 xs = tangents(vec2(c.x, c.z), radius) * p00;
+  vec2 ys = tangents(vec2(c.y, c.z), radius) * p11;
+  // Across the frame left to right, and down from its top.
+  vec2 lo = clamp(vec2(xs.x * 0.5 + 0.5, 0.5 - ys.y * 0.5), 0.0, 1.0);
+  vec2 hi = clamp(vec2(xs.y * 0.5 + 0.5, 0.5 - ys.x * 0.5), 0.0, 1.0);
+  vec2 span = (hi - lo) * vec2(pc.pyramid_width, pc.pyramid_height);
+  int level = int(ceil(log2(max(max(span.x, span.y), 1.0))));
+  level = clamp(level, 0, int(pc.pyramid_levels) - 1);
+  ivec2 size = textureSize(pyramid, level);
+  ivec2 a = clamp(ivec2(lo * vec2(size)), ivec2(0), size - 1);
+  ivec2 b = clamp(ivec2(hi * vec2(size)), ivec2(0), size - 1);
+  float stored = 0.0;
+  for (int y = a.y; y <= b.y; y++) {
+    for (int x = a.x; x <= b.x; x++) {
+      stored = max(stored, texelFetch(pyramid, ivec2(x, y), level).r);
+    }
+  }
+  // The sphere's nearest depth, as the projection stores it.
+  float d = c.z - radius;
+  float ndc = (far + near) / (far - near) - 2.0 * far * near / ((far - near) * d);
+  return 0.5 * (ndc + 1.0) > stored;
+}
+
+// Appends cluster `index` of the copy at `instance` to phase `phase`'s
+// list.
+void pick(uint phase, uint instance, uint index) {
+  uint at = atomicAdd(draws[phase].instance_count, 1u);
+  if (at < pc.max_picked) {
+    picked[phase * pc.max_picked + at] = uvec2(instance, index);
+  } else {
+    // No room: taken back off the count, which ends at the list's size.
+    atomicAdd(draws[phase].instance_count, 0xFFFFFFFFu);
+  }
 }
 
 void main() {
@@ -90,11 +168,23 @@ void main() {
       return;
     }
   }
-  uint at = atomicAdd(draw_instance_count, 1u);
-  if (at < pc.max_picked) {
-    picked[at] = uvec2(cp.instance, index);
-  } else {
-    // No room: taken back off the count, which ends at the list's size.
-    atomicAdd(draw_instance_count, 0xFFFFFFFFu);
+  uint bit = cp.first_bit == NO_BITS ? NO_BITS : cp.first_bit + k;
+  bool was_seen = bit != NO_BITS && (seen[bit >> 5] & (1u << (bit & 31u))) != 0u;
+  if (pc.phase == 0u) {
+    if (was_seen) {
+      pick(0u, cp.instance, index);
+    }
+    return;
+  }
+  bool seen_now = !hidden(center, radius);
+  if (bit != NO_BITS) {
+    if (seen_now) {
+      atomicOr(seen[bit >> 5], 1u << (bit & 31u));
+    } else {
+      atomicAnd(seen[bit >> 5], ~(1u << (bit & 31u)));
+    }
+  }
+  if (seen_now && !was_seen) {
+    pick(1u, cp.instance, index);
   }
 }

@@ -14,8 +14,10 @@ pub enum RgAccess {
   Fresh,
   // Drawn into as a color attachment.
   ColorWrite,
-  // Read by a shader through a sampler.
+  // Read by a fragment shader through a sampler.
   Sampled,
+  // Read by a compute shader.
+  ComputeRead,
   // Written, and read, by a compute shader or a buffer fill.
   ComputeWrite,
   // Read while drawing: by a vertex or fragment shader, or as indirect
@@ -137,6 +139,12 @@ impl RenderGraph {
   pub reads(num pass, num image) {
     RgPass* p = self.passes.get_ptr(pass);
     p.uses.push(RgUse{image = image, access = .Sampled});
+  }
+
+  // Pass `pass` reads `image` from a compute shader.
+  pub compute_reads(num pass, num image) {
+    RgPass* p = self.passes.get_ptr(pass);
+    p.uses.push(RgUse{image = image, access = .ComputeRead});
   }
 
   // Pass `pass` writes buffer `buffer` from a compute shader.
@@ -301,4 +309,36 @@ test "a compute pass feeding a draw is kept, with a barrier each way across fram
   g.writes(draw2, back, true, 0, 0, 0, 1);
   g.plan();
   assert g.transitions.get(0).from == .DrawRead, "expected the next compute to wait for the last frame's draw";
+}
+
+test "a compute pass reading the depth drawn before it sits between two draws" {
+  RenderGraph g = render_graph_new();
+  defer g.free();
+  num back = g.image("backbuffer", true);
+  num depth = g.image("depth", false);
+  num early = g.pass("early");
+  g.writes_depth(early, depth, true);
+  num pyramid = g.pass("pyramid");
+  g.compute_reads(pyramid, depth);
+  num picked = g.buffer("picked");
+  g.computes(pyramid, picked);
+  num late = g.pass("late");
+  g.draws_from(late, picked);
+  g.writes_depth(late, depth, false);
+  g.writes(late, back, true, 0, 0, 0, 1);
+  g.plan();
+  assert g.order.len() == 3, "expected all three passes kept";
+  // depth: Fresh -> DepthWrite, DepthWrite -> ComputeRead, ComputeRead ->
+  // DepthWrite.
+  num reads = 0;
+  num writes_after = 0;
+  for t : g.transitions {
+    if t.image == depth && t.to == .ComputeRead && t.from == .DepthWrite {
+      reads += 1;
+    }
+    if t.image == depth && t.to == .DepthWrite && t.from == .ComputeRead {
+      writes_after += 1;
+    }
+  }
+  assert reads == 1 && writes_after == 1, "expected the depth read between its two writes";
 }

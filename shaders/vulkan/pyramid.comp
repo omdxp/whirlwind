@@ -1,0 +1,31 @@
+#version 450
+// One level of the depth pyramid: each texel the farthest depth of the
+// texels it covers in the level below, or in the depth image itself for
+// the first level. Sizes needn't divide evenly; every covered texel is
+// read, so nothing nearer than what's stored can hide behind it.
+layout(local_size_x = 8, local_size_y = 8) in;
+
+layout(set = 0, binding = 0) uniform sampler2D src;
+layout(set = 0, binding = 1, r32f) uniform writeonly image2D dst;
+
+layout(push_constant) uniform Push {
+  uvec2 src_size;
+  uvec2 dst_size;
+} pc;
+
+void main() {
+  uvec2 p = gl_GlobalInvocationID.xy;
+  if (p.x >= pc.dst_size.x || p.y >= pc.dst_size.y) {
+    return;
+  }
+  uvec2 lo = p * pc.src_size / pc.dst_size;
+  uvec2 hi = ((p + 1u) * pc.src_size + pc.dst_size - 1u) / pc.dst_size;
+  hi = min(max(hi, lo + 1u), pc.src_size);
+  float far = 0.0;
+  for (uint y = lo.y; y < hi.y; y++) {
+    for (uint x = lo.x; x < hi.x; x++) {
+      far = max(far, texelFetch(src, ivec2(x, y), 0).r);
+    }
+  }
+  imageStore(dst, ivec2(p), vec4(far));
+}

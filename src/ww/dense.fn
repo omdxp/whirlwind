@@ -60,15 +60,16 @@ fun boulder(num rings) MeshData {
 
 // Runs the field, `side` boulders a side, for `frames` frames, or until
 // the window closes when `frames` is 0, the boulder `rings` rings fine.
-// A cluster is drawn coarser until its error would cover `threshold`
-// pixels. `uncapped` turns vsync off to measure; a non-empty `shot`
-// saves the last frame.
+// `occlusion` leaves out what's hidden behind nearer boulders.
+// `uncapped` turns vsync off to measure; a non-empty `shot` saves the
+// last frame.
 pub fun run_dense(
   num frames,
   flag uncapped,
   str shot,
   num side,
-  num rings
+  num rings,
+  flag occlusion
 ) DenseStats {
   DenseStats stats = DenseStats{
     frames = 0,
@@ -110,6 +111,7 @@ pub fun run_dense(
     ret stats;
   }
   VirtualId rock = up.unwrap();
+  r.occlusion_culling(occlusion);
   MeshId ground = gr.unwrap();
   // The field: boulders on a grid, nudged, turned and sized at random.
   num count = side * side;
@@ -149,12 +151,18 @@ pub fun run_dense(
   num* last_clusters = malloc(sizeof(num));
   defer free(last_clusters);
   *last_clusters = 0;
+  // Frames drawn so far: the sweep goes by them rather than the clock, so
+  // a run of N frames always ends looking the same way.
+  num* drawn = malloc(sizeof(num));
+  defer free(drawn);
+  *drawn = 0;
   let on_step = fun(f32 dt) {
     _ = dt;
   };
   let on_draw = fun(f32 alpha) {
     _ = alpha;
-    f32 time = gfx.time() as f32;
+    f32 time = (*drawn as f32) / 60;
+    *drawn += 1;
     Cam3DInput input = Cam3DInput{
       forward = key_axis(gfx, KEY_W, KEY_S),
       right = key_axis(gfx, KEY_D, KEY_A),
