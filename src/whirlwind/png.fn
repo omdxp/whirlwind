@@ -6,6 +6,7 @@
 // it.
 
 use std.vec;
+use std.bytes;
 use std.fs;
 use std.zlib;
 use std.string;
@@ -31,26 +32,19 @@ impl PngImage {
   }
 }
 
-fun put_u32_be(Vec<u8>* out, u32 v) {
-  out.push(((v >> 24) & 0xFF) as u8);
-  out.push(((v >> 16) & 0xFF) as u8);
-  out.push(((v >> 8) & 0xFF) as u8);
-  out.push((v & 0xFF) as u8);
-}
-
 fun get_u32_be(u8* p) num {
   ret ((p[0] as num) << 24) | ((p[1] as num) << 16) | ((p[2] as num) << 8) | (p[3] as num);
 }
 
 // Appends a chunk: its length, type, data and CRC over type and data.
-fun put_chunk(Vec<u8>* out, str kind, u8* body, num n) {
-  put_u32_be(out, n as u32);
+fun put_chunk(ByteWriter* out, str kind, u8* body, num n) {
+  out.put_u32_be(n);
   num start = out.len();
-  out.push_many(kind as u8*, 4);
+  out.put_bytes(kind as raw*, 4);
   if n > 0 {
-    out.push_many(body, n);
+    out.put_bytes(body as raw*, n);
   }
-  put_u32_be(out, crc32(0, &out.data[start], n + 4));
+  out.put_u32_be(crc32(0, &out.ptr()[start], n + 4) as num);
 }
 
 // The PNG file for `width` by `height` RGBA pixels, top row first.
@@ -67,46 +61,42 @@ pub fun png_encode(u8* rgba, num width, num height) Vec<u8> {
     y += 1;
   }
   // zlib stream: header, stored deflate blocks of up to 65535 bytes, Adler-32.
-  Vec<u8> z;
-  z.init(raw_len + raw_len / 65535 * 5 + 16);
-  z.push(0x78);
-  z.push(0x01);
+  ByteWriter z = byte_writer(raw_len + raw_len / 65535 * 5 + 16);
+  z.put_u8(0x78);
+  z.put_u8(0x01);
   num at = 0;
   for at < raw_len || raw_len == 0 {
     num n = min_num(raw_len - at, 65535);
-    z.push(at + n == raw_len ? 1 : 0);
-    z.push((n & 0xFF) as u8);
-    z.push(((n >> 8) & 0xFF) as u8);
-    z.push(((~n) & 0xFF) as u8);
-    z.push((((~n) >> 8) & 0xFF) as u8);
+    z.put_u8(at + n == raw_len ? 1 : 0);
+    // The block's length, then its complement.
+    z.put_u16(n);
+    z.put_u16(~n);
     if n > 0 {
-      z.push_many(&rows.data[at], n);
+      z.put_bytes(&rows.data[at] as raw*, n);
     }
     at += n;
     if raw_len == 0 {
       break;
     }
   }
-  put_u32_be(&z, adler32(rows.data, raw_len));
+  z.put_u32_be(adler32(rows.data, raw_len) as num);
   rows.free();
 
-  Vec<u8> out;
-  out.init(z.len() + 64);
-  out.push_many(&SIGNATURE[0], 8);
-  Vec<u8> ihdr;
-  ihdr.init(16);
-  put_u32_be(&ihdr, width as u32);
-  put_u32_be(&ihdr, height as u32);
+  ByteWriter out = byte_writer(z.len() + 64);
+  out.put_bytes(&SIGNATURE[0] as raw*, 8);
+  ByteWriter ihdr = byte_writer(16);
+  ihdr.put_u32_be(width);
+  ihdr.put_u32_be(height);
   // 8 bits a channel, color type 6 (RGBA), default compression, filter and
   // no interlacing.
   u8[5] rest = [8, 6, 0, 0, 0];
-  ihdr.push_many(&rest[0], 5);
-  put_chunk(&out, "IHDR", ihdr.data, ihdr.len());
+  ihdr.put_bytes(&rest[0] as raw*, 5);
+  put_chunk(&out, "IHDR", ihdr.ptr(), ihdr.len());
   ihdr.free();
-  put_chunk(&out, "IDAT", z.data, z.len());
+  put_chunk(&out, "IDAT", z.ptr(), z.len());
   z.free();
   put_chunk(&out, "IEND", nil, 0);
-  ret out;
+  ret out.data;
 }
 
 // Writes `width` by `height` RGBA pixels, top row first, to `path` as a PNG.
