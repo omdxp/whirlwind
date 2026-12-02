@@ -57,10 +57,12 @@ fun print_usage() {
     `      jumps; left alone it tours the level. -scene loads another level
     `      (default assets/scenes/walk.toml), rebuilt whenever it's saved; -hot
     `      plays by the walkplay library, swapped in on every fun build
-    `  netwalk [-players N] [-frames N] [-latency SECONDS] [-loss SHARE] [-scene FILE]
-    `      bots walking a level together through a server, over a simulated
-    `      connection (default 4 players, 0.075 s each way, 2% loss); checks
-    `      every client agrees with the server on where the crates end up
+    `  netwalk [-window] [-players N] [-frames N] [-latency SECONDS] [-loss SHARE]
+    `      [-scene FILE] [-uncapped] [-shot FILE]
+    `      players walking a level together through a server, over a simulated
+    `      connection (default 4 players, 0.075 s each way, 2% loss). Without
+    `      -window, bots walk and it checks every client agrees with the server
+    `      on where the crates end up; with it, you steer the first player
     `  physics [-balls N] [-frames N] [-uncapped] [-shot FILE]
     `      balls raining on a pyramid of crates, simulated by the physics engine
     `      and drawn through Vulkan
@@ -254,6 +256,29 @@ fun main(str[] args) num {
       stats.engine,
       stats.awake,
       fps
+    );
+    ret 0;
+  }
+  if equals(command, "netwalk") && cli.has("window") {
+    let shown = run_netwalk_window(
+      parse_int(cli.get_or("players", "4")),
+      parse_int(cli.get_or("frames", "0")),
+      parse_dec(cli.get_or("latency", "0.075")) as f64,
+      parse_dec(cli.get_or("loss", "0.02")) as f64,
+      cli.get_or("scene", "assets/scenes/walk.toml"),
+      cli.has("uncapped"),
+      cli.get_or("shot", "")
+    );
+    if shown.frames == NO_WINDOW {
+      println_fmt("ww: could not start ({str})", shown.error);
+      ret EXIT_NO_WINDOW;
+    }
+    println_fmt(
+      "ran {num} frames, {num} of {num} players joined, {num} tour stops reached",
+      shown.frames,
+      shown.joined,
+      shown.players,
+      shown.reached
     );
     ret 0;
   }

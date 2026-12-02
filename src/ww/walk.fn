@@ -27,6 +27,7 @@ use ..whirlwind.model;
 use ..whirlwind.gltf;
 use ..whirlwind.scene3d;
 use ..whirlwind.scene3d_host;
+use fox;
 use ..whirlwind.watch;
 use ..whirlwind.hotlib;
 use walk_rules;
@@ -36,10 +37,6 @@ use std.io;
 use std.string;
 use std.vec;
 use std.c.mem;
-
-const str FOX_PATH = "assets/models/fox/Fox.gltf";
-// How tall the fox stands, in meters.
-const f32 FOX_HEIGHT = 0.9;
 
 pub compound WalkStats {
   num frames;
@@ -203,60 +200,27 @@ pub fun run_walk(
   MeshData cube_data = mesh_cube(1);
   defer cube_data.free();
   let c = r.upload_mesh(&cube_data);
-  let loaded = gltf_load(FOX_PATH);
-  if c.is_err() || loaded.is_err() {
+  if c.is_err() {
     host.close();
     stats.frames = NO_WINDOW;
-    stats.error = c.is_err() ? "could not upload the meshes" : format(
-      "could not load {str}",
-      FOX_PATH
-    );
+    stats.error = "could not upload the meshes";
     ret stats;
   }
   MeshId cube = c.unwrap();
-  Model* fox = malloc(sizeof(Model));
+  Fox* fox = malloc(sizeof(Fox));
   defer free(fox);
-  *fox = loaded.unwrap();
-  defer fox.free();
-  let up = r.upload_model(fox);
-  if up.is_err() {
+  str fox_failed = fox_load(r, fox);
+  if len(fox_failed) > 0 {
     host.close();
     stats.frames = NO_WINDOW;
-    stats.error = up.unwrap_err();
+    stats.error = fox_failed;
     ret stats;
   }
-  ModelId fox_gpu = up.unwrap();
-  // Stood on its feet at the origin and scaled to stand FOX_HEIGHT tall.
-  Vec3 lo = vec3_splat(0);
-  Vec3 hi = vec3_splat(0);
-  fox.bounds(&lo, &hi);
-  f32 fox_scale = hi.y() - lo.y() > 0 ? FOX_HEIGHT / (hi.y() - lo.y()) : 1;
-  Vec3 fox_offset = vec3(
-    0 - (lo.x() + hi.x()) / 2,
-    0 - lo.y(),
-    0 - (lo.z() + hi.z()) / 2
-  ).scale(fox_scale);
-  // Standing still it looks about; moving it walks, then runs, by speed.
   Animator* moves = malloc(sizeof(Animator));
   defer free(moves);
-  *moves = animator_new(fox);
+  *moves = fox.animator();
   defer moves.free();
-  num idle = moves.add_state("idle", "Survey", 1, true);
-  Vec<str> gaits;
-  gaits.init(2);
-  gaits.push("Walk");
-  gaits.push("Run");
-  Vec<f32> gait_speeds;
-  gait_speeds.init(2);
-  gait_speeds.push(1.5);
-  gait_speeds.push(4.5);
-  num in_motion = moves.add_blend("moving", "speed", &gaits, &gait_speeds);
-  gaits.free();
-  gait_speeds.free();
-  moves.add_transition(idle, in_motion, "speed", false, 0.3, 0.25);
-  moves.add_transition(in_motion, idle, "speed", true, 0.2, 0.25);
-  num joint_count = fox.skeleton.parents.len();
-  Mat4* skin = malloc(max_num(joint_count, 1) * sizeof(Mat4));
+  Mat4* skin = fox.skin_buffer();
   defer free(skin);
 
   let loaded_scene = scene_load(scene_path);
@@ -413,14 +377,7 @@ pub fun run_walk(
     if heading.length() > 0.2 {
       *facing = atan2_f32(heading.x(), heading.z());
     }
-    moves.skin(skin);
-    r.draw_skinned(
-      fox_gpu,
-      mat4_trs(feet, quat_axis_angle(vec3(0, 1, 0), *facing), vec3_splat(1)) *
-      mat4_trs(fox_offset, quat_identity(), vec3_splat(fox_scale)),
-      skin,
-      joint_count
-    );
+    fox.draw(r, moves, skin, feet, *facing);
     Color ink = rgba(240, 240, 240, 255);
     str line1 = format("{num} fps on {str}", gfx.fps(), gfx.name());
     defer free(line1);
@@ -482,7 +439,7 @@ pub fun run_walk(
     free(*note);
   }
   r.unload_mesh(cube);
-  r.unload_model(fox_gpu);
+  fox.free(r);
   host.close();
   ret stats;
 }

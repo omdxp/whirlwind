@@ -1,0 +1,102 @@
+// The fox the walking scenes play as: its model on the GPU, stood on its
+// feet at the origin and scaled to a fox's height, and an animator that
+// looks about standing still and walks, then runs, as "speed" rises.
+
+use ..whirlwind.vmath;
+use ..whirlwind.model;
+use ..whirlwind.gltf;
+use ..whirlwind.animation;
+use ..whirlwind.scene3d;
+use ..whirlwind.scene3d_host;
+use std.vec;
+use std.math;
+use std.io;
+use std.result;
+
+const str FOX_PATH = "assets/models/fox/Fox.gltf";
+// How tall the fox stands, in meters.
+const f32 FOX_HEIGHT = 0.9;
+
+pub compound Fox {
+  Model* model;
+  ModelId gpu;
+  // From the model's own space to feet at the origin, FOX_HEIGHT tall.
+  Mat4 stand;
+  num joints;
+}
+
+// Loads the fox and uploads it through `r` into `out`. Why it failed, or "".
+pub fun fox_load(SceneRenderer* r, Fox* out) str {
+  let loaded = gltf_load(FOX_PATH);
+  if loaded.is_err() {
+    ret format("could not load {str}", FOX_PATH);
+  }
+  out.model = malloc(sizeof(Model));
+  *out.model = loaded.unwrap();
+  let up = r.upload_model(out.model);
+  if up.is_err() {
+    out.model.free();
+    free(out.model);
+    ret up.unwrap_err();
+  }
+  out.gpu = up.unwrap();
+  Vec3 lo = vec3_splat(0);
+  Vec3 hi = vec3_splat(0);
+  out.model.bounds(&lo, &hi);
+  f32 scale = hi.y() - lo.y() > 0 ? FOX_HEIGHT / (hi.y() - lo.y()) : 1;
+  Vec3 offset = vec3(
+    0 - (lo.x() + hi.x()) / 2,
+    0 - lo.y(),
+    0 - (lo.z() + hi.z()) / 2
+  ).scale(scale);
+  out.stand = mat4_trs(offset, quat_identity(), vec3_splat(scale));
+  out.joints = out.model.skeleton.parents.len();
+  ret "";
+}
+
+impl Fox {
+  // An animator for one fox: looking about standing still, walking, then
+  // running as "speed" rises past 1.5 and 4.5 meters a second.
+  pub animator() Animator {
+    Animator a = animator_new(self.model);
+    num idle = a.add_state("idle", "Survey", 1, true);
+    Vec<str> gaits;
+    gaits.init(2);
+    gaits.push("Walk");
+    gaits.push("Run");
+    Vec<f32> gait_speeds;
+    gait_speeds.init(2);
+    gait_speeds.push(1.5);
+    gait_speeds.push(4.5);
+    num in_motion = a.add_blend("moving", "speed", &gaits, &gait_speeds);
+    gaits.free();
+    gait_speeds.free();
+    a.add_transition(idle, in_motion, "speed", false, 0.3, 0.25);
+    a.add_transition(in_motion, idle, "speed", true, 0.2, 0.25);
+    ret a;
+  }
+
+  // Room for one fox's skinning matrices.
+  pub skin_buffer() Mat4* {
+    ret malloc(max_num(self.joints, 1) * sizeof(Mat4));
+  }
+
+  // Draws the fox posed as `a` says, feet at `feet`, turned `facing`
+  // radians about up. `skin` is scratch from `skin_buffer`.
+  pub draw(SceneRenderer* r, Animator* a, Mat4* skin, Vec3 feet, f32 facing) {
+    a.skin(skin);
+    r.draw_skinned(
+      self.gpu,
+      mat4_trs(feet, quat_axis_angle(vec3(0, 1, 0), facing), vec3_splat(1)) *
+      self.stand,
+      skin,
+      self.joints
+    );
+  }
+
+  pub free(SceneRenderer* r) {
+    r.unload_model(self.gpu);
+    self.model.free();
+    free(self.model);
+  }
+}
