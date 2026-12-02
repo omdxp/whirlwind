@@ -1,0 +1,483 @@
+// Replicating ECS components: a game marks which component types the
+// network carries, and the server's world is mirrored into each client's.
+//
+// A component type goes over the network by implementing `NetComponent`
+// (how it writes itself as bytes and reads itself back) and being
+// registered on both sides with the same small `kind` number:
+//
+// compound Health { num hp; }
+// impl Health as NetComponent {
+// pub net_write(ByteWriter* w) { w.put_u16(self.hp); }
+// pub net_read(ByteReader* r) { self.hp = r.get_u16(); }
+// }
+// sync.add(net_component(&healths, 1));
+//
+// Each tick the server's `publish` packs every live entity that has any
+// of those components into one replicated object, and drops entities
+// that are gone; the client's `apply` spawns, updates and despawns local
+// entities to match, its own entity for each of the server's.
+
+use ecs;
+use replication;
+use vmath;
+use std.bytes;
+use std.vec;
+use std.option;
+use std.c.mem;
+use connection;
+use std.net;
+use std.time;
+use std.io;
+use std.string;
+
+pub shape NetComponent {
+  // Writes this component's state.
+  net_write(ByteWriter* w);
+  // Reads the state `net_write` wrote, over whatever this one held.
+  net_read(ByteReader* r);
+}
+
+// One component type the network carries, its store reached through
+// closures so types of every kind sit in one list.
+pub compound ComponentSync {
+  num kind;
+  // Writes entity `e`'s component; false when it has none.
+  closure(Entity, ByteWriter*) flag write;
+  // Reads a component for `e` from the reader, adding or replacing it.
+  closure(Entity, ByteReader*) void read;
+  // Takes `e`'s component away, when it has one.
+  closure(Entity) void remove;
+}
+
+// Carries the components in `store` as `kind`, a number from 0 to 255
+// both sides agree on.
+pub fun net_component<T: NetComponent>(Store<T>* store, num kind) ComponentSync {
+  let write = fun(Entity e, ByteWriter* w) flag {
+    T* c = store.get_ptr(e);
+    if c == nil {
+      ret false;
+    }
+    c.net_write(w);
+    ret true;
+  };
+  let read = fun(Entity e, ByteReader* r) {
+    T* existing = store.get_ptr(e);
+    if existing != nil {
+      existing.net_read(r);
+    } else {
+      T value;
+      memset(&value as raw*, 0, sizeof(T));
+      value.net_read(r);
+      store.insert(e, value);
+    }
+  };
+  let remove = fun(Entity e) {
+    _ = store.remove(e);
+  };
+  ret ComponentSync{kind = kind & 255, write = write, read = read, remove = remove};
+}
+
+fun free_syncs(Vec<ComponentSync>* kinds) {
+  for k : *kinds {
+    ComponentSync c = k;
+    c.write.free();
+    c.read.free();
+    c.remove.free();
+  }
+  kinds.free();
+}
+
+// An entity's network id: its slot and the low bits of its generation, so
+// a slot used again is a new object to every client.
+fun net_id(Entity e) num {
+  ret (e.index << 8) | (e.gen & 255);
+}
+
+pub compound NetSyncServer {
+  Vec<ComponentSync> kinds;
+  // Ids published last tick, sorted, to tell which are gone.
+  Vec<num> sent;
+  ByteWriter blob;
+  ByteWriter part;
+  // Where an entity is, for interest management; none places nothing.
+  closure(Entity, Vec3*) flag place;
+  flag has_place;
+}
+
+pub fun net_sync_server() NetSyncServer {
+  NetSyncServer s;
+  s.kinds.init(8);
+  s.sent.init(64);
+  s.blob = byte_writer(256);
+  s.part = byte_writer(128);
+  s.has_place = false;
+  ret s;
+}
+
+impl NetSyncServer {
+  // Carries component type `c`.
+  pub add(ComponentSync c) {
+    self.kinds.push(c);
+  }
+
+  // Places each entity where `place` says, so clients are sent only those
+  // near them; an entity `place` returns false for reaches everyone.
+  pub placed_by(closure(Entity, Vec3*) flag place) {
+    self.place = place;
+    self.has_place = true;
+  }
+
+  // Puts every live entity carrying a tracked component into `rep`, and
+  // takes those gone out. Call each tick before `rep.send`.
+  pub publish(World* world, ReplicationServer* rep) {
+    Vec<num> now;
+    now.init(self.sent.len() + 8);
+    num i = 0;
+    for i < world.gens.len() {
+      num gen = world.gens.get(i);
+      i += 1;
+      if (gen & 1) == 0 {
+        continue;
+      }
+      Entity e = Entity{index = i - 1, gen = gen};
+      self.blob.clear();
+      for k : self.kinds {
+        self.part.clear();
+        ComponentSync c = k;
+        if c.write(e, &self.part) {
+          self.blob.put_u8(c.kind);
+          self.blob.put_u16(self.part.len());
+          self.blob.put_bytes(self.part.ptr() as raw*, self.part.len());
+        }
+      }
+      if self.blob.len() == 0 {
+        continue;
+      }
+      num id = net_id(e);
+      rep.set(id, self.blob.ptr() as raw*, self.blob.len());
+      if self.has_place {
+        Vec3 at = vec3_splat(0);
+        if self.place(e, &at) {
+          rep.place(id, at);
+        }
+      }
+      now.push(id);
+    }
+    // Both lists are in slot order, so one pass finds what's gone.
+    num a = 0;
+    num b = 0;
+    for a < self.sent.len() {
+      num old = self.sent.get(a);
+      for b < now.len() && now.get(b) < old {
+        b += 1;
+      }
+      if b >= now.len() || now.get(b) != old {
+        rep.remove(old);
+      }
+      a += 1;
+    }
+    self.sent.free();
+    self.sent = now;
+  }
+
+  pub free() {
+    free_syncs(&self.kinds);
+    self.sent.free();
+    self.blob.free();
+    self.part.free();
+    if self.has_place {
+      self.place.free();
+    }
+  }
+}
+
+// A server entity's local stand-in on a client.
+compound Mirror {
+  num id;
+  Entity local;
+  // The last snapshot that held it.
+  num seen;
+}
+
+pub compound NetSyncClient {
+  Vec<ComponentSync> kinds;
+  // By server id, sorted.
+  Vec<Mirror> mirrors;
+  num applied;
+}
+
+pub fun net_sync_client() NetSyncClient {
+  NetSyncClient c;
+  c.kinds.init(8);
+  c.mirrors.init(64);
+  c.applied = -1;
+  ret c;
+}
+
+impl NetSyncClient {
+  // Carries component type `c`, under the same kind as the server's.
+  pub add(ComponentSync c) {
+    self.kinds.push(c);
+  }
+
+  // The local entity standing in for server entity `id`, or none.
+  pub local_of(num id) Option<Entity> {
+    num at = self.find(id);
+    ret at >= 0 ? .Some(self.mirrors.get(at).local) : .None;
+  }
+
+  // Makes `world` match the newest snapshot in `view`: new server
+  // entities spawn here, changed components update, components and
+  // entities gone go. Call after `view.absorb`.
+  pub apply(World* world, ReplicationClient* view) {
+    num tick = view.tick();
+    if tick < 0 || tick == self.applied {
+      ret;
+    }
+    self.applied = tick;
+    num i = 0;
+    for i < view.count() {
+      Blob b = view.at(i);
+      i += 1;
+      num at = self.find(b.id);
+      if at < 0 {
+        at = -1 - at;
+        self.mirrors.insert(at, Mirror{id = b.id, local = world.spawn(), seen = tick});
+      }
+      Mirror* m = self.mirrors.get_ptr(at);
+      m.seen = tick;
+      self.take(m.local, b);
+    }
+    // Whatever the snapshot no longer holds is gone.
+    num k = 0;
+    for k < self.mirrors.len() {
+      Mirror m = self.mirrors.get(k);
+      if m.seen != tick {
+        for s : self.kinds {
+          ComponentSync c = s;
+          c.remove(m.local);
+        }
+        _ = world.despawn(m.local);
+        _ = self.mirrors.remove_at(k);
+      } else {
+        k += 1;
+      }
+    }
+  }
+
+  // Reads every component section of `b` into entity `e`, and removes
+  // the tracked components it no longer carries.
+  take(Entity e, Blob b) {
+    u8[256] present;
+    memset(&present[0], 0, 256);
+    ByteReader r = byte_reader(b.data, b.len);
+    for r.remaining() > 0 {
+      num kind = r.get_u8();
+      num n = r.get_u16();
+      if !r.ok() || n > r.remaining() {
+        break;
+      }
+      ByteReader section = byte_reader(r.data + r.at, n);
+      r.at += n;
+      for s : self.kinds {
+        ComponentSync c = s;
+        if c.kind == kind {
+          c.read(e, &section);
+          present[kind] = 1;
+        }
+      }
+    }
+    for s : self.kinds {
+      ComponentSync c = s;
+      if present[c.kind] == 0 {
+        c.remove(e);
+      }
+    }
+  }
+
+  find(num id) num {
+    num lo = 0;
+    num hi = self.mirrors.len();
+    for lo < hi {
+      num mid = (lo + hi) / 2;
+      num at = self.mirrors.get(mid).id;
+      if at == id {
+        ret mid;
+      }
+      if at < id {
+        lo = mid + 1;
+      } else {
+        hi = mid;
+      }
+    }
+    ret -1 - lo;
+  }
+
+  pub free() {
+    free_syncs(&self.kinds);
+    self.mirrors.free();
+  }
+}
+
+compound Health {
+  num hp;
+}
+
+impl Health as NetComponent {
+  pub net_write(ByteWriter* w) {
+    w.put_u16(self.hp);
+  }
+
+  pub net_read(ByteReader* r) {
+    self.hp = r.get_u16();
+  }
+}
+
+compound Spot {
+  f32 x;
+  f32 z;
+}
+
+impl Spot as NetComponent {
+  pub net_write(ByteWriter* w) {
+    w.put_f32(self.x);
+    w.put_f32(self.z);
+  }
+
+  pub net_read(ByteReader* r) {
+    self.x = r.get_f32();
+    self.z = r.get_f32();
+  }
+}
+
+// The client's entity with health `hp`, or none.
+fun find_hp(Store<Health>* hs, num hp) Option<Entity> {
+  num i = 0;
+  for i < hs.len() {
+    if hs.at(i).hp == hp {
+      ret .Some(hs.owner(i));
+    }
+    i += 1;
+  }
+  ret .None;
+}
+
+// Everything one networked test world needs, by pointer.
+compound Side {
+  NetServer* server;
+  NetClient* client;
+  ReplicationServer* rep;
+  ReplicationClient* view;
+  NetSyncServer* sync;
+  NetSyncClient* mirror;
+  World* sw;
+  World* cw;
+}
+
+fun run_sides(Side* s, num frames) {
+  Vec<NetEvent> events;
+  events.init(16);
+  defer events.free();
+  num f = 0;
+  for f < frames {
+    s.server.update(&events);
+    s.rep.absorb(&events);
+    net_events_clear(&events);
+    if f % 2 == 0 {
+      s.sync.publish(s.sw, s.rep);
+      s.rep.send(s.server);
+    }
+    s.client.update(&events);
+    s.view.absorb(s.client, &events);
+    net_events_clear(&events);
+    s.mirror.apply(s.cw, s.view);
+    sleep_ms(2);
+    f += 1;
+  }
+}
+
+test "a client's world mirrors the server's networked components" {
+  NetServer server;
+  assert len(net_server_open(&server, 0, 1)) == 0, "expected the server open";
+  defer server.close();
+  NetClient client;
+  NetAddr at = net_addr("127.0.0.1", server.port()).unwrap();
+  assert len(net_client_open(&client, at)) == 0, "expected the client open";
+  defer client.close();
+  ReplicationServer rep = replication_server(1);
+  defer rep.free();
+  ReplicationClient view = replication_client();
+  defer view.free();
+
+  // The server's world.
+  World sw = world_new();
+  defer sw.free();
+  Store<Health>* shp = malloc(sizeof(Store<Health>));
+  *shp = store_new<Health>();
+  Store<Spot>* sspot = malloc(sizeof(Store<Spot>));
+  *sspot = store_new<Spot>();
+  NetSyncServer sync = net_sync_server();
+  defer sync.free();
+  sync.add(net_component(shp, 1));
+  sync.add(net_component(sspot, 2));
+  // The client's.
+  World cw = world_new();
+  defer cw.free();
+  Store<Health>* chp = malloc(sizeof(Store<Health>));
+  *chp = store_new<Health>();
+  Store<Spot>* cspot = malloc(sizeof(Store<Spot>));
+  *cspot = store_new<Spot>();
+  NetSyncClient mirror = net_sync_client();
+  defer mirror.free();
+  mirror.add(net_component(chp, 1));
+  mirror.add(net_component(cspot, 2));
+
+  Entity a = sw.spawn();
+  shp.insert(a, Health{hp = 100});
+  sspot.insert(a, Spot{x = 1, z = 2});
+  Entity b = sw.spawn();
+  shp.insert(b, Health{hp = 50});
+  Entity c = sw.spawn();
+  sspot.insert(c, Spot{x = 9, z = 9});
+  // An entity with nothing networked stays the server's own.
+  _ = sw.spawn();
+
+  Side side = Side{
+    server = &server,
+    client = &client,
+    rep = &rep,
+    view = &view,
+    sync = &sync,
+    mirror = &mirror,
+    sw = &sw,
+    cw = &cw
+  };
+
+  run_sides(&side, 60);
+  assert cw.count() == 3, format("expected three mirrored entities, got {num}", cw.count());
+  let ca = find_hp(chp, 100);
+  assert ca.is_some(), "expected the 100 health entity mirrored";
+  Spot* sa = cspot.get_ptr(ca.unwrap());
+  assert sa != nil && sa.x == 1 && sa.z == 2, "expected its spot too";
+  assert find_hp(chp, 50).is_some(), "expected the 50 health entity";
+
+  // Change one, strip another of its only networked component, despawn a
+  // third, spawn a fourth, and take a component off the first.
+  shp.get_ptr(a).hp = 75;
+  _ = sspot.remove(a);
+  _ = shp.remove(b);
+  _ = sw.despawn(c);
+  _ = sspot.remove(c);
+  Entity d = sw.spawn();
+  shp.insert(d, Health{hp = 5});
+  run_sides(&side, 60);
+  assert cw.count() == 2, format(
+    "expected two mirrored entities now, got {num}",
+    cw.count()
+  );
+  let ca2 = find_hp(chp, 75);
+  assert ca2.is_some() && cspot.get_ptr(ca2.unwrap()) == nil, "expected the first updated and its spot gone";
+  assert find_hp(chp, 5).is_some(), "expected the new entity";
+  assert find_hp(chp, 50).is_none(), "expected the stripped entity gone";
+  assert cspot.len() == 0, "expected no spots left";
+}
