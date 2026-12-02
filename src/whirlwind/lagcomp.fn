@@ -1,0 +1,188 @@
+// Lag compensation: judging what a player hit by what that player saw.
+// A client draws other players a little in the past (between two
+// snapshots, see `ReplicationClient.moment`), so by the time its shot
+// reaches the server, everyone has moved on. The server keeps where each
+// object was over the last couple of seconds, and checks the shot against
+// where they were at the moment the client was drawing, which the client
+// sends with the shot as a tick with a fraction.
+//
+// A client can only claim a moment so far back (`max_rewind` ticks), so
+// lagging deliberately buys nothing past that.
+
+use vmath;
+use std.vec;
+use std.option;
+use std.math;
+
+compound Pose {
+  num id;
+  Vec3 at;
+}
+
+compound PoseFrame {
+  // The tick it records, or -1 when its slot is empty.
+  num tick;
+  // By id.
+  Vec<Pose> poses;
+}
+
+pub compound PoseHistory {
+  Vec<PoseFrame> ring;
+  // The newest tick recorded.
+  num newest;
+  // The furthest back a moment may be rewound, in ticks.
+  num max_rewind;
+}
+
+// History of the last `ticks` ticks, rewinding at most `max_rewind`.
+pub fun pose_history(num ticks, num max_rewind) PoseHistory {
+  PoseHistory h;
+  h.ring.init(ticks);
+  num i = 0;
+  for i < ticks {
+    PoseFrame f;
+    f.tick = -1;
+    f.poses.init(16);
+    h.ring.push(f);
+    i += 1;
+  }
+  h.newest = -1;
+  h.max_rewind = max_rewind;
+  ret h;
+}
+
+impl PoseHistory {
+  // Starts recording `tick`, over whatever its slot held before.
+  pub begin(num tick) {
+    PoseFrame* f = self.ring.get_ptr(tick % self.ring.len());
+    f.tick = tick;
+    f.poses.clear();
+    if tick > self.newest {
+      self.newest = tick;
+    }
+  }
+
+  // Records object `id` at `at` in the tick begun last.
+  pub record(num id, Vec3 at) {
+    if self.newest < 0 {
+      ret;
+    }
+    PoseFrame* f = self.ring.get_ptr(self.newest % self.ring.len());
+    num i = find_pose(&f.poses, id);
+    if i >= 0 {
+      f.poses.get_ptr(i).at = at;
+    } else {
+      f.poses.insert(-1 - i, Pose{id = id, at = at});
+    }
+  }
+
+  // Where object `id` was at `tick`, which may fall between two ticks,
+  // pulled forward to `max_rewind` ticks back at most; none when it
+  // wasn't recorded then.
+  pub at(num id, f64 tick) Option<Vec3> {
+    f64 earliest = (self.newest - self.max_rewind) as f64;
+    f64 when = max(min(tick, self.newest as f64), earliest);
+    num lo = floor(when) as num;
+    f32 t = (when - (lo as f64)) as f32;
+    let a = self.exact(id, lo);
+    if t <= 0 || lo >= self.newest {
+      ret a;
+    }
+    let b = self.exact(id, lo + 1);
+    if a.is_none() {
+      ret b;
+    }
+    if b.is_none() {
+      ret a;
+    }
+    Vec3 pa = a.unwrap();
+    ret .Some(pa + (b.unwrap() - pa).scale(t));
+  }
+
+  // Where `id` was at exactly `tick`, or none.
+  exact(num id, num tick) Option<Vec3> {
+    if tick < 0 {
+      ret .None;
+    }
+    PoseFrame* f = self.ring.get_ptr(tick % self.ring.len());
+    if f.tick != tick {
+      ret .None;
+    }
+    num i = find_pose(&f.poses, id);
+    ret i >= 0 ? .Some(f.poses.get(i).at) : .None;
+  }
+
+  pub free() {
+    for f : self.ring {
+      PoseFrame copy = f;
+      copy.poses.free();
+    }
+    self.ring.free();
+  }
+}
+
+fun find_pose(Vec<Pose>* poses, num id) num {
+  num lo = 0;
+  num hi = poses.len();
+  for lo < hi {
+    num mid = (lo + hi) / 2;
+    num at = poses.get(mid).id;
+    if at == id {
+      ret mid;
+    }
+    if at < id {
+      lo = mid + 1;
+    } else {
+      hi = mid;
+    }
+  }
+  ret -1 - lo;
+}
+
+// True when the ray from `from` along the unit direction `dir`, no
+// longer than `reach`, passes within `radius` of `center`.
+pub fun ray_hits_sphere(Vec3 from, Vec3 dir, f32 reach, Vec3 center, f32 radius) flag {
+  Vec3 to = center - from;
+  f32 along = to.dot(dir);
+  if along < 0 || along > reach + radius {
+    ret false;
+  }
+  Vec3 closest = from + dir.scale(along);
+  ret (center - closest).length() <= radius;
+}
+
+test "a rewound moment finds where a moving object was, between ticks" {
+  PoseHistory h = pose_history(60, 30);
+  defer h.free();
+  // An object walking one meter a tick along x.
+  num tick = 0;
+  for tick < 40 {
+    h.begin(tick);
+    h.record(7, vec3(tick as f32, 0, 0));
+    tick += 1;
+  }
+  let then = h.at(7, 32.5);
+  assert then.is_some() && then.unwrap().x() > 32.49 && then.unwrap().x() < 32.51, "expected it halfway between ticks 32 and 33";
+  // Further back than allowed: pulled forward to 30 ticks before the newest.
+  assert h.at(7, 2).unwrap().x() == 9, "expected the rewind capped";
+  assert h.at(8, 35).is_none(), "expected nothing for an object never recorded";
+}
+
+test "a shot aimed where a player was drawn hits once rewound, and misses the present" {
+  PoseHistory h = pose_history(60, 30);
+  defer h.free();
+  // A target crossing in front of the shooter, two meters a tick.
+  num tick = 0;
+  for tick < 30 {
+    h.begin(tick);
+    h.record(1, vec3((tick as f32) * 2 - 30, 1, -10));
+    tick += 1;
+  }
+  // The client drew tick 15 (target at x = 0) and fired straight ahead.
+  Vec3 eye = vec3(0, 1, 0);
+  Vec3 ahead = vec3(0, 0, -1);
+  Vec3 drawn = h.at(1, 15).unwrap();
+  Vec3 now = h.at(1, 29).unwrap();
+  assert ray_hits_sphere(eye, ahead, 50, drawn, 0.5), "expected a hit where the shooter saw the target";
+  assert !ray_hits_sphere(eye, ahead, 50, now, 0.5), "expected a miss against where it is now";
+}
