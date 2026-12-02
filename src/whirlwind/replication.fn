@@ -26,6 +26,7 @@ use std.vec;
 use std.option;
 use std.c.mem;
 use std.math;
+use std.time;
 
 const num NO_BASELINE = 0xFFFFFFFF;
 // Snapshots each side remembers, by tick.
@@ -333,10 +334,21 @@ impl ReplicationServer {
   }
 }
 
+// Where between two snapshots to draw: `t` of the way from `older` to
+// `newer`. Both are -1 before any snapshot arrived; `newer` is `older`
+// when there's nothing later yet.
+pub compound Moment {
+  num older;
+  num newer;
+  f32 t;
+}
+
 pub compound ReplicationClient {
   History got;
   // The newest snapshot rebuilt, or -1 before any.
   num latest;
+  // When the newest arrived, by the monotonic clock.
+  f64 latest_at;
   ByteWriter out;
 }
 
@@ -344,6 +356,7 @@ pub fun replication_client() ReplicationClient {
   ReplicationClient r;
   r.got = history_new();
   r.latest = -1;
+  r.latest_at = 0;
   r.out = byte_writer(8);
   ret r;
 }
@@ -408,6 +421,7 @@ impl ReplicationClient {
     }
     self.got.keep(next);
     self.latest = tick;
+    self.latest_at = monotonic_seconds();
     self.out.clear();
     self.out.put_u32(tick);
     _ = client.send_on(
@@ -415,6 +429,59 @@ impl ReplicationClient {
       self.out.ptr() as raw*,
       self.out.len()
     );
+  }
+
+  // Which snapshots to draw from `behind` seconds in the past, when the
+  // server sends one every `tick_seconds`. Drawing a little behind the
+  // newest, between two snapshots, keeps motion smooth while snapshots
+  // arrive unevenly and some never do; 0.1 seconds suits most links.
+  pub moment(f64 tick_seconds, f64 behind) Moment {
+    if self.latest < 0 {
+      ret Moment{older = -1, newer = -1, t = 0};
+    }
+    // The server's clock, in ticks, as far as this side can tell.
+    f64 now_ticks = (self.latest as f64) + (monotonic_seconds() - self.latest_at) / tick_seconds;
+    f64 want = now_ticks - behind / tick_seconds;
+    num older = -1;
+    num newer = -1;
+    num k = 0;
+    for k < HISTORY {
+      num tick = self.latest - k;
+      if tick < 0 {
+        break;
+      }
+      if self.got.at(tick) != nil {
+        if (tick as f64) <= want {
+          older = tick;
+          break;
+        }
+        newer = tick;
+      }
+      k += 1;
+    }
+    if older < 0 {
+      // Everything remembered is newer than wanted: show the oldest.
+      ret Moment{older = newer, newer = newer, t = 0};
+    }
+    if newer < 0 {
+      ret Moment{older = older, newer = older, t = 0};
+    }
+    f64 t = (want - (older as f64)) / ((newer - older) as f64);
+    ret Moment{older = older, newer = newer, t = t as f32};
+  }
+
+  // Object `id`'s state in the snapshot of `tick`, or none when it wasn't
+  // there or the snapshot is gone.
+  pub get_at(num tick, num id) Option<Blob> {
+    if tick < 0 {
+      ret .None;
+    }
+    Snapshot* s = self.got.at(tick);
+    if s == nil {
+      ret .None;
+    }
+    num at = s.find(id);
+    ret at >= 0 ? .Some(s.items.get(at)) : .None;
   }
 
   // The newest snapshot's tick, or -1 before any arrived.
@@ -552,4 +619,36 @@ test "with nothing changing, a snapshot holds no objects" {
 
 test "replication holds up over a lossy network" {
   replication_round(NetConditions{latency = 0.02, jitter = 0.01, loss = 0.3}, 150);
+}
+
+test "a moment falls between the two snapshots around the time drawn" {
+  ReplicationClient view = replication_client();
+  defer view.free();
+  num tick = 10;
+  for tick <= 14 {
+    view.got.keep(snapshot_empty(tick));
+    tick += 1;
+  }
+  view.latest = 14;
+  view.latest_at = monotonic_seconds();
+  // Ten ticks a second, drawn 0.25 seconds back: tick 11.5 or so.
+  Moment m = view.moment(0.1, 0.25);
+  assert m.older == 11 && m.newer == 12, format(
+    "expected 11 to 12, got {num} to {num}",
+    m.older,
+    m.newer
+  );
+  assert m.t > 0.3 && m.t < 0.8, format("expected about halfway, got {f32}", m.t);
+  // Tick 12 lost: the moment spans the gap.
+  Snapshot* lost = view.got.at(12);
+  lost.tick = -1;
+  m = view.moment(0.1, 0.25);
+  assert m.older == 11 && m.newer == 13, format(
+    "expected 11 to 13, got {num} to {num}",
+    m.older,
+    m.newer
+  );
+  // Far back past everything: the oldest, standing still.
+  m = view.moment(0.1, 5);
+  assert m.older == 10 && m.newer == 10 && m.t == 0, "expected the oldest snapshot";
 }
