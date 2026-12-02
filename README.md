@@ -205,6 +205,10 @@ PixelMannen; its rigging and animation are CC-BY 4.0, by tomkranis
 (https://sketchfab.com/tomkranis); its conversion to glTF is CC-BY 4.0,
 by AsoboStudio and scurest. `assets/models/simple-skin` is CC0.
 
+The text font in `assets/fonts/atkinson` is Atkinson Hyperlegible, by the
+Braille Institute of America, under the SIL Open Font License 1.1 (its
+`OFL.txt` alongside).
+
 ## License
 
 MIT, see [LICENSE](LICENSE).

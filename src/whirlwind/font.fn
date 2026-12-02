@@ -1,0 +1,307 @@
+// A font baked for drawing: its glyphs rasterized once into one atlas
+// image, white with coverage in alpha so any color tints it, and each
+// glyph's place in the atlas, offset from the pen and advance. Text at
+// other sizes scales the baked glyphs, so bake at about the largest size
+// a scene draws.
+//
+// Sizes are em sizes, as type is usually measured: at `size` pixels a
+// capital letter stands about two thirds of that tall, and a line of text
+// needs a little more than `size` (`line_height` says how much).
+
+use ttf;
+use raster;
+use std.vec;
+use std.string;
+use std.math;
+use std.result;
+use std.option;
+use std.c.mem;
+
+// The codepoints baked: printable ASCII, Latin-1, and the punctuation
+// text most often reaches for beyond them.
+fun baked_codepoints(Vec<num>* out) {
+  num c = 32;
+  for c < 127 {
+    out.push(c);
+    c += 1;
+  }
+  c = 160;
+  for c < 256 {
+    out.push(c);
+    c += 1;
+  }
+  for extra : [0x2013, 0x2014, 0x2018, 0x2019, 0x201C, 0x201D, 0x2022, 0x2026, 0x20AC, 0x2122, 0x2190, 0x2191, 0x2192, 0x2193, 0x2212] {
+    out.push(extra);
+  }
+}
+
+pub compound BakedGlyph {
+  num code;
+  // Its box in the atlas, in pixels.
+  num ax;
+  num ay;
+  num w;
+  num h;
+  // From the pen, on the line's top edge, to the box's top-left, and how
+  // far it moves the pen: all at the baked size.
+  f32 ox;
+  f32 oy;
+  f32 advance;
+}
+
+pub compound BakedFont {
+  // The em size it was baked at, in pixels.
+  f32 size;
+  // From one line's top to the next's, at the baked size.
+  f32 line_height;
+  Vec<BakedGlyph> glyphs;
+  // Kerning between glyph pairs, at the baked size, by `left * 65536 +
+  // right` codepoints; empty when the font has none.
+  Vec<num> kern_keys;
+  Vec<f32> kern_values;
+  num atlas_width;
+  num atlas_height;
+  // White, with coverage in alpha.
+  u8* rgba;
+}
+
+const num ATLAS_WIDTH = 512;
+
+// Bakes `font` at an em size of `size` pixels.
+pub fun font_bake(TtfFont* font, f32 size) BakedFont {
+  BakedFont b;
+  b.size = size;
+  b.glyphs.init(256);
+  b.kern_keys.init(0);
+  b.kern_values.init(0);
+  f32 scale = size / (font.units_per_em as f32);
+  b.line_height = ((font.ascent - font.descent + font.line_gap) as f32) * scale;
+  f32 baseline = (font.ascent as f32) * scale;
+  Vec<num> codes;
+  codes.init(256);
+  defer codes.free();
+  baked_codepoints(&codes);
+  // Rasterize every glyph first, packing them on shelves as they come.
+  Vec<u8*> bitmaps;
+  bitmaps.init(codes.len());
+  defer bitmaps.free();
+  num pen_x = 1;
+  num pen_y = 1;
+  num shelf = 0;
+  Vec<Segment> segs;
+  segs.init(256);
+  defer segs.free();
+  for code : codes {
+    num g = font.glyph_index(code);
+    if g == 0 && code != 32 {
+      continue;
+    }
+    BakedGlyph glyph = BakedGlyph{
+      code = code,
+      ax = 0,
+      ay = 0,
+      w = 0,
+      h = 0,
+      ox = 0,
+      oy = 0,
+      advance = (font.advance(g) as f32) * scale
+    };
+    u8* bits = nil;
+    num x0 = 0;
+    num y0 = 0;
+    num x1 = 0;
+    num y1 = 0;
+    if font.bounds(g, &x0, &y0, &x1, &y1) {
+      // The box in pixels, y down from the baseline, a pixel of room
+      // either side for the anti-aliased edge.
+      num left = (floor(((x0 as f32) * scale) as f64) as num) - 1;
+      num top = (floor((0 - (y1 as f32) * scale) as f64) as num) - 1;
+      num right = (ceil(((x1 as f32) * scale) as f64) as num) + 1;
+      num bottom = (ceil((0 - (y0 as f32) * scale) as f64) as num) + 1;
+      glyph.w = right - left;
+      glyph.h = bottom - top;
+      glyph.ox = left as f32;
+      glyph.oy = baseline + (top as f32);
+      segs.clear();
+      font.outline(g, scale, 0 - (left as f32), 0 - (top as f32), &segs);
+      Raster r = raster_new(glyph.w, glyph.h);
+      r.fill(&segs);
+      bits = malloc(glyph.w * glyph.h);
+      r.coverage(bits);
+      r.free();
+      if pen_x + glyph.w + 1 > ATLAS_WIDTH {
+        pen_x = 1;
+        pen_y += shelf + 1;
+        shelf = 0;
+      }
+      glyph.ax = pen_x;
+      glyph.ay = pen_y;
+      pen_x += glyph.w + 1;
+      shelf = max_num(shelf, glyph.h);
+    }
+    b.glyphs.push(glyph);
+    bitmaps.push(bits);
+  }
+  // Kerning between every pair of baked glyphs that has any.
+  num li = 0;
+  for li < b.glyphs.len() {
+    num lc = b.glyphs.get(li).code;
+    num lg = font.glyph_index(lc);
+    num ri = 0;
+    for ri < b.glyphs.len() {
+      num rc = b.glyphs.get(ri).code;
+      num k = font.kerning(lg, font.glyph_index(rc));
+      if k != 0 {
+        b.kern_keys.push(lc * 65536 + rc);
+        b.kern_values.push((k as f32) * scale);
+      }
+      ri += 1;
+    }
+    li += 1;
+  }
+  // The atlas, as small a power of two tall as holds every shelf.
+  b.atlas_width = ATLAS_WIDTH;
+  b.atlas_height = 64;
+  for b.atlas_height < pen_y + shelf + 1 {
+    b.atlas_height *= 2;
+  }
+  b.rgba = malloc(b.atlas_width * b.atlas_height * 4);
+  memset(b.rgba, 0, b.atlas_width * b.atlas_height * 4);
+  num i = 0;
+  for i < b.glyphs.len() {
+    BakedGlyph glyph = b.glyphs.get(i);
+    u8* bits = bitmaps.get(i);
+    if bits != nil {
+      num y = 0;
+      for y < glyph.h {
+        num x = 0;
+        for x < glyph.w {
+          num at = ((glyph.ay + y) * b.atlas_width + glyph.ax + x) * 4;
+          b.rgba[at] = 255;
+          b.rgba[at + 1] = 255;
+          b.rgba[at + 2] = 255;
+          b.rgba[at + 3] = bits[y * glyph.w + x];
+          x += 1;
+        }
+        y += 1;
+      }
+      free(bits);
+    }
+    i += 1;
+  }
+  ret b;
+}
+
+// Loads the TrueType font at `path` and bakes it at `size`.
+pub fun font_load(str path, f32 size) Result<BakedFont, str> {
+  let loaded = ttf_load(path);
+  if loaded.is_err() {
+    ret .Err(loaded.unwrap_err());
+  }
+  TtfFont f = loaded.unwrap();
+  defer f.free();
+  ret .Ok(font_bake(&f, size));
+}
+
+impl BakedFont {
+  // The glyph for codepoint `c`, or nil when it wasn't baked.
+  pub glyph(num c) BakedGlyph* {
+    num lo = 0;
+    num hi = self.glyphs.len();
+    for lo < hi {
+      num mid = (lo + hi) / 2;
+      num at = self.glyphs.get(mid).code;
+      if at == c {
+        ret self.glyphs.get_ptr(mid);
+      }
+      if at < c {
+        lo = mid + 1;
+      } else {
+        hi = mid;
+      }
+    }
+    ret nil;
+  }
+
+  // The pen's adjustment between `left` and `right`, at the baked size.
+  pub kern(num left, num right) f32 {
+    num key = left * 65536 + right;
+    num lo = 0;
+    num hi = self.kern_keys.len();
+    for lo < hi {
+      num mid = (lo + hi) / 2;
+      num at = self.kern_keys.get(mid);
+      if at == key {
+        ret self.kern_values.get(mid);
+      }
+      if at < key {
+        lo = mid + 1;
+      } else {
+        hi = mid;
+      }
+    }
+    ret 0;
+  }
+
+  // How wide `s` draws at an em size of `size` pixels.
+  pub width(str s, f32 size) f32 {
+    f32 scale = size / self.size;
+    f32 pen = 0;
+    num prev = -1;
+    num i = 0;
+    for i < len(s) {
+      num c = utf8_decode(s, i, &i);
+      BakedGlyph* g = self.glyph(c);
+      if g == nil {
+        g = self.glyph('?' as num);
+      }
+      if g != nil {
+        if prev >= 0 {
+          pen += self.kern(prev, c);
+        }
+        pen += g.advance;
+      }
+      prev = c;
+    }
+    ret pen * scale;
+  }
+
+  pub free() {
+    self.glyphs.free();
+    self.kern_keys.free();
+    self.kern_values.free();
+    free(self.rgba);
+  }
+}
+
+test "a baked font measures text and holds its glyphs in the atlas" {
+  let baked = font_load("assets/fonts/atkinson/AtkinsonHyperlegible-Regular.ttf", 32);
+  assert baked.is_ok(), baked.is_err() ? baked.unwrap_err() : "";
+  BakedFont f = baked.unwrap();
+  defer f.free();
+  BakedGlyph* a = f.glyph('A' as num);
+  BakedGlyph* dash = f.glyph(0x2014);
+  assert a != nil && dash != nil && f.glyph(0x4E00) == nil, "expected A and the dash baked, not a CJK glyph";
+  assert a.w > 10 && a.h > 15 && a.advance > 10, "expected A a real size at 32 pixels";
+  // A's ink is in the atlas.
+  num ink = 0;
+  num y = 0;
+  for y < a.h {
+    num x = 0;
+    for x < a.w {
+      ink += f.rgba[((a.ay + y) * f.atlas_width + a.ax + x) * 4 + 3] as num;
+      x += 1;
+    }
+    y += 1;
+  }
+  assert ink > a.w * a.h * 255 / 10, "expected A's coverage in the atlas";
+  // Narrow letters are narrower, and twice the size is twice as wide.
+  assert f.width("iii", 32) < f.width("MMM", 32), "expected proportional widths";
+  f32 small = f.width("Whirlwind", 16);
+  f32 big = f.width("Whirlwind", 32);
+  assert big > small * 1.99 && big < small * 2.01, "expected width to scale with size";
+  assert f.width("café", 32) > f.width("caf", 32), "expected the accented letter measured";
+  // Kerned pairs sit closer than the two glyphs' advances.
+  assert f.kern('A' as num, 'V' as num) < 0, "expected A and V kerned";
+  assert f.width("AV", 32) < f.glyph('A' as num).advance + f.glyph('V' as num).advance, "expected kerning in the width";
+}

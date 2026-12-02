@@ -1,0 +1,766 @@
+// Reading TrueType fonts: which glyph draws a character, how far each one
+// moves the pen, and each glyph's outline as straight segments ready to
+// fill. Only TrueType outlines (the `glyf` table) are read; a font made of
+// PostScript outlines (`CFF`) is refused with a reason.
+//
+// Font units are as the font stores them, `units_per_em` to the em; y
+// goes up from the baseline.
+
+use std.vec;
+use std.bytes;
+use std.fs;
+use std.result;
+use std.math;
+use std.io;
+
+// One straight piece of a glyph's outline, in whatever units it was asked
+// for. Filled shapes are the inside of all of them together.
+pub compound Segment {
+  f32 x0;
+  f32 y0;
+  f32 x1;
+  f32 y1;
+}
+
+pub compound TtfFont {
+  Vec<u8> data;
+  num glyf;
+  num loca;
+  num hmtx;
+  // The character map subtable read, and its format: 4 or 12.
+  num cmap;
+  num cmap_format;
+  num units_per_em;
+  // Above and below the baseline (descent is negative), and the gap
+  // between lines, in font units.
+  num ascent;
+  num descent;
+  num line_gap;
+  num num_hmetrics;
+  num num_glyphs;
+  flag long_loca;
+  // GPOS, for kerning; 0 when the font has none.
+  num gpos;
+}
+
+fun signed16(num v) num {
+  ret v >= 32768 ? v - 65536 : v;
+}
+
+impl TtfFont {
+  u8_at(num at) num {
+    ret at >= 0 && at < self.data.len() ? self.data.get(at) as num : 0;
+  }
+
+  u16_at(num at) num {
+    ret (self.u8_at(at) << 8) | self.u8_at(at + 1);
+  }
+
+  i16_at(num at) num {
+    ret signed16(self.u16_at(at));
+  }
+
+  u32_at(num at) num {
+    ret (self.u16_at(at) << 16) | self.u16_at(at + 2);
+  }
+
+  // Where table `tag` starts, or 0 when the font has none.
+  table(str tag) num {
+    num count = self.u16_at(4);
+    num i = 0;
+    for i < count {
+      num rec = 12 + i * 16;
+      if self.u8_at(rec) == tag[0] as num && self.u8_at(rec + 1) == tag[1] as num &&
+        self.u8_at(rec + 2) == tag[2] as num && self.u8_at(rec + 3) == tag[3] as num {
+        ret self.u32_at(rec + 8);
+      }
+      i += 1;
+    }
+    ret 0;
+  }
+
+  // The glyph that draws codepoint `c`, or 0 (the font's "missing" glyph).
+  pub glyph_index(num c) num {
+    if self.cmap_format == 12 {
+      num groups = self.u32_at(self.cmap + 12);
+      num lo = 0;
+      num hi = groups;
+      for lo < hi {
+        num mid = (lo + hi) / 2;
+        num g = self.cmap + 16 + mid * 12;
+        num first = self.u32_at(g);
+        num last = self.u32_at(g + 4);
+        if c < first {
+          hi = mid;
+        } elif c > last {
+          lo = mid + 1;
+        } else {
+          ret self.u32_at(g + 8) + (c - first);
+        }
+      }
+      ret 0;
+    }
+    if c > 0xFFFF {
+      ret 0;
+    }
+    num t = self.cmap;
+    num segs = self.u16_at(t + 6) / 2;
+    num ends = t + 14;
+    num starts = ends + segs * 2 + 2;
+    num deltas = starts + segs * 2;
+    num ranges = deltas + segs * 2;
+    num lo = 0;
+    num hi = segs;
+    for lo < hi {
+      num mid = (lo + hi) / 2;
+      if self.u16_at(ends + mid * 2) < c {
+        lo = mid + 1;
+      } else {
+        hi = mid;
+      }
+    }
+    if lo >= segs || self.u16_at(starts + lo * 2) > c {
+      ret 0;
+    }
+    num delta = self.u16_at(deltas + lo * 2);
+    num range = self.u16_at(ranges + lo * 2);
+    if range == 0 {
+      ret (c + delta) & 0xFFFF;
+    }
+    num at = ranges + lo * 2 + range + (c - self.u16_at(starts + lo * 2)) * 2;
+    num g = self.u16_at(at);
+    ret g == 0 ? 0 : (g + delta) & 0xFFFF;
+  }
+
+  // How far glyph `g` moves the pen, in font units.
+  pub advance(num g) num {
+    num i = g < self.num_hmetrics ? g : self.num_hmetrics - 1;
+    ret self.u16_at(self.hmtx + i * 4);
+  }
+
+  // Where glyph `g`'s data starts and ends in `glyf`.
+  glyph_span(num g, num* start, num* end) flag {
+    if g < 0 || g >= self.num_glyphs {
+      ret false;
+    }
+    if self.long_loca {
+      *start = self.glyf + self.u32_at(self.loca + g * 4);
+      *end = self.glyf + self.u32_at(self.loca + g * 4 + 4);
+    } else {
+      *start = self.glyf + self.u16_at(self.loca + g * 2) * 2;
+      *end = self.glyf + self.u16_at(self.loca + g * 2 + 2) * 2;
+    }
+    ret *end >* start;
+  }
+
+  // Glyph `g`'s box in font units; false for a glyph with no outline,
+  // such as a space.
+  pub bounds(num g, num* x0, num* y0, num* x1, num* y1) flag {
+    num start = 0;
+    num end = 0;
+    if !self.glyph_span(g, &start, &end) {
+      ret false;
+    }
+    *x0 = self.i16_at(start + 2);
+    *y0 = self.i16_at(start + 4);
+    *x1 = self.i16_at(start + 6);
+    *y1 = self.i16_at(start + 8);
+    ret true;
+  }
+
+  // Adds glyph `g`'s outline to `out` as straight segments, each font unit
+  // `scale` of a unit there, y flipped to grow downward and shifted by
+  // `dx, dy`. Curves are cut finely enough to look smooth at that scale.
+  pub outline(num g, f32 scale, f32 dx, f32 dy, Vec<Segment>* out) {
+    self.outline_with(g, scale, 0, 0, scale, dx, dy, out, 0);
+  }
+
+  // `outline` through the 2 by 2 matrix `a b c d` (font units in, out
+  // units out, y up) then the flip and shift.
+  outline_with(
+    num g,
+    f32 a,
+    f32 b,
+    f32 c,
+    f32 d,
+    f32 dx,
+    f32 dy,
+    Vec<Segment>* out,
+    num depth
+  ) {
+    num start = 0;
+    num end = 0;
+    if depth > 8 || !self.glyph_span(g, &start, &end) {
+      ret;
+    }
+    num contours = self.i16_at(start);
+    if contours < 0 {
+      self.composite(start + 10, a, b, c, d, dx, dy, out, depth);
+      ret;
+    }
+    // Contour ends, then instructions to skip, then flags and coordinates.
+    num ends_at = start + 10;
+    num points = contours == 0 ? 0 : self.u16_at(ends_at + (contours - 1) * 2) + 1;
+    num at = ends_at + contours * 2;
+    at += 2 + self.u16_at(at);
+    Vec<num> flags;
+    flags.init(points);
+    defer flags.free();
+    for flags.len() < points {
+      num f = self.u8_at(at);
+      at += 1;
+      flags.push(f);
+      if (f & 8) != 0 {
+        num repeat = self.u8_at(at);
+        at += 1;
+        num r = 0;
+        for r < repeat && flags.len() < points {
+          flags.push(f);
+          r += 1;
+        }
+      }
+    }
+    Vec<f32> xs;
+    xs.init(points);
+    defer xs.free();
+    Vec<f32> ys;
+    ys.init(points);
+    defer ys.free();
+    num v = 0;
+    for f : flags {
+      if (f & 2) != 0 {
+        num step = self.u8_at(at);
+        at += 1;
+        v += (f & 16) != 0 ? step : 0 - step;
+      } elif (f & 16) == 0 {
+        v += self.i16_at(at);
+        at += 2;
+      }
+      xs.push(v as f32);
+    }
+    v = 0;
+    for f : flags {
+      if (f & 4) != 0 {
+        num step = self.u8_at(at);
+        at += 1;
+        v += (f & 32) != 0 ? step : 0 - step;
+      } elif (f & 32) == 0 {
+        v += self.i16_at(at);
+        at += 2;
+      }
+      ys.push(v as f32);
+    }
+    // Each contour, its points through the matrix and into the output's
+    // y-down space.
+    num first = 0;
+    num k = 0;
+    for k < contours {
+      num last = self.u16_at(ends_at + k * 2);
+      Vec<f32> px;
+      px.init(last - first + 1);
+      Vec<f32> py;
+      py.init(last - first + 1);
+      Vec<flag> on;
+      on.init(last - first + 1);
+      num p = first;
+      for p <= last && p < points {
+        f32 x = xs.get(p);
+        f32 y = ys.get(p);
+        px.push(a * x + c * y + dx);
+        py.push(dy - (b * x + d * y));
+        on.push((flags.get(p) & 1) != 0);
+        p += 1;
+      }
+      add_contour(&px, &py, &on, out);
+      px.free();
+      py.free();
+      on.free();
+      first = last + 1;
+      k += 1;
+    }
+  }
+
+  // A glyph made of other glyphs, each placed and maybe scaled.
+  composite(
+    num at,
+    f32 a,
+    f32 b,
+    f32 c,
+    f32 d,
+    f32 dx,
+    f32 dy,
+    Vec<Segment>* out,
+    num depth
+  ) {
+    for true {
+      num f = self.u16_at(at);
+      num part = self.u16_at(at + 2);
+      at += 4;
+      f32 ox = 0;
+      f32 oy = 0;
+      if (f & 1) != 0 {
+        ox = self.i16_at(at) as f32;
+        oy = self.i16_at(at + 2) as f32;
+        at += 4;
+      } else {
+        num bx = self.u8_at(at);
+        num by = self.u8_at(at + 1);
+        ox = (bx >= 128 ? bx - 256 : bx) as f32;
+        oy = (by >= 128 ? by - 256 : by) as f32;
+        at += 2;
+      }
+      // Without ARGS_ARE_XY_VALUES the offsets name points to match up,
+      // which outline fonts rarely use; read as no offset.
+      if (f & 2) == 0 {
+        ox = 0;
+        oy = 0;
+      }
+      f32 ma = 1;
+      f32 mb = 0;
+      f32 mc = 0;
+      f32 md = 1;
+      if (f & 8) != 0 {
+        ma = f2dot14(self.i16_at(at));
+        md = ma;
+        at += 2;
+      } elif (f & 64) != 0 {
+        ma = f2dot14(self.i16_at(at));
+        md = f2dot14(self.i16_at(at + 2));
+        at += 4;
+      } elif (f & 128) != 0 {
+        ma = f2dot14(self.i16_at(at));
+        mb = f2dot14(self.i16_at(at + 2));
+        mc = f2dot14(self.i16_at(at + 4));
+        md = f2dot14(self.i16_at(at + 6));
+        at += 8;
+      }
+      // The part's own matrix first, then ours; its offset through ours.
+      self.outline_with(
+        part,
+        a * ma + c * mb,
+        b * ma + d * mb,
+        a * mc + c * md,
+        b * mc + d * md,
+        dx + a * ox + c * oy,
+        dy - (b * ox + d * oy),
+        out,
+        depth + 1
+      );
+      if (f & 32) == 0 {
+        break;
+      }
+    }
+  }
+
+  // How much further apart (negative: closer) glyphs `left` and `right`
+  // sit when side by side, in font units, from the font's `kern` feature.
+  pub kerning(num left, num right) num {
+    if self.gpos == 0 {
+      ret 0;
+    }
+    num g = self.gpos;
+    num features = g + self.u16_at(g + 6);
+    num lookups = g + self.u16_at(g + 8);
+    num total = 0;
+    num count = self.u16_at(features);
+    num i = 0;
+    for i < count {
+      num rec = features + 2 + i * 6;
+      if self.u8_at(rec) == 'k' as num && self.u8_at(rec + 1) == 'e' as num &&
+        self.u8_at(rec + 2) == 'r' as num && self.u8_at(rec + 3) == 'n' as num {
+        num feature = features + self.u16_at(rec + 4);
+        num n = self.u16_at(feature + 2);
+        num k = 0;
+        for k < n {
+          num index = self.u16_at(feature + 4 + k * 2);
+          num lookup = lookups + self.u16_at(lookups + 2 + index * 2);
+          total += self.lookup_kerning(lookup, left, right);
+          k += 1;
+        }
+        // One kern feature per script; the first speaks for the font.
+        ret total;
+      }
+      i += 1;
+    }
+    ret total;
+  }
+
+  lookup_kerning(num lookup, num left, num right) num {
+    num kind = self.u16_at(lookup);
+    num subtables = self.u16_at(lookup + 4);
+    num i = 0;
+    for i < subtables {
+      num sub = lookup + self.u16_at(lookup + 6 + i * 2);
+      num sub_kind = kind;
+      if kind == 9 {
+        // An extension: the real subtable is further off.
+        sub_kind = self.u16_at(sub + 2);
+        sub = sub + self.u32_at(sub + 4);
+      }
+      if sub_kind == 2 {
+        num found = 0;
+        if self.pair_kerning(sub, left, right, &found) {
+          ret found;
+        }
+      }
+      i += 1;
+    }
+    ret 0;
+  }
+
+  // A pair-adjustment subtable's x advance change for the pair; false
+  // when it says nothing about it.
+  pair_kerning(num sub, num left, num right, num* out) flag {
+    num format = self.u16_at(sub);
+    num at = self.coverage_index(sub + self.u16_at(sub + 2), left);
+    if at < 0 {
+      ret false;
+    }
+    num vf1 = self.u16_at(sub + 4);
+    num vf2 = self.u16_at(sub + 6);
+    num size1 = value_size(vf1);
+    num size2 = value_size(vf2);
+    // The x advance sits after any x and y placement.
+    num advance_at = (vf1 & 4) == 0 ? -1 : value_size(vf1 & 3);
+    if format == 1 {
+      num set = sub + self.u16_at(sub + 10 + at * 2);
+      num pairs = self.u16_at(set);
+      num rec_size = 2 + size1 + size2;
+      num lo = 0;
+      num hi = pairs;
+      for lo < hi {
+        num mid = (lo + hi) / 2;
+        num rec = set + 2 + mid * rec_size;
+        num second = self.u16_at(rec);
+        if second == right {
+          *out = advance_at < 0 ? 0 : self.i16_at(rec + 2 + advance_at);
+          ret true;
+        }
+        if second < right {
+          lo = mid + 1;
+        } else {
+          hi = mid;
+        }
+      }
+      ret false;
+    }
+    if format == 2 {
+      num class1 = self.class_of(sub + self.u16_at(sub + 8), left);
+      num class2 = self.class_of(sub + self.u16_at(sub + 10), right);
+      num class1_count = self.u16_at(sub + 12);
+      num class2_count = self.u16_at(sub + 14);
+      if class1 >= class1_count || class2 >= class2_count {
+        ret false;
+      }
+      num rec = sub + 16 + (class1 * class2_count + class2) * (size1 + size2);
+      *out = advance_at < 0 ? 0 : self.i16_at(rec + advance_at);
+      ret true;
+    }
+    ret false;
+  }
+
+  // Glyph `g`'s place in a coverage table, or -1 when it isn't covered.
+  coverage_index(num table, num g) num {
+    num format = self.u16_at(table);
+    num count = self.u16_at(table + 2);
+    num lo = 0;
+    num hi = count;
+    if format == 1 {
+      for lo < hi {
+        num mid = (lo + hi) / 2;
+        num at = self.u16_at(table + 4 + mid * 2);
+        if at == g {
+          ret mid;
+        }
+        if at < g {
+          lo = mid + 1;
+        } else {
+          hi = mid;
+        }
+      }
+      ret -1;
+    }
+    if format == 2 {
+      for lo < hi {
+        num mid = (lo + hi) / 2;
+        num rec = table + 4 + mid * 6;
+        if g < self.u16_at(rec) {
+          hi = mid;
+        } elif g > self.u16_at(rec + 2) {
+          lo = mid + 1;
+        } else {
+          ret self.u16_at(rec + 4) + g - self.u16_at(rec);
+        }
+      }
+    }
+    ret -1;
+  }
+
+  // Glyph `g`'s class in a class definition table; 0 when it has none.
+  class_of(num table, num g) num {
+    num format = self.u16_at(table);
+    if format == 1 {
+      num first = self.u16_at(table + 2);
+      num count = self.u16_at(table + 4);
+      ret g >= first && g < first + count ? self.u16_at(table + 6 + (g - first) * 2) : 0;
+    }
+    if format == 2 {
+      num count = self.u16_at(table + 2);
+      num lo = 0;
+      num hi = count;
+      for lo < hi {
+        num mid = (lo + hi) / 2;
+        num rec = table + 4 + mid * 6;
+        if g < self.u16_at(rec) {
+          hi = mid;
+        } elif g > self.u16_at(rec + 2) {
+          lo = mid + 1;
+        } else {
+          ret self.u16_at(rec + 4);
+        }
+      }
+    }
+    ret 0;
+  }
+
+  pub free() {
+    self.data.free();
+  }
+}
+
+// Bytes a value record of format `vf` takes: two for each field it has.
+fun value_size(num vf) num {
+  num n = 0;
+  num bits = vf;
+  for bits != 0 {
+    n += bits & 1;
+    bits = bits >> 1;
+  }
+  ret n * 2;
+}
+
+fun f2dot14(num v) f32 {
+  ret (v as f32) / 16384.0;
+}
+
+// Adds one closed contour to `out`, its quadratic curves cut into
+// straight pieces. TrueType curves are on-curve points with one control
+// point between; two control points in a row imply an on-curve point
+// halfway between them.
+fun add_contour(Vec<f32>* xs, Vec<f32>* ys, Vec<flag>* on, Vec<Segment>* out) {
+  num n = xs.len();
+  if n < 2 {
+    ret;
+  }
+  // Start on an on-curve point, or between two control points.
+  num s = 0;
+  for s < n && !on.get(s) {
+    s += 1;
+  }
+  f32 sx = 0;
+  f32 sy = 0;
+  if s == n {
+    sx = (xs.get(0) + xs.get(1)) / 2;
+    sy = (ys.get(0) + ys.get(1)) / 2;
+    s = 0;
+  } else {
+    sx = xs.get(s);
+    sy = ys.get(s);
+  }
+  f32 cx = sx;
+  f32 cy = sy;
+  flag has_ctrl = false;
+  f32 qx = 0;
+  f32 qy = 0;
+  num k = 1;
+  for k <= n {
+    num i = (s + k) % n;
+    f32 x = xs.get(i);
+    f32 y = ys.get(i);
+    flag point_on = on.get(i);
+    if k == n {
+      // Back to the start.
+      x = sx;
+      y = sy;
+      point_on = true;
+    }
+    if point_on {
+      if has_ctrl {
+        add_quad(out, cx, cy, qx, qy, x, y);
+        has_ctrl = false;
+      } else {
+        out.push(Segment{x0 = cx, y0 = cy, x1 = x, y1 = y});
+      }
+      cx = x;
+      cy = y;
+    } else {
+      if has_ctrl {
+        f32 mx = (qx + x) / 2;
+        f32 my = (qy + y) / 2;
+        add_quad(out, cx, cy, qx, qy, mx, my);
+        cx = mx;
+        cy = my;
+      }
+      qx = x;
+      qy = y;
+      has_ctrl = true;
+    }
+    k += 1;
+  }
+}
+
+// The quadratic curve from `p0` bending toward `p1` to `p2`, as enough
+// straight pieces that none strays more than about a tenth of a unit.
+fun add_quad(Vec<Segment>* out, f32 x0, f32 y0, f32 x1, f32 y1, f32 x2, f32 y2) {
+  f32 ddx = x0 - 2 * x1 + x2;
+  f32 ddy = y0 - 2 * y1 + y2;
+  f32 dd = sqrt((ddx * ddx + ddy * ddy) as f64) as f32;
+  num pieces = max_num(1, min_num(32, (sqrt((dd / 0.4) as f64) as num) + 1));
+  f32 px = x0;
+  f32 py = y0;
+  num i = 1;
+  for i <= pieces {
+    f32 t = (i as f32) / (pieces as f32);
+    f32 u = 1 - t;
+    f32 x = u * u * x0 + 2 * u * t * x1 + t * t * x2;
+    f32 y = u * u * y0 + 2 * u * t * y1 + t * t * y2;
+    out.push(Segment{x0 = px, y0 = py, x1 = x, y1 = y});
+    px = x;
+    py = y;
+    i += 1;
+  }
+}
+
+// Reads a TrueType font from its bytes, keeping them.
+pub fun ttf_parse(Vec<u8> data) Result<TtfFont, str> {
+  TtfFont f;
+  f.data = data;
+  if data.len() < 12 {
+    ret .Err("too short to be a font");
+  }
+  num kind = f.u32_at(0);
+  if kind != 0x00010000 && kind != 0x74727565 {
+    ret .Err(
+      kind == 0x4F54544F ? "a PostScript-outline (CFF) font; only TrueType outlines are read" : "not a TrueType font"
+    );
+  }
+  num head = f.table("head");
+  num hhea = f.table("hhea");
+  num maxp = f.table("maxp");
+  num cmap = f.table("cmap");
+  f.glyf = f.table("glyf");
+  f.loca = f.table("loca");
+  f.hmtx = f.table("hmtx");
+  f.gpos = f.table("GPOS");
+  if head == 0 || hhea == 0 || maxp == 0 || cmap == 0 || f.glyf == 0 || f.loca == 0 ||
+    f.hmtx == 0 {
+    ret .Err("a table a font needs is missing");
+  }
+  f.units_per_em = f.u16_at(head + 18);
+  f.long_loca = f.i16_at(head + 50) == 1;
+  f.ascent = f.i16_at(hhea + 4);
+  f.descent = f.i16_at(hhea + 6);
+  f.line_gap = f.i16_at(hhea + 8);
+  f.num_hmetrics = f.u16_at(hhea + 34);
+  f.num_glyphs = f.u16_at(maxp + 4);
+  // The Unicode subtable: full repertoire (format 12) over the Basic
+  // Multilingual Plane (format 4).
+  f.cmap = 0;
+  f.cmap_format = 0;
+  num subtables = f.u16_at(cmap + 2);
+  num i = 0;
+  for i < subtables {
+    num rec = cmap + 4 + i * 8;
+    num platform = f.u16_at(rec);
+    num encoding = f.u16_at(rec + 2);
+    num at = cmap + f.u32_at(rec + 4);
+    num format = f.u16_at(at);
+    flag unicode = platform == 0 || (platform == 3 && (encoding == 1 || encoding == 10));
+    if unicode && format == 12 {
+      f.cmap = at;
+      f.cmap_format = 12;
+    } elif unicode && format == 4 && f.cmap_format != 12 {
+      f.cmap = at;
+      f.cmap_format = 4;
+    }
+    i += 1;
+  }
+  if f.cmap_format == 0 {
+    ret .Err("the font maps no Unicode characters");
+  }
+  if f.units_per_em <= 0 || f.num_hmetrics <= 0 {
+    ret .Err("the font's metrics are damaged");
+  }
+  ret .Ok(f);
+}
+
+// Reads the TrueType font at `path`.
+pub fun ttf_load(str path) Result<TtfFont, str> {
+  let read = read_binary(path);
+  if read.is_err() {
+    ret .Err(format("could not read {str}", path));
+  }
+  let parsed = ttf_parse(read.unwrap());
+  if parsed.is_err() {
+    ret .Err(format("{str}: {str}", path, parsed.unwrap_err()));
+  }
+  ret parsed;
+}
+
+const str TEST_FONT = "assets/fonts/atkinson/AtkinsonHyperlegible-Regular.ttf";
+
+test "a TrueType font maps characters to glyphs with advances and outlines" {
+  let loaded = ttf_load(TEST_FONT);
+  assert loaded.is_ok(), loaded.is_err() ? loaded.unwrap_err() : "";
+  TtfFont f = loaded.unwrap();
+  defer f.free();
+  assert f.units_per_em > 0 && f.ascent > 0 && f.descent < 0, "expected sane metrics";
+  num a = f.glyph_index('A' as num);
+  num e = f.glyph_index(0xE9);
+  assert a > 0 && e > 0 && a != e, "expected A and e acute to have glyphs";
+  assert f.glyph_index(0x10FFFF) == 0, "expected a missing glyph for an unmapped codepoint";
+  num space = f.glyph_index(' ' as num);
+  assert f.advance(space) > 0 && f.advance(a) > f.advance(space) / 2, "expected advances";
+  num x0 = 0;
+  num y0 = 0;
+  num x1 = 0;
+  num y1 = 0;
+  assert f.bounds(a, &x0, &y0, &x1, &y1) && x1 > x0 && y1 > y0, "expected A to have a box";
+  assert !f.bounds(space, &x0, &y0, &x1, &y1), "expected a space to have no outline";
+  Vec<Segment> segs;
+  segs.init(64);
+  defer segs.free();
+  f.outline(a, 1, 0, 0, &segs);
+  assert segs.len() >= 8, format("expected A's outline, got {num} pieces", segs.len());
+  // e acute is often built from e and an accent; it draws either way.
+  segs.clear();
+  f.outline(e, 1, 0, 0, &segs);
+  assert segs.len() >= 8, format("expected e acute's outline, got {num} pieces", segs.len());
+}
+
+test "a file that isn't a font says so" {
+  Vec<u8> junk;
+  junk.init(16);
+  num i = 0;
+  for i < 16 {
+    junk.push(7);
+    i += 1;
+  }
+  let bad = ttf_parse(junk);
+  assert bad.is_err() && contains(bad.unwrap_err(), "not a TrueType font"), "expected it refused";
+}
+
+test "a font's kerning pulls a known pair together" {
+  let loaded = ttf_load(TEST_FONT);
+  assert loaded.is_ok(), "expected the font";
+  TtfFont f = loaded.unwrap();
+  defer f.free();
+  num a = f.glyph_index('A' as num);
+  num v = f.glyph_index('V' as num);
+  num o = f.glyph_index('o' as num);
+  assert f.kerning(a, v) < 0, format(
+    "expected A and V pulled together, got {num}",
+    f.kerning(a, v)
+  );
+  assert f.kerning(o, o) == 0, "expected o and o left alone";
+}

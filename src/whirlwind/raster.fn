@@ -1,0 +1,176 @@
+// Fills outlines into anti-aliased coverage: each pixel gets how much of
+// it the shape covers, 0 to 255. Each segment adds the area it sweeps to
+// the pixels it crosses; a running sum along each row then turns those
+// into coverage. Overlapping shapes and holes come out right because a
+// segment counts up or down by the way it runs.
+
+use ttf;
+use std.vec;
+use std.math;
+use std.c.mem;
+
+pub compound Raster {
+  num width;
+  num height;
+  // Area added per pixel, with room past the end for a last write.
+  Vec<f32> acc;
+}
+
+pub fun raster_new(num width, num height) Raster {
+  Raster r;
+  r.width = width;
+  r.height = height;
+  r.acc.init(width * height + 4);
+  r.acc.resize(width * height + 4, 0);
+  ret r;
+}
+
+fun floor_f32(f32 v) f32 {
+  ret floor(v as f64) as f32;
+}
+
+fun ceil_f32(f32 v) f32 {
+  ret ceil(v as f64) as f32;
+}
+
+impl Raster {
+  add_at(num i, f32 v) {
+    if i >= 0 && i < self.acc.len() {
+      *self.acc.get_ptr(i) = self.acc.get(i) + v;
+    }
+  }
+
+  // Adds the line from `x0, y0` to `x1, y1`, pixels, y down.
+  pub line(f32 x0, f32 y0, f32 x1, f32 y1) {
+    if fabsf(y0 - y1) <= 0.000001 {
+      ret;
+    }
+    f32 dir = 1;
+    f32 ax = x0;
+    f32 ay = y0;
+    f32 bx = x1;
+    f32 by = y1;
+    if y0 > y1 {
+      dir = -1;
+      ax = x1;
+      ay = y1;
+      bx = x0;
+      by = y0;
+    }
+    f32 dxdy = (bx - ax) / (by - ay);
+    f32 x = ax;
+    if ay < 0 {
+      x -= ay * dxdy;
+    }
+    num row = max_num(floor_f32(ay) as num, 0);
+    num last = min_num(self.height, ceil_f32(by) as num);
+    for row < last {
+      num start = row * self.width;
+      f32 dy = min_f32((row + 1) as f32, by) - max_f32(row as f32, ay);
+      f32 xnext = x + dxdy * dy;
+      f32 d = dy * dir;
+      f32 lo = min_f32(x, xnext);
+      f32 hi = max_f32(x, xnext);
+      f32 lo_floor = floor_f32(lo);
+      num lo_i = lo_floor as num;
+      f32 hi_ceil = ceil_f32(hi);
+      num hi_i = hi_ceil as num;
+      if hi_i <= lo_i + 1 {
+        // Within one pixel column.
+        f32 mid = 0.5 * (x + xnext) - lo_floor;
+        self.add_at(start + lo_i, d - d * mid);
+        self.add_at(start + lo_i + 1, d * mid);
+      } else {
+        f32 s = 1 / (hi - lo);
+        f32 lo_frac = lo - lo_floor;
+        f32 a0 = 0.5 * s * (1 - lo_frac) * (1 - lo_frac);
+        f32 hi_frac = hi - hi_ceil + 1;
+        f32 am = 0.5 * s * hi_frac * hi_frac;
+        self.add_at(start + lo_i, d * a0);
+        if hi_i == lo_i + 2 {
+          self.add_at(start + lo_i + 1, d * (1 - a0 - am));
+        } else {
+          f32 a1 = s * (1.5 - lo_frac);
+          self.add_at(start + lo_i + 1, d * (a1 - a0));
+          num xi = lo_i + 2;
+          for xi < hi_i - 1 {
+            self.add_at(start + xi, d * s);
+            xi += 1;
+          }
+          f32 a2 = a1 + ((hi_i - lo_i - 3) as f32) * s;
+          self.add_at(start + hi_i - 1, d * (1 - a2 - am));
+        }
+        self.add_at(start + hi_i, d * am);
+      }
+      x = xnext;
+      row += 1;
+    }
+  }
+
+  // Adds every segment of `segs`.
+  pub fill(Vec<Segment>* segs) {
+    for s : *segs {
+      self.line(s.x0, s.y0, s.x1, s.y1);
+    }
+  }
+
+  // The coverage of each pixel, row by row, 0 to 255, into `out`, which
+  // holds `width * height` bytes.
+  pub coverage(u8* out) {
+    f32 sum = 0;
+    num i = 0;
+    num n = self.width * self.height;
+    for i < n {
+      sum += self.acc.get(i);
+      f32 c = min_f32(fabsf(sum), 1);
+      out[i] = (c * 255 + 0.5) as u8;
+      i += 1;
+    }
+  }
+
+  pub free() {
+    self.acc.free();
+  }
+}
+
+fun box_segments(Vec<Segment>* out, f32 x0, f32 y0, f32 x1, f32 y1) {
+  out.push(Segment{x0 = x0, y0 = y0, x1 = x1, y1 = y0});
+  out.push(Segment{x0 = x1, y0 = y0, x1 = x1, y1 = y1});
+  out.push(Segment{x0 = x1, y0 = y1, x1 = x0, y1 = y1});
+  out.push(Segment{x0 = x0, y0 = y1, x1 = x0, y1 = y0});
+}
+
+test "a square fills solid inside, empty outside, and half on a half-covered edge" {
+  Raster r = raster_new(8, 8);
+  defer r.free();
+  Vec<Segment> segs;
+  segs.init(4);
+  defer segs.free();
+  box_segments(&segs, 2, 2, 5.5, 6);
+  r.fill(&segs);
+  u8[64] px;
+  r.coverage(&px[0]);
+  assert px[3 * 8 + 3] == 255, "expected the inside solid";
+  assert px[0] == 0 && px[7 * 8 + 7] == 0, "expected the outside empty";
+  num edge = px[3 * 8 + 5] as num;
+  assert edge > 120 && edge < 136, format("expected about half on the edge, got {num}", edge);
+}
+
+test "a hole wound the other way stays empty" {
+  Raster r = raster_new(10, 10);
+  defer r.free();
+  Vec<Segment> segs;
+  segs.init(8);
+  defer segs.free();
+  box_segments(&segs, 1, 1, 9, 9);
+  // The same square backward, inside the first: a hole.
+  segs.push(Segment{x0 = 3, y0 = 3, x1 = 3, y1 = 7});
+  segs.push(Segment{x0 = 3, y0 = 7, x1 = 7, y1 = 7});
+  segs.push(Segment{x0 = 7, y0 = 7, x1 = 7, y1 = 3});
+  segs.push(Segment{x0 = 7, y0 = 3, x1 = 3, y1 = 3});
+  r.fill(&segs);
+  u8[100] px;
+  r.coverage(&px[0]);
+  assert px[2 * 10 + 2] == 255, "expected the ring solid";
+  assert px[5 * 10 + 5] == 0, "expected the hole empty";
+}
