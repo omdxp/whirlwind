@@ -5,10 +5,12 @@
 // around it, and moving it costs its squared distance from them.
 //
 // Folds only ever move a vertex onto another one already there, so what's
-// left uses the mesh's own vertices, normals and texture coordinates.
-// Vertices on an open edge of the mesh, and any the caller locks, never
-// move: clusters simplified together keep the borders they share with
-// their neighbours, so their seams can't open.
+// left uses the mesh's own vertices, normals and texture coordinates. The
+// surface is followed by place, not by vertex: the two sides of a seam,
+// split so each has its own texture coordinates, move together, each onto
+// the vertex on its own side. Vertices on an open edge of the surface,
+// and any the caller locks, never move: clusters simplified together keep
+// the borders they share with their neighbours, so no cracks open.
 
 use mesh;
 use triangle_set;
@@ -105,31 +107,30 @@ fun by_cost(Fold a, Fold b) num {
   ret a.cost < b.cost ? -1 : (a.cost > b.cost ? 1 : 0);
 }
 
-// The simplification in progress.
+// The simplification in progress. `set` holds the triangles over places
+// (welded vertices), which is what the folds are chosen over; `corners` holds
+// the same triangles over the mesh's own vertices, in the same order.
 compound Work {
   MeshData* mesh;
   TriangleSet set;
+  Vec<u32> corners;
   Vec<Quadric> quadrics;
-  // Vertices that never move: locked by the caller, or on an open edge.
+  // Places that never move: locked by the caller, or on an open edge.
   Vec<flag> fixed;
-  // Where each vertex was folded this pass, or itself.
-  Vec<num> into;
-  // Vertices already part of a fold this pass, left alone till the next.
+  // Places already part of a fold this pass, left alone till the next.
   Vec<flag> touched;
   Vec<Fold> folds;
+  // For the fold being made, each mesh vertex moving and where to: pairs,
+  // from then to.
+  Vec<num> moves;
 }
 
 impl Work {
-  // Finds again which triangles use each vertex, and clears the last
-  // pass's folds.
+  // Finds again which triangles use each place, after folds.
   begin_pass() {
     self.set.rebuild_uses();
-    num v = 0;
-    for v < self.quadrics.len() {
-      self.into.set(v, v);
-      self.touched.set(v, false);
-      v += 1;
-    }
+    self.touched.clear();
+    self.touched.resize(self.quadrics.len(), false);
   }
 
   // Marks every vertex on an edge only one triangle has.
@@ -293,44 +294,144 @@ impl Work {
     }
   }
 
-  // Rewrites the triangles through this pass's folds, dropping those
-  // folded flat.
-  apply_folds() {
-    num count = self.set.tris.len() / 3;
+  // Finds where each mesh vertex at place `from` goes when it's folded
+  // into `into`: the vertex at `into` it shares a triangle with, on its
+  // own side of any seam. False when one has none, which would tear a
+  // seam open.
+  partners(num from, num into) flag {
+    self.moves.clear();
+    num u = self.set.starts.get(from);
+    num end = self.set.starts.get(from + 1);
+    for u < end {
+      num t = self.set.uses.get(u);
+      u += 1;
+      num k = 0;
+      for k < 3 {
+        if self.set.corner(t, k) == from {
+          num r = self.corners.get(t * 3 + k) as num;
+          if self.move_of(r) < 0 {
+            num p = self.partner(from, into, r);
+            if p < 0 {
+              ret false;
+            }
+            self.moves.push(r);
+            self.moves.push(p);
+          }
+        }
+        k += 1;
+      }
+    }
+    ret true;
+  }
+
+  // Where mesh vertex `r` moves in the fold being made, or -1.
+  move_of(num r) num {
+    num i = 0;
+    for i < self.moves.len() {
+      if self.moves.get(i) == r {
+        ret self.moves.get(i + 1);
+      }
+      i += 2;
+    }
+    ret -1;
+  }
+
+  // The mesh vertex at place `into` sharing a triangle with mesh vertex
+  // `r` at place `from`, or -1.
+  partner(num from, num into, num r) num {
+    num u = self.set.starts.get(from);
+    num end = self.set.starts.get(from + 1);
+    for u < end {
+      num t = self.set.uses.get(u);
+      u += 1;
+      flag has = self.corners.get(t * 3) as num == r ||
+        self.corners.get(t * 3 + 1) as num == r ||
+        self.corners.get(t * 3 + 2) as num == r;
+      if !has {
+        continue;
+      }
+      num k = 0;
+      for k < 3 {
+        if self.set.corner(t, k) == into {
+          ret self.corners.get(t * 3 + k) as num;
+        }
+        k += 1;
+      }
+    }
+    ret -1;
+  }
+
+  // Folds place `from` into `into`, each of its mesh vertices onto the
+  // partner `partners` found.
+  fold(num from, num into) {
+    num u = self.set.starts.get(from);
+    num end = self.set.starts.get(from + 1);
+    for u < end {
+      num t = self.set.uses.get(u);
+      num k = 0;
+      for k < 3 {
+        if self.set.corner(t, k) == from {
+          self.set.tris.set(t * 3 + k, into as u32);
+          self.corners.set(
+            t * 3 + k,
+            self.move_of(self.corners.get(t * 3 + k) as num) as u32
+          );
+        }
+        k += 1;
+      }
+      u += 1;
+    }
+    Quadric both = self.quadrics.get(from);
+    Quadric other = self.quadrics.get(into);
+    both.add(&other);
+    self.quadrics.set(into, both);
+  }
+
+  // Drops the triangles folds flattened onto an edge.
+  drop_flat() {
+    num count = self.set.triangle_count();
     num kept = 0;
     num t = 0;
     for t < count {
-      num a = self.into.get(self.set.corner(t, 0));
-      num b = self.into.get(self.set.corner(t, 1));
-      num c = self.into.get(self.set.corner(t, 2));
+      num a = self.set.corner(t, 0);
+      num b = self.set.corner(t, 1);
+      num c = self.set.corner(t, 2);
       if a != b && b != c && a != c {
-        self.set.tris.set(kept * 3, a as u32);
-        self.set.tris.set(kept * 3 + 1, b as u32);
-        self.set.tris.set(kept * 3 + 2, c as u32);
+        num k = 0;
+        for k < 3 {
+          self.set.tris.set(kept * 3 + k, self.set.tris.get(t * 3 + k));
+          self.corners.set(kept * 3 + k, self.corners.get(t * 3 + k));
+          k += 1;
+        }
         kept += 1;
       }
       t += 1;
     }
     self.set.tris.resize(kept * 3, 0);
+    self.corners.resize(kept * 3, 0);
   }
 
   free() {
     self.set.free();
+    self.corners.free();
     self.quadrics.free();
     self.fixed.free();
-    self.into.free();
     self.touched.free();
     self.folds.free();
+    self.moves.free();
   }
 }
 
 // Simplifies the triangles `indices` (three vertex numbers each into `m`)
-// toward `target` triangles, never moving a vertex `locked` holds true for,
-// nor one on an open edge, and never by a fold farther than `max_error`
-// from the surface. Writes the triangles left to `out` and returns how far
-// the surface moved: the largest distance error a fold made.
+// toward `target` triangles. `weld` is `mesh_weld(m)`, telling which
+// vertices share a place. Never moves a place `locked` holds true for (at
+// its welded vertex), nor one on an open edge, and never by a fold farther
+// than `max_error` from the surface. Writes the triangles left to `out`
+// and returns how far the surface moved: the largest distance error a fold
+// made.
 pub fun simplify(
   MeshData* m,
+  Vec<num>* weld,
   Vec<u32>* indices,
   Vec<flag>* locked,
   num target,
@@ -339,15 +440,32 @@ pub fun simplify(
 ) f32 {
   Work w;
   w.mesh = m;
-  w.set = triangle_set(indices);
+  // The triangles by place, leaving out those already flat there.
+  Vec<u32> placed;
+  placed.init(indices.len());
+  defer placed.free();
+  w.corners.init(indices.len());
+  num t = 0;
+  for t < indices.len() / 3 {
+    num a = weld.get(indices.get(t * 3) as num);
+    num b = weld.get(indices.get(t * 3 + 1) as num);
+    num c = weld.get(indices.get(t * 3 + 2) as num);
+    if a != b && b != c && a != c {
+      placed.push(a as u32);
+      placed.push(b as u32);
+      placed.push(c as u32);
+      w.corners.push(indices.get(t * 3));
+      w.corners.push(indices.get(t * 3 + 1));
+      w.corners.push(indices.get(t * 3 + 2));
+    }
+    t += 1;
+  }
+  w.set = triangle_set(&placed);
   num vcount = w.set.vertex_count();
   w.quadrics.init(vcount);
   w.quadrics.resize(vcount, quadric_zero());
   w.fixed.init(vcount);
-  w.into.init(vcount);
-  w.into.resize(vcount, 0);
   w.touched.init(vcount);
-  w.touched.resize(vcount, false);
   num v = 0;
   for v < vcount {
     num g = w.set.global.get(v);
@@ -355,11 +473,11 @@ pub fun simplify(
     v += 1;
   }
   w.folds.init(vcount);
+  w.moves.init(16);
   defer w.free();
   // Every triangle's plane, on each of its corners.
-  num t = 0;
-  num count = w.set.tris.len() / 3;
-  for t < count {
+  t = 0;
+  for t < w.set.triangle_count() {
     Vec3 a = w.set.position(m, w.set.corner(t, 0));
     Vec3 n = (w.set.position(m, w.set.corner(t, 1)) - a)
       .cross(w.set.position(m, w.set.corner(t, 2)) - a);
@@ -379,42 +497,38 @@ pub fun simplify(
   w.fix_open_edges();
   f64 limit = (max_error as f64) * (max_error as f64);
   f64 worst = 0;
-  for w.set.tris.len() / 3 > target {
+  for w.set.triangle_count() > target {
     w.gather_folds();
-    num left = w.set.tris.len() / 3;
+    num left = w.set.triangle_count();
     num folded = 0;
     for f : w.folds {
-      if left <= target {
+      if left <= target || f.cost > limit {
         break;
       }
       if w.touched.get(f.from) || w.touched.get(f.into) {
         continue;
       }
-      if f.cost > limit {
-        break;
-      }
-      if !w.keeps_facing(f.from, f.into) || !w.keeps_manifold(f.from, f.into) {
+      if !w.keeps_facing(f.from, f.into) || !w.keeps_manifold(f.from, f.into) ||
+        !w.partners(f.from, f.into) {
         continue;
       }
       left -= w.sharing(f.from, f.into);
       w.touch_around(f.from);
       w.touch_around(f.into);
-      w.into.set(f.from, f.into);
-      Quadric both = w.quadrics.get(f.from);
-      Quadric other = w.quadrics.get(f.into);
-      both.add(&other);
-      w.quadrics.set(f.into, both);
+      w.fold(f.from, f.into);
       worst = max(worst, f.cost);
       folded += 1;
     }
     if folded == 0 {
       break;
     }
-    w.apply_folds();
+    w.drop_flat();
     w.begin_pass();
   }
   out.clear();
-  w.set.write_global(out);
+  for r : w.corners {
+    out.push(r);
+  }
   ret sqrt(worst) as f32;
 }
 
@@ -427,9 +541,11 @@ fun all_indices(MeshData* m) Vec<u32> {
   ret v;
 }
 
-test "a sphere simplifies to a quarter of its triangles, staying close to its surface" {
+test "a sphere simplifies to a tenth of its triangles, staying close to its surface" {
   MeshData m = mesh_sphere(1, 32, 48);
   defer m.free();
+  Vec<num> weld = mesh_weld(&m);
+  defer weld.free();
   Vec<u32> start = all_indices(&m);
   defer start.free();
   Vec<flag> locked;
@@ -439,13 +555,14 @@ test "a sphere simplifies to a quarter of its triangles, staying close to its su
   out.init(0);
   defer out.free();
   num before = start.len() / 3;
-  f32 err = simplify(&m, &start, &locked, before / 4, 1, &out);
+  f32 err = simplify(&m, &weld, &start, &locked, before / 10, 1, &out);
   num after = out.len() / 3;
-  assert after <= before / 4 + 4, "expected about a quarter of the triangles left";
-  assert after >= before / 8, "expected it not cut far past the target";
-  assert err > 0 && err < 0.05, "expected a small error on a unit sphere";
-  // Still facing out: every triangle but the poles' slivers points away
-  // from the middle.
+  assert after <= before / 10 + 4, "expected about a tenth of the triangles left";
+  assert after >= before / 20, "expected it not cut far past the target";
+  assert err > 0 && err < 0.1, "expected a small error on a unit sphere";
+  // Still facing out, and never across the seam: a triangle joining one
+  // side's texture coordinates to the other's would smear the whole
+  // texture across it.
   num t = 0;
   for t < after {
     Vec3 a = m.position(out.get(t * 3) as num);
@@ -453,6 +570,16 @@ test "a sphere simplifies to a quarter of its triangles, staying close to its su
     Vec3 c = m.position(out.get(t * 3 + 2) as num);
     Vec3 n = (b - a).cross(c - a);
     assert n.length() < 1e-6 || n.dot(a + b + c) >= 0, "expected every triangle still facing out";
+    f32 lo = 1;
+    f32 hi = 0;
+    num k = 0;
+    for k < 3 {
+      f32 u = m.vertices.get((out.get(t * 3 + k) as num) * MESH_FLOATS + 6);
+      lo = min(lo, u);
+      hi = max(hi, u);
+      k += 1;
+    }
+    assert hi - lo < 0.5, "expected no triangle across the seam";
     t += 1;
   }
 }
@@ -460,6 +587,8 @@ test "a sphere simplifies to a quarter of its triangles, staying close to its su
 test "locked vertices stay, and an error limit stops the folding" {
   MeshData m = mesh_sphere(1, 24, 32);
   defer m.free();
+  Vec<num> weld = mesh_weld(&m);
+  defer weld.free();
   Vec<u32> start = all_indices(&m);
   defer start.free();
   // Lock the half with x above zero.
@@ -474,23 +603,19 @@ test "locked vertices stay, and an error limit stops the folding" {
   Vec<u32> out;
   out.init(0);
   defer out.free();
-  _ = simplify(&m, &start, &locked, 0, 1, &out);
-  // Every locked vertex a triangle used before, one still uses.
+  _ = simplify(&m, &weld, &start, &locked, 0, 1, &out);
+  // Every locked place a triangle used before, one still uses.
   Vec<flag> used;
   used.init(m.vertex_count());
+  used.resize(m.vertex_count(), false);
   defer used.free();
-  v = 0;
-  for v < m.vertex_count() {
-    used.push(false);
-    v += 1;
-  }
   for i : out {
-    used.set(i as num, true);
+    used.set(weld.get(i as num), true);
   }
   for i : start {
-    num k = i as num;
+    num k = weld.get(i as num);
     if locked.get(k) {
-      assert used.get(k), "expected every locked vertex kept";
+      assert used.get(k), "expected every locked place kept";
     }
   }
   assert out.len() < start.len(), "expected the free half simplified";
@@ -498,7 +623,7 @@ test "locked vertices stay, and an error limit stops the folding" {
   Vec<flag> none;
   none.init(0);
   defer none.free();
-  f32 err = simplify(&m, &start, &none, 0, 0.0001, &out);
+  f32 err = simplify(&m, &weld, &start, &none, 0, 0.0001, &out);
   assert err <= 0.0001, "expected no fold past the limit";
   assert out.len() * 10 > start.len() * 9, "expected few folds under a tiny limit";
 }

@@ -1,0 +1,551 @@
+// Virtualized geometry: a mesh kept as clusters at many levels of detail
+// at once, so each part of it can be drawn as finely as it's seen and no
+// finer, near parts in full and far ones coarse, with no seams between.
+//
+// Built level by level: the clusters of a level are put in small groups of
+// neighbours, each group's triangles simplified to half with its border to
+// other groups kept in place, and the result cut into the next level's
+// clusters. A group's clusters and the coarser ones made from them carry
+// the same error and bounds, as the children's parent error and the new
+// clusters' own, so either all of one or all of the other is drawn:
+// borders match on both sides of every choice.
+//
+// Each frame, a cluster is drawn when its own error, as seen from the eye,
+// is small enough but its parent's isn't (`VirtualMesh.drawn`). Errors grow
+// and bounds widen going up, so exactly one cluster on every path from full
+// detail to the coarsest is chosen.
+
+use mesh;
+use cluster;
+use simplify;
+use vmath;
+use std.vec;
+use std.math;
+
+// Clusters put together to be simplified at once.
+pub const num GROUP_SIZE = 4;
+// The most levels built.
+const num MAX_LEVELS = 24;
+
+pub compound VirtualMesh {
+  ClusterSet set;
+  num levels;
+}
+
+// How a view judges detail: where it looks from, how many pixels a unit
+// spans one unit away (the screen's height over twice the tangent of half
+// the vertical field of view), and the most pixels a cluster's error may
+// cover.
+pub compound DetailView {
+  Vec3 eye;
+  f32 pixels_per_unit;
+  f32 threshold;
+}
+
+// How many pixels `error` covers seen from `view` over the sphere at
+// `center` of `radius`; huge from inside the sphere, 0 for no error.
+pub fun projected_error(DetailView* view, f32 error, Vec3 center, f32 radius) f32 {
+  if error <= 0 {
+    ret 0;
+  }
+  f32 dist = (center - view.eye).length() - radius;
+  if dist <= 0 {
+    ret NO_PARENT;
+  }
+  ret error * view.pixels_per_unit / dist;
+}
+
+impl VirtualMesh {
+  pub cluster_count() num {
+    ret self.set.clusters.len();
+  }
+
+  // True when cluster `i` is the one to draw for its part of the mesh,
+  // seen from `view`.
+  pub drawn(num i, DetailView* view) flag {
+    Cluster* c = self.set.clusters.get_ptr(i);
+    ret projected_error(view, c.error, c.error_center, c.error_radius) <= view.threshold &&
+      projected_error(view, c.parent_error, c.parent_center, c.parent_radius) > view.threshold;
+  }
+
+  pub free() {
+    self.set.free();
+  }
+}
+
+// The smallest sphere found around two spheres.
+fun sphere_around(Vec3 a, f32 ra, Vec3 b, f32 rb, Vec3* center, f32* radius) {
+  Vec3 d = b - a;
+  f32 dist = d.length();
+  if dist + rb <= ra {
+    *center = a;
+    *radius = ra;
+    ret;
+  }
+  if dist + ra <= rb {
+    *center = b;
+    *radius = rb;
+    ret;
+  }
+  f32 r = (dist + ra + rb) * 0.5;
+  *center = a + d.scale((r - ra) / dist);
+  *radius = r;
+}
+
+// What one level's grouping needs: which clusters use each place (welded
+// vertex), so clusters either side of a seam count as neighbours.
+compound LevelLinks {
+  // The level's clusters, by their position in its list, using each
+  // place: place v's are `users[starts[v] .. starts[v + 1]]`.
+  Vec<num> starts;
+  Vec<num> users;
+  // Each position's group, or -1; and a count per position, kept at zero
+  // between uses.
+  Vec<num> group_of;
+  Vec<num> shared;
+}
+
+fun level_links(ClusterSet* set, Vec<num>* weld, Vec<num>* list, num vcount) LevelLinks {
+  LevelLinks l;
+  l.starts.init(vcount + 1);
+  l.starts.resize(vcount + 1, 0);
+  for i : *list {
+    Cluster* c = set.clusters.get_ptr(i);
+    num k = 0;
+    for k < c.vertex_count {
+      num at = weld.get(set.vertices.get(c.first_vertex + k) as num) + 1;
+      l.starts.set(at, l.starts.get(at) + 1);
+      k += 1;
+    }
+  }
+  num v = 0;
+  for v < vcount {
+    l.starts.set(v + 1, l.starts.get(v + 1) + l.starts.get(v));
+    v += 1;
+  }
+  l.users.init(l.starts.get(vcount));
+  l.users.resize(l.starts.get(vcount), 0);
+  Vec<num> fill;
+  fill.init(vcount);
+  defer fill.free();
+  v = 0;
+  for v < vcount {
+    fill.push(l.starts.get(v));
+    v += 1;
+  }
+  num n = list.len();
+  num at = 0;
+  for at < n {
+    Cluster* c = set.clusters.get_ptr(list.get(at));
+    num k = 0;
+    for k < c.vertex_count {
+      num g = weld.get(set.vertices.get(c.first_vertex + k) as num);
+      l.users.set(fill.get(g), at);
+      fill.set(g, fill.get(g) + 1);
+      k += 1;
+    }
+    at += 1;
+  }
+  l.group_of.init(n);
+  l.group_of.resize(n, -1);
+  l.shared.init(n);
+  l.shared.resize(n, 0);
+  ret l;
+}
+
+impl LevelLinks {
+  free() {
+    self.starts.free();
+    self.users.free();
+    self.group_of.free();
+    self.shared.free();
+  }
+}
+
+// Puts the clusters in `list` in groups of up to `GROUP_SIZE`
+// neighbours, each grown by the ungrouped cluster sharing the most places
+// with it. Writes the groups' clusters to `members`, group after
+// group, and where each group starts to `starts`.
+fun group_level(
+  ClusterSet* set,
+  Vec<num>* weld,
+  LevelLinks* l,
+  Vec<num>* list,
+  Vec<num>* members,
+  Vec<num>* starts
+) {
+  Vec<num> touched;
+  touched.init(64);
+  defer touched.free();
+  // Smallest clusters first, so the scraps cutting leaves in corners
+  // gather neighbours before they're all taken.
+  Vec<num> order;
+  order.init(list.len());
+  defer order.free();
+  num i = 0;
+  for i < list.len() {
+    order.push((set.clusters.get(list.get(i)).triangle_count << 32) | i);
+    i += 1;
+  }
+  order.sort_by(by_value);
+  for key : order {
+    num seed = key & 0xFFFFFFFF;
+    if l.group_of.get(seed) >= 0 {
+      continue;
+    }
+    num group = starts.len();
+    starts.push(members.len());
+    num first = members.len();
+    members.push(list.get(seed));
+    l.group_of.set(seed, group);
+    for members.len() - first < GROUP_SIZE {
+      // Count, for each ungrouped cluster, the vertices it shares with the
+      // group.
+      num m = first;
+      for m < members.len() {
+        Cluster* c = set.clusters.get_ptr(members.get(m));
+        num k = 0;
+        for k < c.vertex_count {
+          num v = weld.get(set.vertices.get(c.first_vertex + k) as num);
+          num u = l.starts.get(v);
+          for u < l.starts.get(v + 1) {
+            num o = l.users.get(u);
+            if l.group_of.get(o) < 0 {
+              if l.shared.get(o) == 0 {
+                touched.push(o);
+              }
+              l.shared.set(o, l.shared.get(o) + 1);
+            }
+            u += 1;
+          }
+          k += 1;
+        }
+        m += 1;
+      }
+      num best = -1;
+      num most = 0;
+      for o : touched {
+        if l.shared.get(o) > most {
+          most = l.shared.get(o);
+          best = o;
+        }
+        l.shared.set(o, 0);
+      }
+      touched.clear();
+      if best < 0 {
+        break;
+      }
+      members.push(list.get(best));
+      l.group_of.set(best, group);
+    }
+  }
+  starts.push(members.len());
+}
+
+// What building the levels needs, kept between levels and groups.
+compound Builder {
+  MeshData* mesh;
+  VirtualMesh out;
+  // Each vertex's place, from `mesh_weld`.
+  Vec<num> weld;
+  // For each place, the group using it, -2 for more than one, or -1; and
+  // whether it's locked, on a border between groups.
+  Vec<num> owner;
+  Vec<flag> locked;
+  // This level's groups: their clusters, group after group, and where
+  // each starts.
+  Vec<num> members;
+  Vec<num> starts;
+  // The clusters to group at this level, and those for the next: the
+  // clusters each group became, and those of a group that wouldn't
+  // simplify, to try again beside coarser neighbours.
+  Vec<num> current;
+  Vec<num> next;
+  // A group's triangles, before and after simplifying.
+  Vec<u32> tris;
+  Vec<u32> simpler;
+}
+
+impl Builder {
+  // Groups the clusters in `current`, locks the places between groups,
+  // and simplifies each group, its result going to `next`. Returns
+  // whether any group simplified.
+  level() flag {
+    num vcount = self.mesh.vertex_count();
+    ClusterSet* set = &self.out.set;
+    LevelLinks links = level_links(set, &self.weld, &self.current, vcount);
+    defer links.free();
+    self.members.clear();
+    self.starts.clear();
+    group_level(
+      set,
+      &self.weld,
+      &links,
+      &self.current,
+      &self.members,
+      &self.starts
+    );
+    // A place used by more than one group is on a border between them,
+    // and stays where it is.
+    self.owner.clear();
+    self.owner.resize(vcount, -1);
+    num g = 0;
+    for g + 1 < self.starts.len() {
+      num at = self.starts.get(g);
+      for at < self.starts.get(g + 1) {
+        Cluster* c = set.clusters.get_ptr(self.members.get(at));
+        num k = 0;
+        for k < c.vertex_count {
+          num v = self.weld.get(set.vertices.get(c.first_vertex + k) as num);
+          num was = self.owner.get(v);
+          self.owner.set(v, was == -1 || was == g ? g : -2);
+          k += 1;
+        }
+        at += 1;
+      }
+      g += 1;
+    }
+    num v = 0;
+    for v < vcount {
+      self.locked.set(v, self.owner.get(v) == -2);
+      v += 1;
+    }
+    self.next.clear();
+    flag any = false;
+    g = 0;
+    for g + 1 < self.starts.len() {
+      if self.simplify_group(self.starts.get(g), self.starts.get(g + 1)) {
+        any = true;
+      }
+      g += 1;
+    }
+    ret any;
+  }
+
+  // Simplifies the group of clusters `members[from .. to]` to about half
+  // its triangles and cuts the result into clusters a level up, linking
+  // both through the group's error and bounds, and returns true. A group
+  // that won't simplify much is left as it is, its clusters carried to
+  // the next level.
+  simplify_group(num from, num to) flag {
+    ClusterSet* set = &self.out.set;
+    self.tris.clear();
+    f32 child_error = 0;
+    // One above the highest child, carried clusters being from lower down.
+    num level = 0;
+    Cluster* first_child = set.clusters.get_ptr(self.members.get(from));
+    Vec3 center = first_child.error_center;
+    f32 radius = first_child.error_radius;
+    num at = from;
+    for at < to {
+      Cluster* c = set.clusters.get_ptr(self.members.get(at));
+      num t = 0;
+      for t < c.triangle_count {
+        self.tris.push(set.corner(c, t, 0));
+        self.tris.push(set.corner(c, t, 1));
+        self.tris.push(set.corner(c, t, 2));
+        t += 1;
+      }
+      child_error = max(child_error, c.error);
+      level = max(level, c.level + 1);
+      sphere_around(center, radius, c.error_center, c.error_radius, &center, &radius);
+      at += 1;
+    }
+    num count = self.tris.len() / 3;
+    f32 err = simplify(
+      self.mesh,
+      &self.weld,
+      &self.tris,
+      &self.locked,
+      count / 2,
+      NO_PARENT,
+      &self.simpler
+    );
+    if self.simpler.len() / 3 > count * 85 / 100 {
+      at = from;
+      for at < to {
+        self.next.push(self.members.get(at));
+        at += 1;
+      }
+      ret false;
+    }
+    // Never less than what the children already were.
+    f32 error = max(err, child_error);
+    num first = set.clusters.len();
+    clusters_of(self.mesh, &self.simpler, set);
+    num i = first;
+    for i < set.clusters.len() {
+      Cluster* c = set.clusters.get_ptr(i);
+      c.error = error;
+      c.error_center = center;
+      c.error_radius = radius;
+      c.level = level;
+      self.next.push(i);
+      i += 1;
+    }
+    at = from;
+    for at < to {
+      Cluster* c = set.clusters.get_ptr(self.members.get(at));
+      c.parent_error = error;
+      c.parent_center = center;
+      c.parent_radius = radius;
+      at += 1;
+    }
+    ret true;
+  }
+
+  free() {
+    self.weld.free();
+    self.owner.free();
+    self.locked.free();
+    self.members.free();
+    self.starts.free();
+    self.current.free();
+    self.next.free();
+    self.tris.free();
+    self.simpler.free();
+  }
+}
+
+// Builds the levels of detail of `m`.
+pub fun virtual_mesh(MeshData* m) VirtualMesh {
+  num vcount = m.vertex_count();
+  Builder b;
+  b.mesh = m;
+  b.out.set = mesh_clusters(m);
+  b.out.levels = 1;
+  b.weld = mesh_weld(m);
+  b.owner.init(vcount);
+  b.locked.init(vcount);
+  b.locked.resize(vcount, false);
+  b.members.init(64);
+  b.starts.init(16);
+  b.current.init(b.out.set.clusters.len());
+  b.next.init(b.out.set.clusters.len());
+  b.tris.init(GROUP_SIZE * CLUSTER_TRIANGLES * 3);
+  b.simpler.init(GROUP_SIZE * CLUSTER_TRIANGLES * 3);
+  defer b.free();
+  num i = 0;
+  for i < b.out.set.clusters.len() {
+    b.current.push(i);
+    i += 1;
+  }
+  for b.current.len() > 1 && b.out.levels < MAX_LEVELS {
+    if !b.level() {
+      break;
+    }
+    b.current.clear();
+    b.current.push_many(b.next.data, b.next.len());
+    b.out.levels += 1;
+  }
+  ret b.out;
+}
+
+fun by_value(num a, num b) num {
+  ret a < b ? -1 : (a > b ? 1 : 0);
+}
+
+// The triangles drawn from `view`, as corners welded by place, added
+// to `edges` as each edge both ways round: `forward` from a to b, `back`
+// from b to a. A surface with no cracks has every edge once each way.
+fun drawn_edges(
+  MeshData* m,
+  VirtualMesh* vm,
+  DetailView* view,
+  Vec<num>* weld,
+  Vec<num>* forward,
+  Vec<num>* back
+) num {
+  forward.clear();
+  back.clear();
+  num count = 0;
+  num i = 0;
+  for i < vm.cluster_count() {
+    if !vm.drawn(i, view) {
+      i += 1;
+      continue;
+    }
+    Cluster* c = vm.set.clusters.get_ptr(i);
+    num t = 0;
+    for t < c.triangle_count {
+      num[3] w;
+      num k = 0;
+      for k < 3 {
+        w[k] = weld.get(vm.set.corner(c, t, k) as num);
+        k += 1;
+      }
+      if w[0] != w[1] && w[1] != w[2] && w[0] != w[2] {
+        k = 0;
+        for k < 3 {
+          num a = w[k];
+          num b = w[(k + 1) % 3];
+          forward.push(a * 1000000 + b);
+          back.push(b * 1000000 + a);
+          k += 1;
+        }
+      }
+      count += 1;
+      t += 1;
+    }
+    i += 1;
+  }
+  forward.sort_by(by_value);
+  back.sort_by(by_value);
+  ret count;
+}
+
+test "a sphere's levels halve down to one root, each parent coarser and wider than its children" {
+  MeshData m = mesh_sphere(1, 64, 96);
+  defer m.free();
+  VirtualMesh vm = virtual_mesh(&m);
+  defer vm.free();
+  assert vm.levels >= 4, "expected several levels";
+  num roots = 0;
+  for c : vm.set.clusters {
+    if c.parent_error >= NO_PARENT {
+      roots += 1;
+      continue;
+    }
+    assert c.parent_error >= c.error, "expected a parent's error at least its child's";
+    f32 gap = (c.parent_center - c.error_center).length() + c.error_radius;
+    assert gap <= c.parent_radius * 1.0001 + 1e-5, "expected a parent's bounds around its child's";
+  }
+  assert roots == 1, "expected one cluster at the coarsest";
+}
+
+test "the clusters drawn close a surface with no cracks, coarser the farther away" {
+  MeshData m = mesh_sphere(1, 64, 96);
+  defer m.free();
+  VirtualMesh vm = virtual_mesh(&m);
+  defer vm.free();
+  Vec<num> weld = mesh_weld(&m);
+  defer weld.free();
+  Vec<num> forward;
+  forward.init(0);
+  defer forward.free();
+  Vec<num> back;
+  back.init(0);
+  defer back.free();
+  f32[4] distances = [1.5, 4, 20, 200];
+  num last = 1 << 40;
+  num i = 0;
+  for i < 4 {
+    // Seen from off to one side, so one side is nearer than the other.
+    DetailView view = DetailView{
+      eye = vec3(distances[i], 0.3, 0.2),
+      pixels_per_unit = 1000,
+      threshold = 1
+    };
+    num drawn = drawn_edges(&m, &vm, &view, &weld, &forward, &back);
+    assert forward.len() == back.len(), "expected every edge once each way";
+    num k = 0;
+    for k < forward.len() {
+      assert forward.get(k) == back.get(k), "expected no cracks between clusters drawn";
+      k += 1;
+    }
+    assert drawn <= last, "expected fewer triangles farther away";
+    last = drawn;
+    i += 1;
+  }
+  assert last * 8 < m.indices.len() / 3, "expected far fewer triangles from far away";
+}

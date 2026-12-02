@@ -140,6 +140,70 @@ pub fun mesh_smooth_normals(MeshData* m) {
   }
 }
 
+// A vertex's place, for finding the vertices that share it.
+compound Place {
+  Vec3 p;
+  num v;
+}
+
+fun by_x(Place a, Place b) num {
+  ret a.p.x() < b.p.x() ? -1 : (a.p.x() > b.p.x() ? 1 : 0);
+}
+
+// For each vertex of `m`, one vertex standing for every vertex in the same
+// place: the same for the two sides of a seam, where a mesh splits a
+// vertex to give each side its own texture coordinates or normal. Places
+// count as the same within a millionth of the mesh's size.
+pub fun mesh_weld(MeshData* m) Vec<num> {
+  num n = m.vertex_count();
+  Vec<num> weld;
+  weld.init(n);
+  weld.resize(n, -1);
+  if n == 0 {
+    ret weld;
+  }
+  Vec<Place> places;
+  places.init(n);
+  defer places.free();
+  Vec3 lo = m.position(0);
+  Vec3 hi = lo;
+  num v = 0;
+  for v < n {
+    Vec3 p = m.position(v);
+    places.push(Place{p = p, v = v});
+    lo = vec3(
+      min(lo.x(), p.x()),
+      min(lo.y(), p.y()),
+      min(lo.z(), p.z())
+    );
+    hi = vec3(
+      max(hi.x(), p.x()),
+      max(hi.y(), p.y()),
+      max(hi.z(), p.z())
+    );
+    v += 1;
+  }
+  f32 near = max((hi - lo).length() * 1e-6, 1e-12);
+  places.sort_by(by_x);
+  num i = 0;
+  for i < n {
+    Place a = places.get(i);
+    if weld.get(a.v) < 0 {
+      weld.set(a.v, a.v);
+      num j = i + 1;
+      for j < n && places.get(j).p.x() - a.p.x() <= near {
+        Place b = places.get(j);
+        if weld.get(b.v) < 0 && (b.p - a.p).length() <= near {
+          weld.set(b.v, a.v);
+        }
+        j += 1;
+      }
+    }
+    i += 1;
+  }
+  ret weld;
+}
+
 // A cube `size` across, centered on the origin, flat-shaded.
 pub fun mesh_cube(f32 size) MeshData {
   MeshData m = mesh_new();
@@ -329,6 +393,27 @@ test "a cube has four corners and two triangles per face" {
   assert m.vertex_count() == 24, "expected 24 vertices";
   assert m.indices.len() == 36, "expected 12 triangles";
   assert m.vertices.get(0) == 1, "expected corners at half the size";
+}
+
+test "welding finds the vertices a sphere's seam and poles split" {
+  MeshData m = mesh_sphere(1, 8, 12);
+  defer m.free();
+  Vec<num> weld = mesh_weld(&m);
+  defer weld.free();
+  num row = 13;
+  // Each ring's last vertex is its first, around the seam.
+  num r = 1;
+  for r < 8 {
+    assert weld.get(r * row + 12) == weld.get(r * row), "expected the seam's two sides welded";
+    assert weld.get(r * row + 5) == r * row + 5, "expected a vertex alone in its place kept";
+    r += 1;
+  }
+  // A pole's whole ring is one place.
+  num s = 0;
+  for s <= 12 {
+    assert weld.get(s) == weld.get(0), "expected the pole welded to one vertex";
+    s += 1;
+  }
 }
 
 test "every triangle of a sphere faces outward" {
