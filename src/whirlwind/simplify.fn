@@ -337,8 +337,12 @@ impl Work {
   }
 
   // The mesh vertex at place `into` sharing a triangle with mesh vertex
-  // `r` at place `from`, or -1.
+  // `r` at place `from`, or -1. Where several do, as round a pole split
+  // into one vertex a segment, the one nearest `r` in texture
+  // coordinates, so the texture isn't stretched across the triangle.
   partner(num from, num into, num r) num {
+    num best = -1;
+    f32 nearest = 0;
     num u = self.set.starts.get(from);
     num end = self.set.starts.get(from + 1);
     for u < end {
@@ -353,12 +357,27 @@ impl Work {
       num k = 0;
       for k < 3 {
         if self.set.corner(t, k) == into {
-          ret self.corners.get(t * 3 + k) as num;
+          num p = self.corners.get(t * 3 + k) as num;
+          f32 d = self.uv_distance(r, p);
+          if best < 0 || d < nearest || (d == nearest && p < best) {
+            best = p;
+            nearest = d;
+          }
         }
         k += 1;
       }
     }
-    ret -1;
+    ret best;
+  }
+
+  // How far apart mesh vertices `a` and `b` are in texture coordinates,
+  // squared.
+  uv_distance(num a, num b) f32 {
+    num at = a * MESH_FLOATS + 6;
+    num bt = b * MESH_FLOATS + 6;
+    f32 du = self.mesh.vertices.get(at) - self.mesh.vertices.get(bt);
+    f32 dv = self.mesh.vertices.get(at + 1) - self.mesh.vertices.get(bt + 1);
+    ret du * du + dv * dv;
   }
 
   // Folds place `from` into `into`, each of its mesh vertices onto the
@@ -570,13 +589,19 @@ test "a sphere simplifies to a tenth of its triangles, staying close to its surf
     Vec3 c = m.position(out.get(t * 3 + 2) as num);
     Vec3 n = (b - a).cross(c - a);
     assert n.length() < 1e-6 || n.dot(a + b + c) >= 0, "expected every triangle still facing out";
+    // A pole is one point however many copies of it there are, each with
+    // its own u, so only the corners off the poles say which side of the
+    // seam a triangle is on.
     f32 lo = 1;
     f32 hi = 0;
     num k = 0;
     for k < 3 {
-      f32 u = m.vertices.get((out.get(t * 3 + k) as num) * MESH_FLOATS + 6);
-      lo = min(lo, u);
-      hi = max(hi, u);
+      num v = out.get(t * 3 + k) as num;
+      if abs(m.position(v).y()) < 0.9999 {
+        f32 u = m.vertices.get(v * MESH_FLOATS + 6);
+        lo = min(lo, u);
+        hi = max(hi, u);
+      }
       k += 1;
     }
     assert hi - lo < 0.5, "expected no triangle across the seam";
