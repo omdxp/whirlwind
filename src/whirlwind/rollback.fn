@@ -1,0 +1,298 @@
+// Rollback: every player runs the same deterministic simulation, one
+// frame at a time, from every player's inputs. Inputs from the others
+// arrive late, so a frame is first run on a guess (each player keeps
+// doing what they last did); when a real input turns out different, the
+// simulation goes back to the last frame it got right and plays forward
+// again with what really happened. Players see their own input at once
+// and everyone else's corrected within a round trip, and every machine
+// ends in exactly the same state. It suits small competitive games whose
+// whole state is cheap to save; the simulation itself must be
+// deterministic (no wall clock, no unseeded randomness, no floating point
+// that differs between machines).
+//
+// The game hands over three closures: `save` writes the whole state,
+// `load` reads it back, and `step` runs one frame from every player's
+// input. Inputs are numbers, usually a bit per button.
+
+use std.vec;
+use std.bytes;
+use std.math;
+
+// Frames of state and input remembered: how far back a correction can
+// reach.
+pub const num ROLLBACK_WINDOW = 64;
+
+compound FrameRecord {
+  // The frame recorded, or -1.
+  num frame;
+  // The state at the frame's start.
+  ByteWriter state;
+  // Each player's input for the frame, and whether it's real or a guess.
+  Vec<num> inputs;
+  Vec<flag> real;
+}
+
+pub compound Rollback {
+  num players;
+  num local;
+  closure(ByteWriter*) void save;
+  closure(ByteReader*) void load;
+  closure(num*) void step;
+  // The next frame to run.
+  num frame;
+  // The earliest frame whose guessed input turned out wrong, or -1.
+  num redo_from;
+  Vec<FrameRecord> ring;
+  // Frames run again by corrections, all told.
+  num replayed;
+}
+
+// Rollback for `players` players, this machine being player `local`.
+pub fun rollback_new(
+  num players,
+  num local,
+  closure(ByteWriter*) void save,
+  closure(ByteReader*) void load,
+  closure(num*) void step
+) Rollback {
+  Rollback r;
+  r.players = players;
+  r.local = local;
+  r.save = save;
+  r.load = load;
+  r.step = step;
+  r.frame = 0;
+  r.redo_from = -1;
+  r.replayed = 0;
+  r.ring.init(ROLLBACK_WINDOW);
+  num i = 0;
+  for i < ROLLBACK_WINDOW {
+    FrameRecord f;
+    f.frame = -1;
+    f.state = byte_writer(64);
+    f.inputs.init(players);
+    f.real.init(players);
+    num p = 0;
+    for p < players {
+      f.inputs.push(0);
+      f.real.push(false);
+      p += 1;
+    }
+    r.ring.push(f);
+    i += 1;
+  }
+  ret r;
+}
+
+impl Rollback {
+  record(num frame) FrameRecord* {
+    ret self.ring.get_ptr(frame % ROLLBACK_WINDOW);
+  }
+
+  // Player `player`'s real input for `frame`, from this machine or the
+  // network. One for a frame long gone or not yet near is ignored; one
+  // that differs from the guess run marks that frame to be replayed.
+  pub input(num player, num frame, num value) {
+    if player < 0 || player >= self.players || frame < self.frame - ROLLBACK_WINDOW + 1 {
+      ret;
+    }
+    if frame >= self.frame + ROLLBACK_WINDOW / 2 {
+      ret;
+    }
+    FrameRecord* f = self.record(frame);
+    if f.frame != frame {
+      // Ahead of the simulation: hold it in the slot for when it's run.
+      f.frame = frame;
+      f.state.clear();
+      num p = 0;
+      for p < self.players {
+        f.real.set(p, false);
+        p += 1;
+      }
+    }
+    if f.real.get(player) {
+      ret;
+    }
+    flag ran = frame < self.frame;
+    flag differs = f.inputs.get(player) != value;
+    f.inputs.set(player, value);
+    f.real.set(player, true);
+    // Frames after it ran on guesses made without it, so they replay too.
+    if ran && differs && (self.redo_from < 0 || frame < self.redo_from) {
+      self.redo_from = frame;
+    }
+  }
+
+  // Runs the next frame, after replaying any frames corrected since the
+  // last one. `local_input` is this machine's player's input for it.
+  pub advance(num local_input) {
+    self.input(self.local, self.frame, local_input);
+    if self.redo_from >= 0 {
+      num from = self.redo_from;
+      self.redo_from = -1;
+      FrameRecord* start = self.record(from);
+      ByteReader rd = byte_reader(start.state.ptr(), start.state.len());
+      self.load(&rd);
+      num f = from;
+      for f < self.frame {
+        self.run(f);
+        self.replayed += 1;
+        f += 1;
+      }
+    }
+    self.run(self.frame);
+    self.frame += 1;
+  }
+
+  // Runs `frame` from its inputs, guessing each player's it hasn't heard
+  // as the last one heard, and saves the state it starts from.
+  run(num frame) {
+    FrameRecord* f = self.record(frame);
+    if f.frame != frame {
+      f.frame = frame;
+      num p = 0;
+      for p < self.players {
+        f.real.set(p, false);
+        p += 1;
+      }
+    }
+    f.state.clear();
+    self.save(&f.state);
+    num p = 0;
+    for p < self.players {
+      if !f.real.get(p) {
+        f.inputs.set(p, self.guess(p, frame));
+      }
+      p += 1;
+    }
+    self.step(f.inputs.data);
+  }
+
+  // The most recent real input from `player` before `frame`, or 0.
+  guess(num player, num frame) num {
+    num k = frame - 1;
+    num floor_frame = max(frame - ROLLBACK_WINDOW + 1, 0);
+    for k >= floor_frame {
+      FrameRecord* f = self.record(k);
+      if f.frame == k && f.real.get(player) {
+        ret f.inputs.get(player);
+      }
+      k -= 1;
+    }
+    ret 0;
+  }
+
+  pub free() {
+    for f : self.ring {
+      FrameRecord copy = f;
+      copy.state.free();
+      copy.inputs.free();
+      copy.real.free();
+    }
+    self.ring.free();
+    self.save.free();
+    self.load.free();
+    self.step.free();
+  }
+}
+
+// A tiny deterministic game for the test: two players on a line, moved
+// by their inputs, shoving each other when they meet.
+compound Duel {
+  num a;
+  num b;
+  num shoves;
+}
+
+fun duel_step(Duel* d, num* inputs) {
+  d.a += inputs[0] - 1;
+  d.b += inputs[1] - 1;
+  if d.a == d.b {
+    d.a -= 2;
+    d.b += 2;
+    d.shoves += 1;
+  }
+}
+
+// Both sides of one machine's game: its state and its rollback.
+compound Peer {
+  Duel* duel;
+  Rollback rb;
+}
+
+fun peer_new(num local) Peer {
+  Duel* d = malloc(sizeof(Duel));
+  *d = Duel{a = 0, b = 6, shoves = 0};
+  let save = fun(ByteWriter* w) {
+    w.put_u32(d.a & 0xFFFFFFFF);
+    w.put_u32(d.b & 0xFFFFFFFF);
+    w.put_u32(d.shoves);
+  };
+  let load = fun(ByteReader* r) {
+    d.a = signed32(r.get_u32());
+    d.b = signed32(r.get_u32());
+    d.shoves = r.get_u32();
+  };
+  let step = fun(num* inputs) {
+    duel_step(d, inputs);
+  };
+  ret Peer{duel = d, rb = rollback_new(2, local, save, load, step)};
+}
+
+fun signed32(num v) num {
+  ret v >= 2147483648 ? v - 4294967296 : v;
+}
+
+// Player `p`'s scripted input on `frame`: 0, 1 or 2 (left, still, right),
+// changing every few frames so guesses are often wrong.
+fun scripted(num p, num frame) num {
+  num x = (frame / 3 + p * 7) * 2654435761;
+  ret ((x >> 7) & 0xFFFF) % 3;
+}
+
+test "two machines with late inputs end in the same state, rollback correcting the guesses" {
+  Peer one = peer_new(0);
+  Peer two = peer_new(1);
+  num delay = 5;
+  num frames = 300;
+  num f = 0;
+  for f < frames {
+    // Each hears the other's input `delay` frames late.
+    if f >= delay {
+      one.rb.input(1, f - delay, scripted(1, f - delay));
+      two.rb.input(0, f - delay, scripted(0, f - delay));
+    }
+    one.rb.advance(scripted(0, f));
+    two.rb.advance(scripted(1, f));
+    f += 1;
+  }
+  // The last inputs arrive, and one more frame runs on both with nothing
+  // left to guess.
+  num k = frames - delay;
+  for k < frames {
+    one.rb.input(1, k, scripted(1, k));
+    two.rb.input(0, k, scripted(0, k));
+    k += 1;
+  }
+  one.rb.input(1, frames, 1);
+  two.rb.input(0, frames, 1);
+  one.rb.advance(1);
+  two.rb.advance(1);
+  assert one.duel.a == two.duel.a && one.duel.b == two.duel.b &&
+    one.duel.shoves == two.duel.shoves, "expected both machines in the same state";
+  assert one.duel.shoves > 0, "expected the players to have met at least once";
+  assert one.rb.replayed > 0 && two.rb.replayed > 0, "expected corrections to have been replayed";
+  // And it's the state a machine with no delay at all reaches.
+  Duel truth = Duel{a = 0, b = 6, shoves = 0};
+  num g = 0;
+  for g <= frames {
+    num[2] both = [g < frames ? scripted(0, g) : 1, g < frames ? scripted(1, g) : 1];
+    duel_step(&truth, &both[0]);
+    g += 1;
+  }
+  assert truth.a == one.duel.a && truth.b == one.duel.b && truth.shoves == one.duel.shoves, "expected the true state";
+  one.rb.free();
+  two.rb.free();
+  free(one.duel);
+  free(two.duel);
+}
