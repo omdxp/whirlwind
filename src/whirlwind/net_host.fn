@@ -1,0 +1,102 @@
+// The transport this build sends packets through. The network layer holds
+// a `NetTransport*` and calls it directly: the adapter is chosen here, at
+// build time, so the many small sends and receives of a frame pay no
+// dispatch through the `Transport` shape. Each adapter still implements
+// that shape, so the compiler checks it keeps the contract, and switching
+// to the simulator, or another transport, is changing this alias.
+
+use transport_sim;
+use std.net;
+use std.option;
+use std.time;
+use std.string;
+
+pub als NetTransport = SimTransport;
+
+// Opens the transport on `port` (0 picks a free one) as good as the link
+// underneath. Why it failed, or "".
+pub fun net_open(NetTransport* out, num port) str {
+  ret sim_transport_open(out, port, net_perfect(), 1);
+}
+
+// Opens it on `port` as bad as `conditions`, `seed` choosing which packets
+// suffer. Why it failed, or "".
+pub fun net_open_with(NetTransport* out, num port, NetConditions conditions, num seed) str {
+  ret sim_transport_open(out, port, conditions, seed);
+}
+
+// Waits up to `seconds` for a packet on `t`, for tests and tools; a game
+// loop calls `receive` once a frame instead.
+pub fun net_wait(NetTransport* t, raw* buf, num cap, f64 seconds) Option<Datagram> {
+  f64 until = monotonic_seconds() + seconds;
+  for monotonic_seconds() < until {
+    let got = t.receive(buf, cap);
+    if got.is_some() {
+      ret got;
+    }
+    sleep_ms(1);
+  }
+  ret .None;
+}
+
+fun loopback(NetTransport* t) NetAddr {
+  ret net_addr("127.0.0.1", t.port()).unwrap();
+}
+
+test "packets cross between two transports on this machine" {
+  NetTransport a;
+  NetTransport b;
+  assert len(net_open(&a, 0)) == 0 && len(net_open(&b, 0)) == 0, "expected both open";
+  defer a.close();
+  defer b.close();
+  str hello = "hello";
+  assert a.send(loopback(&b), hello, 5), "expected the packet sent";
+  u8[64] buf;
+  let got = net_wait(&b, &buf[0] as raw*, 64, 2);
+  assert got.is_some() && got.unwrap().len == 5, "expected the packet";
+  assert got.unwrap().from.port == a.port(), "expected it from a";
+  assert b.receive(&buf[0] as raw*, 64).is_none(), "expected nothing more, at once";
+}
+
+test "the simulator delays packets by its latency and loses its share" {
+  NetTransport a;
+  NetTransport b;
+  NetConditions slow = NetConditions{latency = 0.08, jitter = 0, loss = 0};
+  assert len(net_open_with(&a, 0, slow, 3)) == 0 && len(net_open(&b, 0)) == 0, "expected both open";
+  defer a.close();
+  defer b.close();
+  str ping = "ping";
+  f64 sent_at = monotonic_seconds();
+  assert a.send(loopback(&b), ping, 4), "expected the packet queued";
+  u8[64] buf;
+  num i = 0;
+  // The delay is released by the sender's own loop, as a game's would.
+  Option<Datagram> got = .None;
+  for i < 400 && got.is_none() {
+    _ = a.receive(&buf[0] as raw*, 64);
+    got = b.receive(&buf[0] as raw*, 64);
+    sleep_ms(1);
+    i += 1;
+  }
+  f64 took = monotonic_seconds() - sent_at;
+  assert got.is_some(), "expected the packet to arrive late";
+  assert took >= 0.075, format("expected about 80ms on the way, took {f64}", took);
+
+  NetTransport lossy;
+  NetConditions half = NetConditions{latency = 0, jitter = 0, loss = 0.5};
+  assert len(net_open_with(&lossy, 0, half, 9)) == 0, "expected it open";
+  defer lossy.close();
+  num k = 0;
+  for k < 400 {
+    _ = lossy.send(loopback(&b), ping, 4);
+    k += 1;
+  }
+  num arrived = 0;
+  for net_wait(&b, &buf[0] as raw*, 64, 0.2).is_some() {
+    arrived += 1;
+  }
+  assert arrived > 150 && arrived < 250, format(
+    "expected about half of 400, got {num}",
+    arrived
+  );
+}

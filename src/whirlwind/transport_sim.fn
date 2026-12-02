@@ -1,0 +1,121 @@
+// The `Transport` adapter that makes a good network bad on purpose: each
+// packet sent waits `latency` seconds, give or take `jitter`, before it
+// goes, and `loss` of them never go at all. Late packets overtake each
+// other as jitter says, the way they do across the internet. Every scene
+// that plays over the network is tested through it, so it holds up away
+// from a fast local link.
+
+use transport;
+use transport_udp;
+use std.net;
+use std.option;
+use std.vec;
+use std.rand;
+use std.time;
+use std.c.mem;
+use std.math;
+
+// How bad the network is.
+pub compound NetConditions {
+  // Seconds each packet takes to go.
+  f64 latency;
+  // Seconds either side of `latency` a packet may take instead.
+  f64 jitter;
+  // The share of packets lost, from 0 to 1.
+  f64 loss;
+}
+
+// A network as good as the link underneath.
+pub fun net_perfect() NetConditions {
+  ret NetConditions{latency = 0, jitter = 0, loss = 0};
+}
+
+compound Delayed {
+  f64 due;
+  NetAddr to;
+  u8* data;
+  num len;
+}
+
+pub compound SimTransport {
+  UdpTransport link;
+  NetConditions conditions;
+  Rand rng;
+  Vec<Delayed> waiting;
+}
+
+// Opens a simulated transport on `port` (0 picks a free one) in `out`,
+// with `seed` deciding which packets are lost and how late each is. Why
+// it failed, or "".
+pub fun sim_transport_open(
+  SimTransport* out,
+  num port,
+  NetConditions conditions,
+  num seed
+) str {
+  str why = udp_transport_open(&out.link, port);
+  if len(why) > 0 {
+    ret why;
+  }
+  out.conditions = conditions;
+  out.rng = rand_init(seed);
+  out.waiting.init(64);
+  ret "";
+}
+
+impl SimTransport as Transport {
+  pub send(NetAddr to, raw* data, num len) flag {
+    self.release();
+    if self.rng.chance(self.conditions.loss as dec) {
+      ret true;
+    }
+    f64 spread = (self.rng.next_dec() as f64) * 2 - 1;
+    f64 delay = self.conditions.latency + spread * self.conditions.jitter;
+    if delay <= 0 {
+      ret self.link.send(to, data, len);
+    }
+    u8* copy = malloc(max_num(len, 1));
+    memcpy(copy, data, len);
+    self.waiting.push(
+      Delayed{due = monotonic_seconds() + delay, to = to, data = copy, len = len}
+    );
+    ret true;
+  }
+
+  pub receive(raw* buf, num cap) Option<Datagram> {
+    self.release();
+    ret self.link.receive(buf, cap);
+  }
+
+  pub port() num {
+    ret self.link.port();
+  }
+
+  pub close() {
+    for d : self.waiting {
+      free(d.data);
+    }
+    self.waiting.free();
+    self.link.close();
+  }
+}
+
+impl SimTransport {
+  // Sends every packet whose delay has passed. Delayed packets wait on
+  // the sending side, released whenever it sends or receives, as a game
+  // loop does every frame.
+  release() {
+    f64 now = monotonic_seconds();
+    num i = 0;
+    for i < self.waiting.len() {
+      Delayed d = self.waiting.get(i);
+      if d.due <= now {
+        _ = self.link.send(d.to, d.data as raw*, d.len);
+        free(d.data);
+        _ = self.waiting.swap_remove(i);
+      } else {
+        i += 1;
+      }
+    }
+  }
+}

@@ -1,0 +1,49 @@
+// The `Transport` adapter over plain UDP: a non-blocking socket, so a
+// frame never waits on the network.
+
+use transport;
+use std.net;
+use std.option;
+use std.result;
+use std.io;
+
+pub compound UdpTransport {
+  UdpSocket socket;
+}
+
+// Opens a transport on `port` (0 picks a free one) in `out`. Why it
+// failed, or "".
+pub fun udp_transport_open(UdpTransport* out, num port) str {
+  let bound = udp_bind(port);
+  if bound.is_err() {
+    ret format("could not open port {num} for the network", port);
+  }
+  out.socket = bound.unwrap();
+  if !out.socket.set_nonblocking(true) {
+    out.socket.close();
+    ret "could not make the network socket non-blocking";
+  }
+  ret "";
+}
+
+impl UdpTransport as Transport {
+  pub send(NetAddr to, raw* data, num len) flag {
+    ret self.socket.send_to(to, data, len).is_ok();
+  }
+
+  pub receive(raw* buf, num cap) Option<Datagram> {
+    let got = self.socket.recv_from(buf, cap);
+    if got.is_err() {
+      ret .None;
+    }
+    ret got.unwrap();
+  }
+
+  pub port() num {
+    ret self.socket.port();
+  }
+
+  pub close() {
+    self.socket.close();
+  }
+}
