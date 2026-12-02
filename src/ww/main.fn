@@ -67,8 +67,12 @@ fun print_usage() {
     `      hosts the walk for players on other machines (port 4040 by default) and
     `      plays it in a window; -bots fills seats with players touring by themselves;
     `      each player is sent what's within -interest meters of it (30; 0 for all)
-    `  join -address HOST:PORT [-frames N] [-shot FILE]
-    `      joins a hosted walk and plays it in a window
+    `  join (-address HOST:PORT | -directory HOST:PORT [-name NAME]) [-frames N] [-shot FILE]
+    `      joins a hosted walk and plays it in a window; through a directory, it
+    `      joins the game listed as NAME (or the first), pinned to its identity
+    `  directory [-port N] [-seconds N]
+    `      lists hosted games for players to find (port 4050 by default); a host
+    `      lists itself with -directory HOST:PORT -name NAME
     `  physics [-balls N] [-frames N] [-uncapped] [-shot FILE]
     `      balls raining on a pyramid of crates, simulated by the physics engine
     `      and drawn through Vulkan
@@ -101,6 +105,9 @@ fun main(str[] args) num {
   value_flags.push("address");
   value_flags.push("bots");
   value_flags.push("interest");
+  value_flags.push("directory");
+  value_flags.push("name");
+  value_flags.push("seconds");
   let cli = cli_parse_flags(args, &value_flags);
   value_flags.free();
   str command = cli.at_positional(0).unwrap_or("help");
@@ -286,10 +293,12 @@ fun main(str[] args) num {
       scene_path = cli.get_or("scene", "assets/scenes/walk.toml"),
       interest = parse_dec(
         cli.get_or("interest", equals(command, "host") ? "30" : "0")
-      ) as f32
+      ) as f32,
+      directory = cli.get_or("directory", ""),
+      name = cli.get_or("name", "")
     };
-    if joining && len(setup.address) == 0 {
-      println("ww: join needs -address host:port");
+    if joining && len(setup.address) == 0 && len(setup.directory) == 0 {
+      println("ww: join needs -address host:port or -directory host:port");
       ret 1;
     }
     let shown = run_netwalk_window(
@@ -357,6 +366,17 @@ fun main(str[] args) num {
       stats.at.z() as f64,
       fps
     );
+    ret 0;
+  }
+  if equals(command, "directory") {
+    str why = run_directory(
+      parse_int(cli.get_or("port", "4050")),
+      parse_dec(cli.get_or("seconds", "0")) as f64
+    );
+    if len(why) > 0 {
+      println_fmt("ww: could not start ({str})", why);
+      ret 1;
+    }
     ret 0;
   }
   if equals(command, "cook") {

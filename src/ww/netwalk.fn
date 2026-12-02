@@ -16,6 +16,7 @@ use ..whirlwind.scene;
 use ..whirlwind.connection;
 use ..whirlwind.replication;
 use ..whirlwind.transport_sim;
+use ..whirlwind.matchmaking;
 use ..whirlwind.types;
 use ..whirlwind.gfx;
 use ..whirlwind.gfx_host;
@@ -362,6 +363,12 @@ pub compound NetWalkSetup {
   // When hosting: meters around each player it's sent the world within;
   // 0 sends it everything.
   f32 interest;
+  // A directory ("host:port") to list the game on when hosting, or to
+  // find it through when joining; "" for none. `name` is the game's name
+  // there: what a host lists, what a joiner looks for ("" takes the
+  // first listed).
+  str directory;
+  str name;
 }
 
 // A whole run: the server's world and network when hosting, and every
@@ -375,6 +382,43 @@ compound NetWalk {
   ByteWriter w;
   num crates;
   f32 interest;
+  // When hosting with a directory: where the game is listed, and how.
+  DirectoryMatchmaker* mm;
+  ServerListing listing;
+}
+
+// Finds the game named `name` (or any, for "") in the directory at
+// `directory`, waiting up to a few seconds. Why it couldn't, or "".
+fun find_listed(str directory, str name, ServerListing* out) str {
+  NetAddr dir_at = NetAddr{ip = 0, port = 0};
+  str bad = parse_host_port(directory, &dir_at);
+  if len(bad) > 0 {
+    ret bad;
+  }
+  DirectoryMatchmaker* mm = malloc(sizeof(DirectoryMatchmaker));
+  defer free(mm);
+  str why = directory_matchmaker(mm, dir_at);
+  if len(why) > 0 {
+    ret why;
+  }
+  defer mm.close();
+  mm.refresh();
+  f64 until = monotonic_seconds() + 5;
+  for monotonic_seconds() < until {
+    mm.update();
+    for l : *mm.listings() {
+      if len(name) == 0 || equals(l.name, name) {
+        *out = l;
+        out.name = substr(l.name, 0, len(l.name));
+        ret "";
+      }
+    }
+    if mm.listings().len() > 0 {
+      ret format("no game named {str} in {str}", name, directory);
+    }
+    sleep_ms(10);
+  }
+  ret format("no games listed in {str}", directory);
 }
 
 // "host:port" as an address; why it isn't one, or "".
@@ -403,6 +447,7 @@ fun parse_host_port(str text, NetAddr* out) str {
 fun netwalk_open(NetWalk* nw, NetWalkSetup setup) str {
   nw.server = nil;
   nw.p = nil;
+  nw.mm = nil;
   nw.level.init(64);
   nw.bots.init(max(setup.clients, 1));
   nw.w = byte_writer(64);
@@ -419,6 +464,9 @@ fun netwalk_open(NetWalk* nw, NetWalkSetup setup) str {
     loss = setup.loss
   };
   NetAddr at = NetAddr{ip = 0, port = 0};
+  // When joining through a directory: the server's identity, to pin.
+  flag pinned = false;
+  u8[32] pin;
   if setup.host {
     nw.p = malloc(sizeof(PhysicsEngine));
     str failed = physics_open(nw.p, 1024);
@@ -456,6 +504,35 @@ fun netwalk_open(NetWalk* nw, NetWalkSetup setup) str {
       i += 1;
     }
     at = net_addr("127.0.0.1", server.net.port()).unwrap();
+    if len(setup.directory) > 0 {
+      NetAddr dir_at = NetAddr{ip = 0, port = 0};
+      str bad_dir = parse_host_port(setup.directory, &dir_at);
+      if len(bad_dir) > 0 {
+        ret bad_dir;
+      }
+      nw.mm = malloc(sizeof(DirectoryMatchmaker));
+      str why_mm = directory_matchmaker(nw.mm, dir_at);
+      if len(why_mm) > 0 {
+        free(nw.mm);
+        nw.mm = nil;
+        ret why_mm;
+      }
+      nw.listing.name = len(setup.name) > 0 ? setup.name : "whirlwind walk";
+      nw.listing.addr = NetAddr{ip = 0, port = server.net.port()};
+      nw.listing.players = 0;
+      nw.listing.seats = players;
+      memcpy(&nw.listing.identity[0], server.net.identity_public(), 32);
+    }
+  } elif len(setup.directory) > 0 {
+    ServerListing found;
+    str missing = find_listed(setup.directory, setup.name, &found);
+    if len(missing) > 0 {
+      ret missing;
+    }
+    at = found.addr;
+    pinned = true;
+    memcpy(&pin[0], &found.identity[0], 32);
+    free(found.name);
   } else {
     str bad = parse_host_port(setup.address, &at);
     if len(bad) > 0 {
@@ -465,7 +542,12 @@ fun netwalk_open(NetWalk* nw, NetWalkSetup setup) str {
   num i = 0;
   for i < setup.clients {
     Bot b;
-    str joining = net_client_open_with(&b.net, at, link, 100 + i);
+    str joining = pinned ? net_client_open_pinned(&b.net, at, &pin[0]) : net_client_open_with(
+      &b.net,
+      at,
+      link,
+      100 + i
+    );
     if len(joining) > 0 {
       ret joining;
     }
@@ -500,6 +582,11 @@ impl NetWalk {
         self.server.next_send = monotonic_seconds() + TICK_SECONDS;
         self.server.publish(self.p, &self.level, &self.w, self.interest);
       }
+      if self.mm != nil {
+        self.mm.update();
+        self.listing.players = self.joined();
+        self.mm.advertise(&self.listing);
+      }
     }
     num i = 0;
     for i < self.bots.len() {
@@ -525,6 +612,10 @@ impl NetWalk {
   }
 
   close() {
+    if self.mm != nil {
+      self.mm.close();
+      free(self.mm);
+    }
     for b : self.bots {
       Bot copy = b;
       copy.view.free();
@@ -592,7 +683,9 @@ pub fun run_netwalk(num players, num frames, f64 latency, f64 loss, str scene_pa
       latency = latency,
       loss = loss,
       scene_path = scene_path,
-      interest = 0
+      interest = 0,
+      directory = "",
+      name = ""
     }
   );
   if len(failed) > 0 {
@@ -1004,7 +1097,7 @@ pub fun run_netwalk_window(
       nw.joined()
     ) : format(
       "joined {str}",
-      setup.address
+      len(setup.directory) == 0 ? setup.address : (len(setup.name) > 0 ? setup.name : "the first game listed")
     );
     defer free(where);
     str line2 = format(
@@ -1050,4 +1143,28 @@ pub fun run_netwalk_window(
   fox.free(r);
   host.close();
   ret stats;
+}
+
+// Runs a directory on `port` for `seconds` (0 for as long as it's left
+// running), printing each change in what's listed.
+pub fun run_directory(num port, f64 seconds) str {
+  DirectoryServer* dir = malloc(sizeof(DirectoryServer));
+  defer free(dir);
+  str why = directory_open(dir, port, 256);
+  if len(why) > 0 {
+    ret why;
+  }
+  defer dir.close();
+  println(format("directory listening on port {num}", dir.port()));
+  f64 until = monotonic_seconds() + seconds;
+  num shown = -1;
+  for seconds <= 0 || monotonic_seconds() < until {
+    dir.update();
+    if dir.listed() != shown {
+      shown = dir.listed();
+      println(format("{num} games listed", shown));
+    }
+    sleep_ms(5);
+  }
+  ret "";
 }

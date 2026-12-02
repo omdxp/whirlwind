@@ -1,0 +1,369 @@
+// Finding a game to join: servers advertise themselves, players list them
+// and join one. `Matchmaker` is the port; `DirectoryMatchmaker` is the
+// adapter for Whirlwind's own directory service (`DirectoryServer`, run
+// by `ww directory`), and a game can put any other matchmaking service
+// behind the same shape.
+//
+// A listing carries the server's identity, so a player joining through
+// the list pins it (`net_client_open_pinned`): an impostor at the listed
+// address can't take the game over.
+//
+// The directory speaks over an ordinary encrypted connection. A server
+// sends its listing about once a second and is dropped a few seconds
+// after it stops; a player asks for the list and gets it back whole. The
+// address a listing gives is the one the directory sees the server at,
+// with the game's own port.
+
+use connection;
+use std.net;
+use std.vec;
+use std.bytes;
+use std.option;
+use std.string;
+use std.time;
+use std.c.mem;
+use std.math;
+use std.io;
+
+pub compound ServerListing {
+  str name;
+  NetAddr addr;
+  num players;
+  num seats;
+  u8[32] identity;
+}
+
+pub shape Matchmaker {
+  // Lists `me` for players to find, and keeps the listing fresh while
+  // called once a frame. Players' address for it comes from the service.
+  advertise(ServerListing* me);
+  // Asks for the servers listed now; they arrive in `listings` soon after.
+  refresh();
+  // The servers listed at the last answer.
+  listings() Vec<ServerListing>*;
+  // Does the matchmaker's own work: call once a frame.
+  update();
+  close();
+}
+
+// What a message to or from the directory is.
+const num MSG_ADVERTISE = 1;
+const num MSG_LIST = 2;
+const num MSG_LISTINGS = 3;
+// Seconds between a server's listings, and before a silent one is dropped.
+const f64 ADVERTISE_EVERY = 1;
+const f64 LISTING_LIFE = 4;
+
+fun write_listing(ByteWriter* w, ServerListing* l) {
+  w.put_str(l.name);
+  w.put_u32(l.addr.ip);
+  w.put_u16(l.addr.port);
+  w.put_u16(l.players);
+  w.put_u16(l.seats);
+  w.put_bytes(&l.identity[0] as raw*, 32);
+}
+
+fun read_listing(ByteReader* r, ServerListing* l) flag {
+  l.name = r.get_str();
+  num ip = r.get_u32();
+  num port = r.get_u16();
+  l.addr = NetAddr{ip = ip, port = port};
+  l.players = r.get_u16();
+  l.seats = r.get_u16();
+  ret r.get_bytes(&l.identity[0] as raw*, 32) && r.ok();
+}
+
+// Frees a name read from the network; an empty one was never allocated.
+fun free_name(str name) {
+  if len(name) > 0 {
+    free(name);
+  }
+}
+
+fun free_listings(Vec<ServerListing>* list) {
+  for l : *list {
+    free_name(l.name);
+  }
+  list.clear();
+}
+
+// A listing the directory holds, with when it was last refreshed and the
+// client slot it came from.
+compound Held {
+  ServerListing listing;
+  f64 heard;
+  num peer;
+}
+
+pub compound DirectoryServer {
+  NetServer net;
+  Vec<Held> held;
+  Vec<NetEvent> events;
+  ByteWriter out;
+}
+
+// A directory on `port` (0 picks a free one) for up to `seats` servers
+// and players at once. Why it couldn't start, or "".
+pub fun directory_open(DirectoryServer* out, num port, num seats) str {
+  str why = net_server_open(&out.net, port, seats);
+  if len(why) > 0 {
+    ret why;
+  }
+  out.held.init(16);
+  out.events.init(32);
+  out.out = byte_writer(1024);
+  ret "";
+}
+
+impl DirectoryServer {
+  pub port() num {
+    ret self.net.port();
+  }
+
+  // How many servers are listed now.
+  pub listed() num {
+    ret self.held.len();
+  }
+
+  // Takes in listings and requests, answers them, and drops servers gone
+  // quiet. Call once a frame.
+  pub update() {
+    f64 now = monotonic_seconds();
+    self.net.update(&self.events);
+    for e : self.events {
+      if e.kind == .Disconnected {
+        self.forget(e.peer);
+      }
+      if e.kind != .Message || e.len < 1 {
+        continue;
+      }
+      ByteReader r = byte_reader(e.data, e.len);
+      num kind = r.get_u8();
+      if kind == MSG_ADVERTISE {
+        ServerListing l;
+        if !read_listing(&r, &l) {
+          continue;
+        }
+        // Where the directory sees it, at the game's own port.
+        l.addr = NetAddr{
+          ip = self.net.link(e.peer).addr.ip,
+          port = l.addr.port
+        };
+        self.put(l, e.peer, now);
+      } elif kind == MSG_LIST {
+        self.out.clear();
+        self.out.put_u8(MSG_LISTINGS);
+        self.out.put_u16(self.held.len());
+        for h : self.held {
+          ServerListing copy = h.listing;
+          write_listing(&self.out, &copy);
+        }
+        _ = self.net.send_reliable(
+          e.peer,
+          self.out.ptr() as raw*,
+          self.out.len()
+        );
+      }
+    }
+    net_events_clear(&self.events);
+    num i = 0;
+    for i < self.held.len() {
+      if now - self.held.get(i).heard > LISTING_LIFE {
+        self.drop_at(i);
+      } else {
+        i += 1;
+      }
+    }
+  }
+
+  put(ServerListing l, num peer, f64 now) {
+    num i = 0;
+    for i < self.held.len() {
+      Held* h = self.held.get_ptr(i);
+      if h.peer == peer {
+        free_name(h.listing.name);
+        h.listing = l;
+        h.heard = now;
+        ret;
+      }
+      i += 1;
+    }
+    self.held.push(Held{listing = l, heard = now, peer = peer});
+  }
+
+  forget(num peer) {
+    num i = 0;
+    for i < self.held.len() {
+      if self.held.get(i).peer == peer {
+        self.drop_at(i);
+      } else {
+        i += 1;
+      }
+    }
+  }
+
+  drop_at(num i) {
+    free_name(self.held.get(i).listing.name);
+    _ = self.held.remove_at(i);
+  }
+
+  pub close() {
+    for h : self.held {
+      free_name(h.listing.name);
+    }
+    self.held.free();
+    net_events_clear(&self.events);
+    self.events.free();
+    self.out.free();
+    self.net.close();
+  }
+}
+
+pub compound DirectoryMatchmaker {
+  NetClient net;
+  Vec<ServerListing> found;
+  Vec<NetEvent> events;
+  ByteWriter out;
+  f64 last_advertised;
+  // A list asked for before the connection was up, to ask once it is.
+  flag want_list;
+}
+
+// A matchmaker using the directory at `directory`. Why it couldn't start,
+// or "".
+pub fun directory_matchmaker(DirectoryMatchmaker* out, NetAddr directory) str {
+  str why = net_client_open(&out.net, directory);
+  if len(why) > 0 {
+    ret why;
+  }
+  out.found.init(8);
+  out.events.init(8);
+  out.out = byte_writer(256);
+  out.last_advertised = 0;
+  out.want_list = false;
+  ret "";
+}
+
+impl DirectoryMatchmaker as Matchmaker {
+  pub advertise(ServerListing* me) {
+    f64 now = monotonic_seconds();
+    if !self.net.connected() || now - self.last_advertised < ADVERTISE_EVERY {
+      ret;
+    }
+    self.last_advertised = now;
+    self.out.clear();
+    self.out.put_u8(MSG_ADVERTISE);
+    write_listing(&self.out, me);
+    _ = self.net.send(self.out.ptr() as raw*, self.out.len());
+  }
+
+  pub refresh() {
+    if !self.net.connected() {
+      self.want_list = true;
+      ret;
+    }
+    self.want_list = false;
+    u8[1] ask = [MSG_LIST as u8];
+    _ = self.net.send_reliable(&ask[0] as raw*, 1);
+  }
+
+  pub listings() Vec<ServerListing>* {
+    ret &self.found;
+  }
+
+  pub update() {
+    self.net.update(&self.events);
+    for e : self.events {
+      if e.kind == .Connected && self.want_list {
+        self.refresh();
+      }
+      if e.kind != .Message || !e.reliable || e.len < 3 {
+        continue;
+      }
+      ByteReader r = byte_reader(e.data, e.len);
+      if r.get_u8() != MSG_LISTINGS {
+        continue;
+      }
+      free_listings(&self.found);
+      num n = r.get_u16();
+      num i = 0;
+      for i < n {
+        ServerListing l;
+        if !read_listing(&r, &l) {
+          break;
+        }
+        self.found.push(l);
+        i += 1;
+      }
+    }
+    net_events_clear(&self.events);
+  }
+
+  pub close() {
+    free_listings(&self.found);
+    self.found.free();
+    net_events_clear(&self.events);
+    self.events.free();
+    self.out.free();
+    self.net.close();
+  }
+}
+
+test "a server listed in the directory is found, and joined pinned to its identity" {
+  DirectoryServer dir;
+  assert len(directory_open(&dir, 0, 16)) == 0, "expected the directory open";
+  defer dir.close();
+  NetAddr dir_at = net_addr("127.0.0.1", dir.port()).unwrap();
+  // A game server, advertising itself.
+  NetServer game;
+  assert len(net_server_open(&game, 0, 4)) == 0, "expected the game server open";
+  defer game.close();
+  DirectoryMatchmaker host;
+  assert len(directory_matchmaker(&host, dir_at)) == 0, "expected the host's matchmaker";
+  defer host.close();
+  ServerListing me;
+  me.name = "fox meadow";
+  me.addr = NetAddr{ip = 0, port = game.port()};
+  me.players = 1;
+  me.seats = 4;
+  memcpy(&me.identity[0], game.identity_public(), 32);
+  // A player looking for a game.
+  DirectoryMatchmaker player;
+  assert len(directory_matchmaker(&player, dir_at)) == 0, "expected the player's matchmaker";
+  defer player.close();
+  Vec<NetEvent> scratch;
+  scratch.init(8);
+  defer scratch.free();
+  f64 until = monotonic_seconds() + 4;
+  flag asked = false;
+  for player.listings().len() == 0 && monotonic_seconds() < until {
+    dir.update();
+    host.update();
+    host.advertise(&me);
+    player.update();
+    game.update(&scratch);
+    net_events_clear(&scratch);
+    if dir.listed() > 0 && !asked {
+      player.refresh();
+      asked = true;
+    }
+    sleep_ms(2);
+  }
+  assert player.listings().len() == 1, "expected the server listed";
+  ServerListing found = player.listings().get(0);
+  assert equals(found.name, "fox meadow") && found.seats == 4, "expected its name and seats";
+  assert found.addr.port == game.port(), "expected the game's own port";
+  // Joining it, pinned to the identity the directory gave.
+  NetClient client;
+  assert len(net_client_open_pinned(&client, found.addr, &found.identity[0])) == 0, "expected the client open";
+  defer client.close();
+  until = monotonic_seconds() + 2;
+  for !client.connected() && monotonic_seconds() < until {
+    game.update(&scratch);
+    net_events_clear(&scratch);
+    client.update(&scratch);
+    net_events_clear(&scratch);
+    sleep_ms(1);
+  }
+  assert client.connected(), "expected the player in the listed game";
+}
