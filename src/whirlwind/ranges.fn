@@ -1,0 +1,136 @@
+// Hands out runs of slots in a fixed-size store, such as a GPU buffer
+// shared by many meshes: each run is a first slot and a count, given back
+// when no longer used. Runs given back next to each other join up, so the
+// store doesn't splinter into pieces too small to reuse.
+
+use std.vec;
+
+// A run of free slots.
+compound Range {
+  num first;
+  num count;
+}
+
+pub compound Ranges {
+  // Slots in all.
+  num capacity;
+  // Slots past `end` have never been handed out; the free runs before it
+  // are in order of where they start.
+  num end;
+  Vec<Range> free_runs;
+}
+
+// A store of `capacity` slots, all free.
+pub fun ranges(num capacity) Ranges {
+  Ranges r;
+  r.capacity = capacity;
+  r.end = 0;
+  r.free_runs.init(8);
+  ret r;
+}
+
+impl Ranges {
+  // Where a run of `count` free slots starts, now taken, or -1 when there
+  // is no such run.
+  pub take(num count) num {
+    if count <= 0 {
+      ret -1;
+    }
+    num i = 0;
+    for i < self.free_runs.len() {
+      Range* r = self.free_runs.get_ptr(i);
+      if r.count >= count {
+        num first = r.first;
+        r.first += count;
+        r.count -= count;
+        if r.count == 0 {
+          _ = self.free_runs.remove_at(i);
+        }
+        ret first;
+      }
+      i += 1;
+    }
+    if self.end + count > self.capacity {
+      ret -1;
+    }
+    num first = self.end;
+    self.end += count;
+    ret first;
+  }
+
+  // Gives back the run of `count` slots from `first`, taken earlier.
+  pub give(num first, num count) {
+    if count <= 0 {
+      ret;
+    }
+    // Where it goes among the free runs, kept in order.
+    num at = 0;
+    for at < self.free_runs.len() && self.free_runs.get(at).first < first {
+      at += 1;
+    }
+    self.free_runs.insert(at, Range{first = first, count = count});
+    // Joined with the run after it, then the one before.
+    if at + 1 < self.free_runs.len() {
+      Range next = self.free_runs.get(at + 1);
+      if first + count == next.first {
+        self.free_runs.get_ptr(at).count += next.count;
+        _ = self.free_runs.remove_at(at + 1);
+      }
+    }
+    if at > 0 {
+      Range* before = self.free_runs.get_ptr(at - 1);
+      if before.first + before.count == first {
+        before.count += self.free_runs.get(at).count;
+        _ = self.free_runs.remove_at(at);
+        at -= 1;
+      }
+    }
+    // A free run reaching the end goes back to never handed out.
+    Range last = self.free_runs.get(self.free_runs.len() - 1);
+    if last.first + last.count == self.end {
+      self.end = last.first;
+      _ = self.free_runs.pop();
+    }
+  }
+
+  // Slots taken now.
+  pub used() num {
+    num n = self.end;
+    for r : self.free_runs {
+      n -= r.count;
+    }
+    ret n;
+  }
+
+  pub free() {
+    self.free_runs.free();
+  }
+}
+
+test "runs are handed out in order and refused past the end" {
+  Ranges r = ranges(10);
+  defer r.free();
+  assert r.take(4) == 0, "expected the first run at 0";
+  assert r.take(4) == 4, "expected the next after it";
+  assert r.take(3) == -1, "expected no room for 3 more";
+  assert r.take(2) == 8, "expected the last 2";
+  assert r.used() == 10, "expected all of it used";
+}
+
+test "runs given back are reused, and neighbours join up" {
+  Ranges r = ranges(12);
+  defer r.free();
+  num a = r.take(4);
+  num b = r.take(4);
+  num c = r.take(4);
+  r.give(a, 4);
+  r.give(b, 4);
+  // Two freed neighbours make one run of 8.
+  assert r.take(8) == 0, "expected the joined run reused";
+  r.give(0, 8);
+  r.give(c, 4);
+  // Everything freed: back to an empty store.
+  assert r.used() == 0, "expected nothing used";
+  assert r.end == 0, "expected the store empty again";
+  assert r.take(12) == 0, "expected the whole store as one run";
+}

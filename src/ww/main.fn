@@ -7,6 +7,7 @@ use batchtest;
 use vktest;
 use particles;
 use world;
+use dense;
 use physicsdemo;
 use walk;
 use netwalk;
@@ -52,6 +53,9 @@ fun print_usage() {
     `      lit 3D meshes with depth, drawn through Vulkan; -model stands a glTF or
     `      cooked model in the middle, -lights sets the sun and lights the dusk
     `      with N point lights
+    `  dense [-side N] [-rings N] [-frames N] [-uncapped] [-shot FILE]
+    `      a field of N by N boulders (40), each a copy of one virtual mesh of
+    `      -rings rings (192), the GPU picking each part's detail by distance
     `  walk [-scene FILE] [-hot] [-frames N] [-uncapped] [-shot FILE]
     `      a fox walking a level in third person: WASD walks, arrows turn, space
     `      jumps; left alone it tours the level. -scene loads another level
@@ -96,6 +100,8 @@ fun main(str[] args) num {
   value_flags.push("model");
   value_flags.push("lights");
   value_flags.push("balls");
+  value_flags.push("side");
+  value_flags.push("rings");
   value_flags.push("scene");
   value_flags.push("threads");
   value_flags.push("players");
@@ -250,6 +256,29 @@ fun main(str[] args) num {
       "ran {num} frames with {num} lit meshes, {dec} fps on average",
       stats.frames,
       stats.objects,
+      fps
+    );
+    ret 0;
+  }
+  if equals(command, "dense") {
+    let stats = run_dense(
+      parse_int(cli.get_or("frames", "0")),
+      cli.has("uncapped"),
+      cli.get_or("shot", ""),
+      parse_int(cli.get_or("side", "40")),
+      parse_int(cli.get_or("rings", "192"))
+    );
+    if stats.frames == NO_WINDOW {
+      println_fmt("ww: could not start ({str})", stats.error);
+      ret EXIT_NO_WINDOW;
+    }
+    f64 fps = stats.seconds > 0 ? (stats.frames as f64) / stats.seconds : 0;
+    println_fmt(
+      "ran {num} frames of {num} boulders, {num} triangles each, {num} clusters drawn in the last, {dec} fps on average",
+      stats.frames,
+      stats.copies,
+      stats.triangles,
+      stats.clusters,
       fps
     );
     ret 0;

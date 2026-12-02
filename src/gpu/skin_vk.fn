@@ -12,6 +12,7 @@ use shaders;
 use ..vulkan.vk;
 use ..whirlwind.vmath;
 use ..whirlwind.mesh;
+use ..whirlwind.ranges;
 use std.vec;
 use std.result;
 use std.c.mem;
@@ -33,20 +34,12 @@ compound SkinJob {
   u32 joint_base;
 }
 
-// A free run of vertices in the shared buffers.
-compound SkinRange {
-  num first;
-  num count;
-}
-
 pub compound GpuSkinning {
   VkContext* ctx;
   GpuBuffer source;
   GpuBuffer influences;
-  // How far into the shared buffers anything has been placed, and the
-  // runs freed before that.
-  num source_end;
-  Vec<SkinRange> free_ranges;
+  // Which vertices of the shared buffers meshes hold.
+  Ranges slots;
   // Each frame slot's joints and bent vertices, and how much of each this
   // frame has used.
   GpuBuffer[2] joints;
@@ -145,7 +138,7 @@ pub fun gpu_skinning_new(VkContext* c) Result<GpuSkinning*, str> {
   GpuSkinning* s = malloc(sizeof(GpuSkinning));
   memset(s, 0, sizeof(GpuSkinning));
   s.ctx = c;
-  s.free_ranges.init(4);
+  s.slots = ranges(MAX_SKIN_VERTICES);
   s.jobs.init(8);
   u32 arena = VK_BUFFER_USAGE_STORAGE_BUFFER_BIT | VK_BUFFER_USAGE_TRANSFER_DST_BIT;
   let source = c.device_buffer((MAX_SKIN_VERTICES* SKIN_VERTEX_BYTES) as u64, arena);
@@ -183,7 +176,8 @@ pub fun gpu_skinning_new(VkContext* c) Result<GpuSkinning*, str> {
     &SKIN_COMP_SPV[0],
     SKIN_COMP_SPV_WORDS,
     sizeof(SkinJob) as u32,
-    s.layout
+    &s.layout,
+    1
   );
   if pipe.is_err() {
     s.free();
@@ -194,30 +188,6 @@ pub fun gpu_skinning_new(VkContext* c) Result<GpuSkinning*, str> {
 }
 
 impl GpuSkinning {
-  // A run of `count` free vertices in the shared buffers, or -1.
-  reserve(num count) num {
-    num i = 0;
-    for i < self.free_ranges.len() {
-      SkinRange* r = self.free_ranges.get_ptr(i);
-      if r.count >= count {
-        num first = r.first;
-        r.first += count;
-        r.count -= count;
-        if r.count == 0 {
-          _ = self.free_ranges.remove_at(i);
-        }
-        ret first;
-      }
-      i += 1;
-    }
-    if self.source_end + count > MAX_SKIN_VERTICES {
-      ret -1;
-    }
-    num first = self.source_end;
-    self.source_end += count;
-    ret first;
-  }
-
   // Places `m`'s rest vertices and influences in the shared buffers, and
   // returns where they start, or -1 when there's no room.
   pub add(MeshData* m) num {
@@ -225,7 +195,7 @@ impl GpuSkinning {
     if n == 0 || m.joints.len() != n * 4 {
       ret -1;
     }
-    num first = self.reserve(n);
+    num first = self.slots.take(n);
     if first < 0 {
       ret -1;
     }
@@ -265,7 +235,7 @@ impl GpuSkinning {
 
   // Gives back a mesh's run once no frame bends it any more.
   pub release(num first, num count) {
-    self.free_ranges.push(SkinRange{first = first, count = count});
+    self.slots.give(first, count);
   }
 
   pub begin_frame() {
@@ -346,7 +316,7 @@ impl GpuSkinning {
       c.free_buffer(&self.bent[f]);
       f += 1;
     }
-    self.free_ranges.free();
+    self.slots.free();
     self.jobs.free();
     free(self);
   }

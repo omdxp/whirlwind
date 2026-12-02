@@ -218,10 +218,24 @@ impl VkGfx {
         num cluster_pass = self.graph.pass("clusters", list_lights);
         self.graph.computes(cluster_pass, counts);
         self.graph.computes(cluster_pass, lists);
+        // Then the clusters of virtual meshes to draw, picked by another.
+        u64 picked_buffer = 0;
+        u64 draw_buffer = 0;
+        self.world.virtual_buffers(&picked_buffer, &draw_buffer);
+        num picked = self.graph.buffer("picked clusters", picked_buffer);
+        num picked_draw = self.graph.buffer("picked cluster draw", draw_buffer);
+        let pick_clusters = fun() {
+          me.world.record_virtual_culling();
+        };
+        num cull_pass = self.graph.pass("virtual culling", pick_clusters);
+        self.graph.computes(cull_pass, picked);
+        self.graph.computes(cull_pass, picked_draw);
         let draw_world = fun() {
           me.world.record();
         };
         num world_pass = self.graph.pass("world", draw_world);
+        self.graph.draws_from(world_pass, picked);
+        self.graph.draws_from(world_pass, picked_draw);
         self.graph.reads(world_pass, shadow);
         self.graph.draws_from(world_pass, counts);
         self.graph.draws_from(world_pass, bent);

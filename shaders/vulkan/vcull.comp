@@ -1,0 +1,100 @@
+#version 450
+#extension GL_GOOGLE_include_directive : require
+// Picks the clusters each copy of a virtual mesh is drawn with this
+// frame, one invocation per copy and cluster: the cluster whose own error
+// looks small enough from the eye but whose parent's doesn't, so exactly
+// one level is drawn on every part of the mesh, then only if it's inside
+// the view and not wholly facing away. Each one picked is appended to the
+// picked list and counted into the indirect draw's instances.
+layout(local_size_x = 64) in;
+
+#define CULLING
+#include "frame.glsl"
+#include "instances.glsl"
+#include "vgeometry.glsl"
+
+layout(push_constant) uniform Push {
+  uint copy_count;
+  // Pixels a unit spans one unit away, and the most pixels a cluster's
+  // error may cover.
+  float pixels_per_unit;
+  float threshold;
+  uint max_picked;
+} pc;
+
+const float NO_PARENT = 1e30;
+
+// How many pixels `error` covers seen over the sphere at `center` of
+// `radius`; huge from inside it.
+float projected(float error, vec3 center, float radius) {
+  if (error <= 0.0) {
+    return 0.0;
+  }
+  float dist = length(center - frame.eye.xyz) - radius;
+  if (dist <= 0.0) {
+    return NO_PARENT;
+  }
+  return error * pc.pixels_per_unit / dist;
+}
+
+// False when the sphere is wholly outside one of the view's planes.
+bool in_view(vec3 center, float radius) {
+  mat4 m = frame.view_proj;
+  vec4 r0 = vec4(m[0][0], m[1][0], m[2][0], m[3][0]);
+  vec4 r1 = vec4(m[0][1], m[1][1], m[2][1], m[3][1]);
+  vec4 r2 = vec4(m[0][2], m[1][2], m[2][2], m[3][2]);
+  vec4 r3 = vec4(m[0][3], m[1][3], m[2][3], m[3][3]);
+  vec4 planes[6] = vec4[6](r3 + r0, r3 - r0, r3 + r1, r3 - r1, r3 + r2, r3 - r2);
+  for (int i = 0; i < 6; i++) {
+    vec4 p = planes[i];
+    if (dot(p.xyz, center) + p.w < -radius * length(p.xyz)) {
+      return false;
+    }
+  }
+  return true;
+}
+
+void main() {
+  uint copy = gl_GlobalInvocationID.y;
+  uint k = gl_GlobalInvocationID.x;
+  if (copy >= pc.copy_count) {
+    return;
+  }
+  VCopy cp = copies[copy];
+  if (k >= cp.cluster_count) {
+    return;
+  }
+  uint index = cp.first_cluster + k;
+  VCluster c = clusters[index];
+  mat4 model = instances[cp.instance].model;
+  float scale = max(length(model[0].xyz), max(length(model[1].xyz), length(model[2].xyz)));
+  vec3 own = (model * vec4(c.self_sphere.xyz, 1.0)).xyz;
+  vec3 parent = (model * vec4(c.parent_sphere.xyz, 1.0)).xyz;
+  if (projected(c.errors.x * scale, own, c.self_sphere.w * scale) > pc.threshold) {
+    return;
+  }
+  if (c.errors.y < NO_PARENT &&
+      projected(c.errors.y * scale, parent, c.parent_sphere.w * scale) <= pc.threshold) {
+    return;
+  }
+  vec3 center = (model * vec4(c.bounds.xyz, 1.0)).xyz;
+  float radius = c.bounds.w * scale;
+  if (!in_view(center, radius)) {
+    return;
+  }
+  float spread = c.cone.w;
+  if (spread <= 1.0) {
+    vec3 axis = normalize(mat3(model) * c.cone.xyz);
+    vec3 d = center - frame.eye.xyz;
+    if (dot(d, axis) >= spread * length(d) + radius * (1.0 + spread)) {
+      return;
+    }
+  }
+  uint at = atomicAdd(draw_instance_count, 1u);
+  if (at < pc.max_picked) {
+    picked[at] = uvec2(cp.instance, index);
+  } else {
+    // No room: taken back off the count, which ends at the list's size.
+    atomicAdd(draw_instance_count, 0xFFFFFFFFu);
+  }
+}

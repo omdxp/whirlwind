@@ -1,0 +1,233 @@
+// The `ww dense` scene: a field of boulders, each a copy of one finely
+// detailed virtual mesh, drawn through virtualized geometry. Each frame
+// the GPU picks, for every part of every copy, the coarsest clusters
+// that still look right from where the camera is, so far boulders cost a
+// handful of triangles and near ones their full detail. The camera
+// sweeps low over the field until a movement key is pressed, then flies:
+// WASD to move, Q and E down and up, the arrows to turn, shift to hurry.
+
+use ..whirlwind.gfx;
+use ..whirlwind.gfx_host;
+use ..whirlwind.app;
+use ..whirlwind.color;
+use ..whirlwind.hud;
+use ..whirlwind.vmath;
+use ..whirlwind.mesh;
+use ..whirlwind.virtual_mesh;
+use ..whirlwind.camera3d;
+use ..whirlwind.keys;
+use ..whirlwind.input;
+use ..whirlwind.scene3d;
+use ..whirlwind.scene3d_host;
+use std.rand;
+use std.math;
+use std.string;
+use std.c.mem;
+
+// What `run_dense` reports back.
+pub compound DenseStats {
+  // Frames drawn, or `NO_WINDOW` when no window or GPU could be had.
+  num frames;
+  f64 seconds;
+  num copies;
+  // Triangles in one boulder at full detail, and clusters picked in the
+  // last frame read back.
+  num triangles;
+  num clusters;
+  str error;
+}
+
+// A sphere of radius 1 with `rings` rings, pushed in and out by layered
+// waves so it reads as rock.
+fun boulder(num rings) MeshData {
+  MeshData m = mesh_sphere(1, rings, rings * 2);
+  num v = 0;
+  for v < m.vertex_count() {
+    Vec3 p = m.position(v);
+    f32 bump = 0.16 * sin_f32(p.x() * 3.1 + 0.7) * cos_f32(p.z() * 2.3) +
+      0.07 * sin_f32(p.y() * 7.3 + p.x() * 4.1) +
+      0.03 * sin_f32(p.z() * 17.0 + p.y() * 13.0);
+    Vec3 q = p.scale(1 + bump);
+    num at = v * MESH_FLOATS;
+    m.vertices.set(at, q.x());
+    m.vertices.set(at + 1, q.y());
+    m.vertices.set(at + 2, q.z());
+    v += 1;
+  }
+  mesh_smooth_normals(&m);
+  ret m;
+}
+
+// Runs the field, `side` boulders a side, for `frames` frames, or until
+// the window closes when `frames` is 0, the boulder `rings` rings fine.
+// A cluster is drawn coarser until its error would cover `threshold`
+// pixels. `uncapped` turns vsync off to measure; a non-empty `shot`
+// saves the last frame.
+pub fun run_dense(
+  num frames,
+  flag uncapped,
+  str shot,
+  num side,
+  num rings
+) DenseStats {
+  DenseStats stats = DenseStats{
+    frames = 0,
+    seconds = 0,
+    copies = 0,
+    triangles = 0,
+    clusters = 0,
+    error = ""
+  };
+  GfxHost* host = malloc(sizeof(GfxHost));
+  defer free(host);
+  str failed = gfx_open(host, "vulkan", 1280, 720, "Whirlwind dense", !uncapped);
+  if len(failed) > 0 {
+    stats.frames = NO_WINDOW;
+    stats.error = failed;
+    ret stats;
+  }
+  str why = "";
+  SceneRenderer* r = scene3d_open(host, &why);
+  if r == nil {
+    host.close();
+    stats.frames = NO_WINDOW;
+    stats.error = why;
+    ret stats;
+  }
+  MeshData rock_data = boulder(rings);
+  defer rock_data.free();
+  VirtualMesh rock_levels = virtual_mesh(&rock_data);
+  defer rock_levels.free();
+  MeshData ground_data = mesh_plane(800, 400);
+  defer ground_data.free();
+  stats.triangles = rock_data.indices.len() / 3;
+  let up = r.upload_virtual(&rock_levels, &rock_data);
+  let gr = r.upload_mesh(&ground_data);
+  if up.is_err() || gr.is_err() {
+    host.close();
+    stats.frames = NO_WINDOW;
+    stats.error = up.is_err() ? up.unwrap_err() : gr.unwrap_err();
+    ret stats;
+  }
+  VirtualId rock = up.unwrap();
+  MeshId ground = gr.unwrap();
+  // The field: boulders on a grid, nudged, turned and sized at random.
+  num count = side * side;
+  stats.copies = count;
+  Mat4* placed = malloc(max(count, 1) * sizeof(Mat4));
+  defer free(placed);
+  Vec3* colors = malloc(max(count, 1) * sizeof(Vec3));
+  defer free(colors);
+  Rand rng = rand_init(7);
+  f32 spacing = 4;
+  f32 half = (side as f32) * spacing * 0.5;
+  num i = 0;
+  for i < count {
+    f32 size = 0.6 + (rng.range(0, 100) as f32) / 100;
+    Vec3 at = vec3(
+      ((i % side) as f32) * spacing - half + (rng.range(0, 200) as f32) / 100 - 1,
+      size * 0.55,
+      ((i / side) as f32) * spacing - half + (rng.range(0, 200) as f32) / 100 - 1
+    );
+    Quat turn = quat_axis_angle(
+      vec3(0.2, 1, 0.1).normalize(),
+      (rng.range(0, 6283) as f32) / 1000
+    );
+    placed[i] = mat4_trs(at, turn, vec3(size, size * 0.8, size));
+    f32 shade = 0.45 + (rng.range(0, 20) as f32) / 100;
+    colors[i] = vec3(shade, shade * 0.95, shade * 0.88);
+    i += 1;
+  }
+  Gfx gfx = host.gfx();
+  // Kept between frames, behind pointers, since the drawing closure gets
+  // its own copy of what it captures.
+  Cam3D* cam = malloc(sizeof(Cam3D));
+  defer free(cam);
+  flag* flying = malloc(sizeof(flag));
+  defer free(flying);
+  *flying = false;
+  num* last_clusters = malloc(sizeof(num));
+  defer free(last_clusters);
+  *last_clusters = 0;
+  let on_step = fun(f32 dt) {
+    _ = dt;
+  };
+  let on_draw = fun(f32 alpha) {
+    _ = alpha;
+    f32 time = gfx.time() as f32;
+    Cam3DInput input = Cam3DInput{
+      forward = key_axis(gfx, KEY_W, KEY_S),
+      right = key_axis(gfx, KEY_D, KEY_A),
+      up = key_axis(gfx, KEY_E, KEY_Q),
+      turn_right = key_axis(gfx, KEY_RIGHT, KEY_LEFT),
+      turn_up = key_axis(gfx, KEY_UP, KEY_DOWN),
+      boost = gfx.key_down(KEY_LEFT_SHIFT) ? 4 : 1,
+    };
+    flag moved = input.forward != 0 || input.right != 0 || input.up != 0 ||
+      input.turn_right != 0 || input.turn_up != 0;
+    if !*flying && moved {
+      *flying = true;
+    }
+    if *flying {
+      cam.update(input, gfx.frame_time());
+    } else {
+      // Low over the field, close to the nearest boulders, looking across
+      // to the far ones.
+      f32 sweep = time * 0.08;
+      Vec3 eye = vec3(
+        (cos(sweep as f64) as f32) * half * 0.7,
+        2.2,
+        (sin(sweep as f64) as f32) * half * 0.7
+      );
+      Vec3 ahead = (vec3(0, 0.5, 0) - eye).normalize();
+      *cam = cam3d(
+        eye,
+        atan2_f32(ahead.x(), -ahead.z()),
+        asin_f32(ahead.y())
+      );
+    }
+    r.look(
+      cam.view(),
+      0.9,
+      gfx.width() / gfx.height(),
+      0.1,
+      half * 3,
+      cam.position
+    );
+    r.draw(ground, mat4_identity(), vec3(0.4, 0.5, 0.33));
+    num k = 0;
+    for k < count {
+      r.draw_virtual(rock, placed[k], colors[k]);
+      k += 1;
+    }
+    *last_clusters = r.drawn_clusters();
+    str line1 = format("{num} fps on {str}", gfx.fps(), gfx.name());
+    defer free(line1);
+    str line2 = format(
+      "{num} boulders of {num} triangles, {num} clusters drawn",
+      count,
+      stats.triangles,
+      *last_clusters
+    );
+    defer free(line2);
+    hud(gfx, line1, [line2], 1);
+  };
+  f64 started = gfx.time();
+  stats.frames = loop_gfx(
+    gfx,
+    rgba(150, 185, 220, 255),
+    frames,
+    shot,
+    60,
+    on_step,
+    on_draw
+  );
+  stats.seconds = gfx.time() - started;
+  stats.clusters = *last_clusters;
+  on_step.free();
+  on_draw.free();
+  r.unload_virtual(rock);
+  r.unload_mesh(ground);
+  host.close();
+  ret stats;
+}
