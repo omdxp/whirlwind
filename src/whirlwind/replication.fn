@@ -348,12 +348,16 @@ impl ReplicationServer {
     on_ack.free();
   }
 
-  // Sends this tick's snapshot to every connected client and moves on to
-  // the next tick. Call at the network rate.
+  // Sends this tick's snapshot to every connected client, every third one
+  // to a client whose link is congested, and moves on to the next tick.
+  // Call at the network rate.
   pub send(NetServer* server) {
     num peer = 0;
     for peer < self.peers.len() {
-      if server.link(peer).up {
+      Link* l = server.link(peer);
+      // A congested client gets one tick in three: still current, at a
+      // third of the traffic, until its link recovers.
+      if l.up && (!l.is_congested() || self.tick % 3 == 0) {
         self.send_to(server, peer);
       }
       peer += 1;

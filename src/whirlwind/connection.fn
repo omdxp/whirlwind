@@ -215,7 +215,21 @@ pub compound Link {
   num sent;
   // Reliable messages, once the link is up; nil before.
   Reliable* rel;
+  // Flow control: whether the link is congested, since when conditions
+  // were last bad or it last changed, and how long good conditions must
+  // last before it eases off again.
+  flag congested;
+  f64 flow_since;
+  f64 recover_after;
 }
+
+// Conditions that make a link congested.
+const f64 CONGESTED_RTT = 0.25;
+const f64 CONGESTED_LOSS = 0.1;
+// Seconds of good conditions before a congested link eases off, at first
+// and at most; it doubles each time the link relapses soon after.
+const f64 RECOVER_FIRST = 2;
+const f64 RECOVER_MOST = 30;
 
 fun link_new(NetAddr addr, f64 now) Link {
   Link l;
@@ -231,6 +245,9 @@ fun link_new(NetAddr addr, f64 now) Link {
   l.delivered = 0;
   l.sent = 0;
   l.rel = nil;
+  l.congested = false;
+  l.flow_since = now;
+  l.recover_after = RECOVER_FIRST;
   num i = 0;
   for i < SENT_WINDOW {
     l.sent_seq[i] = -1;
@@ -529,6 +546,54 @@ impl Link {
   pub round_trip() f64 {
     ret self.rtt;
   }
+
+  // The share of recent packets that never arrived: those sent between a
+  // quarter second and a second and a quarter ago, old enough that an
+  // acknowledgement would be in by now.
+  pub recent_loss(f64 now) f64 {
+    num sent = 0;
+    num lost = 0;
+    num i = 0;
+    for i < SENT_WINDOW {
+      if self.sent_seq[i] >= 0 {
+        f64 age = now - self.sent_at[i];
+        if age >= 0.25 && age <= 1.25 {
+          sent += 1;
+          if !self.acked[i] {
+            lost += 1;
+          }
+        }
+      }
+      i += 1;
+    }
+    ret sent == 0 ? 0 : (lost as f64) / (sent as f64);
+  }
+
+  // True while the link is congested: send less down it.
+  pub is_congested() flag {
+    ret self.congested;
+  }
+
+  // Updates flow control from the latest round trip and loss.
+  watch_flow(f64 now) {
+    flag bad = self.rtt > CONGESTED_RTT || self.recent_loss(now) > CONGESTED_LOSS;
+    if !self.congested {
+      if bad {
+        // Back to congested soon after easing off: wait longer next time.
+        if now - self.flow_since < self.recover_after * 2 {
+          f64 doubled = self.recover_after * 2;
+          self.recover_after = doubled < RECOVER_MOST ? doubled : RECOVER_MOST;
+        }
+        self.congested = true;
+        self.flow_since = now;
+      }
+    } elif bad {
+      self.flow_since = now;
+    } elif now - self.flow_since > self.recover_after {
+      self.congested = false;
+      self.flow_since = now;
+    }
+  }
 }
 
 // Reads a packet's header; false when it isn't one of ours.
@@ -693,6 +758,7 @@ impl NetServer {
         l.drop();
         push_event(events, .Disconnected, i);
       } elif l.up {
+        l.watch_flow(now);
         l.flush_reliable(&self.transport, &self.out, now);
       }
       if l.up && now - l.last_sent > KEEPALIVE_EVERY {
@@ -885,6 +951,7 @@ impl NetClient {
         self.send_kind(.Connect, now);
       }
     } elif self.server.up {
+      self.server.watch_flow(now);
       self.server.flush_reliable(&self.transport, &self.out, now);
       if now - self.server.last_heard > NET_TIMEOUT {
         self.server.drop();
@@ -1153,4 +1220,35 @@ test "a reliable message bigger than a packet arrives whole over a lossy network
   assert got_big == size, format("expected all {num} bytes, got {num}", size, got_big);
   assert intact, "expected every byte as sent";
   assert in_order, "expected the small message after the big one";
+}
+
+test "a link turns congested when packets go missing, and eases off once they stop" {
+  Link l = link_new(NetAddr{ip = 0, port = 0}, 0);
+  l.rtt = 0.05;
+  // Sixty packets sent half a second ago, a third never acknowledged.
+  num i = 0;
+  for i < 60 {
+    l.sent_seq[i] = i;
+    l.sent_at[i] = 9.5;
+    l.acked[i] = i % 3 != 0;
+    i += 1;
+  }
+  f64 loss = l.recent_loss(10);
+  assert loss > 0.3 && loss < 0.37, format("expected a third lost, got {f64}", loss);
+  l.watch_flow(10);
+  assert l.is_congested(), "expected the link congested";
+  // Every packet arrives from here on; once good long enough, it eases.
+  i = 0;
+  for i < 60 {
+    l.acked[i] = true;
+    i += 1;
+  }
+  l.watch_flow(11);
+  assert l.is_congested(), "expected it to wait out the recovery time";
+  l.watch_flow(10 + RECOVER_FIRST + 0.5);
+  assert !l.is_congested(), "expected it eased off after good conditions";
+  // A slow round trip is congestion too.
+  l.rtt = 0.4;
+  l.watch_flow(20);
+  assert l.is_congested(), "expected a slow link congested";
 }
