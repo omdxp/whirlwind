@@ -17,16 +17,26 @@ pub compound GfxHost {
 // Opens backend `gpu` with a `width` by `height` window titled `title`.
 // Returns why it failed, or "".
 pub fun gfx_open(GfxHost* host, str gpu, i32 width, i32 height, str title, flag vsync) str {
+  str why = "";
   if equals(gpu, "vulkan") || equals(gpu, "vk") {
     host.vulkan = true;
-    ret vk_gfx_open(width, height, title, vsync, &host.vk);
-  }
-  if equals(gpu, "gl") || equals(gpu, "opengl") || equals(gpu, "") {
+    why = vk_gfx_open(width, height, title, vsync, &host.vk);
+  } elif equals(gpu, "gl") || equals(gpu, "opengl") || equals(gpu, "") {
     host.vulkan = false;
-    ret gl_gfx_open(width, height, title, vsync, &host.gl);
+    why = gl_gfx_open(width, height, title, vsync, &host.gl);
+  } else {
+    ret format("unknown GPU backend '{str}' (gl or vulkan)", gpu);
   }
-  ret format("unknown GPU backend '{str}' (gl or vulkan)", gpu);
+  if len(why) == 0 {
+    // Text in the engine's own face; without the file, the built-in
+    // glyphs it always has.
+    _ = host.gfx().use_font(DEFAULT_FONT);
+  }
+  ret why;
 }
+
+// The face text is drawn in unless a scene picks another.
+pub const str DEFAULT_FONT = "assets/fonts/atkinson/AtkinsonHyperlegible-Regular.ttf";
 
 impl GfxHost {
   // The open backend, to draw through.

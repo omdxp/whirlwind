@@ -11,6 +11,8 @@ use ..gpu.gl;
 use ..gpu.texture;
 use ..gpu.batch;
 use ..gpu.batch_gl;
+use ttf;
+use std.result;
 use std.c.mem;
 use std.string;
 
@@ -98,6 +100,7 @@ impl GlGfx as Gfx {
       (clear.a as f32) / 255
     );
     gl.Clear(GL_COLOR_BUFFER_BIT);
+    self.batch.set_pixel_scale((self.window.pixel_width() as f32) / self.width());
     self.batch.begin(mat4_ortho(0, self.width(), self.height(), 0, -1, 1));
   }
 
@@ -176,7 +179,18 @@ impl GlGfx as Gfx {
   }
 
   pub text_width(str s, f32 size) f32 {
-    ret text_width_px(s, size);
+    ret self.batch.text_width(s, size);
+  }
+
+  pub use_font(str path) str {
+    let loaded = ttf_load(path);
+    if loaded.is_err() {
+      ret loaded.unwrap_err();
+    }
+    TtfFont* face = malloc(sizeof(TtfFont));
+    *face = loaded.unwrap();
+    self.batch.set_face(face);
+    ret "";
   }
 
   pub upload(u8* rgba, i32 w, i32 h) Tex2D {

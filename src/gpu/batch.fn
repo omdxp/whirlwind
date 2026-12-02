@@ -8,9 +8,12 @@ use ..whirlwind.types;
 use texture;
 use ..whirlwind.vmath;
 use ..whirlwind.font8x8;
+use ..whirlwind.ttf;
+use ..whirlwind.font;
 use std.c.mem;
 use std.math;
 use std.string;
+use std.vec;
 
 // Where a batch's quads are drawn.
 pub shape QuadSink {
@@ -18,9 +21,23 @@ pub shape QuadSink {
   set_projection(Mat4 projection);
   // Draws `quads` quads, four vertices each, from `verts` with `texture`.
   draw_quads(f32* verts, num quads, u32 texture);
+  // Uploads `w` by `h` RGBA pixels, top row first, as a texture.
+  upload_texture(u8* rgba, i32 w, i32 h) GpuTexture;
+  // Frees a texture `upload_texture` made.
+  unload_texture(GpuTexture tex);
   // Frees what the sink holds on the GPU.
   release();
 }
+
+// A font baked at one pixel size, and its atlas on the GPU.
+compound FaceSize {
+  num px;
+  BakedFont baked;
+  GpuTexture tex;
+}
+
+// Sizes a face keeps baked at once; the least recently baked goes first.
+const num FACE_SIZES = 8;
 
 // Floats per vertex: position, texture coordinate, color.
 pub const num FLOATS_PER_VERTEX = 8;
@@ -42,6 +59,13 @@ pub compound SpriteBatch {
   // Draw calls and quads since `begin`.
   num draw_calls;
   num quads;
+  // The TrueType face text is drawn in, or nil for the built-in 8 by 8
+  // glyphs, and the sizes it has been baked at so far.
+  TtfFont* face;
+  Vec<FaceSize> sizes;
+  // Physical pixels to a screen unit: 2 on most high-density displays.
+  // Faces bake at their size times this, so text stays sharp.
+  f32 pixel_scale;
 }
 
 // The font atlas's pixels, 128 by 64, from the built-in 8 by 8 glyphs:
@@ -112,6 +136,9 @@ pub fun sprite_batch_new(
     font = font,
   };
   b.verts = malloc(capacity * 4 * BYTES_PER_VERTEX);
+  b.face = nil;
+  b.sizes.init(FACE_SIZES);
+  b.pixel_scale = 1;
   ret b;
 }
 
@@ -220,9 +247,78 @@ impl SpriteBatch {
     );
   }
 
-  // Draws `s` in the built-in 8 by 8 font, top-left at `x, y`, each glyph
-  // `size` pixels square.
+  // Draws text in `face` from now on, baking it at each size the first
+  // time that size is drawn; nil goes back to the built-in glyphs. The
+  // batch keeps `face` and frees it with the next one, or itself.
+  pub set_face(TtfFont* face) {
+    self.flush();
+    self.drop_sizes();
+    if self.face != nil {
+      self.face.free();
+      free(self.face);
+    }
+    self.face = face;
+  }
+
+  drop_sizes() {
+    for fs : self.sizes {
+      FaceSize copy = fs;
+      self.sink.unload_texture(copy.tex);
+      copy.baked.free();
+    }
+    self.sizes.clear();
+  }
+
+  // How many physical pixels a screen unit covers, as the window says.
+  pub set_pixel_scale(f32 scale) {
+    self.pixel_scale = scale > 0 ? scale : 1;
+  }
+
+  // The face baked for `size` screen units, in physical pixels, baking
+  // and uploading it the first time.
+  face_at(f32 size) FaceSize* {
+    num px = max_num((size * self.pixel_scale + 0.5) as num, 4);
+    num i = 0;
+    for i < self.sizes.len() {
+      if self.sizes.get(i).px == px {
+        ret self.sizes.get_ptr(i);
+      }
+      i += 1;
+    }
+    if self.sizes.len() >= FACE_SIZES {
+      self.flush();
+      FaceSize old = self.sizes.get(0);
+      self.sink.unload_texture(old.tex);
+      old.baked.free();
+      _ = self.sizes.remove_at(0);
+    }
+    BakedFont baked = font_bake(self.face, px as f32);
+    GpuTexture tex = self.sink.upload_texture(
+      baked.rgba,
+      baked.atlas_width as i32,
+      baked.atlas_height as i32
+    );
+    self.sizes.push(FaceSize{px = px, baked = baked, tex = tex});
+    ret self.sizes.get_ptr(self.sizes.len() - 1);
+  }
+
+  // How wide `text` draws `s` at `size`.
+  pub text_width(str s, f32 size) f32 {
+    if self.face == nil {
+      ret text_width_px(s, size);
+    }
+    FaceSize* fs = self.face_at(size);
+    ret fs.baked.width(s, fs.baked.size) / self.pixel_scale;
+  }
+
+  // Draws `s` with its top-left corner at `x, y`: in the face set with
+  // `set_face` at an em size of `size`, else in the built-in 8 by 8
+  // glyphs, `size` pixels square.
   pub text(str s, f32 x, f32 y, f32 size, Color color) {
+    if self.face != nil {
+      self.face_text(s, x, y, size, color);
+      ret;
+    }
     f32 pen = x;
     num i = 0;
     for i < len(s) {
@@ -249,14 +345,72 @@ impl SpriteBatch {
     }
   }
 
+  face_text(str s, f32 x, f32 y, f32 size, Color color) {
+    FaceSize* fs = self.face_at(size);
+    BakedFont* f = &fs.baked;
+    GpuTexture tex = fs.tex;
+    // Laid out in physical pixels, drawn in screen units.
+    f32 ps = self.pixel_scale;
+    f32 pen = x * ps;
+    f32 top_px = y * ps;
+    num prev = -1;
+    num i = 0;
+    for i < len(s) {
+      num c = utf8_decode(s, i, &i);
+      BakedGlyph* g = f.glyph(c);
+      if g == nil {
+        g = f.glyph('?' as num);
+        c = '?' as num;
+      }
+      if g == nil {
+        continue;
+      }
+      if prev >= 0 {
+        pen += f.kern(prev, c);
+      }
+      if g.w > 0 {
+        // Whole physical pixels, so baked glyphs land texel for texel.
+        f32 left = floor_f32(pen + g.ox + 0.5) / ps;
+        f32 top = floor_f32(top_px + g.oy + 0.5) / ps;
+        f32 w = (g.w as f32) / ps;
+        f32 h = (g.h as f32) / ps;
+        self.sprite(
+          tex,
+          g.ax as f32,
+          g.ay as f32,
+          g.w as f32,
+          g.h as f32,
+          left + w * 0.5,
+          top + h * 0.5,
+          w,
+          h,
+          0,
+          color
+        );
+      }
+      pen += g.advance;
+      prev = c;
+    }
+  }
+
   // Frees the batch and its sink, the sink's textures with it.
   pub free() {
+    self.drop_sizes();
+    self.sizes.free();
+    if self.face != nil {
+      self.face.free();
+      free(self.face);
+    }
     self.sink.release();
     if self.sink_memory != nil {
       free(self.sink_memory);
     }
     free(self.verts);
   }
+}
+
+fun floor_f32(f32 v) f32 {
+  ret floor(v as f64) as f32;
 }
 
 // The width `s` draws at in `text` with glyphs `size` pixels square.
