@@ -21,7 +21,9 @@
 // be lost: right for state sent again every frame anyway. `send_reliable`
 // queues it until a packet carrying it is acknowledged, resending it a
 // little after each round trip, and the other side receives reliable
-// messages exactly once and in the order they were sent.
+// messages exactly once and in the order they were sent. A reliable
+// message too big for one packet, up to `MAX_RELIABLE` bytes, goes in
+// pieces, each sent reliably and joined back on arrival.
 //
 // Unreliable messages travel on a channel, a number from 0 to 255 the
 // event carries, so the engine's own traffic (replication, on
@@ -55,6 +57,14 @@ pub const num CHANNEL_REPLICATION = 255;
 // Reliable messages one side may have waiting before `send_reliable`
 // refuses more.
 const num MAX_OUTBOX = 1024;
+// The biggest reliable message, sent in pieces of `PIECE` bytes.
+pub const num MAX_RELIABLE = 262144;
+const num PIECE = 1100;
+// What each reliable piece starts with: the whole message, a part with
+// more to come, or the last part.
+const num PIECE_WHOLE = 0;
+const num PIECE_PART = 1;
+const num PIECE_LAST = 2;
 // Reliable messages a packet carries at most.
 const num PER_PACKET = 16;
 // How far ahead of the next expected reliable message one may arrive and
@@ -146,6 +156,8 @@ compound Reliable {
   num[4096] carried;
   num next_in;
   Vec<Incoming> inbox;
+  // The parts of a message arriving in pieces, so far.
+  Vec<u8> partial;
 }
 
 fun reliable_new() Reliable* {
@@ -154,6 +166,7 @@ fun reliable_new() Reliable* {
   r.next_out = 0;
   r.next_in = 0;
   r.inbox.init(IN_WINDOW);
+  r.partial.init(0);
   num i = 0;
   for i < IN_WINDOW {
     r.carried_count[i] = 0;
@@ -164,6 +177,7 @@ fun reliable_new() Reliable* {
 }
 
 fun reliable_free(Reliable* r) {
+  r.partial.free();
   for o : r.outbox {
     free(o.data);
   }
@@ -323,17 +337,81 @@ impl Link {
   }
 
   // Queues a reliable message; false when too many are waiting already.
+  // Queues a reliable message, in pieces when it's big; false when it's
+  // too big or too much is waiting already.
   queue(raw* data, num len) flag {
-    if self.rel == nil || self.rel.outbox.len() >= MAX_OUTBOX {
+    if self.rel == nil || len > MAX_RELIABLE {
       ret false;
     }
-    u8* copy = malloc(max_num(len, 1));
-    memcpy(copy, data, len);
-    self.rel.outbox.push(
-      Outgoing{id = self.rel.next_out, data = copy, len = len, sent_at = -1}
-    );
-    self.rel.next_out = (self.rel.next_out + 1) & 0xFFFF;
+    num pieces = max_num(1, (len + PIECE - 1) / PIECE);
+    if self.rel.outbox.len() + pieces > MAX_OUTBOX {
+      ret false;
+    }
+    u8* bytes = data as u8*;
+    num k = 0;
+    for k < pieces {
+      num from = k * PIECE;
+      num n = min_num(PIECE, len - from);
+      u8* copy = malloc(n + 1);
+      copy[0] = (pieces == 1 ? PIECE_WHOLE : (k == pieces - 1 ? PIECE_LAST : PIECE_PART)) as u8;
+      if n > 0 {
+        memcpy(&copy[1], &bytes[from], n);
+      }
+      self.rel.outbox.push(
+        Outgoing{id = self.rel.next_out, data = copy, len = n + 1, sent_at = -1}
+      );
+      self.rel.next_out = (self.rel.next_out + 1) & 0xFFFF;
+      k += 1;
+    }
     ret true;
+  }
+
+  // Takes one reliable piece, in order, into `events` once its message
+  // is whole. Owns `data`.
+  take_piece(u8* data, num len, Vec<NetEvent>* events, num peer) {
+    num kind = len > 0 ? data[0] as num : PIECE_WHOLE;
+    num n = max_num(len - 1, 0);
+    if kind == PIECE_WHOLE && self.rel.partial.len() == 0 {
+      u8* whole = malloc(max_num(n, 1));
+      if n > 0 {
+        memcpy(whole, &data[1], n);
+      }
+      free(data);
+      events.push(
+        NetEvent{
+          kind = .Message,
+          peer = peer,
+          data = whole,
+          len = n,
+          reliable = true,
+          channel = CHANNEL_GAME
+        }
+      );
+      ret;
+    }
+    if n > 0 {
+      self.rel.partial.push_many(&data[1], n);
+    }
+    free(data);
+    if kind == PIECE_PART {
+      ret;
+    }
+    num total = self.rel.partial.len();
+    u8* joined = malloc(max_num(total, 1));
+    if total > 0 {
+      memcpy(joined, self.rel.partial.data, total);
+    }
+    self.rel.partial.clear();
+    events.push(
+      NetEvent{
+        kind = .Message,
+        peer = peer,
+        data = joined,
+        len = total,
+        reliable = true,
+        channel = CHANNEL_GAME
+      }
+    );
   }
 
   // Seconds to wait for an acknowledgement before sending again.
@@ -430,16 +508,7 @@ impl Link {
       if next.id != self.rel.next_in {
         break;
       }
-      events.push(
-        NetEvent{
-          kind = .Message,
-          peer = peer,
-          data = next.data,
-          len = next.len,
-          reliable = true,
-          channel = CHANNEL_GAME
-        }
-      );
+      self.take_piece(next.data, next.len, events, peer);
       next.id = -1;
       next.data = nil;
       self.rel.next_in = (self.rel.next_in + 1) & 0xFFFF;
@@ -660,7 +729,7 @@ impl NetServer {
   // and in order however many packets are lost; false when `peer` isn't
   // connected, too many are waiting, or it's too big for a packet.
   pub send_reliable(num peer, raw* data, num len) flag {
-    if peer < 0 || peer >= self.clients.len() || len > MAX_PACKET - HEADER_SIZE - 5 {
+    if peer < 0 || peer >= self.clients.len() {
       ret false;
     }
     Link* l = self.clients.get_ptr(peer);
@@ -852,7 +921,7 @@ impl NetClient {
   // in order however many packets are lost; false when not connected, too
   // many are waiting, or it's too big for a packet.
   pub send_reliable(raw* data, num len) flag {
-    if !self.server.up || len > MAX_PACKET - HEADER_SIZE - 5 {
+    if !self.server.up {
       ret false;
     }
     ret self.server.queue(data, len);
@@ -1021,4 +1090,67 @@ test "reliable messages arrive once and in order over a lossy network" {
     next_server,
     next_client
   );
+}
+
+test "a reliable message bigger than a packet arrives whole over a lossy network" {
+  NetConditions bad = NetConditions{latency = 0.02, jitter = 0.01, loss = 0.2};
+  NetServer server;
+  assert len(net_server_open_with(&server, 0, 1, bad, 31)) == 0, "expected the server open";
+  defer server.close();
+  NetClient client;
+  NetAddr at = net_addr("127.0.0.1", server.port()).unwrap();
+  assert len(net_client_open_with(&client, at, bad, 32)) == 0, "expected the client open";
+  defer client.close();
+  Vec<NetEvent> a;
+  a.init(16);
+  defer a.free();
+  Vec<NetEvent> b;
+  b.init(16);
+  defer b.free();
+  f64 until = monotonic_seconds() + 3;
+  for !client.connected() && monotonic_seconds() < until {
+    server.update(&a);
+    client.update(&b);
+    net_events_clear(&a);
+    net_events_clear(&b);
+    sleep_ms(1);
+  }
+  assert client.connected(), "expected the client in";
+  // 50,000 bytes: about 46 pieces.
+  num size = 50000;
+  u8* big = malloc(size);
+  defer free(big);
+  num i = 0;
+  for i < size {
+    big[i] = (i * 7 % 251) as u8;
+    i += 1;
+  }
+  assert client.send_reliable(big as raw*, size), "expected the big message queued";
+  str small = "after it";
+  assert client.send_reliable(small as raw*, len(small)), "expected the next one queued";
+  assert !client.send_reliable(big as raw*, MAX_RELIABLE + 1), "expected one over the limit refused";
+  num got_big = -1;
+  flag in_order = false;
+  flag intact = false;
+  until = monotonic_seconds() + 20;
+  for !in_order && monotonic_seconds() < until {
+    server.update(&a);
+    client.update(&b);
+    for e : a {
+      if e.kind == .Message && e.reliable {
+        if got_big < 0 {
+          got_big = e.len;
+          intact = e.len == size && memcmp(e.data, big, size) == 0;
+        } else {
+          in_order = e.len == len(small);
+        }
+      }
+    }
+    net_events_clear(&a);
+    net_events_clear(&b);
+    sleep_ms(1);
+  }
+  assert got_big == size, format("expected all {num} bytes, got {num}", size, got_big);
+  assert intact, "expected every byte as sent";
+  assert in_order, "expected the small message after the big one";
 }
