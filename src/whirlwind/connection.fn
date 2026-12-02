@@ -7,13 +7,21 @@
 // Every packet starts with a header:
 //
 // u32 protocol   which game and version this is, so strangers are ignored
-// u8  kind       connect, accept, deny, data, keepalive or disconnect
+// u8  kind       connect, accept, deny, data, keepalive, disconnect or
+// reliable
 // u16 sequence   this packet's number
 // u16 ack        the newest packet number heard from the other side
 // u32 ack_bits   which of the 32 before `ack` were heard too
 //
 // Both sides call `update` once a frame: it reads what arrived, reports
-// it as events, keeps quiet connections alive and drops dead ones.
+// it as events, resends what wasn't acknowledged, keeps quiet connections
+// alive and drops dead ones.
+//
+// Messages go two ways. `send` puts one in a packet of its own, which may
+// be lost: right for state sent again every frame anyway. `send_reliable`
+// queues it until a packet carrying it is acknowledged, resending it a
+// little after each round trip, and the other side receives reliable
+// messages exactly once and in the order they were sent.
 
 use transport;
 use net_host;
@@ -36,6 +44,14 @@ const f64 CONNECT_EVERY = 0.1;
 const num HEADER_SIZE = 13;
 // Sent packets remembered to match acknowledgements against.
 const num SENT_WINDOW = 256;
+// Reliable messages one side may have waiting before `send_reliable`
+// refuses more.
+const num MAX_OUTBOX = 1024;
+// Reliable messages a packet carries at most.
+const num PER_PACKET = 16;
+// How far ahead of the next expected reliable message one may arrive and
+// be kept until its turn.
+const num IN_WINDOW = 256;
 
 enum PacketKind {
   Connect,
@@ -43,7 +59,8 @@ enum PacketKind {
   Deny,
   Data,
   Keepalive,
-  Disconnect
+  Disconnect,
+  Reliable
 }
 
 fun kind_byte(PacketKind k) num {
@@ -54,6 +71,7 @@ fun kind_byte(PacketKind k) num {
     .Data -> { ret 3; }
     .Keepalive -> { ret 4; }
     .Disconnect -> { ret 5; }
+    .Reliable -> { ret 6; }
   }
 }
 
@@ -74,6 +92,8 @@ pub compound NetEvent {
   // A message's bytes, owned by the event.
   u8* data;
   num len;
+  // Sent with `send_reliable`.
+  flag reliable;
 }
 
 // Frees the messages `events` hold and empties it for the next frame.
@@ -89,6 +109,61 @@ pub fun net_events_clear(Vec<NetEvent>* events) {
 // True when sequence number `a` is newer than `b`, across wrapping.
 fun seq_newer(num a, num b) flag {
   ret (a > b && a - b <= 32768) || (a < b && b - a > 32768);
+}
+
+compound Outgoing {
+  num id;
+  u8* data;
+  num len;
+  // When it last went out, or -1 before it first has.
+  f64 sent_at;
+}
+
+compound Incoming {
+  num id;
+  u8* data;
+  num len;
+}
+
+// A link's reliable messages: those waiting to be acknowledged, which
+// ones each recent packet carried, and those that arrived ahead of their
+// turn.
+compound Reliable {
+  Vec<Outgoing> outbox;
+  num next_out;
+  num[256] carried_count;
+  num[4096] carried;
+  num next_in;
+  Vec<Incoming> inbox;
+}
+
+fun reliable_new() Reliable* {
+  Reliable* r = malloc(sizeof(Reliable));
+  r.outbox.init(32);
+  r.next_out = 0;
+  r.next_in = 0;
+  r.inbox.init(IN_WINDOW);
+  num i = 0;
+  for i < IN_WINDOW {
+    r.carried_count[i] = 0;
+    r.inbox.push(Incoming{id = -1, data = nil, len = 0});
+    i += 1;
+  }
+  ret r;
+}
+
+fun reliable_free(Reliable* r) {
+  for o : r.outbox {
+    free(o.data);
+  }
+  r.outbox.free();
+  for m : r.inbox {
+    if m.data != nil {
+      free(m.data);
+    }
+  }
+  r.inbox.free();
+  free(r);
 }
 
 // One side of a link to a peer.
@@ -113,6 +188,8 @@ pub compound Link {
   // Packets the peer acknowledged, of those sent.
   num delivered;
   num sent;
+  // Reliable messages, once the link is up; nil before.
+  Reliable* rel;
 }
 
 fun link_new(NetAddr addr, f64 now) Link {
@@ -128,6 +205,7 @@ fun link_new(NetAddr addr, f64 now) Link {
   l.rtt = 0;
   l.delivered = 0;
   l.sent = 0;
+  l.rel = nil;
   num i = 0;
   for i < SENT_WINDOW {
     l.sent_seq[i] = -1;
@@ -150,6 +228,9 @@ impl Link {
     self.sent_seq[slot] = self.next_seq;
     self.sent_at[slot] = now;
     self.acked[slot] = false;
+    if self.rel != nil {
+      self.rel.carried_count[slot] = 0;
+    }
     self.next_seq = (self.next_seq + 1) & 0xFFFF;
     self.last_sent = now;
     self.sent += 1;
@@ -191,6 +272,176 @@ impl Link {
     self.delivered += 1;
     f64 sample = now - self.sent_at[slot];
     self.rtt = self.rtt == 0 ? sample : self.rtt + (sample - self.rtt) * 0.1;
+    if self.rel == nil {
+      ret;
+    }
+    // What the packet carried has arrived: stop resending it.
+    num k = 0;
+    for k < self.rel.carried_count[slot] {
+      num id = self.rel.carried[slot * PER_PACKET + k];
+      num j = 0;
+      for j < self.rel.outbox.len() {
+        Outgoing o = self.rel.outbox.get(j);
+        if o.id == id {
+          free(o.data);
+          _ = self.rel.outbox.remove_at(j);
+          break;
+        }
+        j += 1;
+      }
+      k += 1;
+    }
+    self.rel.carried_count[slot] = 0;
+  }
+
+  // Marks the link up, ready for reliable messages.
+  open() {
+    self.up = true;
+    if self.rel == nil {
+      self.rel = reliable_new();
+    }
+  }
+
+  // Marks the link down and lets go of its messages.
+  drop() {
+    self.up = false;
+    if self.rel != nil {
+      reliable_free(self.rel);
+      self.rel = nil;
+    }
+  }
+
+  // Queues a reliable message; false when too many are waiting already.
+  queue(raw* data, num len) flag {
+    if self.rel == nil || self.rel.outbox.len() >= MAX_OUTBOX {
+      ret false;
+    }
+    u8* copy = malloc(max_num(len, 1));
+    memcpy(copy, data, len);
+    self.rel.outbox.push(
+      Outgoing{id = self.rel.next_out, data = copy, len = len, sent_at = -1}
+    );
+    self.rel.next_out = (self.rel.next_out + 1) & 0xFFFF;
+    ret true;
+  }
+
+  // Seconds to wait for an acknowledgement before sending again.
+  resend_after() f64 {
+    f64 wait = self.rtt * 1.5;
+    ret self.rtt == 0 ? 0.1 : (wait < 0.05 ? 0.05 : wait);
+  }
+
+  // True when a reliable message is due to go out.
+  reliable_due(f64 now) flag {
+    if self.rel == nil {
+      ret false;
+    }
+    f64 wait = self.resend_after();
+    num oldest = self.rel.outbox.len() > 0 ? self.rel.outbox.get(0).id : 0;
+    for o : self.rel.outbox {
+      if ((o.id - oldest) & 0xFFFF) >= IN_WINDOW {
+        ret false;
+      }
+      if o.sent_at < 0 || now - o.sent_at > wait {
+        ret true;
+      }
+    }
+    ret false;
+  }
+
+  // Writes the next packet of due reliable messages into `w`.
+  pack_reliable(ByteWriter* w, f64 now) {
+    self.header(w, .Reliable, now);
+    num slot = ((self.next_seq - 1) & 0xFFFF) % SENT_WINDOW;
+    f64 wait = self.resend_after();
+    num room = MAX_PACKET - HEADER_SIZE - 1;
+    num count_at = w.len();
+    w.put_u8(0);
+    num count = 0;
+    // The outbox stays in the order messages were queued, so its first is
+    // the oldest not yet acknowledged. Nothing goes further ahead of it
+    // than the other side keeps waiting for its turn: a message it had to
+    // throw away would count as delivered once its packet was acknowledged.
+    num oldest = self.rel.outbox.len() > 0 ? self.rel.outbox.get(0).id : 0;
+    num i = 0;
+    for i < self.rel.outbox.len() && count < PER_PACKET {
+      Outgoing* o = self.rel.outbox.get_ptr(i);
+      i += 1;
+      if ((o.id - oldest) & 0xFFFF) >= IN_WINDOW {
+        break;
+      }
+      if !(o.sent_at < 0 || now - o.sent_at > wait) || 4 + o.len > room {
+        continue;
+      }
+      w.put_u16(o.id);
+      w.put_u16(o.len);
+      w.put_bytes(o.data as raw*, o.len);
+      room -= 4 + o.len;
+      o.sent_at = now;
+      self.rel.carried[slot * PER_PACKET + count] = o.id;
+      count += 1;
+    }
+    w.ptr()[count_at] = count as u8;
+    self.rel.carried_count[slot] = count;
+  }
+
+  // Takes in a packet of reliable messages from `r`, reporting each in
+  // order, once, to `events`.
+  receive_reliable(ByteReader* r, Vec<NetEvent>* events, num peer) {
+    if self.rel == nil {
+      ret;
+    }
+    num count = r.get_u8();
+    num k = 0;
+    for k < count {
+      num id = r.get_u16();
+      num n = r.get_u16();
+      if !r.ok() || n > r.remaining() {
+        ret;
+      }
+      num ahead = (id - self.rel.next_in) & 0xFFFF;
+      Incoming* spot = self.rel.inbox.get_ptr(id % IN_WINDOW);
+      if ahead >= IN_WINDOW || spot.id == id {
+        // Already delivered, already waiting, or too far ahead to keep.
+        r.at += n;
+        k += 1;
+        continue;
+      }
+      u8* copy = malloc(max_num(n, 1));
+      _ = r.get_bytes(copy as raw*, n);
+      spot.id = id;
+      spot.data = copy;
+      spot.len = n;
+      k += 1;
+    }
+    for true {
+      Incoming* next = self.rel.inbox.get_ptr(self.rel.next_in % IN_WINDOW);
+      if next.id != self.rel.next_in {
+        break;
+      }
+      events.push(
+        NetEvent{
+          kind = .Message,
+          peer = peer,
+          data = next.data,
+          len = next.len,
+          reliable = true
+        }
+      );
+      next.id = -1;
+      next.data = nil;
+      self.rel.next_in = (self.rel.next_in + 1) & 0xFFFF;
+    }
+  }
+
+  // Sends due reliable messages, a few packets at most a frame.
+  flush_reliable(NetTransport* t, ByteWriter* w, f64 now) {
+    num packets = 0;
+    for packets < 4 && self.reliable_due(now) {
+      self.pack_reliable(w, now);
+      _ = t.send(self.addr, w.ptr() as raw*, w.len());
+      packets += 1;
+    }
   }
 
   // Seconds a packet takes there and back, smoothed.
@@ -208,23 +459,25 @@ fun read_header(ByteReader* r, PacketKind* kind, num* seq, num* ack, num* bits) 
   *seq = r.get_u16();
   *ack = r.get_u16();
   *bits = r.get_u32();
-  if !r.ok() || k > 5 {
+  if !r.ok() || k > 6 {
     ret false;
   }
-  PacketKind[6] kinds = [.Connect, .Accept, .Deny, .Data, .Keepalive, .Disconnect];
+  PacketKind[7] kinds = [.Connect, .Accept, .Deny, .Data, .Keepalive, .Disconnect, .Reliable];
   *kind = kinds[k];
   ret true;
 }
 
 fun push_event(Vec<NetEvent>* events, NetEventKind kind, num peer) {
-  events.push(NetEvent{kind = kind, peer = peer, data = nil, len = 0});
+  events.push(NetEvent{kind = kind, peer = peer, data = nil, len = 0, reliable = false});
 }
 
 fun push_message(Vec<NetEvent>* events, num peer, ByteReader* r) {
   num n = r.remaining();
   u8* copy = malloc(max_num(n, 1));
   _ = r.get_bytes(copy as raw*, n);
-  events.push(NetEvent{kind = .Message, peer = peer, data = copy, len = n});
+  events.push(
+    NetEvent{kind = .Message, peer = peer, data = copy, len = n, reliable = false}
+  );
 }
 
 // A server: listens on a port and keeps a link to each client.
@@ -240,7 +493,18 @@ pub compound NetServer {
 // Opens a server for up to `max_clients` on `port` (0 picks a free one)
 // in `out`. Why it failed, or "".
 pub fun net_server_open(NetServer* out, num port, num max_clients) str {
-  str why = net_open(&out.transport, port);
+  ret net_server_open_with(out, port, max_clients, net_perfect(), 1);
+}
+
+// `net_server_open` over a network as bad as `conditions`, for tests.
+pub fun net_server_open_with(
+  NetServer* out,
+  num port,
+  num max_clients,
+  NetConditions conditions,
+  num seed
+) str {
+  str why = net_open_with(&out.transport, port, conditions, seed);
   if len(why) > 0 {
     ret why;
   }
@@ -302,8 +566,9 @@ impl NetServer {
             self.reply(d.from, .Deny, now);
             continue;
           }
+          self.clients.get_ptr(peer).drop();
           *self.clients.get_ptr(peer) = link_new(d.from, now);
-          self.clients.get_ptr(peer).up = true;
+          self.clients.get_ptr(peer).open();
           push_event(events, .Connected, peer);
         }
         Link* l = self.clients.get_ptr(peer);
@@ -320,8 +585,10 @@ impl NetServer {
       l.heard(seq, ack, bits, now);
       if kind == .Data {
         push_message(events, peer, &r);
+      } elif kind == .Reliable {
+        l.receive_reliable(&r, events, peer);
       } elif kind == .Disconnect {
-        l.up = false;
+        l.drop();
         push_event(events, .Disconnected, peer);
       }
     }
@@ -329,9 +596,12 @@ impl NetServer {
     for i < self.clients.len() {
       Link* l = self.clients.get_ptr(i);
       if l.up && now - l.last_heard > NET_TIMEOUT {
-        l.up = false;
+        l.drop();
         push_event(events, .Disconnected, i);
-      } elif l.up && now - l.last_sent > KEEPALIVE_EVERY {
+      } elif l.up {
+        l.flush_reliable(&self.transport, &self.out, now);
+      }
+      if l.up && now - l.last_sent > KEEPALIVE_EVERY {
         l.header(&self.out, .Keepalive, now);
         _ = self.transport.send(l.addr, self.out.ptr() as raw*, self.out.len());
       }
@@ -355,6 +625,17 @@ impl NetServer {
     ret self.transport.send(l.addr, self.out.ptr() as raw*, self.out.len());
   }
 
+  // Queues the `len` bytes at `data` for client `peer`, to arrive once
+  // and in order however many packets are lost; false when `peer` isn't
+  // connected, too many are waiting, or it's too big for a packet.
+  pub send_reliable(num peer, raw* data, num len) flag {
+    if peer < 0 || peer >= self.clients.len() || len > MAX_PACKET - HEADER_SIZE - 5 {
+      ret false;
+    }
+    Link* l = self.clients.get_ptr(peer);
+    ret l.up && l.queue(data, len);
+  }
+
   // Tells every client goodbye and closes the port.
   pub close() {
     f64 now = monotonic_seconds();
@@ -365,6 +646,7 @@ impl NetServer {
         l.header(&self.out, .Disconnect, now);
         _ = self.transport.send(l.addr, self.out.ptr() as raw*, self.out.len());
       }
+      l.drop();
       i += 1;
     }
     self.clients.free();
@@ -418,7 +700,17 @@ pub compound NetClient {
 // Opens a client in `out` and starts joining the server at `server`. Why
 // it couldn't, or "".
 pub fun net_client_open(NetClient* out, NetAddr server) str {
-  str why = net_open(&out.transport, 0);
+  ret net_client_open_with(out, server, net_perfect(), 1);
+}
+
+// `net_client_open` over a network as bad as `conditions`, for tests.
+pub fun net_client_open_with(
+  NetClient* out,
+  NetAddr server,
+  NetConditions conditions,
+  num seed
+) str {
+  str why = net_open_with(&out.transport, 0, conditions, seed);
   if len(why) > 0 {
     ret why;
   }
@@ -473,13 +765,15 @@ impl NetClient {
       self.server.heard(seq, ack, bits, now);
       if kind == .Accept && self.joining {
         self.joining = false;
-        self.server.up = true;
+        self.server.open();
         self.slot = r.get_u16();
         push_event(events, .Connected, 0);
       } elif kind == .Data && self.server.up {
         push_message(events, 0, &r);
+      } elif kind == .Reliable && self.server.up {
+        self.server.receive_reliable(&r, events, 0);
       } elif kind == .Disconnect && self.server.up {
-        self.server.up = false;
+        self.server.drop();
         push_event(events, .Disconnected, 0);
       }
     }
@@ -491,8 +785,9 @@ impl NetClient {
         self.send_kind(.Connect, now);
       }
     } elif self.server.up {
+      self.server.flush_reliable(&self.transport, &self.out, now);
       if now - self.server.last_heard > NET_TIMEOUT {
-        self.server.up = false;
+        self.server.drop();
         push_event(events, .Disconnected, 0);
       } elif now - self.server.last_sent > KEEPALIVE_EVERY {
         self.send_kind(.Keepalive, now);
@@ -516,11 +811,22 @@ impl NetClient {
     );
   }
 
+  // Queues the `len` bytes at `data` for the server, to arrive once and
+  // in order however many packets are lost; false when not connected, too
+  // many are waiting, or it's too big for a packet.
+  pub send_reliable(raw* data, num len) flag {
+    if !self.server.up || len > MAX_PACKET - HEADER_SIZE - 5 {
+      ret false;
+    }
+    ret self.server.queue(data, len);
+  }
+
   // Tells the server goodbye and closes the port.
   pub close() {
     if self.server.up {
       self.send_kind(.Disconnect, monotonic_seconds());
     }
+    self.server.drop();
     self.out.free();
     self.transport.close();
   }
@@ -606,4 +912,76 @@ test "clients join a server, trade messages, and a full server turns the next aw
   net_events_clear(&events);
   clients[1].close();
   clients[2].close();
+}
+
+test "reliable messages arrive once and in order over a lossy network" {
+  NetConditions bad = NetConditions{latency = 0.02, jitter = 0.01, loss = 0.3};
+  NetServer server;
+  assert len(net_server_open_with(&server, 0, 4, bad, 11)) == 0, "expected the server open";
+  defer server.close();
+  NetClient client;
+  NetAddr at = net_addr("127.0.0.1", server.port()).unwrap();
+  assert len(net_client_open_with(&client, at, bad, 12)) == 0, "expected the client open";
+  defer client.close();
+  Vec<NetEvent> to_server;
+  to_server.init(64);
+  defer to_server.free();
+  Vec<NetEvent> to_client;
+  to_client.init(64);
+  defer to_client.free();
+  f64 until = monotonic_seconds() + 3;
+  for !client.connected() && monotonic_seconds() < until {
+    server.update(&to_server);
+    client.update(&to_client);
+    net_events_clear(&to_server);
+    net_events_clear(&to_client);
+    sleep_ms(1);
+  }
+  assert client.connected(), "expected the client in despite the loss";
+
+  num total = 300;
+  num sent = 0;
+  num next_server = 0;
+  num next_client = 0;
+  flag in_order = true;
+  until = monotonic_seconds() + 20;
+  for (next_server < total || next_client < total) && monotonic_seconds() < until {
+    // A few a frame each way, as a game would.
+    num k = 0;
+    for k < 5 && sent < total {
+      ByteWriter w = byte_writer(8);
+      w.put_u32(sent);
+      assert client.send_reliable(w.ptr() as raw*, w.len()), "expected the client's message queued";
+      assert server.send_reliable(client.slot, w.ptr() as raw*, w.len()), "expected the server's message queued";
+      w.free();
+      sent += 1;
+      k += 1;
+    }
+    server.update(&to_server);
+    client.update(&to_client);
+    for e : to_server {
+      if e.kind == .Message && e.reliable {
+        ByteReader r = byte_reader(e.data, e.len);
+        in_order = in_order && r.get_u32() == next_server;
+        next_server += 1;
+      }
+    }
+    for e : to_client {
+      if e.kind == .Message && e.reliable {
+        ByteReader r = byte_reader(e.data, e.len);
+        in_order = in_order && r.get_u32() == next_client;
+        next_client += 1;
+      }
+    }
+    net_events_clear(&to_server);
+    net_events_clear(&to_client);
+    sleep_ms(1);
+  }
+  assert in_order, "expected every message in the order it was sent";
+  assert next_server == total && next_client == total, format(
+    "expected all {num} each way, got {num} and {num}",
+    total,
+    next_server,
+    next_client
+  );
 }
