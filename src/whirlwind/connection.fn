@@ -19,10 +19,15 @@
 // every packet after that, but for the handshake's own, is sealed with
 // AES-256-GCM: its payload encrypted, its header authenticated, under a
 // nonce made from a counter that never repeats. A packet that fails the
-// check, or comes unsealed on a sealed link, is dropped. This keeps
-// packets private and untampered; it doesn't prove who the server is,
-// which needs its key known ahead, as a matchmaking service would hand
-// out.
+// check, or comes unsealed on a sealed link, is dropped.
+//
+// The server also holds a lasting identity key, and both sides mix a
+// second agreement into the keys: the client's one-time key with the
+// server's identity. A client that knows that identity ahead (pinned,
+// from a matchmaking service or an earlier visit) uses it rather than
+// what the server says, so only the real server can make keys that
+// match. A client counts as connected only once the server's first
+// sealed packet opens, so an impostor never gets that far.
 //
 // Both sides call `update` once a frame: it reads what arrived, reports
 // it as events, resends what wasn't acknowledged, keeps quiet connections
@@ -245,11 +250,38 @@ fun direction_key(u8* shared, str label) Result<AeadKey, Error> {
   ret made;
 }
 
-// Starts sealing with the other side's public value `theirs`, `client`
-// saying which side this is. False when the keys couldn't be made.
-fun secure_start(Secure* s, u8* theirs, flag client) flag {
+// Starts sealing. `theirs` is the other side's one-time public value;
+// `identity` is the server's identity, given as its key pair on the
+// server and as its public value on the client. False when the keys
+// couldn't be made.
+fun secure_start(
+  Secure* s,
+  u8* theirs,
+  flag client,
+  X25519Key* identity_pair,
+  u8* identity_public
+) flag {
+  u8[32] ephemeral;
+  u8[32] lasting;
+  if !x25519_shared(&s.mine, theirs, &ephemeral[0]) {
+    ret false;
+  }
+  // The server's identity with the client's one-time key: the client with
+  // its own secret and the server's public value, the server the other
+  // way round.
+  flag ok = client ? x25519_shared(&s.mine, identity_public, &lasting[0]) : x25519_shared(
+    identity_pair,
+    theirs,
+    &lasting[0]
+  );
+  if !ok {
+    ret false;
+  }
   u8[32] shared;
-  if !x25519_shared(&s.mine, theirs, &shared[0]) {
+  ok = hmac_sha256_bytes(&ephemeral[0], 32, &lasting[0], 32, &shared[0]);
+  memset(&ephemeral[0], 0, 32);
+  memset(&lasting[0], 0, 32);
+  if !ok {
     ret false;
   }
   let up = direction_key(&shared[0], "whirlwind client to server");
@@ -827,6 +859,8 @@ pub compound NetServer {
   u8[1200] buf;
   // A received packet's payload, opened.
   u8[1200] plain;
+  // Its lasting identity, which clients may know ahead.
+  X25519Key identity;
 }
 
 // Opens a server for up to `max_clients` on `port` (0 picks a free one)
@@ -855,12 +889,30 @@ pub fun net_server_open_with(
     i += 1;
   }
   out.out = byte_writer(MAX_PACKET);
+  let id = x25519_generate();
+  if id.is_err() {
+    out.transport.close();
+    ret "could not make the server's identity key";
+  }
+  out.identity = id.unwrap();
   ret "";
 }
 
 impl NetServer {
   pub port() num {
     ret self.transport.port();
+  }
+
+  // Takes `identity` as this server's lasting identity in place of the
+  // one it made, so clients that pinned it before recognise it again.
+  // Set it before any client connects.
+  pub set_identity(X25519Key identity) {
+    self.identity = identity;
+  }
+
+  // The identity's public value, 32 bytes, for clients to pin.
+  pub identity_public() u8* {
+    ret &self.identity.public[0];
   }
 
   // How many clients are connected.
@@ -914,7 +966,8 @@ impl NetServer {
           *self.clients.get_ptr(peer) = link_new(d.from, now);
           Link* fresh = self.clients.get_ptr(peer);
           fresh.sec = secure_new();
-          if fresh.sec == nil || !secure_start(fresh.sec, &theirs[0], false) {
+          if fresh.sec == nil ||
+            !secure_start(fresh.sec, &theirs[0], false, &self.identity, nil) {
             fresh.drop();
             continue;
           }
@@ -926,6 +979,7 @@ impl NetServer {
         l.header(&self.out, .Accept, now);
         self.out.put_u16(peer);
         self.out.put_bytes(&l.sec.mine.public[0] as raw*, 32);
+        self.out.put_bytes(&self.identity.public[0] as raw*, 32);
         _ = l.transmit(&self.transport, &self.out);
         continue;
       }
@@ -1058,12 +1112,30 @@ pub compound NetClient {
   u8[1200] buf;
   // A received packet's payload, opened.
   u8[1200] plain;
+  // The server's identity: pinned ahead when `pinned`, otherwise as the
+  // server gave it.
+  u8[32] server_identity;
+  flag pinned;
+  // Keys made from the server's accept, awaiting its first sealed packet.
+  flag accepted;
 }
 
 // Opens a client in `out` and starts joining the server at `server`. Why
 // it couldn't, or "".
 pub fun net_client_open(NetClient* out, NetAddr server) str {
   ret net_client_open_with(out, server, net_perfect(), 1);
+}
+
+// `net_client_open`, joining only the server whose identity's public
+// value is the 32 bytes at `identity`: anyone else at that address never
+// gets the client connected.
+pub fun net_client_open_pinned(NetClient* out, NetAddr server, u8* identity) str {
+  str why = net_client_open_with(out, server, net_perfect(), 1);
+  if len(why) == 0 {
+    memcpy(&out.server_identity[0], identity, 32);
+    out.pinned = true;
+  }
+  ret why;
 }
 
 // `net_client_open` over a network as bad as `conditions`, for tests.
@@ -1087,6 +1159,8 @@ pub fun net_client_open_with(
   out.joining = true;
   out.joining_since = now;
   out.slot = -1;
+  out.pinned = false;
+  out.accepted = false;
   out.out = byte_writer(MAX_PACKET);
   ret "";
 }
@@ -1095,6 +1169,12 @@ impl NetClient {
   // True once the server has let this client in, until it leaves.
   pub connected() flag {
     ret self.server.up;
+  }
+
+  // The server's identity's public value, 32 bytes: the one pinned, or
+  // once connected the one the server gave, to pin for next time.
+  pub server_identity() u8* {
+    ret &self.server_identity[0];
   }
 
   pub link() Link* {
@@ -1131,24 +1211,45 @@ impl NetClient {
         continue;
       }
       if kind == .Accept {
-        if !self.joining {
+        if !self.joining || self.accepted {
           continue;
         }
         num slot = r.get_u16();
         u8[32] theirs;
+        u8[32] claimed;
         if !r.get_bytes(&theirs[0] as raw*, 32) ||
-          !secure_start(self.server.sec, &theirs[0], true) {
+          !r.get_bytes(&claimed[0] as raw*, 32) {
+          continue;
+        }
+        if !self.pinned {
+          memcpy(&self.server_identity[0], &claimed[0], 32);
+        }
+        if !secure_start(
+          self.server.sec,
+          &theirs[0],
+          true,
+          nil,
+          &self.server_identity[0]
+        ) {
           continue;
         }
         self.server.heard(seq, ack, bits, now);
-        self.joining = false;
-        self.server.open();
+        self.accepted = true;
         self.slot = slot;
-        push_event(events, .Connected, 0);
         continue;
       }
       if !self.server.unseal(&self.buf[0], d.len, kind, &self.plain[0], &r) {
         continue;
+      }
+      if self.joining {
+        // The server's first sealed packet: its keys match, so it is who
+        // it should be.
+        if !self.accepted {
+          continue;
+        }
+        self.joining = false;
+        self.server.open();
+        push_event(events, .Connected, 0);
       }
       self.server.heard(seq, ack, bits, now);
       if kind == .Data && self.server.up {
@@ -1165,7 +1266,9 @@ impl NetClient {
         self.joining = false;
         push_event(events, .Disconnected, 0);
       } elif now - self.server.last_sent > CONNECT_EVERY {
-        self.send_kind(.Connect, now);
+        // Once accepted, a sealed keepalive rather than asking again: it
+        // lets the server fall quiet long enough to answer sealed too.
+        self.send_kind(self.accepted ? .Keepalive : .Connect, now);
       }
     } elif self.server.up {
       self.server.watch_flow(now);
@@ -1520,4 +1623,52 @@ test "a sealed link drops a packet sent in the clear, and opens one sealed" {
   }
   assert real_seen == 1, "expected the sealed message delivered";
   assert forged_seen == 0, "expected the unsealed one dropped";
+}
+
+// Updates a server and a client until the client connects or `seconds`
+// pass; true when it connected.
+fun try_join(NetServer* server, NetClient* client, f64 seconds) flag {
+  Vec<NetEvent> a;
+  a.init(8);
+  defer a.free();
+  Vec<NetEvent> b;
+  b.init(8);
+  defer b.free();
+  f64 until = monotonic_seconds() + seconds;
+  for !client.connected() && monotonic_seconds() < until {
+    server.update(&a);
+    client.update(&b);
+    net_events_clear(&a);
+    net_events_clear(&b);
+    sleep_ms(1);
+  }
+  ret client.connected();
+}
+
+test "a client that pins the server's identity joins it, and not an impostor at its address" {
+  NetServer real;
+  assert len(net_server_open(&real, 0, 2)) == 0, "expected the server open";
+  defer real.close();
+  NetAddr at = net_addr("127.0.0.1", real.port()).unwrap();
+  // First contact, nothing pinned: it learns the identity.
+  NetClient first;
+  assert len(net_client_open(&first, at)) == 0, "expected the client open";
+  defer first.close();
+  assert try_join(&real, &first, 2), "expected a first visit to join";
+  assert memcmp(first.server_identity(), real.identity_public(), 32) == 0, "expected the identity learned";
+  // Pinned to that identity: joins the same server again.
+  NetClient again;
+  assert len(net_client_open_pinned(&again, at, real.identity_public())) == 0, "expected the client open";
+  defer again.close();
+  assert try_join(&real, &again, 2), "expected the pinned client to join the real server";
+  // An impostor on another port, with its own identity: a client pinned
+  // to the real one never gets in.
+  NetServer fake;
+  assert len(net_server_open(&fake, 0, 2)) == 0, "expected the impostor open";
+  defer fake.close();
+  NetAddr fake_at = net_addr("127.0.0.1", fake.port()).unwrap();
+  NetClient fooled;
+  assert len(net_client_open_pinned(&fooled, fake_at, real.identity_public())) == 0, "expected the client open";
+  defer fooled.close();
+  assert !try_join(&fake, &fooled, 1), "expected the impostor turned down";
 }
