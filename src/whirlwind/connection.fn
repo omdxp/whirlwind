@@ -22,6 +22,10 @@
 // queues it until a packet carrying it is acknowledged, resending it a
 // little after each round trip, and the other side receives reliable
 // messages exactly once and in the order they were sent.
+//
+// Unreliable messages travel on a channel, a number from 0 to 255 the
+// event carries, so the engine's own traffic (replication, on
+// `CHANNEL_REPLICATION`) and the game's (channel 0 by default) don't mix.
 
 use transport;
 use net_host;
@@ -44,6 +48,10 @@ const f64 CONNECT_EVERY = 0.1;
 const num HEADER_SIZE = 13;
 // Sent packets remembered to match acknowledgements against.
 const num SENT_WINDOW = 256;
+// The channel `send` uses.
+pub const num CHANNEL_GAME = 0;
+// The channel replication snapshots and their acknowledgements use.
+pub const num CHANNEL_REPLICATION = 255;
 // Reliable messages one side may have waiting before `send_reliable`
 // refuses more.
 const num MAX_OUTBOX = 1024;
@@ -94,6 +102,9 @@ pub compound NetEvent {
   num len;
   // Sent with `send_reliable`.
   flag reliable;
+  // The channel an unreliable message came on; `CHANNEL_GAME` for
+  // reliable ones.
+  num channel;
 }
 
 // Frees the messages `events` hold and empties it for the next frame.
@@ -425,7 +436,8 @@ impl Link {
           peer = peer,
           data = next.data,
           len = next.len,
-          reliable = true
+          reliable = true,
+          channel = CHANNEL_GAME
         }
       );
       next.id = -1;
@@ -468,15 +480,28 @@ fun read_header(ByteReader* r, PacketKind* kind, num* seq, num* ack, num* bits) 
 }
 
 fun push_event(Vec<NetEvent>* events, NetEventKind kind, num peer) {
-  events.push(NetEvent{kind = kind, peer = peer, data = nil, len = 0, reliable = false});
+  events.push(
+    NetEvent{kind = kind, peer = peer, data = nil, len = 0, reliable = false, channel = 0}
+  );
 }
 
 fun push_message(Vec<NetEvent>* events, num peer, ByteReader* r) {
+  num channel = r.get_u8();
   num n = r.remaining();
+  if !r.ok() {
+    ret;
+  }
   u8* copy = malloc(max_num(n, 1));
   _ = r.get_bytes(copy as raw*, n);
   events.push(
-    NetEvent{kind = .Message, peer = peer, data = copy, len = n, reliable = false}
+    NetEvent{
+      kind = .Message,
+      peer = peer,
+      data = copy,
+      len = n,
+      reliable = false,
+      channel = channel
+    }
   );
 }
 
@@ -613,7 +638,12 @@ impl NetServer {
   // may be lost; false when it's too big for a packet or `peer` isn't
   // connected.
   pub send(num peer, raw* data, num len) flag {
-    if peer < 0 || peer >= self.clients.len() || len > MAX_PACKET - HEADER_SIZE {
+    ret self.send_on(peer, CHANNEL_GAME, data, len);
+  }
+
+  // `send` on `channel`.
+  pub send_on(num peer, num channel, raw* data, num len) flag {
+    if peer < 0 || peer >= self.clients.len() || len > MAX_PACKET - HEADER_SIZE - 1 {
       ret false;
     }
     Link* l = self.clients.get_ptr(peer);
@@ -621,6 +651,7 @@ impl NetServer {
       ret false;
     }
     l.header(&self.out, .Data, monotonic_seconds());
+    self.out.put_u8(channel);
     self.out.put_bytes(data, len);
     ret self.transport.send(l.addr, self.out.ptr() as raw*, self.out.len());
   }
@@ -799,10 +830,16 @@ impl NetClient {
   // be lost; false when it's too big for a packet or this client isn't
   // connected.
   pub send(raw* data, num len) flag {
-    if !self.server.up || len > MAX_PACKET - HEADER_SIZE {
+    ret self.send_on(CHANNEL_GAME, data, len);
+  }
+
+  // `send` on `channel`.
+  pub send_on(num channel, raw* data, num len) flag {
+    if !self.server.up || len > MAX_PACKET - HEADER_SIZE - 1 {
       ret false;
     }
     self.server.header(&self.out, .Data, monotonic_seconds());
+    self.out.put_u8(channel);
     self.out.put_bytes(data, len);
     ret self.transport.send(
       self.server.addr,

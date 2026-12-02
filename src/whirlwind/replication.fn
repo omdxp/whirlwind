@@ -1,0 +1,555 @@
+// Replication: the server's view of the shared world, mirrored on every
+// client. Game code gives each replicated object a network id and, each
+// network tick, its state as bytes (written with `std.bytes`); the client
+// reads the same bytes back. What the bytes mean stays with the game.
+//
+// The server sends each client a snapshot every tick, but only what
+// changed since the last snapshot that client acknowledged, plus what was
+// removed. The client rebuilds the whole state from that snapshot and the
+// one it was measured against, keeps the last few, and acknowledges each.
+// A lost snapshot costs nothing but freshness: the next one is measured
+// against a snapshot the client is known to have.
+//
+// A snapshot message on `CHANNEL_REPLICATION`:
+//
+// u32 tick       this snapshot's number
+// u32 baseline   the snapshot it's measured against, or NO_BASELINE
+// u16 removed    then that many u32 ids
+// u16 changed    then that many: u32 id, u16 length, that many bytes
+//
+// and the acknowledgement back is just the u32 tick.
+
+use connection;
+use transport;
+use std.bytes;
+use std.vec;
+use std.option;
+use std.c.mem;
+use std.math;
+
+const num NO_BASELINE = 0xFFFFFFFF;
+// Snapshots each side remembers, by tick.
+const num HISTORY = 32;
+// Bytes a snapshot message may take.
+const num SNAPSHOT_ROOM = MAX_PACKET - 14;
+
+// One replicated object's state: its network id and bytes.
+pub compound Blob {
+  num id;
+  u8* data;
+  num len;
+}
+
+fun blob_copy(num id, u8* data, num len) Blob {
+  u8* copy = malloc(max_num(len, 1));
+  memcpy(copy, data, len);
+  ret Blob{id = id, data = copy, len = len};
+}
+
+fun blob_same(Blob a, u8* data, num len) flag {
+  ret a.len == len && (len == 0 || memcmp(a.data, data, len) == 0);
+}
+
+// Every object's state at one tick, sorted by id.
+compound Snapshot {
+  num tick;
+  Vec<Blob> items;
+}
+
+fun snapshot_empty(num tick) Snapshot {
+  Snapshot s;
+  s.tick = tick;
+  s.items.init(16);
+  ret s;
+}
+
+fun snapshot_clone(Snapshot* from, num tick) Snapshot {
+  Snapshot s = snapshot_empty(tick);
+  for b : from.items {
+    s.items.push(blob_copy(b.id, b.data, b.len));
+  }
+  ret s;
+}
+
+impl Snapshot {
+  // Where `id` is, or where it would go when absent (as -1 - place).
+  find(num id) num {
+    num lo = 0;
+    num hi = self.items.len();
+    for lo < hi {
+      num mid = (lo + hi) / 2;
+      num at = self.items.get(mid).id;
+      if at == id {
+        ret mid;
+      }
+      if at < id {
+        lo = mid + 1;
+      } else {
+        hi = mid;
+      }
+    }
+    ret -1 - lo;
+  }
+
+  put(num id, u8* data, num len) {
+    num at = self.find(id);
+    if at >= 0 {
+      Blob* b = self.items.get_ptr(at);
+      free(b.data);
+      *b = blob_copy(id, data, len);
+    } else {
+      self.items.insert(-1 - at, blob_copy(id, data, len));
+    }
+  }
+
+  take_out(num id) {
+    num at = self.find(id);
+    if at >= 0 {
+      free(self.items.get(at).data);
+      _ = self.items.remove_at(at);
+    }
+  }
+
+  clear() {
+    for b : self.items {
+      free(b.data);
+    }
+    self.items.clear();
+  }
+
+  free() {
+    self.clear();
+    self.items.free();
+  }
+}
+
+// A ring of the last `HISTORY` snapshots, by tick.
+compound History {
+  Vec<Snapshot> ring;
+}
+
+fun history_new() History {
+  History h;
+  h.ring.init(HISTORY);
+  num i = 0;
+  for i < HISTORY {
+    h.ring.push(snapshot_empty(-1));
+    i += 1;
+  }
+  ret h;
+}
+
+impl History {
+  // The snapshot of `tick`, when still remembered.
+  at(num tick) Snapshot* {
+    Snapshot* s = self.ring.get_ptr(tick % HISTORY);
+    ret s.tick == tick ? s : nil;
+  }
+
+  // Keeps `s`, in place of whatever was in its slot.
+  keep(Snapshot s) {
+    Snapshot* slot = self.ring.get_ptr(s.tick % HISTORY);
+    slot.free();
+    *slot = s;
+  }
+
+  forget() {
+    num i = 0;
+    for i < HISTORY {
+      Snapshot* s = self.ring.get_ptr(i);
+      s.clear();
+      s.tick = -1;
+      i += 1;
+    }
+  }
+
+  free() {
+    for s : self.ring {
+      Snapshot copy = s;
+      copy.free();
+    }
+    self.ring.free();
+  }
+}
+
+// Takes the events on `CHANNEL_REPLICATION` out of `events`, calling
+// `each` with them, and leaves the game's.
+fun take_replication(Vec<NetEvent>* events, closure(NetEvent) void each) {
+  num i = 0;
+  for i < events.len() {
+    NetEvent e = events.get(i);
+    if e.kind == .Message && !e.reliable && e.channel == CHANNEL_REPLICATION {
+      each(e);
+      free(e.data);
+      _ = events.remove_at(i);
+    } else {
+      i += 1;
+    }
+  }
+}
+
+compound PeerView {
+  // What this client will have rebuilt for each recent tick sent to it.
+  History sent;
+  // The newest tick it acknowledged, or -1.
+  num acked;
+}
+
+pub compound ReplicationServer {
+  num tick;
+  Snapshot current;
+  Vec<PeerView> peers;
+  ByteWriter out;
+  // The size of the last snapshot sent to each client, for tests and tools.
+  Vec<num> last_size;
+}
+
+// Replication for a server of up to `max_clients`.
+pub fun replication_server(num max_clients) ReplicationServer {
+  ReplicationServer r;
+  r.tick = 1;
+  r.current = snapshot_empty(0);
+  r.peers.init(max_clients);
+  r.last_size.init(max_clients);
+  num i = 0;
+  for i < max_clients {
+    r.peers.push(PeerView{sent = history_new(), acked = -1});
+    r.last_size.push(0);
+    i += 1;
+  }
+  r.out = byte_writer(MAX_PACKET);
+  ret r;
+}
+
+impl ReplicationServer {
+  // Sets object `id`'s state to the `len` bytes at `data`.
+  pub set(num id, raw* data, num len) {
+    self.current.put(id, data as u8*, len);
+  }
+
+  // Takes object `id` out of the world.
+  pub remove(num id) {
+    self.current.take_out(id);
+  }
+
+  // Takes acknowledgements out of `events`, and starts a joining or
+  // leaving client's view over. Call after `server.update`.
+  pub absorb(Vec<NetEvent>* events) {
+    for e : *events {
+      if (e.kind == .Connected || e.kind == .Disconnected) && e.peer < self.peers.len() {
+        PeerView* p = self.peers.get_ptr(e.peer);
+        p.sent.forget();
+        p.acked = -1;
+      }
+    }
+    let on_ack = fun(NetEvent e) {
+      if e.peer >= self.peers.len() || e.len < 4 {
+        ret;
+      }
+      ByteReader r = byte_reader(e.data, e.len);
+      num tick = r.get_u32();
+      PeerView* p = self.peers.get_ptr(e.peer);
+      if p.acked < 0 || tick > p.acked {
+        p.acked = tick;
+      }
+    };
+    take_replication(events, on_ack);
+    on_ack.free();
+  }
+
+  // Sends this tick's snapshot to every connected client and moves on to
+  // the next tick. Call at the network rate.
+  pub send(NetServer* server) {
+    num peer = 0;
+    for peer < self.peers.len() {
+      if server.link(peer).up {
+        self.send_to(server, peer);
+      }
+      peer += 1;
+    }
+    self.tick += 1;
+  }
+
+  send_to(NetServer* server, num peer) {
+    PeerView* p = self.peers.get_ptr(peer);
+    Snapshot none = snapshot_empty(-1);
+    defer none.free();
+    Snapshot* base = p.acked >= 0 ? p.sent.at(p.acked) : nil;
+    flag has_base = base != nil;
+    if !has_base {
+      base = &none;
+    }
+    // What the client will have once it takes this snapshot in.
+    Snapshot after = snapshot_clone(base, self.tick);
+    ByteWriter* w = &self.out;
+    w.clear();
+    w.put_u32(self.tick);
+    w.put_u32(has_base ? base.tick : NO_BASELINE);
+    num removed_at = w.len();
+    w.put_u16(0);
+    num removed = 0;
+    for b : base.items {
+      if self.current.find(b.id) < 0 && w.len() + 4 <= SNAPSHOT_ROOM - 2 {
+        w.put_u32(b.id);
+        after.take_out(b.id);
+        removed += 1;
+      }
+    }
+    w.ptr()[removed_at] = (removed & 255) as u8;
+    w.ptr()[removed_at + 1] = ((removed >> 8) & 255) as u8;
+    num changed_at = w.len();
+    w.put_u16(0);
+    num changed = 0;
+    for b : self.current.items {
+      num was = base.find(b.id);
+      if was >= 0 && blob_same(base.items.get(was), b.data, b.len) {
+        continue;
+      }
+      if w.len() + 6 + b.len > SNAPSHOT_ROOM {
+        continue;
+      }
+      w.put_u32(b.id);
+      w.put_u16(b.len);
+      w.put_bytes(b.data as raw*, b.len);
+      after.put(b.id, b.data, b.len);
+      changed += 1;
+    }
+    w.ptr()[changed_at] = (changed & 255) as u8;
+    w.ptr()[changed_at + 1] = ((changed >> 8) & 255) as u8;
+    p.sent.keep(after);
+    *self.last_size.get_ptr(peer) = w.len();
+    _ = server.send_on(peer, CHANNEL_REPLICATION, w.ptr() as raw*, w.len());
+  }
+
+  pub free() {
+    self.current.free();
+    for p : self.peers {
+      PeerView copy = p;
+      copy.sent.free();
+    }
+    self.peers.free();
+    self.last_size.free();
+    self.out.free();
+  }
+}
+
+pub compound ReplicationClient {
+  History got;
+  // The newest snapshot rebuilt, or -1 before any.
+  num latest;
+  ByteWriter out;
+}
+
+pub fun replication_client() ReplicationClient {
+  ReplicationClient r;
+  r.got = history_new();
+  r.latest = -1;
+  r.out = byte_writer(8);
+  ret r;
+}
+
+impl ReplicationClient {
+  // Takes snapshots out of `events`, rebuilds each and acknowledges it.
+  // Call after `client.update`.
+  pub absorb(NetClient* client, Vec<NetEvent>* events) {
+    for e : *events {
+      if e.kind == .Disconnected {
+        self.got.forget();
+        self.latest = -1;
+      }
+    }
+    let on_snapshot = fun(NetEvent e) {
+      self.take_in(client, e.data, e.len);
+    };
+    take_replication(events, on_snapshot);
+    on_snapshot.free();
+  }
+
+  take_in(NetClient* client, u8* data, num len) {
+    ByteReader r = byte_reader(data, len);
+    num tick = r.get_u32();
+    num baseline = r.get_u32();
+    if !r.ok() || (self.latest >= 0 && tick <= self.latest) {
+      ret;
+    }
+    Snapshot none = snapshot_empty(-1);
+    defer none.free();
+    Snapshot* base = &none;
+    if baseline != NO_BASELINE {
+      base = self.got.at(baseline);
+      if base == nil {
+        // Measured against a snapshot no longer here: wait for the next.
+        ret;
+      }
+    }
+    Snapshot next = snapshot_clone(base, tick);
+    num removed = r.get_u16();
+    num i = 0;
+    for i < removed && r.ok() {
+      next.take_out(r.get_u32());
+      i += 1;
+    }
+    num changed = r.get_u16();
+    i = 0;
+    for i < changed && r.ok() {
+      num id = r.get_u32();
+      num n = r.get_u16();
+      if n > r.remaining() {
+        r.failed = true;
+        break;
+      }
+      next.put(id, r.data + r.at, n);
+      r.at += n;
+      i += 1;
+    }
+    if !r.ok() {
+      next.free();
+      ret;
+    }
+    self.got.keep(next);
+    self.latest = tick;
+    self.out.clear();
+    self.out.put_u32(tick);
+    _ = client.send_on(
+      CHANNEL_REPLICATION,
+      self.out.ptr() as raw*,
+      self.out.len()
+    );
+  }
+
+  // The newest snapshot's tick, or -1 before any arrived.
+  pub tick() num {
+    ret self.latest;
+  }
+
+  // How many objects the newest snapshot holds.
+  pub count() num {
+    Snapshot* s = self.newest();
+    ret s == nil ? 0 : s.items.len();
+  }
+
+  // The `i`th object of the newest snapshot, in id order.
+  pub at(num i) Blob {
+    ret self.newest().items.get(i);
+  }
+
+  // Object `id`'s state in the newest snapshot, or none.
+  pub get(num id) Option<Blob> {
+    Snapshot* s = self.newest();
+    if s == nil {
+      ret .None;
+    }
+    num at = s.find(id);
+    ret at >= 0 ? .Some(s.items.get(at)) : .None;
+  }
+
+  pub free() {
+    self.got.free();
+    self.out.free();
+  }
+
+  newest() Snapshot* {
+    ret self.latest < 0 ? nil : self.got.at(self.latest);
+  }
+}
+
+fun set_str(ReplicationServer* rep, num id, str text) {
+  rep.set(id, text as raw*, len(text));
+}
+
+fun holds(ReplicationClient* view, num id, str text) flag {
+  let b = view.get(id);
+  ret b.is_some() && blob_same(b.unwrap(), text as u8*, len(text));
+}
+
+// Runs a server, a client and both sides of replication for `frames`
+// frames, sending a snapshot every other one.
+fun run_frames(
+  NetServer* server,
+  NetClient* client,
+  ReplicationServer* rep,
+  ReplicationClient* view,
+  num frames
+) {
+  Vec<NetEvent> events;
+  events.init(16);
+  defer events.free();
+  num f = 0;
+  for f < frames {
+    server.update(&events);
+    rep.absorb(&events);
+    net_events_clear(&events);
+    if f % 2 == 0 {
+      rep.send(server);
+    }
+    client.update(&events);
+    view.absorb(client, &events);
+    net_events_clear(&events);
+    sleep_ms(2);
+    f += 1;
+  }
+}
+
+fun replication_round(NetConditions conditions, num frames) {
+  NetServer server;
+  assert len(net_server_open_with(&server, 0, 2, conditions, 21)) == 0, "expected the server open";
+  defer server.close();
+  NetClient client;
+  NetAddr at = net_addr("127.0.0.1", server.port()).unwrap();
+  assert len(net_client_open_with(&client, at, conditions, 22)) == 0, "expected the client open";
+  defer client.close();
+  ReplicationServer rep = replication_server(2);
+  defer rep.free();
+  ReplicationClient view = replication_client();
+  defer view.free();
+  set_str(&rep, 1, "crate at 1,0,2");
+  set_str(&rep, 2, "fox at 0,0,5");
+  set_str(&rep, 3, "ball at 3,1,0");
+  run_frames(&server, &client, &rep, &view, frames);
+  assert view.count() == 3, format("expected all three objects, got {num}", view.count());
+  assert holds(&view, 1, "crate at 1,0,2") && holds(&view, 3, "ball at 3,1,0"), "expected their states";
+
+  set_str(&rep, 2, "fox at 1,0,4");
+  rep.remove(3);
+  set_str(&rep, 4, "door open");
+  run_frames(&server, &client, &rep, &view, frames);
+  assert view.count() == 3, format("expected three objects again, got {num}", view.count());
+  assert holds(&view, 2, "fox at 1,0,4"), "expected the fox moved";
+  assert view.get(3).is_none(), "expected the ball gone";
+  assert holds(&view, 4, "door open"), "expected the door added";
+  assert holds(&view, 1, "crate at 1,0,2"), "expected the crate kept";
+}
+
+test "a client mirrors the server's objects as they change, appear and go" {
+  replication_round(net_perfect(), 60);
+}
+
+test "with nothing changing, a snapshot holds no objects" {
+  NetServer server;
+  assert len(net_server_open(&server, 0, 1)) == 0, "expected the server open";
+  defer server.close();
+  NetClient client;
+  NetAddr at = net_addr("127.0.0.1", server.port()).unwrap();
+  assert len(net_client_open(&client, at)) == 0, "expected the client open";
+  defer client.close();
+  ReplicationServer rep = replication_server(1);
+  defer rep.free();
+  ReplicationClient view = replication_client();
+  defer view.free();
+  num id = 0;
+  for id < 20 {
+    set_str(&rep, id, "an object standing still");
+    id += 1;
+  }
+  run_frames(&server, &client, &rep, &view, 60);
+  assert view.count() == 20, "expected every object";
+  // Tick, baseline, and two empty counts.
+  assert rep.last_size.get(0) == 12, format(
+    "expected a bare snapshot, got {num} bytes",
+    rep.last_size.get(0)
+  );
+}
+
+test "replication holds up over a lossy network" {
+  replication_round(NetConditions{latency = 0.02, jitter = 0.01, loss = 0.3}, 150);
+}
