@@ -198,6 +198,24 @@ impl VkGfx {
         };
         num skin_pass = self.graph.pass("skinning", bend_meshes);
         self.graph.computes(skin_pass, bent);
+        // The clusters of virtual meshes each shadow cascade draws,
+        // picked first.
+        u64 picked_buffer = 0;
+        u64 draw_buffer = 0;
+        u64 seen_buffer = 0;
+        self.world.virtual_buffers(&picked_buffer, &draw_buffer, &seen_buffer);
+        num picked = self.graph.buffer("picked clusters", picked_buffer);
+        num picked_draw = self.graph.buffer("picked cluster draws", draw_buffer);
+        num seen = self.graph.buffer("seen clusters", seen_buffer);
+        let pick_shadow_clusters = fun() {
+          str failed = me.world.record_virtual_shadow_culling();
+          if len(failed) > 0 {
+            println_fmt("ww: virtual geometry: {str}", failed);
+          }
+        };
+        num shadow_cull_pass = self.graph.pass("virtual shadow culling", pick_shadow_clusters);
+        self.graph.computes(shadow_cull_pass, picked);
+        self.graph.computes(shadow_cull_pass, picked_draw);
         // The sun's shadow map next, then the world sampling it.
         num shadow = shadow_made.unwrap();
         let draw_shadows = fun() {
@@ -206,6 +224,8 @@ impl VkGfx {
         num shadow_pass = self.graph.pass("shadows", draw_shadows);
         self.graph.writes_depth(shadow_pass, shadow, true);
         self.graph.draws_from(shadow_pass, bent);
+        self.graph.draws_from(shadow_pass, picked);
+        self.graph.draws_from(shadow_pass, picked_draw);
         self.world.use_shadow_map(self.graph.vk_view(shadow));
         // Then each cluster's point lights, listed by a compute pass.
         u64 counts_buffer = 0;
@@ -221,18 +241,8 @@ impl VkGfx {
         self.graph.computes(cluster_pass, lists);
         // Then the clusters of virtual meshes seen last frame, picked to
         // be drawn with everything else.
-        u64 picked_buffer = 0;
-        u64 draw_buffer = 0;
-        u64 seen_buffer = 0;
-        self.world.virtual_buffers(&picked_buffer, &draw_buffer, &seen_buffer);
-        num picked = self.graph.buffer("picked clusters", picked_buffer);
-        num picked_draw = self.graph.buffer("picked cluster draws", draw_buffer);
-        num seen = self.graph.buffer("seen clusters", seen_buffer);
         let pick_clusters = fun() {
-          str failed = me.world.record_virtual_culling();
-          if len(failed) > 0 {
-            println_fmt("ww: occlusion culling: {str}", failed);
-          }
+          me.world.record_virtual_culling();
         };
         num cull_pass = self.graph.pass("virtual culling", pick_clusters);
         self.graph.computes(cull_pass, picked);

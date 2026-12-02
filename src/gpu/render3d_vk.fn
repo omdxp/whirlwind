@@ -966,27 +966,38 @@ impl Render3D {
     );
   }
 
-  // Records, in the compute pass being recorded, the picking of the
-  // clusters this frame draws first of the virtual meshes in view: those
-  // seen last frame. Returns what went wrong, or "".
-  pub record_virtual_culling() str {
+  // Records, in the compute pass being recorded, the start of the
+  // virtual meshes' frame: every copy queued, and the clusters each shadow
+  // cascade draws picked. A copy out of the camera's view still casts its
+  // shadow into it, so none are left out here; the GPU tests every
+  // cluster. Returns what went wrong, or "".
+  pub record_virtual_shadow_culling() str {
     VkContext* c = self.ctx;
     self.upload_frame();
-    Frustum f = frustum_of(self.view_proj);
     InstanceData* slots = self.instance_buffers[c.slot()].mapped as InstanceData*;
     for d : self.virtual_draws {
       if self.instance_count >= MAX_INSTANCES {
         break;
       }
-      if !f.sees_sphere(d.center, d.radius) {
-        continue;
-      }
       slots[self.instance_count] = d.data;
       self.virtual_geometry.queue(d.mesh, self.instance_count as u32);
       self.instance_count += 1;
     }
-    ret self.virtual_geometry.record_cull(
+    ret self.virtual_geometry.record_shadow_cull(
       self.frame_sets[c.slot()],
+      self.pixels_per_unit(),
+      &self.cascades.view_proj[0],
+      CASCADES,
+      SHADOW_SIZE
+    );
+  }
+
+  // Records, in the compute pass being recorded, the picking of the
+  // clusters this frame draws first of the virtual meshes in view: those
+  // seen last frame.
+  pub record_virtual_culling() {
+    self.virtual_geometry.record_cull(
+      self.frame_sets[self.ctx.slot()],
       self.pixels_per_unit()
     );
   }
@@ -1134,14 +1145,16 @@ impl Render3D {
 
   // Records the queued draws' depth from the sun into each cascade's part
   // of the shadow map, in the pass being recorded: what each cascade sees,
-  // one instanced draw per mesh.
+  // one instanced draw per mesh, and the virtual meshes' clusters the
+  // cascade picked.
   pub record_shadows() {
     VkContext* c = self.ctx;
     raw* cmd = c.cmd();
-    self.shadow_pipe.bind(c);
-    self.shadow_pipe.bind_set(c, self.frame_sets[c.slot()]);
     num i = 0;
     for i < CASCADES {
+      // Bound again each cascade: the virtual meshes' draw binds its own.
+      self.shadow_pipe.bind(c);
+      self.shadow_pipe.bind_set(c, self.frame_sets[c.slot()]);
       c.set_viewport_area(
         (i * SHADOW_SIZE) as u32,
         0,
@@ -1160,6 +1173,7 @@ impl Render3D {
         c.vk.CmdDrawIndexed(cmd, run.mesh.index_count, run.count, 0, 0, run.first);
       }
       runs.free();
+      self.virtual_geometry.record_shadow_draw(self.frame_sets[c.slot()], i, light);
       i += 1;
     }
   }
@@ -1401,6 +1415,10 @@ impl Render3D as Scene3D {
 
   pub drawn_clusters() num {
     ret self.virtual_geometry.picked_count();
+  }
+
+  pub shadow_clusters() num {
+    ret self.virtual_geometry.shadow_count();
   }
 
   pub drawn_meshes() num {

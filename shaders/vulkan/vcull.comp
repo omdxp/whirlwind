@@ -4,7 +4,10 @@
 // frame, one invocation per copy and cluster: the cluster whose own error
 // looks small enough from the eye but whose parent's doesn't, so exactly
 // one level is drawn on every part of the mesh, then only if it's inside
-// the view and not wholly facing away.
+// the view and not wholly facing away. Shadow cascades pick by the same
+// rule measured in their own texels, so detail too fine for the shadow
+// map isn't drawn into it, and test only their own view: the light sees
+// what faces away from the eye or hides behind something.
 //
 // In two phases. The first picks those also seen last frame, drawn first
 // to lay down most of the depth. The second tests every cluster against
@@ -24,27 +27,40 @@ layout(set = 3, binding = 0) uniform sampler2D pyramid;
 
 layout(push_constant) uniform Push {
   uint copy_count;
-  // Pixels a unit spans one unit away, and the most pixels a cluster's
-  // error may cover.
+  // Pixels a unit spans one unit away from the camera, and the most
+  // pixels a cluster's error may cover.
   float pixels_per_unit;
   float threshold;
   uint max_picked;
-  // 0 for the first phase, 1 for the second.
+  // 0 for the first phase, 1 for the second, 2 on for each shadow
+  // cascade.
   uint phase;
   // The pyramid's first level, in texels, and how many levels it has; no
   // levels when occlusion culling is off.
   uint pyramid_width;
   uint pyramid_height;
   uint pyramid_levels;
+  // For a shadow cascade, which sees straight on from the light, the
+  // texels a unit spans anywhere in its view.
+  float texels_per_unit;
+  float pad0;
+  float pad1;
+  float pad2;
+  // A shadow cascade's view from the light.
+  mat4 light_vp;
 } pc;
 
 const float NO_PARENT = 1e30;
 
 // How many pixels `error` covers seen over the sphere at `center` of
-// `radius`; huge from inside it.
+// `radius`; huge from inside it. A shadow cascade sees in parallel, so
+// its texels are the same at any distance.
 float projected(float error, vec3 center, float radius) {
   if (error <= 0.0) {
     return 0.0;
+  }
+  if (pc.phase >= 2u) {
+    return error * pc.texels_per_unit;
   }
   float dist = length(center - frame.eye.xyz) - radius;
   if (dist <= 0.0) {
@@ -53,9 +69,9 @@ float projected(float error, vec3 center, float radius) {
   return error * pc.pixels_per_unit / dist;
 }
 
-// False when the sphere is wholly outside one of the view's planes.
-bool in_view(vec3 center, float radius) {
-  mat4 m = frame.view_proj;
+// False when the sphere is wholly outside one of the planes of the view
+// `m`.
+bool in_view(mat4 m, vec3 center, float radius) {
   vec4 r0 = vec4(m[0][0], m[1][0], m[2][0], m[3][0]);
   vec4 r1 = vec4(m[0][1], m[1][1], m[2][1], m[3][1]);
   vec4 r2 = vec4(m[0][2], m[1][2], m[2][2], m[3][2]);
@@ -157,7 +173,22 @@ void main() {
   }
   vec3 center = (model * vec4(c.bounds.xyz, 1.0)).xyz;
   float radius = c.bounds.w * scale;
-  if (!in_view(center, radius)) {
+  if (pc.phase >= 2u) {
+    // The shadow map keeps the nearest depth toward the light, so only
+    // what faces the light casts; a cluster wholly turned away is left
+    // out. The light is far off, so every point sees it the same way.
+    if (c.cone.w <= 1.0) {
+      vec3 axis = normalize(mat3(model) * c.cone.xyz);
+      if (dot(axis, normalize(frame.light_dir.xyz)) >= c.cone.w) {
+        return;
+      }
+    }
+    if (in_view(pc.light_vp, center, radius)) {
+      pick(pc.phase, cp.instance, index);
+    }
+    return;
+  }
+  if (!in_view(frame.view_proj, center, radius)) {
     return;
   }
   float spread = c.cone.w;

@@ -1,8 +1,9 @@
 // The virtual geometry pool every virtual mesh lives in, as descriptor
 // set 2: its clusters, each cluster's triangle corners as vertex numbers,
 // and the vertices; then the clusters picked this frame, as which copy
-// and which cluster, the two indirect draws drawing them (those seen last
-// frame, drawn first, then those found only after), this frame's copies
+// and which cluster, the indirect draws drawing them (those seen last
+// frame, drawn first, then those found only after, then those each shadow
+// cascade sees), this frame's copies
 // of virtual meshes, and a bit per cluster of each copy saying whether it
 // was seen last frame. Only the culling shader writes; define `CULLING`
 // before including it there.
@@ -58,7 +59,7 @@ layout(std430, set = 2, binding = 3) PICKED_ACCESS buffer Picked {
   uvec2 picked[];
 };
 layout(std430, set = 2, binding = 4) PICKED_ACCESS buffer PickedDraws {
-  DrawCommand draws[2];
+  DrawCommand draws[5];
 };
 layout(std430, set = 2, binding = 5) readonly buffer Copies {
   VCopy copies[];

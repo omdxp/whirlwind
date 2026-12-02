@@ -12,6 +12,10 @@
 // tested against that, and those seen now but not drawn yet are drawn
 // second. Whether each cluster of each copy was seen is kept for the next
 // frame, a bit each.
+//
+// Shadow cascades pick their own clusters too, before the shadow map is
+// drawn: the same level as the camera's, so shadows match what casts
+// them, from whatever each cascade's view holds.
 
 use vkcontext;
 use vkpipeline;
@@ -23,6 +27,7 @@ use ..whirlwind.cluster;
 use ..whirlwind.virtual_mesh;
 use ..whirlwind.ranges;
 use pyramid_vk;
+use ..whirlwind.shadow;
 use std.vec;
 use std.result;
 use std.c.mem;
@@ -32,6 +37,9 @@ use std.c.mem;
 pub const num MAX_VIRTUAL_CLUSTERS = 1 << 17;
 pub const num MAX_VIRTUAL_CORNERS = 1 << 23;
 pub const num MAX_VIRTUAL_VERTICES = 1 << 21;
+// The lists clusters are picked into: the camera's two phases, then one
+// a shadow cascade.
+const num PHASES = 2 + CASCADES;
 // Clusters a frame can pick in each phase, and copies of virtual meshes
 // it can draw.
 pub const num MAX_PICKED = 1 << 20;
@@ -77,6 +85,9 @@ compound CullPush {
   u32 pyramid_width;
   u32 pyramid_height;
   u32 pyramid_levels;
+  f32 texels_per_unit;
+  f32[3] pad;
+  f32[16] light_vp;
 }
 
 // The indirect draw, as Vulkan reads it.
@@ -114,13 +125,18 @@ pub compound GpuVirtualGeometry {
   Ranges cluster_slots;
   Ranges corner_slots;
   Ranges vertex_slots;
-  // The clusters picked this frame, each phase's in its own half, and
-  // the two draws drawing them, written by the culling passes; the draws
-  // are host-visible so the counts can be read.
+  // The clusters picked this frame, each phase's in its own part, and
+  // the draws drawing them, written by the culling passes; the draws are
+  // host-visible so the counts can be read.
   GpuBuffer picked;
   GpuBuffer draw;
   // Whether each cluster of each copy was seen, a bit each.
   GpuBuffer seen;
+  // Each frame slot's copy of the draws as the frame before it left
+  // them, read once the slot's frame is done; and the counts read from
+  // it, a phase each.
+  GpuBuffer[2] counts;
+  u32[PHASES] last_counts;
   DepthPyramid* pyramid;
   // Clusters in the copy with the most, this frame.
   num widest;
@@ -131,6 +147,8 @@ pub compound GpuVirtualGeometry {
   u64[2] sets;
   GpuPipeline cull_pipe;
   GpuPipeline draw_pipe;
+  // Draws a cascade's picked clusters' depth into the shadow map.
+  GpuPipeline shadow_pipe;
   Vec<VirtualCopy> copies;
   // The most pixels a cluster's error may cover.
   f32 threshold;
@@ -226,13 +244,13 @@ fun geometry_buffers(VkContext* c, GpuVirtualGeometry* g) flag {
   let corners = c.device_buffer((MAX_VIRTUAL_CORNERS * 4) as u64, pooled);
   let vertices = c.device_buffer((MAX_VIRTUAL_VERTICES* VERTEX_BYTES) as u64, pooled);
   let picked = c.device_buffer(
-    (2 * MAX_PICKED * 8) as u64,
+    (PHASES * MAX_PICKED * 8) as u64,
     VK_BUFFER_USAGE_STORAGE_BUFFER_BIT
   );
   let seen = c.device_buffer((MAX_SEEN / 8) as u64, pooled);
   let draw = c.host_buffer(
-    (2 * sizeof(DrawCommand)) as u64,
-    VK_BUFFER_USAGE_STORAGE_BUFFER_BIT | VK_BUFFER_USAGE_INDIRECT_BUFFER_BIT | VK_BUFFER_USAGE_TRANSFER_DST_BIT
+    (PHASES * sizeof(DrawCommand)) as u64,
+    VK_BUFFER_USAGE_STORAGE_BUFFER_BIT | VK_BUFFER_USAGE_INDIRECT_BUFFER_BIT | VK_BUFFER_USAGE_TRANSFER_DST_BIT | VK_BUFFER_USAGE_TRANSFER_SRC_BIT
   );
   if clusters.is_ok() {
     g.clusters = clusters.unwrap();
@@ -256,11 +274,11 @@ fun geometry_buffers(VkContext* c, GpuVirtualGeometry* g) flag {
     draw.is_err() || seen.is_err() {
     ret false;
   }
-  // Every picked cluster is drawn with room for its most triangles; the
-  // second phase's clusters are in the second half of the list.
+  // Every picked cluster is drawn with room for its most triangles; each
+  // phase's clusters are in their own part of the list.
   DrawCommand* cmds = g.draw.mapped as DrawCommand*;
   num phase = 0;
-  for phase < 2 {
+  for phase < PHASES {
     cmds[phase] = DrawCommand{
       vertex_count = (CLUSTER_TRIANGLES * 3) as u32,
       instance_count = 0,
@@ -283,6 +301,15 @@ fun geometry_buffers(VkContext* c, GpuVirtualGeometry* g) flag {
       ret false;
     }
     g.copy_buffers[f] = copies.unwrap();
+    let counts = c.host_buffer(
+      (PHASES * sizeof(DrawCommand)) as u64,
+      VK_BUFFER_USAGE_TRANSFER_DST_BIT
+    );
+    if counts.is_err() {
+      ret false;
+    }
+    g.counts[f] = counts.unwrap();
+    memset(g.counts[f].mapped, 0, PHASES * sizeof(DrawCommand));
     f += 1;
   }
   ret true;
@@ -348,6 +375,24 @@ pub fun gpu_virtual_geometry_new(
     ret .Err(pipe.unwrap_err());
   }
   g.draw_pipe = pipe.unwrap();
+  PipelineDesc sd = PipelineDesc{
+    vert = &VSHADOW_VERT_SPV[0],
+    vert_words = VSHADOW_VERT_SPV_WORDS,
+    frag = nil,
+    push_size = 64,
+    set_layouts = [frame_layout, material_layout, g.layout, 0],
+    set_count = 3,
+    depth = true,
+    depth_only = true,
+    depth_bias = 1.25,
+    depth_slope_bias = 1.75,
+  };
+  let shadow_pipe = gpu_pipeline_build(c, &sd);
+  if shadow_pipe.is_err() {
+    g.free();
+    ret .Err(shadow_pipe.unwrap_err());
+  }
+  g.shadow_pipe = shadow_pipe.unwrap();
   ret .Ok(g);
 }
 
@@ -453,8 +498,16 @@ impl GpuVirtualGeometry {
     });
   }
 
+  // Starts a frame: this slot's last frame is done, so the counts it
+  // copied are ready.
   pub begin_frame() {
     self.copies.clear();
+    DrawCommand* seen = self.counts[self.ctx.slot()].mapped as DrawCommand*;
+    num phase = 0;
+    for phase < PHASES {
+      self.last_counts[phase] = seen[phase].instance_count;
+      phase += 1;
+    }
   }
 
   // Queues a copy of `mesh`, its instance already written at `instance`
@@ -469,25 +522,45 @@ impl GpuVirtualGeometry {
     ret self.copies.len();
   }
 
-  // Clusters a recent frame drew, both phases together.
+  // Clusters a recent frame drew for the camera, both phases together.
   pub picked_count() num {
-    DrawCommand* cmds = self.draw.mapped as DrawCommand*;
-    ret (cmds[0].instance_count + cmds[1].instance_count) as num;
+    ret (self.last_counts[0] + self.last_counts[1]) as num;
   }
 
-  // Records, in the compute pass being recorded, the first phase of
-  // picking this frame's clusters, those seen last frame, through frame
-  // descriptor set `frame_set` from a camera spanning `pixels_per_unit`
-  // pixels per unit one unit away. Returns what went wrong, or "".
-  pub record_cull(u64 frame_set, f32 pixels_per_unit) str {
+  // Clusters a recent frame drew into the shadow map, every cascade
+  // together.
+  pub shadow_count() num {
+    num n = 0;
+    num phase = 2;
+    for phase < PHASES {
+      n += self.last_counts[phase] as num;
+      phase += 1;
+    }
+    ret n;
+  }
+
+  // Records, in the compute pass being recorded, the start of this
+  // frame's picking: its copies written out, every count back to zero,
+  // and each shadow cascade's clusters picked, the `cascades` views at
+  // `light_vps` each `shadow_size` texels across, through frame
+  // descriptor set `frame_set` from a camera
+  // spanning `pixels_per_unit` pixels per unit one unit away. Returns
+  // what went wrong, or "".
+  pub record_shadow_cull(
+    u64 frame_set,
+    f32 pixels_per_unit,
+    Mat4* light_vps,
+    num cascades,
+    num shadow_size
+  ) str {
     VkContext* c = self.ctx;
-    // Sized to this frame's depth before either phase binds it.
+    raw* cmd = c.cmd();
+    num slot = c.slot();
+    // Sized to this frame's depth before any phase binds it.
     str ready = self.pyramid.prepare(c.extent.width, c.extent.height);
     if len(ready) > 0 {
       ret ready;
     }
-    raw* cmd = c.cmd();
-    num slot = c.slot();
     GpuCopy* out = self.copy_buffers[slot].mapped as GpuCopy*;
     self.widest = 0;
     num bits = 0;
@@ -512,9 +585,42 @@ impl GpuVirtualGeometry {
       self.widest = max(self.widest, count);
       i += 1;
     }
-    // Both counts start at zero; the shader adds each cluster it picks.
-    c.vk.CmdFillBuffer(cmd, self.draw.buffer, 4, 4, 0);
-    c.vk.CmdFillBuffer(cmd, self.draw.buffer, sizeof(DrawCommand) as u64 + 4, 4, 0);
+    // The last frame's counts kept for this slot, read once it's done;
+    // then every count starts at zero, and the shader adds each cluster
+    // it picks.
+    VkBufferCopy keep = VkBufferCopy{
+      srcOffset = 0,
+      dstOffset = 0,
+      size = (PHASES * sizeof(DrawCommand)) as u64,
+    };
+    c.vk.CmdCopyBuffer(cmd, self.draw.buffer, self.counts[slot].buffer, 1, &keep);
+    c.buffer_barrier(
+      cmd,
+      self.counts[slot].buffer,
+      VK_ACCESS_TRANSFER_WRITE_BIT,
+      VK_ACCESS_HOST_READ_BIT,
+      VK_PIPELINE_STAGE_TRANSFER_BIT,
+      VK_PIPELINE_STAGE_HOST_BIT
+    );
+    c.buffer_barrier(
+      cmd,
+      self.draw.buffer,
+      VK_ACCESS_TRANSFER_READ_BIT,
+      VK_ACCESS_TRANSFER_WRITE_BIT,
+      VK_PIPELINE_STAGE_TRANSFER_BIT,
+      VK_PIPELINE_STAGE_TRANSFER_BIT
+    );
+    num phase = 0;
+    for phase < PHASES {
+      c.vk.CmdFillBuffer(
+        cmd,
+        self.draw.buffer,
+        (phase * sizeof(DrawCommand) + 4) as u64,
+        4,
+        0
+      );
+      phase += 1;
+    }
     c.buffer_barrier(
       cmd,
       self.draw.buffer,
@@ -523,8 +629,24 @@ impl GpuVirtualGeometry {
       VK_PIPELINE_STAGE_TRANSFER_BIT,
       VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT
     );
-    self.dispatch(frame_set, pixels_per_unit, 0);
+    // A cascade's view is parallel: the texels a unit spans are the same
+    // everywhere in it, its first row's length (two over its width) times
+    // half the map's width in texels.
+    num k = 0;
+    for k < min(cascades, CASCADES) {
+      Mat4 vp = light_vps[k];
+      f32 per_unit = vec3(vp.at(0, 0), vp.at(0, 1), vp.at(0, 2)).length();
+      f32 texels = per_unit * (shadow_size as f32) * 0.5;
+      self.dispatch(frame_set, pixels_per_unit, texels, (2 + k) as u32, vp);
+      k += 1;
+    }
     ret "";
+  }
+
+  // Records, in the compute pass being recorded, the first phase of the
+  // camera's picking: the clusters it saw last frame.
+  pub record_cull(u64 frame_set, f32 pixels_per_unit) {
+    self.dispatch(frame_set, pixels_per_unit, 0, 0, mat4_identity());
   }
 
   // Records, in the compute pass being recorded, the building of the
@@ -541,12 +663,19 @@ impl GpuVirtualGeometry {
       ret;
     }
     self.pyramid.record_build(depth_view, width, height);
-    self.dispatch(frame_set, pixels_per_unit, 1);
+    self.dispatch(frame_set, pixels_per_unit, 0, 1, mat4_identity());
   }
 
   // Runs the culling shader's phase `phase` over every cluster of every
-  // copy.
-  dispatch(u64 frame_set, f32 pixels_per_unit, u32 phase) {
+  // copy; a shadow cascade's phase sees through `light_vp`, spanning
+  // `texels_per_unit` texels a unit.
+  dispatch(
+    u64 frame_set,
+    f32 pixels_per_unit,
+    f32 texels_per_unit,
+    u32 phase,
+    Mat4 light_vp
+  ) {
     if self.copies.len() == 0 {
       ret;
     }
@@ -564,7 +693,10 @@ impl GpuVirtualGeometry {
       pyramid_width = self.pyramid.width(),
       pyramid_height = self.pyramid.height(),
       pyramid_levels = self.occlusion ? self.pyramid.levels() : 0,
+      texels_per_unit = texels_per_unit,
+      pad = [0, 0, 0],
     };
+    light_vp.store(&push.light_vp[0]);
     self.cull_pipe.push(c, &push);
     c.vk.CmdDispatch(
       c.cmd(),
@@ -595,10 +727,36 @@ impl GpuVirtualGeometry {
     );
   }
 
+  // Records, in the shadow pass being recorded, the depth of the
+  // clusters cascade `cascade` picked, seen through `light_vp`, into the
+  // part of the shadow map the viewport is set to.
+  pub record_shadow_draw(u64 frame_set, num cascade, Mat4 light_vp) {
+    if self.copies.len() == 0 {
+      ret;
+    }
+    VkContext* c = self.ctx;
+    self.shadow_pipe.bind(c);
+    self.shadow_pipe.bind_set_at(c, 0, frame_set);
+    self.shadow_pipe.bind_set_at(c, 2, self.sets[c.slot()]);
+    f32[16] light_cols;
+    light_vp.store(&light_cols[0]);
+    self.shadow_pipe.push(c, &light_cols[0]);
+    c.vk.CmdDrawIndirect(
+      c.cmd(),
+      self.draw.buffer,
+      ((2 + cascade) * sizeof(DrawCommand)) as u64,
+      1,
+      sizeof(DrawCommand) as u32
+    );
+  }
+
   // Frees everything, once the GPU is done with it.
   pub free() {
     VkContext* c = self.ctx;
     c.drain();
+    if self.shadow_pipe.pipeline != 0 {
+      self.shadow_pipe.free(c);
+    }
     if self.cull_pipe.pipeline != 0 {
       self.cull_pipe.free(c);
     }
@@ -623,6 +781,7 @@ impl GpuVirtualGeometry {
     num f = 0;
     for f < FRAMES_IN_FLIGHT {
       c.free_buffer(&self.copy_buffers[f]);
+      c.free_buffer(&self.counts[f]);
       f += 1;
     }
     self.cluster_slots.free();
