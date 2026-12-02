@@ -1,0 +1,609 @@
+// Connections over a `Transport`: a server accepting up to a fixed number
+// of clients, and a client joining one. Each side learns which of its
+// packets arrived from the acknowledgements riding on every packet the
+// other sends, and measures the round trip from them. A peer heard from
+// for none of `NET_TIMEOUT` seconds is gone.
+//
+// Every packet starts with a header:
+//
+// u32 protocol   which game and version this is, so strangers are ignored
+// u8  kind       connect, accept, deny, data, keepalive or disconnect
+// u16 sequence   this packet's number
+// u16 ack        the newest packet number heard from the other side
+// u32 ack_bits   which of the 32 before `ack` were heard too
+//
+// Both sides call `update` once a frame: it reads what arrived, reports
+// it as events, keeps quiet connections alive and drops dead ones.
+
+use transport;
+use net_host;
+use std.net;
+use std.vec;
+use std.bytes;
+use std.option;
+use std.time;
+use std.c.mem;
+use std.math;
+
+// "WWN1": Whirlwind networking, first version.
+pub const num NET_PROTOCOL = 0x57574E31;
+// Seconds without a packet before a peer counts as gone.
+pub const f64 NET_TIMEOUT = 5;
+// Seconds between packets on an otherwise quiet connection.
+const f64 KEEPALIVE_EVERY = 0.1;
+// Seconds between a joining client's connect requests.
+const f64 CONNECT_EVERY = 0.1;
+const num HEADER_SIZE = 13;
+// Sent packets remembered to match acknowledgements against.
+const num SENT_WINDOW = 256;
+
+enum PacketKind {
+  Connect,
+  Accept,
+  Deny,
+  Data,
+  Keepalive,
+  Disconnect
+}
+
+fun kind_byte(PacketKind k) num {
+  fit k {
+    .Connect -> { ret 0; }
+    .Accept -> { ret 1; }
+    .Deny -> { ret 2; }
+    .Data -> { ret 3; }
+    .Keepalive -> { ret 4; }
+    .Disconnect -> { ret 5; }
+  }
+}
+
+pub enum NetEventKind {
+  // A client joined (on the server), or this client got in.
+  Connected,
+  // A peer left, timed out, or (on a client) the server was full or
+  // never answered.
+  Disconnected,
+  // A message arrived; its bytes are in `data`.
+  Message
+}
+
+pub compound NetEvent {
+  NetEventKind kind;
+  // Which client, on the server; always 0 on a client.
+  num peer;
+  // A message's bytes, owned by the event.
+  u8* data;
+  num len;
+}
+
+// Frees the messages `events` hold and empties it for the next frame.
+pub fun net_events_clear(Vec<NetEvent>* events) {
+  for e : *events {
+    if e.data != nil {
+      free(e.data);
+    }
+  }
+  events.clear();
+}
+
+// True when sequence number `a` is newer than `b`, across wrapping.
+fun seq_newer(num a, num b) flag {
+  ret (a > b && a - b <= 32768) || (a < b && b - a > 32768);
+}
+
+// One side of a link to a peer.
+pub compound Link {
+  NetAddr addr;
+  flag up;
+  f64 last_heard;
+  f64 last_sent;
+  num next_seq;
+  // The newest sequence heard from the peer, and which of the 32 before
+  // it were heard too.
+  num remote_seq;
+  num remote_bits;
+  flag heard_any;
+  // When each recent packet was sent, by sequence modulo the window, and
+  // whether the peer has acknowledged it.
+  f64[256] sent_at;
+  num[256] sent_seq;
+  flag[256] acked;
+  // Round trip, smoothed, in seconds.
+  f64 rtt;
+  // Packets the peer acknowledged, of those sent.
+  num delivered;
+  num sent;
+}
+
+fun link_new(NetAddr addr, f64 now) Link {
+  Link l;
+  l.addr = addr;
+  l.up = false;
+  l.last_heard = now;
+  l.last_sent = 0;
+  l.next_seq = 0;
+  l.remote_seq = 0;
+  l.remote_bits = 0;
+  l.heard_any = false;
+  l.rtt = 0;
+  l.delivered = 0;
+  l.sent = 0;
+  num i = 0;
+  for i < SENT_WINDOW {
+    l.sent_seq[i] = -1;
+    l.acked[i] = false;
+    i += 1;
+  }
+  ret l;
+}
+
+impl Link {
+  // Writes a header for the next packet into `w`, and remembers sending it.
+  header(ByteWriter* w, PacketKind kind, f64 now) {
+    w.clear();
+    w.put_u32(NET_PROTOCOL);
+    w.put_u8(kind_byte(kind));
+    w.put_u16(self.next_seq);
+    w.put_u16(self.remote_seq);
+    w.put_u32(self.remote_bits);
+    num slot = self.next_seq % SENT_WINDOW;
+    self.sent_seq[slot] = self.next_seq;
+    self.sent_at[slot] = now;
+    self.acked[slot] = false;
+    self.next_seq = (self.next_seq + 1) & 0xFFFF;
+    self.last_sent = now;
+    self.sent += 1;
+  }
+
+  // Takes in a packet's sequence and acknowledgements, read from `r`.
+  heard(num seq, num ack, num ack_bits, f64 now) {
+    self.last_heard = now;
+    if !self.heard_any {
+      self.heard_any = true;
+      self.remote_seq = seq;
+      self.remote_bits = 0;
+    } elif seq_newer(seq, self.remote_seq) {
+      num shift = (seq - self.remote_seq) & 0xFFFF;
+      self.remote_bits = shift >= 32 ? 0 : ((self.remote_bits << shift) | (1 << (shift - 1))) & 0xFFFFFFFF;
+      self.remote_seq = seq;
+    } else {
+      num back = (self.remote_seq - seq) & 0xFFFF;
+      if back >= 1 && back <= 32 {
+        self.remote_bits = self.remote_bits | (1 << (back - 1));
+      }
+    }
+    self.mark_acked(ack, now);
+    num i = 0;
+    for i < 32 {
+      if ((ack_bits >> i) & 1) == 1 {
+        self.mark_acked((ack - 1 - i) & 0xFFFF, now);
+      }
+      i += 1;
+    }
+  }
+
+  mark_acked(num seq, f64 now) {
+    num slot = seq % SENT_WINDOW;
+    if self.sent_seq[slot] != seq || self.acked[slot] {
+      ret;
+    }
+    self.acked[slot] = true;
+    self.delivered += 1;
+    f64 sample = now - self.sent_at[slot];
+    self.rtt = self.rtt == 0 ? sample : self.rtt + (sample - self.rtt) * 0.1;
+  }
+
+  // Seconds a packet takes there and back, smoothed.
+  pub round_trip() f64 {
+    ret self.rtt;
+  }
+}
+
+// Reads a packet's header; false when it isn't one of ours.
+fun read_header(ByteReader* r, PacketKind* kind, num* seq, num* ack, num* bits) flag {
+  if r.get_u32() != NET_PROTOCOL {
+    ret false;
+  }
+  num k = r.get_u8();
+  *seq = r.get_u16();
+  *ack = r.get_u16();
+  *bits = r.get_u32();
+  if !r.ok() || k > 5 {
+    ret false;
+  }
+  PacketKind[6] kinds = [.Connect, .Accept, .Deny, .Data, .Keepalive, .Disconnect];
+  *kind = kinds[k];
+  ret true;
+}
+
+fun push_event(Vec<NetEvent>* events, NetEventKind kind, num peer) {
+  events.push(NetEvent{kind = kind, peer = peer, data = nil, len = 0});
+}
+
+fun push_message(Vec<NetEvent>* events, num peer, ByteReader* r) {
+  num n = r.remaining();
+  u8* copy = malloc(max_num(n, 1));
+  _ = r.get_bytes(copy as raw*, n);
+  events.push(NetEvent{kind = .Message, peer = peer, data = copy, len = n});
+}
+
+// A server: listens on a port and keeps a link to each client.
+pub compound NetServer {
+  NetTransport transport;
+  // One per slot; a slot whose link isn't up is free.
+  Vec<Link> clients;
+  num max_clients;
+  ByteWriter out;
+  u8[1200] buf;
+}
+
+// Opens a server for up to `max_clients` on `port` (0 picks a free one)
+// in `out`. Why it failed, or "".
+pub fun net_server_open(NetServer* out, num port, num max_clients) str {
+  str why = net_open(&out.transport, port);
+  if len(why) > 0 {
+    ret why;
+  }
+  out.max_clients = max_clients;
+  out.clients.init(max_clients);
+  num i = 0;
+  for i < max_clients {
+    out.clients.push(link_new(NetAddr{ip = 0, port = 0}, 0));
+    i += 1;
+  }
+  out.out = byte_writer(MAX_PACKET);
+  ret "";
+}
+
+impl NetServer {
+  pub port() num {
+    ret self.transport.port();
+  }
+
+  // How many clients are connected.
+  pub connected() num {
+    num n = 0;
+    for c : self.clients {
+      if c.up {
+        n += 1;
+      }
+    }
+    ret n;
+  }
+
+  // The link to client `peer`, for its round trip and delivery counts.
+  pub link(num peer) Link* {
+    ret self.clients.get_ptr(peer);
+  }
+
+  // Reads what arrived and reports it in `events`, keeps quiet links alive
+  // and drops dead ones. Call once a frame.
+  pub update(Vec<NetEvent>* events) {
+    f64 now = monotonic_seconds();
+    for true {
+      let got = self.transport.receive(&self.buf[0] as raw*, MAX_PACKET);
+      if got.is_none() {
+        break;
+      }
+      Datagram d = got.unwrap();
+      ByteReader r = byte_reader(&self.buf[0], d.len);
+      PacketKind kind = .Data;
+      num seq = 0;
+      num ack = 0;
+      num bits = 0;
+      if !read_header(&r, &kind, &seq, &ack, &bits) {
+        continue;
+      }
+      num peer = self.find(d.from);
+      if kind == .Connect {
+        if peer < 0 {
+          peer = self.free_slot();
+          if peer < 0 {
+            self.reply(d.from, .Deny, now);
+            continue;
+          }
+          *self.clients.get_ptr(peer) = link_new(d.from, now);
+          self.clients.get_ptr(peer).up = true;
+          push_event(events, .Connected, peer);
+        }
+        Link* l = self.clients.get_ptr(peer);
+        l.heard(seq, ack, bits, now);
+        l.header(&self.out, .Accept, now);
+        self.out.put_u16(peer);
+        _ = self.transport.send(l.addr, self.out.ptr() as raw*, self.out.len());
+        continue;
+      }
+      if peer < 0 {
+        continue;
+      }
+      Link* l = self.clients.get_ptr(peer);
+      l.heard(seq, ack, bits, now);
+      if kind == .Data {
+        push_message(events, peer, &r);
+      } elif kind == .Disconnect {
+        l.up = false;
+        push_event(events, .Disconnected, peer);
+      }
+    }
+    num i = 0;
+    for i < self.clients.len() {
+      Link* l = self.clients.get_ptr(i);
+      if l.up && now - l.last_heard > NET_TIMEOUT {
+        l.up = false;
+        push_event(events, .Disconnected, i);
+      } elif l.up && now - l.last_sent > KEEPALIVE_EVERY {
+        l.header(&self.out, .Keepalive, now);
+        _ = self.transport.send(l.addr, self.out.ptr() as raw*, self.out.len());
+      }
+      i += 1;
+    }
+  }
+
+  // Sends the `len` bytes at `data` to client `peer` as one message. It
+  // may be lost; false when it's too big for a packet or `peer` isn't
+  // connected.
+  pub send(num peer, raw* data, num len) flag {
+    if peer < 0 || peer >= self.clients.len() || len > MAX_PACKET - HEADER_SIZE {
+      ret false;
+    }
+    Link* l = self.clients.get_ptr(peer);
+    if !l.up {
+      ret false;
+    }
+    l.header(&self.out, .Data, monotonic_seconds());
+    self.out.put_bytes(data, len);
+    ret self.transport.send(l.addr, self.out.ptr() as raw*, self.out.len());
+  }
+
+  // Tells every client goodbye and closes the port.
+  pub close() {
+    f64 now = monotonic_seconds();
+    num i = 0;
+    for i < self.clients.len() {
+      Link* l = self.clients.get_ptr(i);
+      if l.up {
+        l.header(&self.out, .Disconnect, now);
+        _ = self.transport.send(l.addr, self.out.ptr() as raw*, self.out.len());
+      }
+      i += 1;
+    }
+    self.clients.free();
+    self.out.free();
+    self.transport.close();
+  }
+
+  find(NetAddr addr) num {
+    num i = 0;
+    for i < self.clients.len() {
+      Link* l = self.clients.get_ptr(i);
+      if l.up && l.addr.is(addr) {
+        ret i;
+      }
+      i += 1;
+    }
+    ret -1;
+  }
+
+  free_slot() num {
+    num i = 0;
+    for i < self.clients.len() {
+      if !self.clients.get_ptr(i).up {
+        ret i;
+      }
+      i += 1;
+    }
+    ret -1;
+  }
+
+  reply(NetAddr to, PacketKind kind, f64 now) {
+    Link stranger = link_new(to, now);
+    stranger.header(&self.out, kind, now);
+    _ = self.transport.send(to, self.out.ptr() as raw*, self.out.len());
+  }
+}
+
+// A client: joins one server.
+pub compound NetClient {
+  NetTransport transport;
+  Link server;
+  // Asked to connect and not yet answered.
+  flag joining;
+  f64 joining_since;
+  // The slot the server gave this client.
+  num slot;
+  ByteWriter out;
+  u8[1200] buf;
+}
+
+// Opens a client in `out` and starts joining the server at `server`. Why
+// it couldn't, or "".
+pub fun net_client_open(NetClient* out, NetAddr server) str {
+  str why = net_open(&out.transport, 0);
+  if len(why) > 0 {
+    ret why;
+  }
+  f64 now = monotonic_seconds();
+  out.server = link_new(server, now);
+  out.joining = true;
+  out.joining_since = now;
+  out.slot = -1;
+  out.out = byte_writer(MAX_PACKET);
+  ret "";
+}
+
+impl NetClient {
+  // True once the server has let this client in, until it leaves.
+  pub connected() flag {
+    ret self.server.up;
+  }
+
+  pub link() Link* {
+    ret &self.server;
+  }
+
+  // Reads what arrived and reports it in `events`, keeps asking to join
+  // until answered, and keeps the link alive. Call once a frame.
+  pub update(Vec<NetEvent>* events) {
+    f64 now = monotonic_seconds();
+    for true {
+      let got = self.transport.receive(&self.buf[0] as raw*, MAX_PACKET);
+      if got.is_none() {
+        break;
+      }
+      Datagram d = got.unwrap();
+      if !d.from.is(self.server.addr) {
+        continue;
+      }
+      ByteReader r = byte_reader(&self.buf[0], d.len);
+      PacketKind kind = .Data;
+      num seq = 0;
+      num ack = 0;
+      num bits = 0;
+      if !read_header(&r, &kind, &seq, &ack, &bits) {
+        continue;
+      }
+      if kind == .Deny && self.joining {
+        self.joining = false;
+        push_event(events, .Disconnected, 0);
+        continue;
+      }
+      if !self.joining && !self.server.up {
+        continue;
+      }
+      self.server.heard(seq, ack, bits, now);
+      if kind == .Accept && self.joining {
+        self.joining = false;
+        self.server.up = true;
+        self.slot = r.get_u16();
+        push_event(events, .Connected, 0);
+      } elif kind == .Data && self.server.up {
+        push_message(events, 0, &r);
+      } elif kind == .Disconnect && self.server.up {
+        self.server.up = false;
+        push_event(events, .Disconnected, 0);
+      }
+    }
+    if self.joining {
+      if now - self.joining_since > NET_TIMEOUT {
+        self.joining = false;
+        push_event(events, .Disconnected, 0);
+      } elif now - self.server.last_sent > CONNECT_EVERY {
+        self.send_kind(.Connect, now);
+      }
+    } elif self.server.up {
+      if now - self.server.last_heard > NET_TIMEOUT {
+        self.server.up = false;
+        push_event(events, .Disconnected, 0);
+      } elif now - self.server.last_sent > KEEPALIVE_EVERY {
+        self.send_kind(.Keepalive, now);
+      }
+    }
+  }
+
+  // Sends the `len` bytes at `data` to the server as one message. It may
+  // be lost; false when it's too big for a packet or this client isn't
+  // connected.
+  pub send(raw* data, num len) flag {
+    if !self.server.up || len > MAX_PACKET - HEADER_SIZE {
+      ret false;
+    }
+    self.server.header(&self.out, .Data, monotonic_seconds());
+    self.out.put_bytes(data, len);
+    ret self.transport.send(
+      self.server.addr,
+      self.out.ptr() as raw*,
+      self.out.len()
+    );
+  }
+
+  // Tells the server goodbye and closes the port.
+  pub close() {
+    if self.server.up {
+      self.send_kind(.Disconnect, monotonic_seconds());
+    }
+    self.out.free();
+    self.transport.close();
+  }
+
+  send_kind(PacketKind kind, f64 now) {
+    self.server.header(&self.out, kind, now);
+    _ = self.transport.send(
+      self.server.addr,
+      self.out.ptr() as raw*,
+      self.out.len()
+    );
+  }
+}
+
+// Updates `server` and every one of `clients` until `done` says so or
+// `seconds` pass, for tests.
+fun pump(
+  NetServer* server,
+  NetClient* clients,
+  num count,
+  Vec<NetEvent>* events,
+  f64 seconds
+) {
+  f64 until = monotonic_seconds() + seconds;
+  for monotonic_seconds() < until {
+    server.update(events);
+    num i = 0;
+    for i < count {
+      Vec<NetEvent> theirs;
+      theirs.init(4);
+      clients[i].update(&theirs);
+      net_events_clear(&theirs);
+      theirs.free();
+      i += 1;
+    }
+    sleep_ms(2);
+  }
+}
+
+test "clients join a server, trade messages, and a full server turns the next away" {
+  NetServer server;
+  assert len(net_server_open(&server, 0, 2)) == 0, "expected the server open";
+  defer server.close();
+  NetAddr at = net_addr("127.0.0.1", server.port()).unwrap();
+  NetClient[3] clients;
+  num i = 0;
+  for i < 3 {
+    assert len(net_client_open(&clients[i], at)) == 0, "expected a client open";
+    i += 1;
+  }
+  Vec<NetEvent> events;
+  events.init(8);
+  defer events.free();
+  pump(&server, &clients[0], 3, &events, 0.5);
+  assert server.connected() == 2, "expected two clients in";
+  assert clients[0].connected() && clients[1].connected(), "expected the first two in";
+  assert !clients[2].connected() && !clients[2].joining, "expected the third turned away";
+  net_events_clear(&events);
+
+  str hi = "hi server";
+  assert clients[1].send(hi as raw*, 9), "expected the message sent";
+  Vec<NetEvent> got;
+  got.init(4);
+  defer got.free();
+  f64 until = monotonic_seconds() + 1;
+  num messages = 0;
+  for messages == 0 && monotonic_seconds() < until {
+    server.update(&got);
+    for e : got {
+      if e.kind == .Message && e.len == 9 && e.peer == clients[1].slot {
+        messages += 1;
+      }
+    }
+    net_events_clear(&got);
+    sleep_ms(1);
+  }
+  assert messages == 1, "expected the server to hear the client's message";
+  assert server.link(clients[1].slot).round_trip() > 0, "expected a round trip measured";
+
+  clients[0].close();
+  pump(&server, &clients[1], 1, &events, 0.2);
+  assert server.connected() == 1, "expected the leaving client gone";
+  net_events_clear(&events);
+  clients[1].close();
+  clients[2].close();
+}
