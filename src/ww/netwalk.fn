@@ -340,7 +340,28 @@ fun crates_agree(ReplicationServer* rep, ReplicationClient* view, Vec<Block>* le
   ret true;
 }
 
-// A whole run: the server's world and network, and every player's client.
+// The most players a run draws or seats.
+pub const num MAX_PLAYERS = 16;
+
+// How a run is set up: whether this process hosts the server, and how
+// many clients it runs.
+pub compound NetWalkSetup {
+  // Run the server here, on `port` (0 picks a free one), with `seats`
+  // players at most. Otherwise join the one at `address` ("host:port").
+  flag host;
+  num port;
+  num seats;
+  str address;
+  // Clients this process runs: the first is the one a window shows.
+  num clients;
+  // Simulated on every connection here, on top of the real network.
+  f64 latency;
+  f64 loss;
+  str scene_path;
+}
+
+// A whole run: the server's world and network when hosting, and every
+// client this process runs.
 compound NetWalk {
   PhysicsEngine* p;
   Scene scene;
@@ -351,58 +372,92 @@ compound NetWalk {
   num crates;
 }
 
-// Opens a run of `players` over a connection taking `latency` seconds each
-// way and losing `loss` of its packets. Why it failed, or "".
-fun netwalk_open(NetWalk* nw, num players, f64 latency, f64 loss, str scene_path) str {
-  nw.p = malloc(sizeof(PhysicsEngine));
-  str failed = physics_open(nw.p, 1024);
-  if len(failed) > 0 {
-    free(nw.p);
-    ret failed;
+// "host:port" as an address; why it isn't one, or "".
+fun parse_host_port(str text, NetAddr* out) str {
+  num colon = last_index_of_char(text, ':');
+  if colon <= 0 || colon == len(text) - 1 {
+    ret format("expected host:port, got {str}", text);
   }
-  let loaded = scene_load(scene_path);
+  str host = substr(text, 0, colon);
+  defer free(host);
+  str port_text = substr(text, colon + 1, len(text) - colon - 1);
+  defer free(port_text);
+  num port = parse_int(port_text);
+  if port <= 0 || port > 65535 {
+    ret format("{str} is not a port", port_text);
+  }
+  let found = net_addr(host, port);
+  if found.is_err() {
+    ret format("can't find {str}", host);
+  }
+  *out = found.unwrap();
+  ret "";
+}
+
+// Opens a run as `setup` says. Why it failed, or "".
+fun netwalk_open(NetWalk* nw, NetWalkSetup setup) str {
+  nw.server = nil;
+  nw.p = nil;
+  nw.level.init(64);
+  nw.bots.init(max_num(setup.clients, 1));
+  nw.w = byte_writer(64);
+  nw.crates = 0;
+  let loaded = scene_load(setup.scene_path);
   if loaded.is_err() {
-    physics_close(nw.p);
-    free(nw.p);
     ret loaded.unwrap_err();
   }
   nw.scene = loaded.unwrap();
-  nw.level.init(64);
-  build_scene(nw.p, &nw.scene, &nw.level);
-  nw.crates = 0;
-  for b : nw.level {
-    if b.moves {
-      nw.crates += 1;
+  NetConditions link = NetConditions{
+    latency = setup.latency,
+    jitter = setup.latency * 0.1,
+    loss = setup.loss
+  };
+  NetAddr at = NetAddr{ip = 0, port = 0};
+  if setup.host {
+    nw.p = malloc(sizeof(PhysicsEngine));
+    str failed = physics_open(nw.p, 1024);
+    if len(failed) > 0 {
+      free(nw.p);
+      nw.p = nil;
+      ret failed;
+    }
+    build_scene(nw.p, &nw.scene, &nw.level);
+    for b : nw.level {
+      if b.moves {
+        nw.crates += 1;
+      }
+    }
+    num players = min_num(setup.seats, MAX_PLAYERS);
+    nw.server = malloc(sizeof(WalkServer));
+    WalkServer* server = nw.server;
+    str opened = net_server_open_with(&server.net, setup.port, players, link, 7);
+    if len(opened) > 0 {
+      free(nw.server);
+      nw.server = nil;
+      ret opened;
+    }
+    server.rep = replication_server(players);
+    server.players.init(players);
+    server.events.init(32);
+    server.next_send = 0;
+    num i = 0;
+    for i < players {
+      Player none;
+      none.here = false;
+      none.queue.init(INPUTS_QUEUED + 1);
+      none.newest = 0;
+      server.players.push(none);
+      i += 1;
+    }
+    at = net_addr("127.0.0.1", server.net.port()).unwrap();
+  } else {
+    str bad = parse_host_port(setup.address, &at);
+    if len(bad) > 0 {
+      ret bad;
     }
   }
-  NetConditions link = NetConditions{
-    latency = latency,
-    jitter = latency * 0.1,
-    loss = loss
-  };
-  nw.server = malloc(sizeof(WalkServer));
-  WalkServer* server = nw.server;
-  str opened = net_server_open_with(&server.net, 0, players, link, 7);
-  if len(opened) > 0 {
-    ret opened;
-  }
-  server.rep = replication_server(players);
-  server.players.init(players);
-  server.events.init(32);
-  server.next_send = 0;
   num i = 0;
-  for i < players {
-    Player none;
-    none.here = false;
-    none.queue.init(INPUTS_QUEUED + 1);
-    none.newest = 0;
-    server.players.push(none);
-    i += 1;
-  }
-  NetAddr at = net_addr("127.0.0.1", server.net.port()).unwrap();
-  nw.bots.init(players);
-  i = 0;
-  for i < players {
+  for i < setup.clients {
     Bot b;
     str joining = net_client_open_with(&b.net, at, link, 100 + i);
     if len(joining) > 0 {
@@ -422,7 +477,6 @@ fun netwalk_open(NetWalk* nw, num players, f64 latency, f64 loss, str scene_path
     nw.bots.push(b);
     i += 1;
   }
-  nw.w = byte_writer(64);
   ret "";
 }
 
@@ -431,19 +485,26 @@ impl NetWalk {
   // unless `frozen`, and sends a snapshot when one is due; then every
   // player's client does its part, walking unless `idle`.
   frame(flag idle, flag frozen) {
-    self.server.listen(self.p, &self.scene);
-    if !frozen {
-      self.server.step(self.p, STEP_SECONDS as f32);
-    }
-    if monotonic_seconds() >= self.server.next_send {
-      self.server.next_send = monotonic_seconds() + TICK_SECONDS;
-      self.server.publish(self.p, &self.level, &self.w);
+    if self.server != nil {
+      self.server.listen(self.p, &self.scene);
+      if !frozen {
+        self.server.step(self.p, STEP_SECONDS as f32);
+      }
+      if monotonic_seconds() >= self.server.next_send {
+        self.server.next_send = monotonic_seconds() + TICK_SECONDS;
+        self.server.publish(self.p, &self.level, &self.w);
+      }
     }
     num i = 0;
     for i < self.bots.len() {
       self.bots.get_ptr(i).think(&self.scene, idle, STEP_SECONDS as f32);
       i += 1;
     }
+  }
+
+  // Players the server let in; -1 when the server is elsewhere.
+  joined() num {
+    ret self.server == nil ? -1 : self.server.net.connected();
   }
 
   // Crates still moving on the server.
@@ -467,28 +528,32 @@ impl NetWalk {
       copy.net.close();
     }
     self.bots.free();
-    num i = 0;
-    for i < self.server.players.len() {
-      Player* pl = self.server.players.get_ptr(i);
-      if pl.here {
-        self.p.remove_character(pl.walker.body);
+    if self.server != nil {
+      num i = 0;
+      for i < self.server.players.len() {
+        Player* pl = self.server.players.get_ptr(i);
+        if pl.here {
+          self.p.remove_character(pl.walker.body);
+        }
+        i += 1;
       }
-      i += 1;
+      self.server.net.close();
+      self.server.rep.free();
+      for pl : self.server.players {
+        Vec<Input> q = pl.queue;
+        q.free();
+      }
+      self.server.players.free();
+      self.server.events.free();
+      free(self.server);
     }
-    self.server.net.close();
-    self.server.rep.free();
-    for pl : self.server.players {
-      Vec<Input> q = pl.queue;
-      q.free();
-    }
-    self.server.players.free();
-    self.server.events.free();
-    free(self.server);
     self.w.free();
     self.level.free();
     self.scene.free();
-    physics_close(self.p);
-    free(self.p);
+    if self.p != nil {
+      physics_close(self.p);
+      free(self.p);
+    }
   }
 }
 
@@ -510,7 +575,19 @@ pub fun run_netwalk(num players, num frames, f64 latency, f64 loss, str scene_pa
   };
   NetWalk* nw = malloc(sizeof(NetWalk));
   defer free(nw);
-  str failed = netwalk_open(nw, players, latency, loss, scene_path);
+  str failed = netwalk_open(
+    nw,
+    NetWalkSetup{
+      host = true,
+      port = 0,
+      seats = players,
+      address = "",
+      clients = players,
+      latency = latency,
+      loss = loss,
+      scene_path = scene_path
+    }
+  );
   if len(failed) > 0 {
     stats.error = failed;
     ret stats;
@@ -537,7 +614,7 @@ pub fun run_netwalk(num players, num frames, f64 latency, f64 loss, str scene_pa
     frame += 1;
   }
   stats.frames = frames;
-  stats.joined = nw.server.net.connected();
+  stats.joined = nw.joined();
   for b : nw.bots {
     Bot copy = b;
     if crates_agree(&nw.server.rep, &copy.view, &nw.level) {
@@ -716,17 +793,17 @@ const f64 DRAW_BEHIND = 0.1;
 // Runs `players` players in a window, the first steered with WASD (until
 // then it tours like the rest), drawn as its client sees the world.
 pub fun run_netwalk_window(
-  num players,
+  NetWalkSetup setup,
   num frames,
-  f64 latency,
-  f64 loss,
-  str scene_path,
   flag uncapped,
   str shot
 ) NetWalkStats {
+  num players = MAX_PLAYERS;
+  f64 latency = setup.latency;
+  f64 loss = setup.loss;
   NetWalkStats stats = NetWalkStats{
     frames = 0,
-    players = players,
+    players = setup.host ? setup.seats : 0,
     joined = 0,
     crates = 0,
     agreed = 0,
@@ -738,7 +815,7 @@ pub fun run_netwalk_window(
   };
   NetWalk* nw = malloc(sizeof(NetWalk));
   defer free(nw);
-  str failed = netwalk_open(nw, players, latency, loss, scene_path);
+  str failed = netwalk_open(nw, setup);
   if len(failed) > 0 {
     stats.frames = NO_WINDOW;
     stats.error = failed;
@@ -911,13 +988,21 @@ pub fun run_netwalk_window(
     Color ink = rgba(240, 240, 240, 255);
     str line1 = format("{num} fps on {str}", gfx.fps(), gfx.name());
     defer free(line1);
+    str where = setup.host ? format(
+      "hosting on port {num}, {num} in",
+      nw.server.net.port(),
+      nw.joined()
+    ) : format(
+      "joined {str}",
+      setup.address
+    );
+    defer free(where);
     str line2 = format(
-      "player {num} of {num} in, {num} ms each way, {num}% lost, round trip {num} ms",
+      "player {num}, {str}, round trip {num} ms{str}",
       me.net.slot + 1,
-      nw.server.net.connected(),
-      (latency * 1000) as num,
-      (loss * 100) as num,
-      (me.net.link().round_trip() * 1000) as num
+      where,
+      (me.net.link().round_trip() * 1000) as num,
+      latency > 0 || loss > 0 ? " (simulated delay and loss on)" : ""
     );
     defer free(line2);
     str line3 = format(
@@ -939,7 +1024,7 @@ pub fun run_netwalk_window(
   );
   on_step.free();
   on_draw.free();
-  stats.joined = nw.server.net.connected();
+  stats.joined = nw.joined();
   for b : nw.bots {
     stats.reached += b.reached;
   }
