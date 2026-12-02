@@ -58,15 +58,33 @@ pub compound NetWalkStats {
   num reached;
   // Crates still moving when the world stopped.
   num moving;
+  // With a window: snapshots your predicted player caught up with, and
+  // how far off the worst correction found it, in centimeters.
+  num caught_up;
+  num worst_cm;
   str error;
 }
 
-// One player's walker on the server, and what its client last asked for.
+// What a player asked to do for one step, numbered in the order asked.
+compound Input {
+  num seq;
+  Vec3 wish;
+  flag jump;
+}
+
+// Inputs a client repeats in each message, so one lost costs nothing.
+const num INPUTS_SENT = 4;
+// Inputs the server holds for a player before dropping the oldest.
+const num INPUTS_QUEUED = 10;
+
+// One player's walker on the server, and the inputs waiting to move it.
 compound Player {
   flag here;
   Walker walker;
-  Vec3 wish;
-  flag jump;
+  Vec<Input> queue;
+  // The input it's moving by, and the newest one received.
+  Input current;
+  num newest;
 }
 
 compound WalkServer {
@@ -90,15 +108,28 @@ compound Bot {
   flag steered;
   Vec3 wish;
   flag jump;
+  // Inputs sent, newest last, and the next one's number.
+  Vec<Input> sent;
+  num next_seq;
 }
 
-fun write_player(ByteWriter* w, Vec3 at, Vec3 velocity) {
+// A player as replicated: where its feet are, how it's moving, and the
+// last of its inputs the server has moved it by.
+fun write_player(ByteWriter* w, Vec3 at, Vec3 velocity, num applied) {
   w.clear();
   w.put_f32(at.x());
   w.put_f32(at.y());
   w.put_f32(at.z());
   w.put_f32(velocity.x());
+  w.put_f32(velocity.y());
   w.put_f32(velocity.z());
+  w.put_u32(applied);
+}
+
+fun read_applied(Blob b) num {
+  ByteReader r = byte_reader(b.data, b.len);
+  r.at = 24;
+  ret r.get_u32();
 }
 
 fun read_position(Blob b) Vec3 {
@@ -128,21 +159,35 @@ impl WalkServer {
         body.radius = 0.3;
         pl.walker = walker_with(p, body);
         pl.here = true;
-        pl.wish = vec3_splat(0);
-        pl.jump = false;
+        pl.queue.clear();
+        pl.current = Input{seq = 0, wish = vec3_splat(0), jump = false};
+        pl.newest = 0;
         self.rep.remove(PLAYER_ID + e.peer);
       } elif e.kind == .Disconnected && pl.here {
         p.remove_character(pl.walker.body);
         pl.here = false;
         self.rep.remove(PLAYER_ID + e.peer);
       } elif e.kind == .Message && e.channel == CHANNEL_GAME && pl.here {
+        // The last few inputs, oldest first; only new ones are kept.
         ByteReader r = byte_reader(e.data, e.len);
-        f32 x = r.get_f32();
-        f32 z = r.get_f32();
-        flag jump = r.get_u8() == 1;
-        if r.ok() {
-          pl.wish = vec3(x, 0, z);
-          pl.jump = jump;
+        num count = r.get_u8();
+        num k = 0;
+        for k < count {
+          num seq = r.get_u32();
+          f32 x = r.get_f32();
+          f32 z = r.get_f32();
+          flag jump = r.get_u8() == 1;
+          if !r.ok() {
+            break;
+          }
+          if seq > pl.newest {
+            pl.newest = seq;
+            pl.queue.push(Input{seq = seq, wish = vec3(x, 0, z), jump = jump});
+            if pl.queue.len() > INPUTS_QUEUED {
+              _ = pl.queue.remove_at(0);
+            }
+          }
+          k += 1;
         }
       }
     }
@@ -155,8 +200,15 @@ impl WalkServer {
     for i < self.players.len() {
       Player* pl = self.players.get_ptr(i);
       if pl.here {
-        pl.walker.step(p, pl.wish, pl.jump, dt);
-        pl.jump = false;
+        // One input a step, as the client stepped it. With none waiting,
+        // it keeps walking the way it was, without jumping again.
+        if pl.queue.len() > 0 {
+          pl.current = pl.queue.get(0);
+          _ = pl.queue.remove_at(0);
+        } else {
+          pl.current.jump = false;
+        }
+        pl.walker.step(p, pl.current.wish, pl.current.jump, dt);
       }
       i += 1;
     }
@@ -169,7 +221,12 @@ impl WalkServer {
     for i < self.players.len() {
       Player* pl = self.players.get_ptr(i);
       if pl.here {
-        write_player(w, pl.walker.position(p), pl.walker.velocity);
+        write_player(
+          w,
+          pl.walker.position(p),
+          pl.walker.velocity,
+          pl.current.seq
+        );
         self.rep.set(PLAYER_ID + i, w.ptr() as raw*, w.len());
       }
       i += 1;
@@ -223,16 +280,30 @@ impl Bot {
       }
       wish = flat.length() > 0.01 ? flat.normalize() : vec3_splat(0);
       Vec3 moving = read_velocity(me.unwrap());
+      moving = vec3(moving.x(), 0, moving.z());
       self.stuck = moving.length() < 0.5 ? self.stuck + dt : 0;
       if self.stuck > 0.6 {
         jump = true;
         self.stuck = 0;
       }
     }
+    self.sent.push(Input{seq = self.next_seq, wish = wish, jump = jump});
+    self.next_seq += 1;
+    if self.sent.len() > 120 {
+      _ = self.sent.remove_at(0);
+    }
+    num from = max_num(self.sent.len() - INPUTS_SENT, 0);
     self.out.clear();
-    self.out.put_f32(wish.x());
-    self.out.put_f32(wish.z());
-    self.out.put_u8(jump ? 1 : 0);
+    self.out.put_u8(self.sent.len() - from);
+    num k = from;
+    for k < self.sent.len() {
+      Input in = self.sent.get(k);
+      self.out.put_u32(in.seq);
+      self.out.put_f32(in.wish.x());
+      self.out.put_f32(in.wish.z());
+      self.out.put_u8(in.jump ? 1 : 0);
+      k += 1;
+    }
     _ = self.net.send(self.out.ptr() as raw*, self.out.len());
   }
 }
@@ -241,8 +312,9 @@ fun read_velocity(Blob b) Vec3 {
   ByteReader r = byte_reader(b.data, b.len);
   r.at = 12;
   f32 x = r.get_f32();
+  f32 y = r.get_f32();
   f32 z = r.get_f32();
-  ret vec3(x, 0, z);
+  ret vec3(x, y, z);
 }
 
 // True when `view`'s newest snapshot holds every crate the server's does,
@@ -321,6 +393,8 @@ fun netwalk_open(NetWalk* nw, num players, f64 latency, f64 loss, str scene_path
   for i < players {
     Player none;
     none.here = false;
+    none.queue.init(INPUTS_QUEUED + 1);
+    none.newest = 0;
     server.players.push(none);
     i += 1;
   }
@@ -342,6 +416,8 @@ fun netwalk_open(NetWalk* nw, num players, f64 latency, f64 loss, str scene_path
     b.steered = false;
     b.wish = vec3_splat(0);
     b.jump = false;
+    b.sent.init(128);
+    b.next_seq = 1;
     nw.bots.push(b);
     i += 1;
   }
@@ -386,6 +462,7 @@ impl NetWalk {
       copy.view.free();
       copy.out.free();
       copy.events.free();
+      copy.sent.free();
       copy.net.close();
     }
     self.bots.free();
@@ -399,6 +476,10 @@ impl NetWalk {
     }
     self.server.net.close();
     self.server.rep.free();
+    for pl : self.server.players {
+      Vec<Input> q = pl.queue;
+      q.free();
+    }
     self.server.players.free();
     self.server.events.free();
     free(self.server);
@@ -422,6 +503,8 @@ pub fun run_netwalk(num players, num frames, f64 latency, f64 loss, str scene_pa
     agreed = 0,
     reached = 0,
     moving = 0,
+    caught_up = 0,
+    worst_cm = 0,
     error = ""
   };
   NetWalk* nw = malloc(sizeof(NetWalk));
@@ -522,6 +605,110 @@ fun blend_crate(ReplicationClient* view, Moment m, num id, Vec3* at, Quat* turn)
   ret true;
 }
 
+// Your own player, moved by your inputs at once instead of a round trip
+// later. It walks a copy of the level's still boxes in a world of its own,
+// and each time a snapshot arrives it goes back to where the server had
+// it, then replays the inputs the server hadn't moved it by yet. Where
+// the replay lands differs from where it was drawn only when the
+// prediction was wrong; that difference is eased out over a few frames
+// rather than jumped.
+compound Predictor {
+  PhysicsEngine* world;
+  Walker walker;
+  flag ready;
+  // The snapshot last caught up with.
+  num known;
+  // Added to where it's drawn, shrinking to nothing.
+  Vec3 offset;
+  // How far off the last correction found it, and the worst, in meters.
+  f32 last_error;
+  f32 worst_error;
+  // Snapshots caught up with.
+  num caught_up;
+}
+
+fun predictor_open(Predictor* pr, Scene* scene) str {
+  pr.world = malloc(sizeof(PhysicsEngine));
+  str failed = physics_open(pr.world, 256);
+  if len(failed) > 0 {
+    free(pr.world);
+    ret failed;
+  }
+  for b : scene.boxes {
+    if !b.moves {
+      BodyDesc d = body_desc(.Box(b.size.scale(0.5)), b.at, .Static);
+      d.rotation = b.rotation();
+      d.friction = b.friction;
+      _ = pr.world.add(d);
+    }
+  }
+  CharacterDesc body = character_desc(scene.spawn);
+  body.height = 1;
+  body.radius = 0.3;
+  pr.walker = walker_with(pr.world, body);
+  pr.ready = false;
+  pr.known = -1;
+  pr.offset = vec3_splat(0);
+  pr.last_error = 0;
+  pr.worst_error = 0;
+  pr.caught_up = 0;
+  ret "";
+}
+
+impl Predictor {
+  // Moves by `input`, the one just sent.
+  advance(Input input, f32 dt) {
+    if self.ready {
+      self.walker.step(self.world, input.wish, input.jump, dt);
+    }
+  }
+
+  // Catches up with a newly arrived snapshot of `me`.
+  reconcile(Bot* me) {
+    num tick = me.view.tick();
+    if tick < 0 || tick == self.known {
+      ret;
+    }
+    let mine = me.view.get(PLAYER_ID + me.net.slot);
+    if mine.is_none() {
+      ret;
+    }
+    self.known = tick;
+    Vec3 before = self.walker.position(self.world);
+    num applied = read_applied(mine.unwrap());
+    self.walker.reset(
+      self.world,
+      read_position(mine.unwrap()),
+      read_velocity(mine.unwrap())
+    );
+    for input : me.sent {
+      if input.seq > applied {
+        self.walker.step(self.world, input.wish, input.jump, STEP_SECONDS as f32);
+      }
+    }
+    Vec3 after = self.walker.position(self.world);
+    if self.ready {
+      self.offset = self.offset + (before - after);
+      self.last_error = (before - after).length();
+      self.worst_error = max_f32(self.worst_error, self.last_error);
+      self.caught_up += 1;
+    }
+    self.ready = true;
+  }
+
+  // Where to draw it, easing the last correction out.
+  drawn_at(f32 dt) Vec3 {
+    self.offset = self.offset.scale(exp((0 - 12 * dt) as f64) as f32);
+    ret self.walker.position(self.world) + self.offset;
+  }
+
+  close() {
+    self.world.remove_character(self.walker.body);
+    physics_close(self.world);
+    free(self.world);
+  }
+}
+
 // How far behind the newest snapshot the world is drawn, in seconds.
 const f64 DRAW_BEHIND = 0.1;
 
@@ -544,6 +731,8 @@ pub fun run_netwalk_window(
     agreed = 0,
     reached = 0,
     moving = 0,
+    caught_up = 0,
+    worst_cm = 0,
     error = ""
   };
   NetWalk* nw = malloc(sizeof(NetWalk));
@@ -603,6 +792,20 @@ pub fun run_netwalk_window(
   defer free(yaw);
   *yaw = 0.5;
   Bot* me = nw.bots.get_ptr(0);
+  Predictor* predicted = malloc(sizeof(Predictor));
+  defer free(predicted);
+  str predicting = predictor_open(predicted, &nw.scene);
+  if len(predicting) > 0 {
+    host.close();
+    stats.frames = NO_WINDOW;
+    stats.error = predicting;
+    ret stats;
+  }
+  defer predicted.close();
+  // Where your own player is drawn, updated each step.
+  Vec3* mine = malloc(sizeof(Vec3));
+  defer free(mine);
+  *mine = nw.scene.spawn;
   Gfx gfx = host.gfx();
 
   let on_step = fun(f32 dt) {
@@ -618,11 +821,19 @@ pub fun run_netwalk_window(
     me.wish = forward.scale(ahead) + right.scale(aside);
     me.jump = jump;
     nw.frame(false, false);
+    if me.sent.len() > 0 {
+      predicted.advance(me.sent.get(me.sent.len() - 1), dt);
+    }
+    predicted.reconcile(me);
+    *mine = predicted.drawn_at(dt);
     if !me.steered {
       // The camera swings round behind the way it walks.
-      let mine = me.view.get(PLAYER_ID + me.net.slot);
-      if mine.is_some() {
-        Vec3 v = read_velocity(mine.unwrap());
+      if predicted.ready {
+        Vec3 v = vec3(
+          predicted.walker.velocity.x(),
+          0,
+          predicted.walker.velocity.z()
+        );
         if v.length() > 0.5 {
           f32 turn = atan2_f32(v.x(), 0 - v.z()) - *yaw;
           for turn > 3.14159 {
@@ -642,7 +853,13 @@ pub fun run_netwalk_window(
       Vec3 at = vec3_splat(0);
       Vec3 velocity = vec3_splat(0);
       Animator* a = moves.get_ptr(k);
-      if blend_player(&me.view, m, PLAYER_ID + k, &at, &velocity) {
+      flag seen = blend_player(&me.view, m, PLAYER_ID + k, &at, &velocity);
+      if k == me.net.slot && predicted.ready {
+        velocity = predicted.walker.velocity;
+        seen = true;
+      }
+      if seen {
+        velocity = vec3(velocity.x(), 0, velocity.z());
         a.set("speed", velocity.length());
         if velocity.length() > 0.2 {
           *facing.get_ptr(k) = atan2_f32(velocity.x(), velocity.z());
@@ -655,11 +872,8 @@ pub fun run_netwalk_window(
   let on_draw = fun(f32 alpha) {
     _ = alpha;
     Moment m = me.view.moment(TICK_SECONDS, DRAW_BEHIND);
-    Vec3 mine = nw.scene.spawn;
-    Vec3 velocity = vec3_splat(0);
-    _ = blend_player(&me.view, m, PLAYER_ID + me.net.slot, &mine, &velocity);
     Vec3 forward = vec3(sin(*yaw as f64) as f32, 0, 0 - (cos(*yaw as f64) as f32));
-    Vec3 target = mine + vec3(0, 0.8, 0);
+    Vec3 target = *mine + vec3(0, 0.8, 0);
     Vec3 eye = target - forward.scale(7) + vec3(0, 2.6, 0);
     r.look(
       mat4_look_at(eye, target, vec3(0, 1, 0)),
@@ -685,7 +899,10 @@ pub fun run_netwalk_window(
     for k < players {
       Vec3 at = vec3_splat(0);
       Vec3 v = vec3_splat(0);
-      if blend_player(&me.view, m, PLAYER_ID + k, &at, &v) {
+      if k == me.net.slot && predicted.ready {
+        // Your own, where it's predicted, not where it was.
+        fox.draw(r, moves.get_ptr(k), skin, *mine, facing.get(k));
+      } elif blend_player(&me.view, m, PLAYER_ID + k, &at, &v) {
         fox.draw(r, moves.get_ptr(k), skin, at, facing.get(k));
       }
       k += 1;
@@ -702,7 +919,12 @@ pub fun run_netwalk_window(
       (me.net.link().round_trip() * 1000) as num
     );
     defer free(line2);
-    str line3 = me.steered ? "WASD walks, arrows turn, space jumps" : "touring by itself until you press WASD";
+    str line3 = format(
+      "{str}; last correction {num} cm",
+      me.steered ? "WASD walks, arrows turn, space jumps" : "touring by itself until you press WASD",
+      (predicted.last_error * 100) as num
+    );
+    defer free(line3);
     f32 widest = gfx.text_width(line1, 20);
     for w : [gfx.text_width(line2, 10), gfx.text_width(line3, 10)] {
       if w > widest {
@@ -732,6 +954,8 @@ pub fun run_netwalk_window(
   for b : nw.bots {
     stats.reached += b.reached;
   }
+  stats.caught_up = predicted.caught_up;
+  stats.worst_cm = (predicted.worst_error * 100) as num;
   for a : *moves {
     Animator copy = a;
     copy.free();
