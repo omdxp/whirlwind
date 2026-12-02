@@ -1,0 +1,149 @@
+// Game code that is swapped while the game runs. A `[[shared]]` target
+// builds it into fun-out/lib/; this loads it, and when it is rebuilt,
+// loads the new one in its place. The game keeps its state in memory it
+// owns and hands it to the library's functions, so nothing is lost when
+// the code changes underneath.
+//
+// Each load opens a copy under fun-out/hot/, never the built file itself:
+// Windows won't let the build replace a library that's open, and other
+// systems may hand back the one already loaded for the same path. A
+// rebuild is loaded once the file has stopped changing, so a library the
+// compiler is still writing is never opened.
+
+use watch;
+use std.dynlib;
+use std.fs;
+use std.path;
+use std.string;
+use std.option;
+use std.result;
+
+pub compound HotLibrary {
+  // The library as the build writes it.
+  str built;
+  Library lib;
+  flag loaded;
+  // The copy that is open, deleted once a newer one replaces it.
+  str copy;
+  // Loads so far; each copy is named after its own.
+  num generation;
+  FileWatch watch;
+  // A rebuild was seen and is waiting for the file to settle.
+  flag pending;
+  // Why the last load failed, or "".
+  str error;
+}
+
+// The `[[shared]]` library named `name`, not loaded yet.
+pub fun hot_library(str name) HotLibrary {
+  str file = library_file_name(name);
+  str built = path_join("fun-out/lib", file);
+  free(file);
+  HotLibrary h;
+  h.built = built;
+  h.loaded = false;
+  h.copy = "";
+  h.generation = 0;
+  h.watch = file_watch(built);
+  h.pending = false;
+  h.error = "";
+  ret h;
+}
+
+impl HotLibrary {
+  // Loads the library as it is now, in place of the one loaded before,
+  // which stays when this one can't be opened. Why it failed, or "".
+  pub load() str {
+    if !exists(self.built) {
+      ret self.fail(format("no library at {str}; build it with `fun build`", self.built));
+    }
+    _ = make_dir_all("fun-out/hot");
+    str base = basename(self.built);
+    str numbered = format("{num}-{str}", self.generation + 1, base);
+    free(base);
+    str copy = path_join("fun-out/hot", numbered);
+    free(numbered);
+    if !copy_file(self.built, copy) {
+      str why = format("could not copy {str} to {str}", self.built, copy);
+      free(copy);
+      ret self.fail(why);
+    }
+    let opened = library_open(copy);
+    if opened.is_err() {
+      _ = remove_file(copy);
+      free(copy);
+      ret self.fail(opened.unwrap_err());
+    }
+    self.close_current();
+    self.lib = opened.unwrap();
+    self.copy = copy;
+    self.loaded = true;
+    self.generation += 1;
+    self.clear_error();
+    ret "";
+  }
+
+  // Loads a rebuild once it has settled; true when new code was loaded.
+  // `now` is any clock in seconds that only moves forward.
+  pub reload_if_changed(f64 now) flag {
+    flag looked = now >= self.watch.next;
+    flag changed = self.watch.changed(now);
+    if changed {
+      self.pending = true;
+      ret false;
+    }
+    if !looked || !self.pending {
+      ret false;
+    }
+    self.pending = false;
+    ret len(self.load()) == 0;
+  }
+
+  // The address of the function `name` exports, or none.
+  pub symbol(str name) Option<raw*> {
+    if !self.loaded {
+      ret .None;
+    }
+    ret self.lib.symbol(name);
+  }
+
+  pub free() {
+    self.close_current();
+    self.clear_error();
+    free(self.built);
+  }
+
+  // Closes the open copy and deletes it.
+  close_current() {
+    if self.loaded {
+      self.lib.close();
+      self.loaded = false;
+    }
+    if len(self.copy) > 0 {
+      _ = remove_file(self.copy);
+      free(self.copy);
+    }
+    self.copy = "";
+  }
+
+  fail(str why) str {
+    self.clear_error();
+    self.error = why;
+    ret why;
+  }
+
+  clear_error() {
+    if len(self.error) > 0 {
+      free(self.error);
+    }
+    self.error = "";
+  }
+}
+
+test "a library that isn't built yet says how to build it" {
+  HotLibrary h = hot_library("no_such_gameplay");
+  defer h.free();
+  str why = h.load();
+  assert contains(why, "fun build"), why;
+  assert !h.loaded && h.symbol("anything").is_none(), "expected nothing loaded";
+}
