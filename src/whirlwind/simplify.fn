@@ -1,0 +1,557 @@
+// Simplifying a mesh: taking out vertices one edge at a time, each folded
+// into a neighbour, choosing the folds that change the surface least, until
+// few enough triangles are left. How much a fold changes the surface is
+// measured with quadrics: each vertex keeps the planes of the triangles
+// around it, and moving it costs its squared distance from them.
+//
+// Folds only ever move a vertex onto another one already there, so what's
+// left uses the mesh's own vertices, normals and texture coordinates.
+// Vertices on an open edge of the mesh, and any the caller locks, never
+// move: clusters simplified together keep the borders they share with
+// their neighbours, so their seams can't open.
+
+use mesh;
+use vmath;
+use std.vec;
+use std.math;
+
+// The planes of the triangles about a vertex, summed, weighted by area.
+compound Quadric {
+  f64 xx;
+  f64 xy;
+  f64 xz;
+  f64 yy;
+  f64 yz;
+  f64 zz;
+  f64 x;
+  f64 y;
+  f64 z;
+  f64 c;
+  f64 weight;
+}
+
+fun quadric_zero() Quadric {
+  ret Quadric{
+    xx = 0,
+    xy = 0,
+    xz = 0,
+    yy = 0,
+    yz = 0,
+    zz = 0,
+    x = 0,
+    y = 0,
+    z = 0,
+    c = 0,
+    weight = 0
+  };
+}
+
+impl Quadric {
+  add(Quadric* o) {
+    self.xx += o.xx;
+    self.xy += o.xy;
+    self.xz += o.xz;
+    self.yy += o.yy;
+    self.yz += o.yz;
+    self.zz += o.zz;
+    self.x += o.x;
+    self.y += o.y;
+    self.z += o.z;
+    self.c += o.c;
+    self.weight += o.weight;
+  }
+
+  // Adds the plane through `p` facing `n` (unit length), `w` heavy.
+  add_plane(Vec3 n, Vec3 p, f64 w) {
+    f64 a = n.x() as f64;
+    f64 b = n.y() as f64;
+    f64 c = n.z() as f64;
+    f64 d = -(a * (p.x() as f64) + b * (p.y() as f64) + c * (p.z() as f64));
+    self.xx += w * a * a;
+    self.xy += w * a * b;
+    self.xz += w * a * c;
+    self.yy += w * b * b;
+    self.yz += w * b * c;
+    self.zz += w * c * c;
+    self.x += w * a * d;
+    self.y += w * b * d;
+    self.z += w * c * d;
+    self.c += w * d * d;
+    self.weight += w;
+  }
+
+  // The weighted sum of squared distances from `p` to the planes.
+  at(Vec3 p) f64 {
+    f64 x = p.x() as f64;
+    f64 y = p.y() as f64;
+    f64 z = p.z() as f64;
+    f64 e = self.xx * x * x + self.yy * y * y + self.zz * z * z +
+      2 * (self.xy * x * y + self.xz * x * z + self.yz * y * z) +
+      2 * (self.x * x + self.y * y + self.z * z) + self.c;
+    ret max(e, 0.0);
+  }
+}
+
+// A fold of vertex `from` into `into`, and what it costs.
+compound Fold {
+  f64 cost;
+  num from;
+  num into;
+}
+
+fun by_cost(Fold a, Fold b) num {
+  ret a.cost < b.cost ? -1 : (a.cost > b.cost ? 1 : 0);
+}
+
+fun position_at(MeshData* m, num v) Vec3 {
+  num at = v * MESH_FLOATS;
+  ret vec3(
+    m.vertices.get(at),
+    m.vertices.get(at + 1),
+    m.vertices.get(at + 2)
+  );
+}
+
+// The simplification in progress.
+compound Work {
+  MeshData* mesh;
+  Vec<u32> tris;
+  Vec<Quadric> quadrics;
+  // Vertices that never move: locked by the caller, or on an open edge.
+  Vec<flag> fixed;
+  // Which triangles use each vertex, rebuilt each pass: vertex v's are
+  // `uses[starts[v] .. starts[v + 1]]`.
+  Vec<num> starts;
+  Vec<num> uses;
+  // Where each vertex was folded this pass, or itself.
+  Vec<num> into;
+  // Vertices already part of a fold this pass, left alone till the next.
+  Vec<flag> touched;
+  Vec<Fold> folds;
+}
+
+impl Work {
+  corner(num t, num k) num {
+    ret self.tris.get(t * 3 + k) as num;
+  }
+
+  rebuild_uses() {
+    num vcount = self.quadrics.len();
+    self.starts.clear();
+    self.starts.resize(vcount + 1, 0);
+    for i : self.tris {
+      num at = (i as num) + 1;
+      self.starts.set(at, self.starts.get(at) + 1);
+    }
+    num v = 0;
+    for v < vcount {
+      self.starts.set(v + 1, self.starts.get(v + 1) + self.starts.get(v));
+      v += 1;
+    }
+    self.uses.clear();
+    self.uses.resize(self.tris.len(), 0);
+    // Filled from each vertex's start, `into` lent as the cursor.
+    v = 0;
+    for v < vcount {
+      self.into.set(v, self.starts.get(v));
+      v += 1;
+    }
+    num t = 0;
+    num count = self.tris.len() / 3;
+    for t < count {
+      num k = 0;
+      for k < 3 {
+        num c = self.corner(t, k);
+        num at = self.into.get(c);
+        self.uses.set(at, t);
+        self.into.set(c, at + 1);
+        k += 1;
+      }
+      t += 1;
+    }
+    v = 0;
+    for v < vcount {
+      self.into.set(v, v);
+      self.touched.set(v, false);
+      v += 1;
+    }
+  }
+
+  // Marks every vertex on an edge only one triangle has.
+  fix_open_edges() {
+    num vcount = self.quadrics.len();
+    num v = 0;
+    for v < vcount {
+      num u = self.starts.get(v);
+      num end = self.starts.get(v + 1);
+      for u < end && !self.fixed.get(v) {
+        num t = self.uses.get(u);
+        num k = 0;
+        for k < 3 {
+          num w = self.corner(t, k);
+          if w != v && self.sharing(v, w) == 1 {
+            self.fixed.set(v, true);
+          }
+          k += 1;
+        }
+        u += 1;
+      }
+      v += 1;
+    }
+  }
+
+  // How many triangles have both `a` and `b` as corners.
+  sharing(num a, num b) num {
+    num n = 0;
+    num u = self.starts.get(a);
+    num end = self.starts.get(a + 1);
+    for u < end {
+      num t = self.uses.get(u);
+      if self.corner(t, 0) == b || self.corner(t, 1) == b || self.corner(t, 2) == b {
+        n += 1;
+      }
+      u += 1;
+    }
+    ret n;
+  }
+
+  // True when `a` and `b` share a triangle.
+  adjacent(num a, num b) flag {
+    ret self.sharing(a, b) > 0;
+  }
+
+  // True when folding `from` into `into` keeps the surface a surface: the
+  // only vertices next to both are the far corners of the triangles on
+  // their edge. Any other would end up with two triangles on top of
+  // each other.
+  keeps_manifold(num from, num into) flag {
+    num common = 0;
+    num u = self.starts.get(from);
+    num end = self.starts.get(from + 1);
+    for u < end {
+      num t = self.uses.get(u);
+      num k = 0;
+      for k < 3 {
+        num w = self.corner(t, k);
+        // Each neighbour turns up in two of `from`'s triangles; count it
+        // at the one where it follows `from`.
+        if w != from && w != into && self.corner(t, (k + 2) % 3) == from &&
+          self.adjacent(w, into) {
+          common += 1;
+        }
+        k += 1;
+      }
+      u += 1;
+    }
+    ret common <= self.sharing(from, into);
+  }
+
+  // True when moving `from` onto `into` turns none of the triangles it
+  // keeps over, or squashes one flat.
+  keeps_facing(num from, num into) flag {
+    MeshData* m = self.mesh;
+    Vec3 target = position_at(m, into);
+    num u = self.starts.get(from);
+    num end = self.starts.get(from + 1);
+    for u < end {
+      num t = self.uses.get(u);
+      u += 1;
+      num a = self.corner(t, 0);
+      num b = self.corner(t, 1);
+      num c = self.corner(t, 2);
+      if a == into || b == into || c == into {
+        continue;
+      }
+      Vec3 pa = position_at(m, a);
+      Vec3 pb = position_at(m, b);
+      Vec3 pc = position_at(m, c);
+      Vec3 before = (pb - pa).cross(pc - pa);
+      if a == from {
+        pa = target;
+      } elif b == from {
+        pb = target;
+      } else {
+        pc = target;
+      }
+      Vec3 after = (pb - pa).cross(pc - pa);
+      f32 lb = before.length();
+      f32 la = after.length();
+      if la < 1e-12 || before.dot(after) < 0.25 * lb * la {
+        ret false;
+      }
+    }
+    ret true;
+  }
+
+  // The cheapest fold of each vertex free to move, cheapest first.
+  gather_folds() {
+    self.folds.clear();
+    num vcount = self.quadrics.len();
+    num v = 0;
+    for v < vcount {
+      num u = self.starts.get(v);
+      num end = self.starts.get(v + 1);
+      if self.fixed.get(v) || u == end {
+        v += 1;
+        continue;
+      }
+      Quadric q = self.quadrics.get(v);
+      Fold best = Fold{cost = -1, from = v, into = -1};
+      for u < end {
+        num t = self.uses.get(u);
+        num k = 0;
+        for k < 3 {
+          num w = self.corner(t, k);
+          if w != v {
+            Quadric both = q;
+            Quadric other = self.quadrics.get(w);
+            both.add(&other);
+            f64 cost = both.at(position_at(self.mesh, w));
+            if best.into < 0 || cost < best.cost {
+              best = Fold{cost = cost, from = v, into = w};
+            }
+          }
+          k += 1;
+        }
+        u += 1;
+      }
+      if best.into >= 0 {
+        self.folds.push(best);
+      }
+      v += 1;
+    }
+    self.folds.sort_by(by_cost);
+  }
+
+  // Touches `v` and every vertex sharing a triangle with it.
+  touch_around(num v) {
+    num u = self.starts.get(v);
+    num end = self.starts.get(v + 1);
+    for u < end {
+      num t = self.uses.get(u);
+      self.touched.set(self.corner(t, 0), true);
+      self.touched.set(self.corner(t, 1), true);
+      self.touched.set(self.corner(t, 2), true);
+      u += 1;
+    }
+  }
+
+  // Rewrites the triangles through this pass's folds, dropping those
+  // folded flat.
+  apply_folds() {
+    num count = self.tris.len() / 3;
+    num kept = 0;
+    num t = 0;
+    for t < count {
+      num a = self.into.get(self.corner(t, 0));
+      num b = self.into.get(self.corner(t, 1));
+      num c = self.into.get(self.corner(t, 2));
+      if a != b && b != c && a != c {
+        self.tris.set(kept * 3, a as u32);
+        self.tris.set(kept * 3 + 1, b as u32);
+        self.tris.set(kept * 3 + 2, c as u32);
+        kept += 1;
+      }
+      t += 1;
+    }
+    self.tris.resize(kept * 3, 0);
+  }
+
+  free() {
+    self.tris.free();
+    self.quadrics.free();
+    self.fixed.free();
+    self.starts.free();
+    self.uses.free();
+    self.into.free();
+    self.touched.free();
+    self.folds.free();
+  }
+}
+
+// Simplifies the triangles `indices` (three vertex numbers each into `m`)
+// toward `target` triangles, never moving a vertex `locked` holds true for,
+// nor one on an open edge, and never by a fold farther than `max_error`
+// from the surface. Writes the triangles left to `out` and returns how far
+// the surface moved: the largest distance error a fold made.
+pub fun simplify(
+  MeshData* m,
+  Vec<u32>* indices,
+  Vec<flag>* locked,
+  num target,
+  f32 max_error,
+  Vec<u32>* out
+) f32 {
+  num vcount = m.vertex_count();
+  Work w;
+  w.mesh = m;
+  w.tris.init(indices.len());
+  for i : *indices {
+    w.tris.push(i);
+  }
+  w.quadrics.init(vcount);
+  w.fixed.init(vcount);
+  w.into.init(vcount);
+  w.touched.init(vcount);
+  num v = 0;
+  for v < vcount {
+    w.quadrics.push(quadric_zero());
+    w.fixed.push(locked.len() > v && locked.get(v));
+    w.into.push(v);
+    w.touched.push(false);
+    v += 1;
+  }
+  w.starts.init(vcount + 1);
+  w.uses.init(indices.len());
+  w.folds.init(vcount);
+  defer w.free();
+  // Every triangle's plane, on each of its corners.
+  num t = 0;
+  num count = w.tris.len() / 3;
+  for t < count {
+    Vec3 a = position_at(m, w.corner(t, 0));
+    Vec3 n = (position_at(m, w.corner(t, 1)) - a)
+      .cross(position_at(m, w.corner(t, 2)) - a);
+    f32 area2 = n.length();
+    if area2 > 1e-12 {
+      Vec3 unit = n.scale(1 / area2);
+      num k = 0;
+      for k < 3 {
+        Quadric* q = w.quadrics.get_ptr(w.corner(t, k));
+        q.add_plane(unit, a, (area2 as f64) * 0.5);
+        k += 1;
+      }
+    }
+    t += 1;
+  }
+  w.rebuild_uses();
+  w.fix_open_edges();
+  f64 limit = (max_error as f64) * (max_error as f64);
+  f64 worst = 0;
+  for w.tris.len() / 3 > target {
+    w.gather_folds();
+    num left = w.tris.len() / 3;
+    num folded = 0;
+    for f : w.folds {
+      if left <= target {
+        break;
+      }
+      if w.touched.get(f.from) || w.touched.get(f.into) {
+        continue;
+      }
+      // Its error as a distance: the cost over the planes' total weight.
+      Quadric both = w.quadrics.get(f.from);
+      Quadric other = w.quadrics.get(f.into);
+      both.add(&other);
+      f64 err = both.weight > 0 ? f.cost / both.weight : 0;
+      if err > limit {
+        break;
+      }
+      if !w.keeps_facing(f.from, f.into) || !w.keeps_manifold(f.from, f.into) {
+        continue;
+      }
+      left -= w.sharing(f.from, f.into);
+      w.touch_around(f.from);
+      w.touch_around(f.into);
+      w.into.set(f.from, f.into);
+      w.quadrics.set(f.into, both);
+      worst = max(worst, err);
+      folded += 1;
+    }
+    if folded == 0 {
+      break;
+    }
+    w.apply_folds();
+    w.rebuild_uses();
+  }
+  out.clear();
+  for i : w.tris {
+    out.push(i);
+  }
+  ret sqrt(worst) as f32;
+}
+
+fun all_indices(MeshData* m) Vec<u32> {
+  Vec<u32> v;
+  v.init(m.indices.len());
+  for i : m.indices {
+    v.push(i);
+  }
+  ret v;
+}
+
+test "a sphere simplifies to a quarter of its triangles, staying close to its surface" {
+  MeshData m = mesh_sphere(1, 32, 48);
+  defer m.free();
+  Vec<u32> start = all_indices(&m);
+  defer start.free();
+  Vec<flag> locked;
+  locked.init(0);
+  defer locked.free();
+  Vec<u32> out;
+  out.init(0);
+  defer out.free();
+  num before = start.len() / 3;
+  f32 err = simplify(&m, &start, &locked, before / 4, 1, &out);
+  num after = out.len() / 3;
+  assert after <= before / 4 + 4, "expected about a quarter of the triangles left";
+  assert after >= before / 8, "expected it not cut far past the target";
+  assert err > 0 && err < 0.05, "expected a small error on a unit sphere";
+  // Still facing out: every triangle but the poles' slivers points away
+  // from the middle.
+  num t = 0;
+  for t < after {
+    Vec3 a = position_at(&m, out.get(t * 3) as num);
+    Vec3 b = position_at(&m, out.get(t * 3 + 1) as num);
+    Vec3 c = position_at(&m, out.get(t * 3 + 2) as num);
+    Vec3 n = (b - a).cross(c - a);
+    assert n.length() < 1e-6 || n.dot(a + b + c) >= 0, "expected every triangle still facing out";
+    t += 1;
+  }
+}
+
+test "locked vertices stay, and an error limit stops the folding" {
+  MeshData m = mesh_sphere(1, 24, 32);
+  defer m.free();
+  Vec<u32> start = all_indices(&m);
+  defer start.free();
+  // Lock the half with x above zero.
+  Vec<flag> locked;
+  locked.init(m.vertex_count());
+  defer locked.free();
+  num v = 0;
+  for v < m.vertex_count() {
+    locked.push(position_at(&m, v).x() > 0);
+    v += 1;
+  }
+  Vec<u32> out;
+  out.init(0);
+  defer out.free();
+  _ = simplify(&m, &start, &locked, 0, 1, &out);
+  // Every locked vertex a triangle used before, one still uses.
+  Vec<flag> used;
+  used.init(m.vertex_count());
+  defer used.free();
+  v = 0;
+  for v < m.vertex_count() {
+    used.push(false);
+    v += 1;
+  }
+  for i : out {
+    used.set(i as num, true);
+  }
+  for i : start {
+    num k = i as num;
+    if locked.get(k) {
+      assert used.get(k), "expected every locked vertex kept";
+    }
+  }
+  assert out.len() < start.len(), "expected the free half simplified";
+  // A tiny error limit allows almost nothing.
+  Vec<flag> none;
+  none.init(0);
+  defer none.free();
+  f32 err = simplify(&m, &start, &none, 0, 0.0001, &out);
+  assert err <= 0.0001, "expected no fold past the limit";
+  assert out.len() * 10 > start.len() * 9, "expected few folds under a tiny limit";
+}
