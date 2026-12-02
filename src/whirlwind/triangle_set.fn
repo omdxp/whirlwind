@@ -1,0 +1,164 @@
+// Some of a mesh's triangles, renumbered over just the vertices they use,
+// with which triangles use each vertex: what working on part of a mesh
+// (cutting it into clusters, simplifying it) needs, sized to the part and
+// not to the whole mesh.
+
+use mesh;
+use std.vec;
+
+pub compound TriangleSet {
+  // Three vertex numbers each, counting into `global`.
+  Vec<u32> tris;
+  // Each vertex's number in the mesh.
+  Vec<num> global;
+  // Which triangles use each vertex: vertex v's are
+  // `uses[starts[v] .. starts[v + 1]]`.
+  Vec<num> starts;
+  Vec<num> uses;
+}
+
+fun by_value(num a, num b) num {
+  ret a < b ? -1 : (a > b ? 1 : 0);
+}
+
+// The triangles `indices` (three mesh vertex numbers each), renumbered.
+pub fun triangle_set(Vec<u32>* indices) TriangleSet {
+  TriangleSet s;
+  num count = indices.len();
+  // Each corner as its mesh vertex above its place, sorted, so a walk
+  // meets each vertex's corners together.
+  Vec<num> keys;
+  keys.init(count);
+  defer keys.free();
+  num i = 0;
+  for i < count {
+    keys.push(((indices.get(i) as num) << 32) | i);
+    i += 1;
+  }
+  keys.sort_by(by_value);
+  s.tris.init(count);
+  s.tris.resize(count, 0);
+  s.global.init(count / 4 + 1);
+  num last = -1;
+  for k : keys {
+    num v = k >> 32;
+    if v != last {
+      s.global.push(v);
+      last = v;
+    }
+    s.tris.set(k & 0xFFFFFFFF, (s.global.len() - 1) as u32);
+  }
+  s.starts.init(s.global.len() + 1);
+  s.uses.init(count);
+  s.rebuild_uses();
+  ret s;
+}
+
+impl TriangleSet {
+  pub vertex_count() num {
+    ret self.global.len();
+  }
+
+  pub triangle_count() num {
+    ret self.tris.len() / 3;
+  }
+
+  // Corner `k` (0 to 2) of triangle `t`.
+  pub corner(num t, num k) num {
+    ret self.tris.get(t * 3 + k) as num;
+  }
+
+  // Where vertex `v` is in `m`.
+  pub position(MeshData* m, num v) Vec3 {
+    ret m.position(self.global.get(v));
+  }
+
+  // Finds again which triangles use each vertex, after `tris` changed.
+  pub rebuild_uses() {
+    num vcount = self.global.len();
+    self.starts.clear();
+    self.starts.resize(vcount + 1, 0);
+    for c : self.tris {
+      num at = (c as num) + 1;
+      self.starts.set(at, self.starts.get(at) + 1);
+    }
+    num v = 0;
+    for v < vcount {
+      self.starts.set(v + 1, self.starts.get(v + 1) + self.starts.get(v));
+      v += 1;
+    }
+    self.uses.clear();
+    self.uses.resize(self.tris.len(), 0);
+    // Filled back to front from each vertex's end, which leaves `starts`
+    // as it was.
+    num t = self.triangle_count() - 1;
+    for t >= 0 {
+      num k = 0;
+      for k < 3 {
+        num c = self.corner(t, k);
+        num at = self.starts.get(c + 1) - 1;
+        self.starts.set(c + 1, at);
+        self.uses.set(at, t);
+        k += 1;
+      }
+      t -= 1;
+    }
+    // Vertex v's start now sits one along, where its end was; move them
+    // back.
+    v = 0;
+    for v < vcount {
+      self.starts.set(v, self.starts.get(v + 1));
+      v += 1;
+    }
+    self.starts.set(vcount, self.tris.len());
+  }
+
+  // The mesh's triangles, back in its own vertex numbers, added to `out`.
+  pub write_global(Vec<u32>* out) {
+    for c : self.tris {
+      out.push(self.global.get(c as num) as u32);
+    }
+  }
+
+  pub free() {
+    self.tris.free();
+    self.global.free();
+    self.starts.free();
+    self.uses.free();
+  }
+}
+
+test "a triangle set renumbers its vertices and knows each one's triangles" {
+  Vec<u32> indices;
+  indices.init(6);
+  defer indices.free();
+  // Two triangles sharing the edge 40-7, over mesh vertices 7, 40, 9, 12.
+  u32[6] corners = [7, 40, 9, 40, 7, 12];
+  indices.push_many(corners, 6);
+  TriangleSet s = triangle_set(&indices);
+  defer s.free();
+  assert s.vertex_count() == 4 && s.triangle_count() == 2, "expected four vertices, two triangles";
+  Vec<u32> back;
+  back.init(6);
+  defer back.free();
+  s.write_global(&back);
+  num i = 0;
+  for i < 6 {
+    assert back.get(i) == indices.get(i), "expected the triangles back as they were";
+    i += 1;
+  }
+  // Vertices 7 and 40 are in both triangles; 9 and 12 in one each.
+  num v = 0;
+  for v < 4 {
+    num uses = s.starts.get(v + 1) - s.starts.get(v);
+    num g = s.global.get(v);
+    assert uses == (g == 7 || g == 40 ? 2 : 1), "expected each vertex's triangles";
+    num u = s.starts.get(v);
+    for u < s.starts.get(v + 1) {
+      num t = s.uses.get(u);
+      assert s.corner(t, 0) == v || s.corner(t, 1) == v || s.corner(t, 2) == v, "expected a triangle using it";
+      u += 1;
+    }
+    v += 1;
+  }
+}

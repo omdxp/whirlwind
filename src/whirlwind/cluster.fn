@@ -9,12 +9,15 @@
 // well. The next cluster starts beside the last, keeping neighbours close.
 
 use mesh;
+use triangle_set;
 use vmath;
 use std.vec;
 use std.math;
 
 pub const num CLUSTER_TRIANGLES = 124;
 pub const num CLUSTER_VERTICES = 128;
+// The parent error of a cluster nothing coarser was made from.
+pub const f32 NO_PARENT = 1e30;
 
 pub compound Cluster {
   // Its vertices, as mesh vertex numbers, in `ClusterSet.vertices`.
@@ -30,6 +33,18 @@ pub compound Cluster {
   // any strays from it; above 1 when they spread too wide to cull by.
   Vec3 axis;
   f32 spread;
+  // How far its surface may be from the full-detail mesh, measured over
+  // the sphere given; 0 at full detail.
+  f32 error;
+  Vec3 error_center;
+  f32 error_radius;
+  // The same for the coarser clusters made from it, `NO_PARENT` when
+  // there are none.
+  f32 parent_error;
+  Vec3 parent_center;
+  f32 parent_radius;
+  // How many times simplified: 0 at full detail.
+  num level;
 }
 
 impl Cluster {
@@ -65,29 +80,13 @@ impl ClusterSet {
   }
 }
 
-fun position_of(MeshData* m, num v) Vec3 {
-  num at = v * MESH_FLOATS;
-  ret vec3(
-    m.vertices.get(at),
-    m.vertices.get(at + 1),
-    m.vertices.get(at + 2)
-  );
-}
-
-fun corner_of(MeshData* m, num t, num k) num {
-  ret m.indices.get(t * 3 + k) as num;
-}
-
 // The cluster being grown, and what's needed to grow it.
 compound Growth {
   MeshData* mesh;
-  // Which triangles use each vertex: vertex v's are
-  // `uses[starts[v] .. starts[v + 1]]`.
-  Vec<num> starts;
-  Vec<num> uses;
+  TriangleSet set;
   Vec<flag> taken;
   Vec<Vec3> middles;
-  // Each mesh vertex's number in the cluster growing, or -1.
+  // Each vertex's number in the cluster growing, or -1.
   Vec<num> local;
   Vec<num> members;
   Vec<num> verts;
@@ -100,7 +99,7 @@ impl Growth {
     num n = 0;
     num k = 0;
     for k < 3 {
-      if self.local.get(corner_of(self.mesh, t, k)) < 0 {
+      if self.local.get(self.set.corner(t, k)) < 0 {
         n += 1;
       }
       k += 1;
@@ -114,7 +113,7 @@ impl Growth {
     self.sum = self.sum + self.middles.get(t);
     num k = 0;
     for k < 3 {
-      num v = corner_of(self.mesh, t, k);
+      num v = self.set.corner(t, k);
       if self.local.get(v) < 0 {
         self.local.set(v, self.verts.len());
         self.verts.push(v);
@@ -134,10 +133,10 @@ impl Growth {
     num count = self.verts.len();
     for i < count {
       num v = self.verts.get(i);
-      num u = self.starts.get(v);
-      num end = self.starts.get(v + 1);
+      num u = self.set.starts.get(v);
+      num end = self.set.starts.get(v + 1);
       for u < end {
-        num t = self.uses.get(u);
+        num t = self.set.uses.get(u);
         u += 1;
         if self.taken.get(t) {
           continue;
@@ -166,10 +165,10 @@ impl Growth {
     num best = -1;
     num best_free = 1 << 30;
     for v : self.verts {
-      num u = self.starts.get(v);
-      num end = self.starts.get(v + 1);
+      num u = self.set.starts.get(v);
+      num end = self.set.starts.get(v + 1);
       for u < end {
-        num t = self.uses.get(u);
+        num t = self.set.uses.get(u);
         u += 1;
         if self.taken.get(t) {
           continue;
@@ -190,11 +189,11 @@ impl Growth {
     num n = 0;
     num k = 0;
     for k < 3 {
-      num v = corner_of(self.mesh, t, k);
-      num u = self.starts.get(v);
-      num end = self.starts.get(v + 1);
+      num v = self.set.corner(t, k);
+      num u = self.set.starts.get(v);
+      num end = self.set.starts.get(v + 1);
       for u < end {
-        num o = self.uses.get(u);
+        num o = self.set.uses.get(u);
         if o != t && !self.taken.get(o) {
           n += 1;
         }
@@ -205,9 +204,84 @@ impl Growth {
     ret n;
   }
 
+  // The unit normal triangle `t` faces along, or zero for a sliver.
+  normal(num t) Vec3 {
+    Vec3 a = self.set.position(self.mesh, self.set.corner(t, 0));
+    Vec3 b = self.set.position(self.mesh, self.set.corner(t, 1));
+    Vec3 c = self.set.position(self.mesh, self.set.corner(t, 2));
+    Vec3 n = (b - a).cross(c - a);
+    f32 l = n.length();
+    ret l > 1e-12 ? n.scale(1 / l) : vec3(0, 0, 0);
+  }
+
+  // Writes the cluster grown to `out`, with its bounds and cone.
+  emit(ClusterSet* out) {
+    Cluster c;
+    c.first_vertex = out.vertices.len();
+    c.vertex_count = self.verts.len();
+    c.first_triangle = out.triangles.len() / 3;
+    c.triangle_count = self.members.len();
+    Vec3 lo = vec3_splat(1e30);
+    Vec3 hi = vec3_splat(-1e30);
+    for v : self.verts {
+      out.vertices.push(self.set.global.get(v) as u32);
+      Vec3 p = self.set.position(self.mesh, v);
+      lo = vec3(
+        min(lo.x(), p.x()),
+        min(lo.y(), p.y()),
+        min(lo.z(), p.z())
+      );
+      hi = vec3(
+        max(hi.x(), p.x()),
+        max(hi.y(), p.y()),
+        max(hi.z(), p.z())
+      );
+    }
+    c.center = (lo + hi).scale(0.5);
+    f32 far = 0;
+    for v : self.verts {
+      Vec3 d = self.set.position(self.mesh, v) - c.center;
+      far = max(far, d.dot(d));
+    }
+    c.radius = sqrt_f32(far);
+    // The cone: the average facing, and how far the triangles stray from it.
+    Vec3 facing = vec3(0, 0, 0);
+    for t : self.members {
+      num k = 0;
+      for k < 3 {
+        out.triangles.push(self.local.get(self.set.corner(t, k)) as u8);
+        k += 1;
+      }
+      facing = facing + self.normal(t);
+    }
+    c.spread = 2;
+    c.axis = vec3(0, 1, 0);
+    if facing.length() > 1e-6 {
+      c.axis = facing.normalize();
+      f32 least = 1;
+      for t : self.members {
+        Vec3 n = self.normal(t);
+        if n.length() > 0.5 {
+          least = min(least, n.dot(c.axis));
+        }
+      }
+      if least > 0.1 {
+        c.spread = sqrt_f32(1 - least * least);
+      }
+    }
+    // Full detail, with nothing coarser made from it yet.
+    c.error = 0;
+    c.error_center = c.center;
+    c.error_radius = c.radius;
+    c.parent_error = NO_PARENT;
+    c.parent_center = c.center;
+    c.parent_radius = c.radius;
+    c.level = 0;
+    out.clusters.push(c);
+  }
+
   free() {
-    self.starts.free();
-    self.uses.free();
+    self.set.free();
     self.taken.free();
     self.middles.free();
     self.local.free();
@@ -216,143 +290,47 @@ impl Growth {
   }
 }
 
-fun growth_new(MeshData* m) Growth {
-  num vcount = m.vertex_count();
-  num tcount = m.indices.len() / 3;
+fun growth_new(MeshData* m, Vec<u32>* tris) Growth {
   Growth g;
   g.mesh = m;
-  g.starts.init(vcount + 1);
-  g.starts.resize(vcount + 1, 0);
-  for i : m.indices {
-    num at = (i as num) + 1;
-    g.starts.set(at, g.starts.get(at) + 1);
-  }
-  num v = 0;
-  for v < vcount {
-    g.starts.set(v + 1, g.starts.get(v + 1) + g.starts.get(v));
-    v += 1;
-  }
-  // Filled back to front from each vertex's end, leaving `starts` as it was.
-  Vec<num> fill;
-  fill.init(vcount);
-  v = 0;
-  for v < vcount {
-    fill.push(g.starts.get(v + 1));
-    v += 1;
-  }
-  g.uses.init(m.indices.len());
-  g.uses.resize(m.indices.len(), 0);
+  g.set = triangle_set(tris);
+  num tcount = g.set.triangle_count();
   g.taken.init(tcount);
+  g.taken.resize(tcount, false);
   g.middles.init(tcount);
-  num t = tcount - 1;
-  for t >= 0 {
-    num k = 0;
-    for k < 3 {
-      num c = corner_of(m, t, k);
-      num at = fill.get(c) - 1;
-      fill.set(c, at);
-      g.uses.set(at, t);
-      k += 1;
-    }
-    t -= 1;
-  }
-  fill.free();
-  t = 0;
+  num t = 0;
   for t < tcount {
-    g.taken.push(false);
-    Vec3 sum = position_of(m, corner_of(m, t, 0)) + position_of(m, corner_of(m, t, 1)) +
-      position_of(m, corner_of(m, t, 2));
+    Vec3 sum = g.set.position(m, g.set.corner(t, 0)) + g.set.position(
+      m,
+      g.set.corner(t, 1)
+    ) +
+      g.set.position(m, g.set.corner(t, 2));
     g.middles.push(sum.scale(1.0 / 3.0));
     t += 1;
   }
-  g.local.init(vcount);
-  v = 0;
-  for v < vcount {
-    g.local.push(-1);
-    v += 1;
-  }
+  g.local.init(g.set.vertex_count());
+  g.local.resize(g.set.vertex_count(), -1);
   g.members.init(CLUSTER_TRIANGLES);
   g.verts.init(CLUSTER_VERTICES);
   g.sum = vec3(0, 0, 0);
   ret g;
 }
 
-// Writes the cluster grown in `g` to `out`, with its bounds and cone.
-fun emit(Growth* g, ClusterSet* out) {
-  MeshData* m = g.mesh;
-  Cluster c;
-  c.first_vertex = out.vertices.len();
-  c.vertex_count = g.verts.len();
-  c.first_triangle = out.triangles.len() / 3;
-  c.triangle_count = g.members.len();
-  Vec3 lo = vec3_splat(1e30);
-  Vec3 hi = vec3_splat(-1e30);
-  for v : g.verts {
-    out.vertices.push(v as u32);
-    Vec3 p = position_of(m, v);
-    lo = vec3(
-      min(lo.x(), p.x()),
-      min(lo.y(), p.y()),
-      min(lo.z(), p.z())
-    );
-    hi = vec3(
-      max(hi.x(), p.x()),
-      max(hi.y(), p.y()),
-      max(hi.z(), p.z())
-    );
-  }
-  c.center = (lo + hi).scale(0.5);
-  f32 far = 0;
-  for v : g.verts {
-    Vec3 d = position_of(m, v) - c.center;
-    far = max(far, d.dot(d));
-  }
-  c.radius = sqrt_f32(far);
-  // The cone: the average facing, and how far the triangles stray from it.
-  Vec3 facing = vec3(0, 0, 0);
-  for t : g.members {
-    num k = 0;
-    for k < 3 {
-      out.triangles.push(g.local.get(corner_of(m, t, k)) as u8);
-      k += 1;
-    }
-    facing = facing + triangle_normal(m, t);
-  }
-  c.spread = 2;
-  c.axis = vec3(0, 1, 0);
-  if facing.length() > 1e-6 {
-    c.axis = facing.normalize();
-    f32 least = 1;
-    for t : g.members {
-      Vec3 n = triangle_normal(m, t);
-      if n.length() > 0.5 {
-        least = min(least, n.dot(c.axis));
-      }
-    }
-    if least > 0.1 {
-      c.spread = sqrt_f32(1 - least * least);
-    }
-  }
-  out.clusters.push(c);
-}
-
-// The unit normal triangle `t` faces along, or zero for a sliver.
-fun triangle_normal(MeshData* m, num t) Vec3 {
-  Vec3 a = position_of(m, corner_of(m, t, 0));
-  Vec3 n = (position_of(m, corner_of(m, t, 1)) - a)
-    .cross(position_of(m, corner_of(m, t, 2)) - a);
-  f32 l = n.length();
-  ret l > 1e-12 ? n.scale(1 / l) : vec3(0, 0, 0);
-}
-
 // Cuts `m` into clusters.
 pub fun mesh_clusters(MeshData* m) ClusterSet {
   ClusterSet out;
-  num tcount = m.indices.len() / 3;
-  out.clusters.init(tcount / CLUSTER_TRIANGLES + 1);
+  out.clusters.init(m.indices.len() / 3 / CLUSTER_TRIANGLES + 1);
   out.vertices.init(m.vertex_count());
   out.triangles.init(m.indices.len());
-  Growth g = growth_new(m);
+  clusters_of(m, &m.indices, &out);
+  ret out;
+}
+
+// Cuts the triangles `tris` (three vertex numbers each into `m`) into
+// clusters added to `out`.
+pub fun clusters_of(MeshData* m, Vec<u32>* tris, ClusterSet* out) {
+  num tcount = tris.len() / 3;
+  Growth g = growth_new(m, tris);
   defer g.free();
   num done = 0;
   num scan = 0;
@@ -373,7 +351,7 @@ pub fun mesh_clusters(MeshData* m) ClusterSet {
       g.add(next);
     }
     done += g.members.len();
-    emit(&g, &out);
+    g.emit(out);
     seed = g.neighbour();
     for v : g.verts {
       g.local.set(v, -1);
@@ -382,7 +360,6 @@ pub fun mesh_clusters(MeshData* m) ClusterSet {
     g.members.clear();
     g.sum = vec3(0, 0, 0);
   }
-  ret out;
 }
 
 test "a sphere cuts into full clusters covering every triangle once, within the limits" {
@@ -402,19 +379,19 @@ test "a sphere cuts into full clusters covering every triangle once, within the 
   assert total == tcount, "expected every triangle in a cluster";
   // The clusters hold the mesh's triangles exactly: same corners, as a
   // multiset, summed as a cheap fingerprint.
+  num[3] weight = [7, 13, 31];
   num want = 0;
-  num t = 0;
-  for t < tcount {
-    want += corner_of(&m, t, 0) * 7 + corner_of(&m, t, 1) * 13 + corner_of(&m, t, 2) * 31;
-    t += 1;
+  num i = 0;
+  for i < m.indices.len() {
+    want += (m.indices.get(i) as num) * weight[i % 3];
+    i += 1;
   }
   num got = 0;
   for c : set.clusters {
     Cluster cc = c;
     num k = 0;
-    for k < cc.triangle_count {
-      got += (set.corner(&cc, k, 0) as num) * 7 + (set.corner(&cc, k, 1) as num) * 13 +
-        (set.corner(&cc, k, 2) as num) * 31;
+    for k < cc.triangle_count * 3 {
+      got += (set.corner(&cc, k / 3, k % 3) as num) * weight[k % 3];
       k += 1;
     }
   }
@@ -426,7 +403,7 @@ test "a sphere cuts into full clusters covering every triangle once, within the 
   for c : set.clusters {
     num k = 0;
     for k < c.vertex_count {
-      Vec3 d = position_of(&m, set.vertices.get(c.first_vertex + k) as num) - c.center;
+      Vec3 d = m.position(set.vertices.get(c.first_vertex + k) as num) - c.center;
       assert d.length() <= c.radius + 1e-4, "expected the sphere around its vertices";
       k += 1;
     }
@@ -448,9 +425,9 @@ test "a cluster counts as backfacing only when all its triangles face away" {
     culled += 1;
     num k = 0;
     for k < cc.triangle_count {
-      Vec3 a = position_of(&m, set.corner(&cc, k, 0) as num);
-      Vec3 b = position_of(&m, set.corner(&cc, k, 1) as num);
-      Vec3 d = position_of(&m, set.corner(&cc, k, 2) as num);
+      Vec3 a = m.position(set.corner(&cc, k, 0) as num);
+      Vec3 b = m.position(set.corner(&cc, k, 1) as num);
+      Vec3 d = m.position(set.corner(&cc, k, 2) as num);
       Vec3 n = (b - a).cross(d - a);
       assert n.dot(a - eye) >= 0, "expected every triangle of a culled cluster facing away";
       k += 1;
