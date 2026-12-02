@@ -3,6 +3,7 @@
 // down, crates to shove). It looks about standing still,
 // and walks or runs by how fast it goes. WASD walks, the arrows turn the
 // camera, space jumps. Left alone, it walks itself round the level.
+// Saving the scene file while it runs rebuilds the level in place.
 
 use ..whirlwind.types;
 use ..whirlwind.gfx;
@@ -23,6 +24,7 @@ use ..whirlwind.model;
 use ..whirlwind.gltf;
 use ..whirlwind.scene3d;
 use ..whirlwind.scene3d_host;
+use ..whirlwind.watch;
 use std.math;
 use std.io;
 use std.string;
@@ -60,6 +62,55 @@ fun build_scene(PhysicsEngine* p, Scene* scene, Vec<Block>* level) {
     d.mass = b.mass;
     level.push(Block{body = p.add(d), half = half, color = b.color, moves = b.moves});
   }
+}
+
+// The level's bodies, and room to read where they are each frame.
+compound Poses {
+  BodyId* ids;
+  Vec3* positions;
+  Quat* rotations;
+}
+
+// Sizes `poses` to `level` and takes its bodies.
+fun poses_fill(Poses* poses, Vec<Block>* level) {
+  free(poses.ids);
+  free(poses.positions);
+  free(poses.rotations);
+  num n = max_num(level.len(), 1);
+  poses.ids = malloc(n * sizeof(BodyId));
+  poses.positions = malloc(n * sizeof(Vec3));
+  poses.rotations = malloc(n * sizeof(Quat));
+  num i = 0;
+  for i < level.len() {
+    poses.ids[i] = level.get_ptr(i).body;
+    i += 1;
+  }
+}
+
+// Swaps the level for the scene saved at `path`, leaving it as it was when
+// the file doesn't read; why it didn't, or "".
+fun reload_scene(
+  PhysicsEngine* p,
+  str path,
+  Scene* scene,
+  Vec<Block>* level,
+  Poses* poses
+) str {
+  let next = scene_load(path);
+  if next.is_err() {
+    ret next.unwrap_err();
+  }
+  num i = 0;
+  for i < level.len() {
+    p.remove(level.get_ptr(i).body);
+    i += 1;
+  }
+  level.clear();
+  scene.free();
+  *scene = next.unwrap();
+  build_scene(p, scene, level);
+  poses_fill(poses, level);
+  ret "";
 }
 
 // Runs the scene: `frames` above zero stops it after that many,
@@ -202,20 +253,31 @@ pub fun run_walk(num frames, flag uncapped, str shot, str scene_path) WalkStats 
   f32* stuck = malloc(sizeof(f32));
   defer free(stuck);
   *stuck = 0;
-  BodyId* ids = malloc(level.len() * sizeof(BodyId));
-  Vec3* positions = malloc(level.len() * sizeof(Vec3));
-  Quat* rotations = malloc(level.len() * sizeof(Quat));
-  defer free(ids);
-  defer free(positions);
-  defer free(rotations);
-  num k = 0;
-  for k < level.len() {
-    ids[k] = level.get_ptr(k).body;
-    k += 1;
-  }
+  Poses* poses = malloc(sizeof(Poses));
+  defer free(poses);
+  *poses = Poses{ids = nil, positions = nil, rotations = nil};
+  poses_fill(poses, level);
+  defer free(poses.ids);
+  defer free(poses.positions);
+  defer free(poses.rotations);
+  FileWatch* watch = malloc(sizeof(FileWatch));
+  defer free(watch);
+  *watch = file_watch(scene_path);
+  // Why the last save of the scene didn't load, shown until one does.
+  str* note = malloc(sizeof(str));
+  defer free(note);
+  *note = "";
   Gfx gfx = host.gfx();
 
   let on_step = fun(f32 dt) {
+    if watch.changed(gfx.time()) {
+      str why_not = reload_scene(p, scene_path, scene, level, poses);
+      if len(*note) > 0 {
+        free(*note);
+      }
+      *note = why_not;
+      *stop = 0;
+    }
     *yaw += key_axis(gfx, KEY_RIGHT, KEY_LEFT) * 1.8 * dt;
     f32 ahead = key_axis(gfx, KEY_W, KEY_S);
     f32 aside = key_axis(gfx, KEY_D, KEY_A);
@@ -277,13 +339,13 @@ pub fun run_walk(num frames, flag uncapped, str shot, str scene_path) WalkStats 
       200,
       eye
     );
-    p.poses(ids, level.len(), positions, rotations);
+    p.poses(poses.ids, level.len(), poses.positions, poses.rotations);
     num i = 0;
     for i < level.len() {
       Block* blk = level.get_ptr(i);
       r.draw(
         cube,
-        mat4_trs(positions[i], rotations[i], blk.half.scale(2)),
+        mat4_trs(poses.positions[i], poses.rotations[i], blk.half.scale(2)),
         blk.color
       );
       i += 1;
@@ -311,7 +373,7 @@ pub fun run_walk(num frames, flag uncapped, str shot, str scene_path) WalkStats 
       *reached
     );
     defer free(line2);
-    str line3 = "WASD walks, arrows turn, space jumps";
+    str line3 = len(*note) > 0 ? * note : "WASD walks, arrows turn, space jumps";
     f32 widest = gfx.text_width(line1, 20);
     for w : [gfx.text_width(line2, 10), gfx.text_width(line3, 10)] {
       if w > widest {
@@ -341,6 +403,9 @@ pub fun run_walk(num frames, flag uncapped, str shot, str scene_path) WalkStats 
   stats.at = walker.position(p);
   on_step.free();
   on_draw.free();
+  if len(*note) > 0 {
+    free(*note);
+  }
   r.unload_mesh(cube);
   r.unload_model(fox_gpu);
   host.close();

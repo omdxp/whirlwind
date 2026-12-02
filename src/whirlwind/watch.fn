@@ -1,0 +1,59 @@
+// Notices when a file on disk is saved, so whatever was read from it (a
+// level, a shader, a config) can be read again while the game runs. It
+// looks at the file's modified time at most a few times a second; a file
+// that goes missing for a moment, as editors do while saving, is waited
+// out rather than reported.
+
+use std.fs;
+use std.result;
+
+pub compound FileWatch {
+  str path;
+  // The modified time last seen, or -1 before the file was ever found.
+  num stamp;
+  // Seconds between looks at the disk.
+  f64 every;
+  // When to look next, on the caller's clock.
+  f64 next;
+}
+
+// A watch on `path`, taking its current state as already seen.
+pub fun file_watch(str path) FileWatch {
+  FileWatch w = FileWatch{path = path, stamp = -1, every = 0.25, next = 0};
+  let t = modified_time(path);
+  if t.is_ok() {
+    w.stamp = t.unwrap();
+  }
+  ret w;
+}
+
+impl FileWatch {
+  // True once each time the file has been saved since it was last seen.
+  // `now` is any clock in seconds that only moves forward.
+  pub changed(f64 now) flag {
+    if now < self.next {
+      ret false;
+    }
+    self.next = now + self.every;
+    let t = modified_time(self.path);
+    if t.is_err() || t.unwrap() == self.stamp {
+      ret false;
+    }
+    self.stamp = t.unwrap();
+    ret true;
+  }
+}
+
+test "a watch notices a save once, and only when it looks" {
+  str path = "fun-out/watch-test.txt";
+  assert write_string(path, "one"), "expected the file written";
+  FileWatch w = file_watch(path);
+  assert !w.changed(0), "expected nothing new before a save";
+  sleep_ms(20);
+  assert write_string(path, "two"), "expected the file written again";
+  assert !w.changed(0.1), "expected no look before its time";
+  assert w.changed(0.3), "expected the save noticed";
+  assert !w.changed(0.6), "expected the save noticed only once";
+  _ = remove_file(path);
+  assert !w.changed(0.9), "expected a missing file waited out";
+}
