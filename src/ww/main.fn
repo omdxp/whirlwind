@@ -9,6 +9,7 @@ use particles;
 use world;
 use physicsdemo;
 use walk;
+use netwalk;
 use ..whirlwind.model;
 use ..whirlwind.gltf;
 use ..whirlwind.app;
@@ -56,6 +57,10 @@ fun print_usage() {
     `      jumps; left alone it tours the level. -scene loads another level
     `      (default assets/scenes/walk.toml), rebuilt whenever it's saved; -hot
     `      plays by the walkplay library, swapped in on every fun build
+    `  netwalk [-players N] [-frames N] [-latency SECONDS] [-loss SHARE] [-scene FILE]
+    `      bots walking a level together through a server, over a simulated
+    `      connection (default 4 players, 0.075 s each way, 2% loss); checks
+    `      every client agrees with the server on where the crates end up
     `  physics [-balls N] [-frames N] [-uncapped] [-shot FILE]
     `      balls raining on a pyramid of crates, simulated by the physics engine
     `      and drawn through Vulkan
@@ -81,6 +86,9 @@ fun main(str[] args) num {
   value_flags.push("balls");
   value_flags.push("scene");
   value_flags.push("threads");
+  value_flags.push("players");
+  value_flags.push("latency");
+  value_flags.push("loss");
   let cli = cli_parse_flags(args, &value_flags);
   value_flags.free();
   str command = cli.at_positional(0).unwrap_or("help");
@@ -248,6 +256,30 @@ fun main(str[] args) num {
       fps
     );
     ret 0;
+  }
+  if equals(command, "netwalk") {
+    let stats = run_netwalk(
+      parse_int(cli.get_or("players", "4")),
+      parse_int(cli.get_or("frames", "600")),
+      parse_dec(cli.get_or("latency", "0.075")) as f64,
+      parse_dec(cli.get_or("loss", "0.02")) as f64,
+      cli.get_or("scene", "assets/scenes/walk.toml")
+    );
+    if len(stats.error) > 0 {
+      println_fmt("ww: could not start ({str})", stats.error);
+      ret 1;
+    }
+    println_fmt(
+      "{num} of {num} players joined, {num} tour stops reached; {num} of {num} clients agree on all {num} crates ({num} still moving when the world stopped)",
+      stats.joined,
+      stats.players,
+      stats.reached,
+      stats.agreed,
+      stats.players,
+      stats.crates,
+      stats.moving
+    );
+    ret stats.agreed == stats.players && stats.joined == stats.players ? 0 : 1;
   }
   if equals(command, "walk") {
     let stats = run_walk(

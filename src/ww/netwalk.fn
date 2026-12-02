@@ -1,0 +1,395 @@
+// `ww netwalk`: players walking one level together over a bad network. An
+// authoritative server owns the physics: every player's walker and every
+// crate. Each player's client sends what it wants to do, and mirrors the
+// world from the server's snapshots. Here the players are bots touring the
+// level, all in one process, talking over a simulated connection with as
+// much latency and loss as asked for. Once they stop, the crates get two
+// seconds to settle; then the world stops and the network runs on for one
+// more, after which every client must agree with the server, byte for
+// byte, on where each crate ended up.
+
+use ..whirlwind.vmath;
+use ..whirlwind.physics;
+use ..whirlwind.physics_host;
+use ..whirlwind.character;
+use ..whirlwind.scene;
+use ..whirlwind.connection;
+use ..whirlwind.replication;
+use ..whirlwind.transport_sim;
+use walk;
+use std.net;
+use std.vec;
+use std.bytes;
+use std.option;
+use std.time;
+use std.math;
+use std.io;
+use std.string;
+use std.c.mem;
+
+// Snapshots a second.
+const f64 TICK_SECONDS = 1.0 / 30.0;
+// Simulation steps a second.
+const f64 STEP_SECONDS = 1.0 / 60.0;
+// Network ids: crates by their place in the level, players above these.
+const num PLAYER_ID = 100000;
+
+pub compound NetWalkStats {
+  num frames;
+  num players;
+  // Players the server let in.
+  num joined;
+  num crates;
+  // Clients whose crates match the server's, byte for byte.
+  num agreed;
+  // Tour stops all the bots reached between them.
+  num reached;
+  // Crates still moving when the world stopped.
+  num moving;
+  str error;
+}
+
+// One player's walker on the server, and what its client last asked for.
+compound Player {
+  flag here;
+  Walker walker;
+  Vec3 wish;
+  flag jump;
+}
+
+compound WalkServer {
+  NetServer net;
+  ReplicationServer rep;
+  Vec<Player> players;
+  Vec<NetEvent> events;
+  f64 next_send;
+}
+
+// One bot player's client.
+compound Bot {
+  NetClient net;
+  ReplicationClient view;
+  Vec<NetEvent> events;
+  num stop;
+  num reached;
+  f32 stuck;
+  ByteWriter out;
+}
+
+fun write_player(ByteWriter* w, Vec3 at, Vec3 velocity) {
+  w.clear();
+  w.put_f32(at.x());
+  w.put_f32(at.y());
+  w.put_f32(at.z());
+  w.put_f32(velocity.x());
+  w.put_f32(velocity.z());
+}
+
+fun read_position(Blob b) Vec3 {
+  ByteReader r = byte_reader(b.data, b.len);
+  f32 x = r.get_f32();
+  f32 y = r.get_f32();
+  f32 z = r.get_f32();
+  ret vec3(x, y, z);
+}
+
+impl WalkServer {
+  // Takes in what arrived: players joining and leaving, and their inputs.
+  listen(PhysicsEngine* p, Scene* scene) {
+    self.net.update(&self.events);
+    self.rep.absorb(&self.events);
+    for e : self.events {
+      if e.peer < 0 || e.peer >= self.players.len() {
+        continue;
+      }
+      Player* pl = self.players.get_ptr(e.peer);
+      if e.kind == .Connected && !pl.here {
+        // Spread out along x so nobody spawns inside anybody.
+        CharacterDesc body = character_desc(
+          scene.spawn + vec3((e.peer as f32) * 1.2 - 1.8, 0, 0)
+        );
+        body.height = 1;
+        body.radius = 0.3;
+        pl.walker = walker_with(p, body);
+        pl.here = true;
+        pl.wish = vec3_splat(0);
+        pl.jump = false;
+        self.rep.remove(PLAYER_ID + e.peer);
+      } elif e.kind == .Disconnected && pl.here {
+        p.remove_character(pl.walker.body);
+        pl.here = false;
+        self.rep.remove(PLAYER_ID + e.peer);
+      } elif e.kind == .Message && e.channel == CHANNEL_GAME && pl.here {
+        ByteReader r = byte_reader(e.data, e.len);
+        f32 x = r.get_f32();
+        f32 z = r.get_f32();
+        flag jump = r.get_u8() == 1;
+        if r.ok() {
+          pl.wish = vec3(x, 0, z);
+          pl.jump = jump;
+        }
+      }
+    }
+    net_events_clear(&self.events);
+  }
+
+  // Moves every walker and the world one step.
+  step(PhysicsEngine* p, f32 dt) {
+    num i = 0;
+    for i < self.players.len() {
+      Player* pl = self.players.get_ptr(i);
+      if pl.here {
+        pl.walker.step(p, pl.wish, pl.jump, dt);
+        pl.jump = false;
+      }
+      i += 1;
+    }
+    p.step(dt);
+  }
+
+  // Puts every player and crate in this tick's snapshot and sends it.
+  publish(PhysicsEngine* p, Vec<Block>* level, ByteWriter* w) {
+    num i = 0;
+    for i < self.players.len() {
+      Player* pl = self.players.get_ptr(i);
+      if pl.here {
+        write_player(w, pl.walker.position(p), pl.walker.velocity);
+        self.rep.set(PLAYER_ID + i, w.ptr() as raw*, w.len());
+      }
+      i += 1;
+    }
+    i = 0;
+    for i < level.len() {
+      Block* b = level.get_ptr(i);
+      if b.moves {
+        Vec3 at = p.position(b.body);
+        Quat turn = p.rotation(b.body);
+        w.clear();
+        w.put_f32(at.x());
+        w.put_f32(at.y());
+        w.put_f32(at.z());
+        w.put_f32(turn.v[0]);
+        w.put_f32(turn.v[1]);
+        w.put_f32(turn.v[2]);
+        w.put_f32(turn.v[3]);
+        self.rep.set(i, w.ptr() as raw*, w.len());
+      }
+      i += 1;
+    }
+    self.rep.send(&self.net);
+  }
+}
+
+impl Bot {
+  // Reads what arrived and asks to walk toward the next tour stop, or to
+  // stand still when `idle`.
+  think(Scene* scene, flag idle, f32 dt) {
+    self.net.update(&self.events);
+    self.view.absorb(&self.net, &self.events);
+    net_events_clear(&self.events);
+    if !self.net.connected() {
+      ret;
+    }
+    Vec3 wish = vec3_splat(0);
+    flag jump = false;
+    let me = self.view.get(PLAYER_ID + self.net.slot);
+    if !idle && me.is_some() && scene.tour.len() > 0 {
+      Vec3 at = read_position(me.unwrap());
+      Vec3 to = scene.tour.get(self.stop % scene.tour.len()) - at;
+      Vec3 flat = vec3(to.x(), 0, to.z());
+      if flat.length() < 0.8 {
+        self.stop += 1;
+        self.reached += 1;
+      }
+      wish = flat.length() > 0.01 ? flat.normalize() : vec3_splat(0);
+      ByteReader r = byte_reader(me.unwrap().data, me.unwrap().len);
+      r.at = 12;
+      f32 vx = r.get_f32();
+      f32 vz = r.get_f32();
+      self.stuck = vec3(vx, 0, vz).length() < 0.5 ? self.stuck + dt : 0;
+      if self.stuck > 0.6 {
+        jump = true;
+        self.stuck = 0;
+      }
+    }
+    self.out.clear();
+    self.out.put_f32(wish.x());
+    self.out.put_f32(wish.z());
+    self.out.put_u8(jump ? 1 : 0);
+    _ = self.net.send(self.out.ptr() as raw*, self.out.len());
+  }
+}
+
+// True when `view`'s newest snapshot holds every crate the server's does,
+// with the same bytes.
+fun crates_agree(ReplicationServer* rep, ReplicationClient* view, Vec<Block>* level) flag {
+  num i = 0;
+  for i < level.len() {
+    if level.get_ptr(i).moves {
+      let theirs_now = rep.get(i);
+      let mine = view.get(i);
+      if theirs_now.is_none() || mine.is_none() {
+        ret false;
+      }
+      Blob theirs = theirs_now.unwrap();
+      Blob got = mine.unwrap();
+      if theirs.len != got.len || memcmp(theirs.data, got.data, got.len) != 0 {
+        ret false;
+      }
+    }
+    i += 1;
+  }
+  ret true;
+}
+
+// Runs `players` bots for `frames` frames over a connection taking
+// `latency` seconds each way and losing `loss` of its packets, then lets
+// the world settle and checks every client agrees with the server.
+pub fun run_netwalk(num players, num frames, f64 latency, f64 loss, str scene_path) NetWalkStats {
+  NetWalkStats stats = NetWalkStats{
+    frames = 0,
+    players = players,
+    joined = 0,
+    crates = 0,
+    agreed = 0,
+    reached = 0,
+    moving = 0,
+    error = ""
+  };
+  PhysicsEngine* p = malloc(sizeof(PhysicsEngine));
+  defer free(p);
+  str failed = physics_open(p, 1024);
+  if len(failed) > 0 {
+    stats.error = failed;
+    ret stats;
+  }
+  defer physics_close(p);
+  let loaded = scene_load(scene_path);
+  if loaded.is_err() {
+    stats.error = loaded.unwrap_err();
+    ret stats;
+  }
+  Scene scene = loaded.unwrap();
+  defer scene.free();
+  Vec<Block> level;
+  level.init(64);
+  defer level.free();
+  build_scene(p, &scene, &level);
+  for b : level {
+    if b.moves {
+      stats.crates += 1;
+    }
+  }
+
+  NetConditions link = NetConditions{
+    latency = latency,
+    jitter = latency * 0.1,
+    loss = loss
+  };
+  WalkServer* server = malloc(sizeof(WalkServer));
+  defer free(server);
+  str opened = net_server_open_with(&server.net, 0, players, link, 7);
+  if len(opened) > 0 {
+    stats.error = opened;
+    ret stats;
+  }
+  defer server.net.close();
+  server.rep = replication_server(players);
+  defer server.rep.free();
+  server.players.init(players);
+  defer server.players.free();
+  server.events.init(32);
+  defer server.events.free();
+  server.next_send = 0;
+  num i = 0;
+  for i < players {
+    Player none;
+    none.here = false;
+    server.players.push(none);
+    i += 1;
+  }
+  NetAddr at = net_addr("127.0.0.1", server.net.port()).unwrap();
+  Vec<Bot> bots;
+  bots.init(players);
+  defer bots.free();
+  i = 0;
+  for i < players {
+    Bot b;
+    str joining = net_client_open_with(&b.net, at, link, 100 + i);
+    if len(joining) > 0 {
+      stats.error = joining;
+      ret stats;
+    }
+    b.view = replication_client();
+    b.events.init(16);
+    b.stop = i;
+    b.reached = 0;
+    b.stuck = 0;
+    b.out = byte_writer(16);
+    bots.push(b);
+    i += 1;
+  }
+
+  ByteWriter w = byte_writer(64);
+  defer w.free();
+  // Walking, then two seconds standing still for the crates to settle,
+  // then one with the world stopped for the last snapshots to arrive.
+  num settle = (2 / STEP_SECONDS) as num;
+  num drain = (1 / STEP_SECONDS) as num;
+  f64 next = monotonic_seconds();
+  num frame = 0;
+  for frame < frames + settle + drain {
+    flag idle = frame >= frames;
+    server.listen(p, &scene);
+    if frame == frames + settle {
+      for b : level {
+        if b.moves && p.awake(b.body) {
+          stats.moving += 1;
+        }
+      }
+    }
+    if frame < frames + settle {
+      server.step(p, STEP_SECONDS as f32);
+    }
+    if monotonic_seconds() >= server.next_send {
+      server.next_send = monotonic_seconds() + TICK_SECONDS;
+      server.publish(p, &level, &w);
+    }
+    i = 0;
+    for i < bots.len() {
+      bots.get_ptr(i).think(&scene, idle, STEP_SECONDS as f32);
+      i += 1;
+    }
+    // Real time passes as it would in a game, so latency means something.
+    next += STEP_SECONDS;
+    f64 wait = next - monotonic_seconds();
+    if wait > 0 {
+      sleep_ms((wait * 1000) as num);
+    }
+    frame += 1;
+  }
+  stats.frames = frames;
+  stats.joined = server.net.connected();
+  i = 0;
+  for i < bots.len() {
+    Bot* b = bots.get_ptr(i);
+    if crates_agree(&server.rep, &b.view, &level) {
+      stats.agreed += 1;
+    }
+    stats.reached += b.reached;
+    b.view.free();
+    b.out.free();
+    b.events.free();
+    b.net.close();
+    i += 1;
+  }
+  i = 0;
+  for i < server.players.len() {
+    Player* pl = server.players.get_ptr(i);
+    if pl.here {
+      p.remove_character(pl.walker.body);
+    }
+    i += 1;
+  }
+  ret stats;
+}
