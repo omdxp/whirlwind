@@ -1,0 +1,280 @@
+// The ground of a large world in a physics world: each cell's heights,
+// as a heightfield, kept only around wherever players are. A server
+// streams it around every player at once, a client around its own; how
+// far it reaches is set apart from how far anything is drawn, since a
+// body only ever touches the ground near it. Heights are worked out on
+// worker threads; bodies come and go on the thread that updates.
+
+use vmath;
+use physics;
+use physics_host;
+use cells;
+use terrain;
+use jobs;
+use character;
+use std.vec;
+use std.sync;
+use std.c.mem;
+
+// Cells whose heights arrive and become bodies, at most, an update.
+const num ADDS_PER_UPDATE = 8;
+
+// Heights worked out for a cell on a worker.
+compound CellHeights {
+  num cell;
+  num generation;
+  Vec<f32> heights;
+}
+
+// What the workers hand back, under a lock.
+compound HeightsDone {
+  Mutex lock;
+  Vec<CellHeights> done;
+  JobCounter pending;
+}
+
+// One cell's ground: a body once its heights have arrived.
+compound GroundCell {
+  flag ready;
+  // Goes up whenever the cell is loaded or freed, so heights arriving
+  // after their cell was freed are thrown away.
+  num generation;
+  BodyId body;
+}
+
+pub compound GroundStreamer {
+  Terrain* terrain;
+  PhysicsEngine* physics;
+  JobSystem* workers;
+  CellStreamer streamer;
+  // Quads a side of each cell's heightfield.
+  num quads;
+  GroundCell* cells;
+  HeightsDone* arrived;
+  // Cells whose ground is a body now.
+  num ready_count;
+}
+
+// Ground for `terrain`, cut by `grid`, kept within `radius` metres of
+// players in `physics`, each cell's heightfield `quads` quads a side,
+// its heights worked out on `workers`. `terrain` and `physics` must
+// outlive it.
+pub fun ground_streamer(
+  Terrain* terrain,
+  CellGrid grid,
+  f32 radius,
+  num quads,
+  PhysicsEngine* physics,
+  JobSystem* workers
+) GroundStreamer {
+  GroundStreamer g;
+  g.terrain = terrain;
+  g.physics = physics;
+  g.workers = workers;
+  g.streamer = cell_streamer_new(grid, radius, grid.size / 4);
+  g.quads = quads;
+  g.cells = malloc(grid.count() * sizeof(GroundCell));
+  memset(g.cells, 0, grid.count() * sizeof(GroundCell));
+  g.arrived = malloc(sizeof(HeightsDone));
+  g.arrived.lock = mutex_new();
+  g.arrived.done.init(16);
+  g.arrived.pending = job_counter();
+  g.ready_count = 0;
+  ret g;
+}
+
+impl GroundStreamer {
+  // Loads the ground around `viewers` and frees what's far from all of
+  // them: freed cells' bodies go at once; loaded ones become bodies as
+  // their heights arrive, a few an update.
+  pub update(Vec<CellViewer>* viewers) {
+    CellGrid* grid = &self.streamer.grid;
+    self.streamer.update(viewers, ADDS_PER_UPDATE);
+    for gone : self.streamer.to_unload {
+      GroundCell* c = &self.cells[gone];
+      c.generation += 1;
+      if c.ready {
+        c.ready = false;
+        self.physics.remove(c.body);
+        self.ready_count -= 1;
+      }
+    }
+    Terrain* terrain = self.terrain;
+    HeightsDone* arrived = self.arrived;
+    num quads = self.quads;
+    for cell : self.streamer.to_load {
+      GroundCell* c = &self.cells[cell];
+      c.generation += 1;
+      num generation = c.generation;
+      f32 x0 = grid.origin_x + ((cell % grid.side) as f32) * grid.size;
+      f32 z0 = grid.origin_z + ((cell / grid.side) as f32) * grid.size;
+      f32 size = grid.size;
+      self.workers.submit(fun() {
+        CellHeights h = CellHeights{
+          cell = cell,
+          generation = generation,
+          heights = terrain.samples(x0, z0, size, quads)
+        };
+        _ = arrived.lock.lock();
+        arrived.done.push(h);
+        _ = arrived.lock.unlock();
+      }, &arrived.pending);
+    }
+    _ = arrived.lock.lock();
+    num added = 0;
+    for arrived.done.len() > 0 && added < ADDS_PER_UPDATE {
+      CellHeights h = arrived.done.get(0);
+      _ = arrived.done.swap_remove(0);
+      GroundCell* c = &self.cells[h.cell];
+      if h.generation == c.generation && self.streamer.is_loaded(h.cell) {
+        Heights field = Heights{
+          samples = quads + 1,
+          spacing = grid.size / (quads as f32),
+          values = h.heights.data
+        };
+        Vec3 corner = vec3(
+          grid.origin_x + ((h.cell % grid.side) as f32) * grid.size,
+          0,
+          grid.origin_z + ((h.cell / grid.side) as f32) * grid.size
+        );
+        c.body = self.physics.add(body_desc(.Heightfield(&field), corner, .Static));
+        c.ready = true;
+        self.ready_count += 1;
+        added += 1;
+      }
+      h.heights.free();
+    }
+    _ = arrived.lock.unlock();
+  }
+
+  // True when the ground under (`x`, `z`) is in the physics world, so a
+  // body standing there won't fall through it.
+  pub ready_at(f32 x, f32 z) flag {
+    CellGrid* grid = &self.streamer.grid;
+    num col = grid.column(x);
+    num row = grid.row(z);
+    if col < 0 || row < 0 || col >= grid.side || row >= grid.side {
+      ret false;
+    }
+    ret self.cells[col + row * grid.side].ready;
+  }
+
+  // Cells whose ground is in the physics world.
+  pub ready_cells() num {
+    ret self.ready_count;
+  }
+
+  // Waits for heights still being worked out and takes every body out.
+  pub free() {
+    self.workers.wait(&self.arrived.pending);
+    for h : self.arrived.done {
+      h.heights.free();
+    }
+    self.arrived.done.free();
+    free(self.arrived);
+    num i = 0;
+    for i < self.streamer.grid.count() {
+      if self.cells[i].ready {
+        self.physics.remove(self.cells[i].body);
+      }
+      i += 1;
+    }
+    free(self.cells);
+    self.streamer.free();
+  }
+}
+
+test "players far apart each keep the ground under them, and nothing between" {
+  PhysicsEngine p;
+  if len(physics_open(&p, 1024)) > 0 {
+    // Without joltc built there is nothing to stand on.
+    ret;
+  }
+  defer physics_close(&p);
+  JobSystem* workers = job_system_new(2);
+  defer workers.free();
+  Terrain t = terrain_new(11, 60, 700, 6);
+  CellGrid grid = cell_grid(16, 256, -2048, -2048);
+  GroundStreamer g = ground_streamer(&t, grid, 200, 32, &p, workers);
+  defer g.free();
+
+  // Four players near the corners, each walking toward the middle.
+  Vec<Vec3> starts;
+  starts.init(4);
+  defer starts.free();
+  starts.push(vec3(-1700, 0, -1700));
+  starts.push(vec3(1700, 0, -1700));
+  starts.push(vec3(-1700, 0, 1700));
+  starts.push(vec3(1700, 0, 1700));
+  Vec<Walker> walkers;
+  walkers.init(4);
+  defer walkers.free();
+  Vec<flag> started;
+  started.init(4);
+  defer started.free();
+  Vec<CellViewer> viewers;
+  viewers.init(4);
+  defer viewers.free();
+  for s : starts {
+    viewers.push(CellViewer{x = s.x(), z = s.z()});
+    started.push(false);
+    Walker none;
+    walkers.push(none);
+  }
+
+  f32 dt = 1.0 / 60.0;
+  f32 sank = 0;
+  num most_cells = 0;
+  num step = 0;
+  for step < 1200 {
+    g.update(&viewers);
+    num i = 0;
+    for i < 4 {
+      Vec3 s = starts.get(i);
+      if !started.get(i) {
+        // A player appears once the ground under it is there.
+        if g.ready_at(s.x(), s.z()) {
+          Walker w = walker_new(&p, vec3(s.x(), t.height_at(s.x(), s.z()) + 1, s.z()));
+          w.speed = 12;
+          walkers.set(i, w);
+          started.set(i, true);
+        }
+        i += 1;
+        continue;
+      }
+      Walker* w = walkers.get_ptr(i);
+      Vec3 at = w.position(&p);
+      // Held still where the ground ahead hasn't loaded.
+      Vec3 wish = vec3(-s.x(), 0, -s.z()).normalize();
+      if !g.ready_at(at.x() + wish.x() * 8, at.z() + wish.z() * 8) {
+        wish = vec3_splat(0);
+      }
+      w.step(&p, wish, false, dt);
+      i += 1;
+    }
+    p.step(dt);
+    i = 0;
+    for i < 4 {
+      if started.get(i) {
+        Vec3 at = walkers.get_ptr(i).position(&p);
+        viewers.set(i, CellViewer{x = at.x(), z = at.z()});
+        sank = max(sank, t.height_at(at.x(), at.z()) - at.y());
+      }
+      i += 1;
+    }
+    most_cells = max(most_cells, g.ready_cells());
+    step += 1;
+  }
+  num i = 0;
+  for i < 4 {
+    assert started.get(i), "expected every player to start once its ground loaded";
+    Vec3 at = walkers.get_ptr(i).position(&p);
+    Vec3 s = starts.get(i);
+    // Twenty seconds at up to 12 m/s toward the middle.
+    assert (at - s).length() > 100, "expected each player to have walked";
+    i += 1;
+  }
+  assert sank < 0.2, "expected no player to sink into the ground";
+  // Each player needs a few cells around it, never the 256 of the world.
+  assert most_cells <= 4 * 9, "expected only cells near players loaded";
+}
