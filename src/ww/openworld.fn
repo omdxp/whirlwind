@@ -35,6 +35,12 @@ const num WORLD_CELLS = 16;
 const f32 CELL_SIZE = 256;
 // Quads a side of a cell's ground.
 const num TILE_QUADS = 64;
+// Quads a side of the coarse ground every cell shows until its own is
+// loaded, so the view reaches the world's edge.
+const num COARSE_QUADS = 16;
+// How deep the walls round each tile hang, hiding the gaps where a fine
+// tile meets a coarse one.
+const f32 SKIRT = 12;
 const num BOULDERS_PER_CELL = 48;
 // Cells started building a frame, and built cells uploaded a frame, at
 // most, so no one frame does much of the loading.
@@ -168,6 +174,9 @@ pub fun run_openworld(
   }
   VirtualId rock = up.unwrap();
   r.virtual_budget(64 << 20);
+  // The view reaches the world's edge; shadows only as far as the
+  // boulders do.
+  r.shadow_distance(radius);
   if profile {
     str not_profiling = host.start_profiling();
     if len(not_profiling) > 0 {
@@ -195,6 +204,44 @@ pub fun run_openworld(
   builds.lock = mutex_new();
   builds.done.init(16);
   builds.pending = job_counter();
+  // Coarse ground for every cell, built across the workers up front.
+  num count = grid.count();
+  MeshData* coarse_data = malloc(count * sizeof(MeshData));
+  defer free(coarse_data);
+  builders.parallel_for(count, 8, fun(num start, num end) {
+    num k = start;
+    for k < end {
+      f32 x0 = grid.origin_x + ((k % grid.side) as f32) * grid.size;
+      f32 z0 = grid.origin_z + ((k / grid.side) as f32) * grid.size;
+      coarse_data[k] = ground.tile(x0, z0, grid.size, COARSE_QUADS, SKIRT);
+      k += 1;
+    }
+  });
+  MeshId* coarse = malloc(count * sizeof(MeshId));
+  defer free(coarse);
+  Mat4* placed = malloc(count * sizeof(Mat4));
+  defer free(placed);
+  num k = 0;
+  for k < count {
+    let uploaded = r.upload_mesh(&coarse_data[k]);
+    coarse_data[k].free();
+    if uploaded.is_err() {
+      host.close();
+      stats.frames = NO_WINDOW;
+      stats.error = uploaded.unwrap_err();
+      ret stats;
+    }
+    coarse[k] = uploaded.unwrap();
+    f32 half = grid.size / 2;
+    placed[k] = mat4_translation(
+      vec3(
+        grid.origin_x + ((k % grid.side) as f32) * grid.size + half,
+        0,
+        grid.origin_z + ((k / grid.side) as f32) * grid.size + half
+      )
+    );
+    k += 1;
+  }
   Vec<CellViewer>* viewers = malloc(sizeof(Vec<CellViewer>));
   defer free(viewers);
   viewers.init(1);
@@ -283,7 +330,7 @@ pub fun run_openworld(
         b.generation = generation;
         f32 x0 = grid.origin_x + ((cell % grid.side) as f32) * grid.size;
         f32 z0 = grid.origin_z + ((cell / grid.side) as f32) * grid.size;
-        b.ground = ground.tile(x0, z0, grid.size, TILE_QUADS);
+        b.ground = ground.tile(x0, z0, grid.size, TILE_QUADS, SKIRT);
         b.boulders.init(BOULDERS_PER_CELL);
         b.colors.init(BOULDERS_PER_CELL);
         scatter(ground, grid, cell, &b);
@@ -335,21 +382,26 @@ pub fun run_openworld(
       cam.view(),
       0.9,
       gfx.width() / gfx.height(),
-      0.2,
-      radius + CELL_SIZE,
+      0.5,
+      world * 1.5,
       cam.position
     );
-    for cell : streamer.resident {
+    Vec3 grass = vec3(0.36, 0.46, 0.28);
+    num cell = 0;
+    for cell < count {
       LoadedCell* c = &cells[cell];
       if !c.ready {
+        r.draw(coarse[cell], placed[cell], grass);
+        cell += 1;
         continue;
       }
-      r.draw(c.ground, c.at, vec3(0.36, 0.46, 0.28));
-      num k = 0;
-      for k < c.boulders.len() {
-        r.draw_virtual(rock, c.boulders.get(k), c.colors.get(k));
-        k += 1;
+      r.draw(c.ground, c.at, grass);
+      num rock_at = 0;
+      for rock_at < c.boulders.len() {
+        r.draw_virtual(rock, c.boulders.get(rock_at), c.colors.get(rock_at));
+        rock_at += 1;
       }
+      cell += 1;
     }
     str line1 = format("{num} fps on {str}", gfx.fps(), gfx.name());
     defer free(line1);
@@ -394,6 +446,11 @@ pub fun run_openworld(
       c.boulders.free();
       c.colors.free();
     }
+  }
+  k = 0;
+  for k < count {
+    r.unload_mesh(coarse[k]);
+    k += 1;
   }
   r.unload_virtual(rock);
   host.close();

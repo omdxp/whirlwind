@@ -8,6 +8,11 @@ use vmath;
 use mesh;
 use noise;
 use std.math;
+use std.vec;
+
+// How far apart the heights a normal is worked out from are, the same for
+// every tile so a fine one and a coarse one light their shared edge alike.
+pub const f32 NORMAL_STEP = 2;
 
 pub compound Terrain {
   num seed;
@@ -37,8 +42,10 @@ impl Terrain {
 
   // The square of ground `size` across with its corner at (`x0`, `z0`),
   // `quads` quads a side, positioned relative to its centre so it is
-  // drawn moved there. Texture coordinates run 0 to 1 across it.
-  pub tile(f32 x0, f32 z0, f32 size, num quads) MeshData {
+  // drawn moved there. Texture coordinates run 0 to 1 across it. A
+  // `skirt` above zero hangs a wall that deep down from every edge, so a
+  // coarser tile beside it leaves no gap to see through.
+  pub tile(f32 x0, f32 z0, f32 size, num quads, f32 skirt) MeshData {
     MeshData m = mesh_new();
     f32 step = size / (quads as f32);
     f32 half = size / 2;
@@ -52,7 +59,7 @@ impl Terrain {
         f32 z = z0 + lz;
         m.vertex(
           vec3(lx - half, self.height_at(x, z), lz - half),
-          self.normal_at(x, z, step),
+          self.normal_at(x, z, NORMAL_STEP),
           lx / size,
           lz / size
         );
@@ -76,16 +83,67 @@ impl Terrain {
       }
       zj += 1;
     }
+    if skirt > 0 {
+      add_skirt(&m, quads, skirt);
+    }
     ret m;
+  }
+}
+
+// Hangs a wall `depth` deep from the edge of the `quads` by `quads` grid
+// of `m`, going round it so every wall faces out.
+fun add_skirt(MeshData* m, num quads, f32 depth) {
+  num row = quads + 1;
+  // The edge's grid points in order round it.
+  Vec<num> ring;
+  ring.init(quads * 4);
+  defer ring.free();
+  num k = 0;
+  for k < quads {
+    ring.push(k);
+    k += 1;
+  }
+  k = 0;
+  for k < quads {
+    ring.push(quads + k * row);
+    k += 1;
+  }
+  k = 0;
+  for k < quads {
+    ring.push(quads - k + quads * row);
+    k += 1;
+  }
+  k = 0;
+  for k < quads {
+    ring.push((quads - k) * row);
+    k += 1;
+  }
+  // A lowered copy of each edge point, lit the same.
+  num first = m.vertex_count();
+  for v : ring {
+    num at = v * MESH_FLOATS;
+    f32* f = &m.vertices.data[at];
+    _ = m.vertex(vec3(f[0], f[1] - depth, f[2]), vec3(f[3], f[4], f[5]), f[6], f[7]);
+  }
+  num n = ring.len();
+  num e = 0;
+  for e < n {
+    u32 t0 = ring.get(e) as u32;
+    u32 t1 = ring.get((e + 1) % n) as u32;
+    u32 b0 = (first + e) as u32;
+    u32 b1 = (first + (e + 1) % n) as u32;
+    m.triangle(t0, t1, b1);
+    m.triangle(t0, b1, b0);
+    e += 1;
   }
 }
 
 test "heights are the same at a point, and tiles meet without seams" {
   Terrain t = terrain_new(3, 40, 300, 5);
   assert t.height_at(100, 200) == t.height_at(100, 200), "expected the same height";
-  MeshData left = t.tile(0, 0, 256, 16);
+  MeshData left = t.tile(0, 0, 256, 16, 0);
   defer left.free();
-  MeshData right = t.tile(256, 0, 256, 16);
+  MeshData right = t.tile(256, 0, 256, 16, 0);
   defer right.free();
   assert left.vertex_count() == 17 * 17, "expected a vertex per grid point";
   assert left.indices.len() == 16 * 16 * 6, "expected two triangles a quad";
@@ -106,7 +164,7 @@ test "heights are the same at a point, and tiles meet without seams" {
 
 test "a tile faces up" {
   Terrain t = terrain_new(3, 40, 300, 5);
-  MeshData m = t.tile(512, 512, 256, 8);
+  MeshData m = t.tile(512, 512, 256, 8, 0);
   defer m.free();
   num k = 0;
   for k < m.indices.len() {
@@ -120,5 +178,45 @@ test "a tile faces up" {
   for v < m.vertex_count() {
     assert m.vertices.get(v * MESH_FLOATS + 4) > 0.5, "expected normals pointing up";
     v += 1;
+  }
+}
+
+test "a skirt hangs from every edge and faces out" {
+  Terrain t = terrain_new(3, 40, 300, 5);
+  MeshData m = t.tile(0, 0, 256, 8, 10);
+  defer m.free();
+  assert m.vertex_count() == 9 * 9 + 32, "expected a lowered copy of each edge point";
+  assert m.indices.len() == 8 * 8 * 6 + 32 * 6, "expected two triangles an edge step";
+  num k = 8 * 8 * 6;
+  for k < m.indices.len() {
+    Vec3 a = m.position(m.indices.get(k) as num);
+    Vec3 b = m.position(m.indices.get(k + 1) as num);
+    Vec3 c = m.position(m.indices.get(k + 2) as num);
+    Vec3 facing = (b - a).cross(c - a);
+    // Out from the tile's centre, level with the ground.
+    Vec3 mid = (a + b + c).scale(1.0 / 3);
+    Vec3 out = vec3(mid.x(), 0, mid.z());
+    assert facing.dot(out) > 0, "expected the skirt to face out";
+    k += 3;
+  }
+}
+
+test "a fine tile and a coarse one agree where their edge points meet" {
+  Terrain t = terrain_new(3, 40, 300, 5);
+  MeshData fine = t.tile(0, 0, 256, 16, 0);
+  defer fine.free();
+  MeshData coarse = t.tile(256, 0, 256, 4, 0);
+  defer coarse.free();
+  // Every coarse edge point is every fourth fine one.
+  num j = 0;
+  for j <= 4 {
+    num a = (16 + j * 4 * 17) * MESH_FLOATS;
+    num b = (j * 5) * MESH_FLOATS;
+    num k = 1;
+    for k < 6 {
+      assert fine.vertices.get(a + k) == coarse.vertices.get(b + k), "expected the same height and normal";
+      k += 1;
+    }
+    j += 1;
   }
 }
