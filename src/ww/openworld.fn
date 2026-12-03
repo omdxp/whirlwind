@@ -3,7 +3,9 @@
 // own tile of ground and its own scatter of boulders, all copies of one
 // virtual mesh. Nothing loads up front but the boulder; cells are built
 // on worker threads and only uploaded on the one drawing, so a crossing
-// never stops for a loading screen.
+// never stops for a loading screen. Each loaded cell's ground is also a
+// heightfield in the physics world, so with `-walk` a character crosses
+// it on foot, cells streaming around it instead of the flying camera.
 
 use ..whirlwind.gfx;
 use ..whirlwind.gfx_host;
@@ -21,6 +23,9 @@ use ..whirlwind.scene3d_host;
 use ..whirlwind.cells;
 use ..whirlwind.terrain;
 use ..whirlwind.jobs;
+use ..whirlwind.physics;
+use ..whirlwind.physics_host;
+use ..whirlwind.character;
 use dense;
 use std.rand;
 use std.math;
@@ -61,6 +66,10 @@ pub compound OpenWorldStats {
   num unloads;
   // How far the camera went.
   f32 travelled;
+  // Walking: the lowest the walker's feet got below the ground, in
+  // metres, 0 when they never did, and the share of steps it stood on it.
+  f32 sank;
+  f32 grounded;
   str error;
 }
 
@@ -70,6 +79,8 @@ compound BuiltCell {
   // The cell's generation it was built for.
   num generation;
   MeshData ground;
+  // The ground's heights, for its heightfield.
+  Vec<f32> heights;
   Vec<Mat4> boulders;
   Vec<Vec3> colors;
 }
@@ -81,6 +92,8 @@ compound LoadedCell {
   // after its cell was freed is thrown away.
   num generation;
   MeshId ground;
+  // The ground in the physics world.
+  BodyId body;
   Mat4 at;
   Vec<Mat4> boulders;
   Vec<Vec3> colors;
@@ -116,17 +129,28 @@ fun scatter(Terrain* t, CellGrid* grid, num cell, BuiltCell* out) {
   }
 }
 
+// Frees what a built cell holds.
+fun drop_built(BuiltCell* b) {
+  b.ground.free();
+  b.heights.free();
+  b.boulders.free();
+  b.colors.free();
+}
+
 // Runs the world for `frames` frames, or until the window closes when
 // `frames` is 0, the camera flying corner to corner at `speed` metres a
 // second until a key takes over, cells loaded within `radius` metres of
-// it. `cooked` streams the boulder from that cooked file, cooking it
-// there first when it doesn't exist.
+// it. With `walk`, a character walks the ground at `speed` instead,
+// WASD steering it once pressed, and the camera follows. `cooked` streams
+// the boulder from that cooked file, cooking it there first when it
+// doesn't exist.
 pub fun run_openworld(
   num frames,
   flag uncapped,
   str shot,
   f32 speed,
   f32 radius,
+  flag walk,
   str cooked,
   flag profile
 ) OpenWorldStats {
@@ -138,6 +162,8 @@ pub fun run_openworld(
     loads = 0,
     unloads = 0,
     travelled = 0,
+    sank = 0,
+    grounded = 0,
     error = ""
   };
   GfxHost* host = malloc(sizeof(GfxHost));
@@ -186,6 +212,27 @@ pub fun run_openworld(
       println_fmt("ww: {str}", not_profiling);
     }
   }
+
+  PhysicsEngine* physics = malloc(sizeof(PhysicsEngine));
+  defer free(physics);
+  str no_physics = physics_open(physics, 4096);
+  if len(no_physics) > 0 {
+    host.close();
+    stats.frames = NO_WINDOW;
+    stats.error = no_physics;
+    ret stats;
+  }
+  defer physics_close(physics);
+  MeshData body_data = mesh_capsule(0.3, 0.6, 8, 16);
+  let body_up = r.upload_mesh(&body_data);
+  body_data.free();
+  if body_up.is_err() {
+    host.close();
+    stats.frames = NO_WINDOW;
+    stats.error = body_up.unwrap_err();
+    ret stats;
+  }
+  MeshId body_mesh = body_up.unwrap();
 
   f32 world = (WORLD_CELLS as f32) * CELL_SIZE;
   Terrain* ground = malloc(sizeof(Terrain));
@@ -263,8 +310,56 @@ pub fun run_openworld(
   *drawn = 0;
   Vec3* last = malloc(sizeof(Vec3));
   defer free(last);
+  // The walker, once the ground under where it starts has loaded, the way
+  // it heads, and its counts of steps taken and stood on the ground.
+  Walker* walker = malloc(sizeof(Walker));
+  defer free(walker);
+  flag* walking = malloc(sizeof(flag));
+  defer free(walking);
+  *walking = false;
+  flag* steering = malloc(sizeof(flag));
+  defer free(steering);
+  *steering = false;
+  Vec3* heading = malloc(sizeof(Vec3));
+  defer free(heading);
+  *heading = vec3(1, 0, 0.6).normalize();
+  num* steps = malloc(2 * sizeof(num));
+  defer free(steps);
+  steps[0] = 0;
+  steps[1] = 0;
   let on_step = fun(f32 dt) {
-    _ = dt;
+    if !*walking {
+      ret;
+    }
+    Vec3 wish = *heading;
+    f32 fwd = key_axis(gfx, KEY_W, KEY_S);
+    f32 side = key_axis(gfx, KEY_D, KEY_A);
+    if fwd != 0 || side != 0 {
+      *steering = true;
+    }
+    if *steering {
+      // Relative to where the camera looks, on the ground.
+      Vec3 ahead = vec3(sin_f32(cam.yaw), 0, -cos_f32(cam.yaw));
+      Vec3 right = vec3(cos_f32(cam.yaw), 0, sin_f32(cam.yaw));
+      wish = ahead.scale(fwd) + right.scale(side);
+    } else {
+      // Back and forth across the world, turning at its edges.
+      Vec3 at = walker.position(physics);
+      f32 edge = world * 0.42;
+      if (at.x() > edge && heading.x() > 0) || (at.x() < -edge && heading.x() < 0) {
+        *heading = -*heading;
+      }
+      wish = *heading;
+    }
+    walker.step(physics, wish, gfx.key_down(KEY_SPACE), dt);
+    physics.step(dt);
+    Vec3 feet = walker.position(physics);
+    f32 below = ground.height_at(feet.x(), feet.z()) - feet.y();
+    run.sank = max(run.sank, below);
+    steps[0] += 1;
+    if walker.grounded(physics) {
+      steps[1] += 1;
+    }
   };
   let on_draw = fun(f32 alpha) {
     _ = alpha;
@@ -290,7 +385,21 @@ pub fun run_openworld(
     if !*flying && moved {
       *flying = true;
     }
-    if *flying {
+    if walk {
+      if *walking {
+        // Behind and above the walker, looking the way it heads.
+        Vec3 feet = walker.position(physics);
+        Vec3 v = walker.velocity;
+        Vec3 flat = vec3(v.x(), 0, v.z());
+        Vec3 look = flat.length() > 0.5 ? flat.normalize() : *heading;
+        f32 yaw = atan2_f32(look.x(), -look.z());
+        Vec3 eye = feet - look.scale(7) + vec3(0, 3.5, 0);
+        eye = vec3(eye.x(), max(eye.y(), ground.height_at(eye.x(), eye.z()) + 1.5), eye.z());
+        *cam = cam3d(eye, yaw, -0.25);
+      } else {
+        *cam = cam3d(vec3(0, ground.height_at(0, 0) + 5, 8), 0, -0.25);
+      }
+    } elif *flying {
       cam.update(input, gfx.frame_time());
     } else {
       // Corner to corner, low over the ground, back and forth.
@@ -310,13 +419,15 @@ pub fun run_openworld(
     }
     *last = cam.position;
 
-    viewers.set(0, CellViewer{x = cam.position.x(), z = cam.position.z()});
+    Vec3 viewer = *walking ? walker.position(physics) : cam.position;
+    viewers.set(0, CellViewer{x = viewer.x(), z = viewer.z()});
     streamer.update(viewers, LOADS_PER_FRAME);
     for gone : streamer.to_unload {
       LoadedCell* c = &cells[gone];
       c.generation += 1;
       if c.ready {
         c.ready = false;
+        physics.remove(c.body);
         r.unload_mesh(c.ground);
         c.boulders.free();
         c.colors.free();
@@ -334,6 +445,7 @@ pub fun run_openworld(
         f32 x0 = grid.origin_x + ((cell % grid.side) as f32) * grid.size;
         f32 z0 = grid.origin_z + ((cell / grid.side) as f32) * grid.size;
         b.ground = ground.tile(x0, z0, grid.size, TILE_QUADS, SKIRT);
+        b.heights = ground.samples(x0, z0, grid.size, TILE_QUADS);
         b.boulders.init(BOULDERS_PER_CELL);
         b.colors.init(BOULDERS_PER_CELL);
         scatter(ground, grid, cell, &b);
@@ -352,34 +464,40 @@ pub fun run_openworld(
       _ = builds.done.swap_remove(i);
       LoadedCell* c = &cells[b.cell];
       if b.generation != c.generation || !streamer.is_loaded(b.cell) {
-        b.ground.free();
-        b.boulders.free();
-        b.colors.free();
+        drop_built(&b);
         continue;
       }
       let uploaded = r.upload_mesh(&b.ground);
-      b.ground.free();
       if uploaded.is_err() {
         println_fmt("ww: {str}", uploaded.unwrap_err());
-        b.boulders.free();
-        b.colors.free();
+        drop_built(&b);
         continue;
       }
+      f32 x0 = grid.origin_x + ((b.cell % grid.side) as f32) * grid.size;
+      f32 z0 = grid.origin_z + ((b.cell / grid.side) as f32) * grid.size;
+      Heights field = Heights{
+        samples = TILE_QUADS + 1,
+        spacing = grid.size / (TILE_QUADS as f32),
+        values = b.heights.data
+      };
+      c.body = physics.add(body_desc(.Heightfield(&field), vec3(x0, 0, z0), .Static));
+      b.ground.free();
+      b.heights.free();
       f32 half = grid.size / 2;
       c.ground = uploaded.unwrap();
-      c.at = mat4_translation(
-        vec3(
-          grid.origin_x + ((b.cell % grid.side) as f32) * grid.size + half,
-          0,
-          grid.origin_z + ((b.cell / grid.side) as f32) * grid.size + half
-        )
-      );
+      c.at = mat4_translation(vec3(x0 + half, 0, z0 + half));
       c.boulders = b.boulders;
       c.colors = b.colors;
       c.ready = true;
       uploads += 1;
     }
     _ = builds.lock.unlock();
+    // The walker starts once the ground under it is in the physics world.
+    if walk && !*walking && cells[grid.column(0) + grid.row(0) * grid.side].ready {
+      *walker = walker_new(physics, vec3(0, ground.height_at(0, 0) + 1, 0));
+      walker.speed = speed;
+      *walking = true;
+    }
 
     r.look(
       cam.view(),
@@ -405,6 +523,16 @@ pub fun run_openworld(
         rock_at += 1;
       }
       cell += 1;
+    }
+    if *walking {
+      Vec3 feet = walker.position(physics);
+      Vec3 v = walker.velocity;
+      f32 yaw = atan2_f32(v.x(), v.z());
+      r.draw(
+        body_mesh,
+        mat4_trs(feet + vec3(0, 0.9, 0), quat_axis_angle(vec3(0, 1, 0), yaw), vec3_splat(1)),
+        vec3(0.85, 0.35, 0.2)
+      );
     }
     str line1 = format("{num} fps on {str}", gfx.fps(), gfx.name());
     defer free(line1);
@@ -437,19 +565,22 @@ pub fun run_openworld(
   builders.wait(&builds.pending);
   builders.free();
   for b : builds.done {
-    b.ground.free();
-    b.boulders.free();
-    b.colors.free();
+    drop_built(&b);
+  }
+  if steps[0] > 0 {
+    stats.grounded = (steps[1] as f32) / (steps[0] as f32);
   }
   builds.done.free();
   for cell : streamer.resident {
     LoadedCell* c = &cells[cell];
     if c.ready {
+      physics.remove(c.body);
       r.unload_mesh(c.ground);
       c.boulders.free();
       c.colors.free();
     }
   }
+  r.unload_mesh(body_mesh);
   k = 0;
   for k < count {
     r.unload_mesh(coarse[k]);
