@@ -1,0 +1,323 @@
+// Drawing a large world's ground: a coarse tile for every cell, built
+// once, and fine tiles streamed in around viewers, built on worker
+// threads and uploaded a few a frame, so nothing stops for loading. A
+// cell may also scatter copies of a virtual mesh over its ground, the
+// same ones each time it loads.
+
+use vmath;
+use mesh;
+use terrain;
+use cells;
+use jobs;
+use scene3d;
+use scene3d_host;
+use std.vec;
+use std.sync;
+use std.rand;
+use std.c.mem;
+
+// Cells started building, and built cells uploaded, at most, an update.
+const num LOADS_PER_UPDATE = 4;
+const num UPLOADS_PER_UPDATE = 2;
+
+// How a view draws its ground.
+pub compound TerrainLook {
+  // Quads a side of a loaded cell's tile, and of the coarse tile every
+  // cell shows until then.
+  num fine_quads;
+  num coarse_quads;
+  // How deep the walls round each tile hang, hiding the gaps where a
+  // fine tile meets a coarse one.
+  f32 skirt;
+  Vec3 grass;
+  // Copies of `rock` scattered over each loaded cell; none without one.
+  flag has_rock;
+  VirtualId rock;
+  num rocks_per_cell;
+}
+
+// Ground drawn at 64 and 16 quads a cell, green, with no rocks.
+pub fun terrain_look() TerrainLook {
+  ret TerrainLook{
+    fine_quads = 64,
+    coarse_quads = 16,
+    skirt = 12,
+    grass = vec3(0.36, 0.46, 0.28),
+    has_rock = false,
+    rock = VirtualId{id = 0},
+    rocks_per_cell = 0
+  };
+}
+
+// What a cell draws, built on a worker.
+compound BuiltTile {
+  num cell;
+  num generation;
+  MeshData ground;
+  Vec<Mat4> rocks;
+  Vec<Vec3> colors;
+}
+
+// A loaded cell, drawn fine once its build has arrived.
+compound ViewCell {
+  flag ready;
+  // Goes up whenever the cell is loaded or freed, so a build finishing
+  // after its cell was freed is thrown away.
+  num generation;
+  MeshId ground;
+  Vec<Mat4> rocks;
+  Vec<Vec3> colors;
+}
+
+// What the workers hand back, under a lock.
+compound TilesDone {
+  Mutex lock;
+  Vec<BuiltTile> done;
+  JobCounter pending;
+}
+
+pub compound TerrainView {
+  SceneRenderer* r;
+  Terrain* terrain;
+  JobSystem* workers;
+  TerrainLook look;
+  CellStreamer streamer;
+  MeshId* coarse;
+  // Where each cell's middle is, to draw its tile there.
+  Mat4* placed;
+  ViewCell* cells;
+  TilesDone* arrived;
+  // Cells loaded and freed so far.
+  num loads;
+  num unloads;
+}
+
+fun drop_tile(BuiltTile* b) {
+  b.ground.free();
+  b.rocks.free();
+  b.colors.free();
+}
+
+// The rocks of cell `cell` of `grid`, `count` of them, the same each time
+// it loads: placed at random on the ground, a third sunk, turned and
+// sized at random.
+fun scatter_rocks(Terrain* t, CellGrid* grid, num cell, num count, BuiltTile* out) {
+  Rand rng = rand_init(1000 + cell);
+  f32 x0 = grid.origin_x + ((cell % grid.side) as f32) * grid.size;
+  f32 z0 = grid.origin_z + ((cell / grid.side) as f32) * grid.size;
+  num span = (grid.size * 100) as num;
+  num i = 0;
+  for i < count {
+    f32 x = x0 + (rng.range(0, span) as f32) / 100;
+    f32 z = z0 + (rng.range(0, span) as f32) / 100;
+    f32 size = 0.8 + (rng.range(0, 300) as f32) / 100;
+    Quat turn = quat_axis_angle(
+      vec3(0.2, 1, 0.1).normalize(),
+      (rng.range(0, 6283) as f32) / 1000
+    );
+    Vec3 p = vec3(x, t.height_at(x, z) + size * 0.3, z);
+    out.rocks.push(mat4_trs(p, turn, vec3(size, size * 0.8, size)));
+    f32 shade = 0.42 + (rng.range(0, 20) as f32) / 100;
+    out.colors.push(vec3(shade, shade * 0.95, shade * 0.88));
+    i += 1;
+  }
+}
+
+// A view of `terrain`'s ground cut by `grid`, drawn through `r`, cells
+// loaded fine within `radius` metres of viewers, built on `workers`. The
+// coarse tiles are built here, across the workers, and uploaded before
+// it returns. `r`, `terrain` and `workers` must outlive it.
+pub fun terrain_view(
+  SceneRenderer* r,
+  Terrain* terrain,
+  CellGrid grid,
+  f32 radius,
+  JobSystem* workers,
+  TerrainLook look
+) Result<TerrainView*, str> {
+  TerrainView* v = malloc(sizeof(TerrainView));
+  memset(v, 0, sizeof(TerrainView));
+  v.r = r;
+  v.terrain = terrain;
+  v.workers = workers;
+  v.look = look;
+  v.streamer = cell_streamer_new(grid, radius, grid.size / 4);
+  num count = grid.count();
+  v.cells = malloc(count * sizeof(ViewCell));
+  memset(v.cells, 0, count * sizeof(ViewCell));
+  v.coarse = malloc(count * sizeof(MeshId));
+  v.placed = malloc(count * sizeof(Mat4));
+  v.arrived = malloc(sizeof(TilesDone));
+  v.arrived.lock = mutex_new();
+  v.arrived.done.init(16);
+  v.arrived.pending = job_counter();
+  MeshData* built = malloc(count * sizeof(MeshData));
+  defer free(built);
+  CellGrid* g = &v.streamer.grid;
+  num quads = look.coarse_quads;
+  f32 skirt = look.skirt;
+  workers.parallel_for(count, 8, fun(num start, num end) {
+    num k = start;
+    for k < end {
+      f32 x0 = g.origin_x + ((k % g.side) as f32) * g.size;
+      f32 z0 = g.origin_z + ((k / g.side) as f32) * g.size;
+      built[k] = terrain.tile(x0, z0, g.size, quads, skirt);
+      k += 1;
+    }
+  });
+  str failed = "";
+  num k = 0;
+  for k < count {
+    if len(failed) == 0 {
+      let up = r.upload_mesh(&built[k]);
+      if up.is_err() {
+        failed = up.unwrap_err();
+      } else {
+        v.coarse[k] = up.unwrap();
+      }
+    }
+    built[k].free();
+    f32 half = g.size / 2;
+    v.placed[k] = mat4_translation(
+      vec3(
+        g.origin_x + ((k % g.side) as f32) * g.size + half,
+        0,
+        g.origin_z + ((k / g.side) as f32) * g.size + half
+      )
+    );
+    k += 1;
+  }
+  if len(failed) > 0 {
+    v.streamer.free();
+    free(v.cells);
+    free(v.coarse);
+    free(v.placed);
+    v.arrived.done.free();
+    free(v.arrived);
+    free(v);
+    ret .Err(failed);
+  }
+  ret .Ok(v);
+}
+
+impl TerrainView {
+  // Streams the fine tiles around `viewers`: frees those far from all of
+  // them, starts building those near, and uploads a few that are built.
+  pub update(Vec<CellViewer>* viewers) {
+    CellGrid* grid = &self.streamer.grid;
+    self.streamer.update(viewers, LOADS_PER_UPDATE);
+    for gone : self.streamer.to_unload {
+      ViewCell* c = &self.cells[gone];
+      c.generation += 1;
+      if c.ready {
+        c.ready = false;
+        self.r.unload_mesh(c.ground);
+        c.rocks.free();
+        c.colors.free();
+      }
+      self.unloads += 1;
+    }
+    Terrain* terrain = self.terrain;
+    TilesDone* arrived = self.arrived;
+    TerrainLook look = self.look;
+    for cell : self.streamer.to_load {
+      ViewCell* c = &self.cells[cell];
+      c.generation += 1;
+      num generation = c.generation;
+      self.workers.submit(fun() {
+        BuiltTile b;
+        b.cell = cell;
+        b.generation = generation;
+        f32 x0 = grid.origin_x + ((cell % grid.side) as f32) * grid.size;
+        f32 z0 = grid.origin_z + ((cell / grid.side) as f32) * grid.size;
+        b.ground = terrain.tile(x0, z0, grid.size, look.fine_quads, look.skirt);
+        num rocks = look.has_rock ? look.rocks_per_cell : 0;
+        b.rocks.init(max(rocks, 1));
+        b.colors.init(max(rocks, 1));
+        scatter_rocks(terrain, grid, cell, rocks, &b);
+        _ = arrived.lock.lock();
+        arrived.done.push(b);
+        _ = arrived.lock.unlock();
+      }, &arrived.pending);
+      self.loads += 1;
+    }
+    _ = arrived.lock.lock();
+    num uploads = 0;
+    for arrived.done.len() > 0 && uploads < UPLOADS_PER_UPDATE {
+      BuiltTile b = arrived.done.get(0);
+      _ = arrived.done.swap_remove(0);
+      ViewCell* c = &self.cells[b.cell];
+      if b.generation != c.generation || !self.streamer.is_loaded(b.cell) {
+        drop_tile(&b);
+        continue;
+      }
+      let up = self.r.upload_mesh(&b.ground);
+      b.ground.free();
+      if up.is_err() {
+        b.rocks.free();
+        b.colors.free();
+        continue;
+      }
+      c.ground = up.unwrap();
+      c.rocks = b.rocks;
+      c.colors = b.colors;
+      c.ready = true;
+      uploads += 1;
+    }
+    _ = arrived.lock.unlock();
+  }
+
+  // Queues every cell's ground, fine where loaded and coarse elsewhere,
+  // and the rocks of loaded cells.
+  pub draw() {
+    num count = self.streamer.grid.count();
+    num cell = 0;
+    for cell < count {
+      ViewCell* c = &self.cells[cell];
+      if !c.ready {
+        self.r.draw(self.coarse[cell], self.placed[cell], self.look.grass);
+        cell += 1;
+        continue;
+      }
+      self.r.draw(c.ground, self.placed[cell], self.look.grass);
+      num k = 0;
+      for k < c.rocks.len() {
+        self.r.draw_virtual(self.look.rock, c.rocks.get(k), c.colors.get(k));
+        k += 1;
+      }
+      cell += 1;
+    }
+  }
+
+  // Cells drawn fine now.
+  pub loaded() num {
+    ret self.streamer.resident.len();
+  }
+
+  // Waits for tiles still building, then frees everything, the view too.
+  pub free() {
+    self.workers.wait(&self.arrived.pending);
+    for b : self.arrived.done {
+      drop_tile(&b);
+    }
+    self.arrived.done.free();
+    free(self.arrived);
+    num count = self.streamer.grid.count();
+    num k = 0;
+    for k < count {
+      ViewCell* c = &self.cells[k];
+      if c.ready {
+        self.r.unload_mesh(c.ground);
+        c.rocks.free();
+        c.colors.free();
+      }
+      self.r.unload_mesh(self.coarse[k]);
+      k += 1;
+    }
+    free(self.cells);
+    free(self.coarse);
+    free(self.placed);
+    self.streamer.free();
+    free(self);
+  }
+}

@@ -1,12 +1,12 @@
 // The `ww openworld` scene: rolling ground 4 km across, cut into cells
 // streamed in and out around the camera as it flies over, each cell its
 // own tile of ground and its own scatter of boulders, all copies of one
-// virtual mesh. Nothing loads up front but the boulder; cells are built
-// on worker threads and only uploaded on the one drawing, so a crossing
-// never stops for a loading screen. With `-walk` a character crosses it
-// on foot, the ground near it streamed into the physics world as
-// heightfields apart from what's drawn, and cells stream around it
-// instead of the flying camera.
+// virtual mesh. Nothing loads up front but the boulder and the coarse
+// ground; cells are built on worker threads and only uploaded on the one
+// drawing, so a crossing never stops for a loading screen. With `-walk` a
+// character crosses it on foot, the ground near it streamed into the
+// physics world as heightfields apart from what's drawn, and cells stream
+// around it instead of the flying camera.
 
 use ..whirlwind.gfx;
 use ..whirlwind.gfx_host;
@@ -23,36 +23,23 @@ use ..whirlwind.scene3d;
 use ..whirlwind.scene3d_host;
 use ..whirlwind.cells;
 use ..whirlwind.terrain;
+use ..whirlwind.terrain_view;
 use ..whirlwind.jobs;
 use ..whirlwind.physics;
 use ..whirlwind.physics_host;
 use ..whirlwind.character;
 use ..whirlwind.ground;
 use dense;
-use std.rand;
 use std.math;
 use std.string;
 use std.c.mem;
 use std.io;
 use std.vec;
-use std.sync;
 
 // Cells a side, and how big each is.
 const num WORLD_CELLS = 16;
 const f32 CELL_SIZE = 256;
-// Quads a side of a cell's ground.
-const num TILE_QUADS = 64;
-// Quads a side of the coarse ground every cell shows until its own is
-// loaded, so the view reaches the world's edge.
-const num COARSE_QUADS = 16;
-// How deep the walls round each tile hang, hiding the gaps where a fine
-// tile meets a coarse one.
-const f32 SKIRT = 12;
 const num BOULDERS_PER_CELL = 48;
-// Cells started building a frame, and built cells uploaded a frame, at
-// most, so no one frame does much of the loading.
-const num LOADS_PER_FRAME = 4;
-const num UPLOADS_PER_FRAME = 2;
 const num BUILDERS = 2;
 // How far around the walker its ground is in the physics world, and how
 // finely.
@@ -77,65 +64,6 @@ pub compound OpenWorldStats {
   f32 sank;
   f32 grounded;
   str error;
-}
-
-// What a cell draws, built on a worker.
-compound BuiltCell {
-  num cell;
-  // The cell's generation it was built for.
-  num generation;
-  MeshData ground;
-  Vec<Mat4> boulders;
-  Vec<Vec3> colors;
-}
-
-// A cell the streamer has loaded, drawn once its build has arrived.
-compound LoadedCell {
-  flag ready;
-  // Goes up whenever the cell is loaded or freed, so a build finishing
-  // after its cell was freed is thrown away.
-  num generation;
-  MeshId ground;
-  Mat4 at;
-  Vec<Mat4> boulders;
-  Vec<Vec3> colors;
-}
-
-// What the builders hand back, under a lock.
-compound Builds {
-  Mutex lock;
-  Vec<BuiltCell> done;
-  JobCounter pending;
-}
-
-// The boulders of cell `cell`, the same each time it loads: placed at
-// random on the ground, half sunk, turned and sized at random.
-fun scatter(Terrain* t, CellGrid* grid, num cell, BuiltCell* out) {
-  Rand rng = rand_init(1000 + cell);
-  f32 x0 = grid.origin_x + ((cell % grid.side) as f32) * grid.size;
-  f32 z0 = grid.origin_z + ((cell / grid.side) as f32) * grid.size;
-  num i = 0;
-  for i < BOULDERS_PER_CELL {
-    f32 x = x0 + (rng.range(0, 25600) as f32) / 100;
-    f32 z = z0 + (rng.range(0, 25600) as f32) / 100;
-    f32 size = 0.8 + (rng.range(0, 300) as f32) / 100;
-    Quat turn = quat_axis_angle(
-      vec3(0.2, 1, 0.1).normalize(),
-      (rng.range(0, 6283) as f32) / 1000
-    );
-    Vec3 p = vec3(x, t.height_at(x, z) + size * 0.3, z);
-    out.boulders.push(mat4_trs(p, turn, vec3(size, size * 0.8, size)));
-    f32 shade = 0.42 + (rng.range(0, 20) as f32) / 100;
-    out.colors.push(vec3(shade, shade * 0.95, shade * 0.88));
-    i += 1;
-  }
-}
-
-// Frees what a built cell holds.
-fun drop_built(BuiltCell* b) {
-  b.ground.free();
-  b.boulders.free();
-  b.colors.free();
 }
 
 // Runs the world for `frames` frames, or until the window closes when
@@ -213,7 +141,6 @@ pub fun run_openworld(
       println_fmt("ww: {str}", not_profiling);
     }
   }
-
   PhysicsEngine* physics = malloc(sizeof(PhysicsEngine));
   defer free(physics);
   str no_physics = physics_open(physics, 4096);
@@ -239,63 +166,24 @@ pub fun run_openworld(
   Terrain* ground = malloc(sizeof(Terrain));
   defer free(ground);
   *ground = terrain_new(11, 60, 700, 6);
-  CellGrid* grid = malloc(sizeof(CellGrid));
-  defer free(grid);
-  *grid = cell_grid(WORLD_CELLS, CELL_SIZE, -world / 2, -world / 2);
-  CellStreamer* streamer = malloc(sizeof(CellStreamer));
-  defer free(streamer);
-  *streamer = cell_streamer_new(*grid, radius, CELL_SIZE / 4);
-  defer streamer.free();
-  LoadedCell* cells = malloc(grid.count() * sizeof(LoadedCell));
-  defer free(cells);
-  memset(cells, 0, grid.count() * sizeof(LoadedCell));
+  CellGrid grid = cell_grid(WORLD_CELLS, CELL_SIZE, -world / 2, -world / 2);
   JobSystem* builders = job_system_new(BUILDERS);
-  Builds* builds = malloc(sizeof(Builds));
-  defer free(builds);
-  builds.lock = mutex_new();
-  builds.done.init(16);
-  builds.pending = job_counter();
-  // Coarse ground for every cell, built across the workers up front.
-  num count = grid.count();
-  MeshData* coarse_data = malloc(count * sizeof(MeshData));
-  defer free(coarse_data);
-  builders.parallel_for(count, 8, fun(num start, num end) {
-    num k = start;
-    for k < end {
-      f32 x0 = grid.origin_x + ((k % grid.side) as f32) * grid.size;
-      f32 z0 = grid.origin_z + ((k / grid.side) as f32) * grid.size;
-      coarse_data[k] = ground.tile(x0, z0, grid.size, COARSE_QUADS, SKIRT);
-      k += 1;
-    }
-  });
-  MeshId* coarse = malloc(count * sizeof(MeshId));
-  defer free(coarse);
-  Mat4* placed = malloc(count * sizeof(Mat4));
-  defer free(placed);
-  num k = 0;
-  for k < count {
-    let uploaded = r.upload_mesh(&coarse_data[k]);
-    coarse_data[k].free();
-    if uploaded.is_err() {
-      host.close();
-      stats.frames = NO_WINDOW;
-      stats.error = uploaded.unwrap_err();
-      ret stats;
-    }
-    coarse[k] = uploaded.unwrap();
-    f32 half = grid.size / 2;
-    placed[k] = mat4_translation(
-      vec3(
-        grid.origin_x + ((k % grid.side) as f32) * grid.size + half,
-        0,
-        grid.origin_z + ((k / grid.side) as f32) * grid.size + half
-      )
-    );
-    k += 1;
+  TerrainLook look = terrain_look();
+  look.has_rock = true;
+  look.rock = rock;
+  look.rocks_per_cell = BOULDERS_PER_CELL;
+  let viewed = terrain_view(r, ground, grid, radius, builders, look);
+  if viewed.is_err() {
+    builders.free();
+    host.close();
+    stats.frames = NO_WINDOW;
+    stats.error = viewed.unwrap_err();
+    ret stats;
   }
+  TerrainView* view = viewed.unwrap();
   GroundStreamer* solid = malloc(sizeof(GroundStreamer));
   defer free(solid);
-  *solid = ground_streamer(ground, *grid, PHYSICS_RADIUS, PHYSICS_QUADS, physics, builders);
+  *solid = ground_streamer(ground, grid, PHYSICS_RADIUS, PHYSICS_QUADS, physics, builders);
   Vec<CellViewer>* viewers = malloc(sizeof(Vec<CellViewer>));
   defer free(viewers);
   viewers.init(1);
@@ -402,9 +290,9 @@ pub fun run_openworld(
         Vec3 feet = walker.position(physics);
         Vec3 v = walker.velocity;
         Vec3 flat = vec3(v.x(), 0, v.z());
-        Vec3 look = flat.length() > 0.5 ? flat.normalize() : *heading;
-        f32 yaw = atan2_f32(look.x(), -look.z());
-        Vec3 eye = feet - look.scale(7) + vec3(0, 3.5, 0);
+        Vec3 look_at = flat.length() > 0.5 ? flat.normalize() : *heading;
+        f32 yaw = atan2_f32(look_at.x(), -look_at.z());
+        Vec3 eye = feet - look_at.scale(7) + vec3(0, 3.5, 0);
         eye = vec3(eye.x(), max(eye.y(), ground.height_at(eye.x(), eye.z()) + 1.5), eye.z());
         *cam = cam3d(eye, yaw, -0.25);
       } else {
@@ -432,68 +320,7 @@ pub fun run_openworld(
 
     Vec3 viewer = *walking ? walker.position(physics) : cam.position;
     viewers.set(0, CellViewer{x = viewer.x(), z = viewer.z()});
-    streamer.update(viewers, LOADS_PER_FRAME);
-    for gone : streamer.to_unload {
-      LoadedCell* c = &cells[gone];
-      c.generation += 1;
-      if c.ready {
-        c.ready = false;
-        r.unload_mesh(c.ground);
-        c.boulders.free();
-        c.colors.free();
-      }
-      run.unloads += 1;
-    }
-    for cell : streamer.to_load {
-      LoadedCell* c = &cells[cell];
-      c.generation += 1;
-      num generation = c.generation;
-      builders.submit(fun() {
-        BuiltCell b;
-        b.cell = cell;
-        b.generation = generation;
-        f32 x0 = grid.origin_x + ((cell % grid.side) as f32) * grid.size;
-        f32 z0 = grid.origin_z + ((cell / grid.side) as f32) * grid.size;
-        b.ground = ground.tile(x0, z0, grid.size, TILE_QUADS, SKIRT);
-        b.boulders.init(BOULDERS_PER_CELL);
-        b.colors.init(BOULDERS_PER_CELL);
-        scatter(ground, grid, cell, &b);
-        _ = builds.lock.lock();
-        builds.done.push(b);
-        _ = builds.lock.unlock();
-      }, &builds.pending);
-      run.loads += 1;
-    }
-    // Uploads what's been built for cells still loaded, a few a frame.
-    _ = builds.lock.lock();
-    num uploads = 0;
-    num i = 0;
-    for i < builds.done.len() && uploads < UPLOADS_PER_FRAME {
-      BuiltCell b = builds.done.get(i);
-      _ = builds.done.swap_remove(i);
-      LoadedCell* c = &cells[b.cell];
-      if b.generation != c.generation || !streamer.is_loaded(b.cell) {
-        drop_built(&b);
-        continue;
-      }
-      let uploaded = r.upload_mesh(&b.ground);
-      if uploaded.is_err() {
-        println_fmt("ww: {str}", uploaded.unwrap_err());
-        drop_built(&b);
-        continue;
-      }
-      f32 x0 = grid.origin_x + ((b.cell % grid.side) as f32) * grid.size;
-      f32 z0 = grid.origin_z + ((b.cell / grid.side) as f32) * grid.size;
-      b.ground.free();
-      f32 half = grid.size / 2;
-      c.ground = uploaded.unwrap();
-      c.at = mat4_translation(vec3(x0 + half, 0, z0 + half));
-      c.boulders = b.boulders;
-      c.colors = b.colors;
-      c.ready = true;
-      uploads += 1;
-    }
-    _ = builds.lock.unlock();
+    view.update(viewers);
     if walk {
       solid.update(viewers);
     }
@@ -512,23 +339,7 @@ pub fun run_openworld(
       world * 1.5,
       cam.position
     );
-    Vec3 grass = vec3(0.36, 0.46, 0.28);
-    num cell = 0;
-    for cell < count {
-      LoadedCell* c = &cells[cell];
-      if !c.ready {
-        r.draw(coarse[cell], placed[cell], grass);
-        cell += 1;
-        continue;
-      }
-      r.draw(c.ground, c.at, grass);
-      num rock_at = 0;
-      for rock_at < c.boulders.len() {
-        r.draw_virtual(rock, c.boulders.get(rock_at), c.colors.get(rock_at));
-        rock_at += 1;
-      }
-      cell += 1;
-    }
+    view.draw();
     if *walking {
       Vec3 feet = walker.position(physics);
       Vec3 v = walker.velocity;
@@ -543,7 +354,7 @@ pub fun run_openworld(
     defer free(line1);
     str line2 = format(
       "{num} cells loaded, {num} clusters drawn, at {num}, {num}",
-      streamer.resident.len(),
+      view.loaded(),
       r.drawn_clusters(),
       cam.position.x() as num,
       cam.position.z() as num
@@ -567,30 +378,15 @@ pub fun run_openworld(
   }
   on_step.free();
   on_draw.free();
-  builders.wait(&builds.pending);
-  solid.free();
-  builders.free();
-  for b : builds.done {
-    drop_built(&b);
-  }
+  stats.loads = view.loads;
+  stats.unloads = view.unloads;
   if steps[0] > 0 {
     stats.grounded = (steps[1] as f32) / (steps[0] as f32);
   }
-  builds.done.free();
-  for cell : streamer.resident {
-    LoadedCell* c = &cells[cell];
-    if c.ready {
-      r.unload_mesh(c.ground);
-      c.boulders.free();
-      c.colors.free();
-    }
-  }
+  view.free();
+  solid.free();
+  builders.free();
   r.unload_mesh(body_mesh);
-  k = 0;
-  for k < count {
-    r.unload_mesh(coarse[k]);
-    k += 1;
-  }
   r.unload_virtual(rock);
   host.close();
   ret stats;
