@@ -9,6 +9,7 @@ use particles;
 use world;
 use dense;
 use openworld;
+use gi;
 use physicsdemo;
 use walk;
 use netwalk;
@@ -71,6 +72,11 @@ fun print_usage() {
     `      -radius metres (900); -walk has a character walk it at -speed instead, on
     `      each cell's ground in the physics world; -no-aa turns anti-aliasing off;
     `      -cooked streams the boulder from that cooked file
+    `  gi [-spacing M] [-no-gi] [-profile] [-frames N] [-uncapped] [-shot FILE]
+    `      a room lit through a gap in its roof, red wall and green wall, the
+    `      sun's light bounced about by light probes -spacing metres apart (1.5);
+    `      -no-gi lights it by the sky alone; -profile prints each render pass's
+    `      average time on the GPU
     `  walk [-scene FILE] [-hot] [-frames N] [-uncapped] [-shot FILE]
     `      a fox walking a level in third person: WASD walks, arrows turn, space
     `      jumps; left alone it tours the level. -scene loads another level
@@ -120,6 +126,7 @@ fun main(str[] args) num {
   value_flags.push("budget");
   value_flags.push("speed");
   value_flags.push("radius");
+  value_flags.push("spacing");
   value_flags.push("cooked");
   value_flags.push("scene");
   value_flags.push("threads");
@@ -306,6 +313,23 @@ fun main(str[] args) num {
       stats.shadow_clusters,
       fps
     );
+    ret 0;
+  }
+  if equals(command, "gi") {
+    f32 spacing = cli.has("no-gi") ? 0 : parse_dec(cli.get_or("spacing", "1.5")) as f32;
+    let stats = run_gi(
+      parse_int(cli.get_or("frames", "0")),
+      cli.has("uncapped"),
+      cli.get_or("shot", ""),
+      spacing,
+      cli.has("profile")
+    );
+    if stats.frames == NO_WINDOW {
+      println_fmt("ww: could not start ({str})", stats.error);
+      ret EXIT_NO_WINDOW;
+    }
+    f64 fps = stats.seconds > 0 ? (stats.frames as f64) / stats.seconds : 0;
+    println_fmt("ran {num} frames, {dec} fps on average", stats.frames, fps);
     ret 0;
   }
   if equals(command, "openworld") {

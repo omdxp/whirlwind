@@ -23,6 +23,7 @@ use ..whirlwind.shadow;
 use ..whirlwind.frustum;
 use ..whirlwind.scene3d;
 use ..whirlwind.virtual_pages;
+use ..whirlwind.probes;
 use std.math;
 use std.c.mem;
 use std.result;
@@ -36,6 +37,14 @@ pub const num MAX_INSTANCES = 65536;
 
 // Point lights a frame can have.
 pub const num MAX_LIGHTS = 1024;
+// Light probes: how many along x, y and z, how many are captured a frame,
+// and how many texels across each of a capture's six faces is.
+const num PROBES_X = 16;
+const num PROBES_Y = 8;
+const num PROBES_Z = 16;
+const num PROBES_PER_FRAME = 4;
+pub const num PROBE_FACE = 16;
+const num PROBE_FACES = 24;
 
 // The clusters the view is cut into for point lights, and the lights each
 // lists at most, as the shaders have them.
@@ -71,6 +80,8 @@ compound FrameBlock {
   f32[4] screen;
   u32[4] light_info;
   f32[4] fog;
+  i32[4] gi_grid;
+  f32[4] gi_params;
 }
 
 // What one drawn copy of a mesh has of its own, as the shaders read it
@@ -149,6 +160,9 @@ compound DrawRun {
 pub compound Render3D {
   VkContext* ctx;
   GpuPipeline pipe;
+  // `pipe` drawing both sides, for light probes to tell when they're
+  // inside something.
+  GpuPipeline probe_pipe;
   u64 frame_layout;
   u64 frame_pool;
   // One uniform buffer and descriptor set per frame slot.
@@ -164,6 +178,24 @@ pub compound Render3D {
   GpuBuffer cluster_counts;
   GpuBuffer cluster_lists;
   GpuPipeline cluster_pipe;
+  // Light probes: what each holds, the uniform buffer and set each face
+  // captured this frame draws with (frame slot by face), the grid saying
+  // where they are, the ones picked to capture this frame, and the
+  // pipeline folding captures into what they hold.
+  flag gi;
+  GpuBuffer probe_buffer;
+  // What shading reads of the probes: their harmonics in four volume
+  // textures, one texel a probe, sampled wrapping round.
+  GpuImage[4] probe_volumes;
+  u64 probe_sampler;
+  GpuBuffer[48] probe_frames;
+  u64[48] probe_sets;
+  ProbeGrid probe_grid;
+  Vec<num> picked;
+  GpuPipeline gi_pipe;
+  u64 gi_layout;
+  u64 gi_pool;
+  u64[2] gi_sets;
   // Instances and draw calls the camera's pass drew last frame.
   num drawn;
   num calls;
@@ -227,8 +259,9 @@ pub compound Render3D {
 
 fun frame_descriptors(VkContext* c, Render3D* r) flag {
   // The frame's block, the shadow map, the instances, the point
-  // lights, each cluster's light count and list, and the kept shadow map.
-  u32[7] kinds = [
+  // lights, each cluster's light count and list, the kept shadow map, and
+  // the light probes.
+  u32[8] kinds = [
     VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER,
     VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER,
     VK_DESCRIPTOR_TYPE_STORAGE_BUFFER,
@@ -236,9 +269,10 @@ fun frame_descriptors(VkContext* c, Render3D* r) flag {
     VK_DESCRIPTOR_TYPE_STORAGE_BUFFER,
     VK_DESCRIPTOR_TYPE_STORAGE_BUFFER,
     VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER,
+    VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER,
   ];
   u32 lit = VK_SHADER_STAGE_FRAGMENT_BIT | VK_SHADER_STAGE_COMPUTE_BIT;
-  u32[7] stages = [
+  u32[8] stages = [
     VK_SHADER_STAGE_VERTEX_BIT | lit,
     VK_SHADER_STAGE_FRAGMENT_BIT,
     VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_COMPUTE_BIT,
@@ -246,43 +280,46 @@ fun frame_descriptors(VkContext* c, Render3D* r) flag {
     lit,
     lit,
     VK_SHADER_STAGE_FRAGMENT_BIT,
+    VK_SHADER_STAGE_FRAGMENT_BIT,
   ];
-  VkDescriptorSetLayoutBinding[7] bindings;
+  VkDescriptorSetLayoutBinding[8] bindings;
   u32 b = 0;
-  for b < 7 {
+  for b < 8 {
     bindings[b] = VkDescriptorSetLayoutBinding{
       binding = b,
       descriptorType = kinds[b],
-      descriptorCount = 1,
+      descriptorCount = b == 7 ? 4 : 1,
       stageFlags = stages[b],
     };
     b += 1;
   }
   VkDescriptorSetLayoutCreateInfo layout_info = VkDescriptorSetLayoutCreateInfo{
     sType = VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO,
-    bindingCount = 7,
+    bindingCount = 8,
     pBindings = &bindings[0],
   };
   if c.vk.CreateDescriptorSetLayout(c.device, &layout_info, nil, &r.frame_layout) != 0 {
     ret false;
   }
+  // The camera's set and each probe face's, every frame slot.
+  num sets = FRAMES_IN_FLIGHT * (1 + PROBE_FACES);
   VkDescriptorPoolSize[3] sizes = [
     VkDescriptorPoolSize{
       kind = VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER,
-      descriptorCount = FRAMES_IN_FLIGHT as u32,
+      descriptorCount = sets as u32,
     },
     VkDescriptorPoolSize{
       kind = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER,
-      descriptorCount = (2 * FRAMES_IN_FLIGHT) as u32,
+      descriptorCount = (6 * sets) as u32,
     },
     VkDescriptorPoolSize{
       kind = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER,
-      descriptorCount = (FRAMES_IN_FLIGHT * 4) as u32,
+      descriptorCount = (sets * 4) as u32,
     }
   ];
   VkDescriptorPoolCreateInfo pool_info = VkDescriptorPoolCreateInfo{
     sType = VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO,
-    maxSets = FRAMES_IN_FLIGHT as u32,
+    maxSets = sets as u32,
     poolSizeCount = 3,
     pPoolSizes = &sizes[0],
   };
@@ -301,6 +338,26 @@ fun frame_descriptors(VkContext* c, Render3D* r) flag {
   }
   r.cluster_counts = counts.unwrap();
   r.cluster_lists = lists.unwrap();
+  // Every probe starts holding nothing.
+  num probe_bytes = PROBES_X * PROBES_Y * PROBES_Z * 80;
+  let probe_made = c.device_buffer(
+    probe_bytes as u64,
+    VK_BUFFER_USAGE_STORAGE_BUFFER_BIT | VK_BUFFER_USAGE_TRANSFER_DST_BIT
+  );
+  if probe_made.is_err() {
+    ret false;
+  }
+  r.probe_buffer = probe_made.unwrap();
+  raw* zeros = malloc(probe_bytes);
+  memset(zeros, 0, probe_bytes);
+  str cleared = c.upload_into(&r.probe_buffer, 0, zeros, probe_bytes as u64);
+  free(zeros);
+  if len(cleared) > 0 {
+    ret false;
+  }
+  if !probe_volumes(c, r) {
+    ret false;
+  }
   num f = 0;
   for f < FRAMES_IN_FLIGHT {
     let made = c.host_buffer(sizeof(FrameBlock) as u64, VK_BUFFER_USAGE_UNIFORM_BUFFER_BIT);
@@ -333,37 +390,274 @@ fun frame_descriptors(VkContext* c, Render3D* r) flag {
       ret false;
     }
     r.light_buffers[f] = light_buffer.unwrap();
-    u32[5] slots = [0, 2, 3, 4, 5];
-    u64[5] buffers = [
-      r.frames[f].buffer,
-      r.instance_buffers[f].buffer,
-      r.light_buffers[f].buffer,
-      r.cluster_counts.buffer,
-      r.cluster_lists.buffer,
-    ];
-    VkDescriptorBufferInfo[5] infos;
-    VkWriteDescriptorSet[5] writes;
-    num w = 0;
-    for w < 5 {
-      infos[w] = VkDescriptorBufferInfo{
-        buffer = buffers[w],
-        offset = 0,
-        range = VK_WHOLE_SIZE
-      };
-      writes[w] = VkWriteDescriptorSet{
-        sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET,
-        dstSet = r.frame_sets[f],
-        dstBinding = slots[w],
-        descriptorCount = 1,
-        descriptorType = kinds[slots[w]],
-        pBufferInfo = &infos[w],
-      };
-      w += 1;
+    if !write_frame_buffers(c, r, r.frame_sets[f], r.frames[f].buffer, f, &kinds[0]) {
+      ret false;
     }
-    c.vk.UpdateDescriptorSets(c.device, 5, &writes[0], 0, nil);
+    // Each probe face's own block and set, sharing the rest.
+    num k = 0;
+    for k < PROBE_FACES {
+      num at = f * PROBE_FACES + k;
+      let block = c.host_buffer(sizeof(FrameBlock) as u64, VK_BUFFER_USAGE_UNIFORM_BUFFER_BIT);
+      if block.is_err() {
+        ret false;
+      }
+      r.probe_frames[at] = block.unwrap();
+      VkDescriptorSetAllocateInfo face_alloc = VkDescriptorSetAllocateInfo{
+        sType = VK_STRUCTURE_TYPE_DESCRIPTOR_SET_ALLOCATE_INFO,
+        descriptorPool = r.frame_pool,
+        descriptorSetCount = 1,
+        pSetLayouts = &r.frame_layout,
+      };
+      if c.vk.AllocateDescriptorSets(c.device, &face_alloc, &r.probe_sets[at]) != 0 {
+        ret false;
+      }
+      if !write_frame_buffers(c, r, r.probe_sets[at], r.probe_frames[at].buffer, f, &kinds[0]) {
+        ret false;
+      }
+      k += 1;
+    }
     f += 1;
   }
   ret true;
+}
+
+// Points `set`'s buffers at uniform buffer `block` and frame slot `f`'s
+// instances and lights, the cluster lists and the light probes.
+fun write_frame_buffers(VkContext* c, Render3D* r, u64 set, u64 block, num f, u32* kinds) flag {
+  u32[5] slots = [0, 2, 3, 4, 5];
+  u64[5] buffers = [
+    block,
+    r.instance_buffers[f].buffer,
+    r.light_buffers[f].buffer,
+    r.cluster_counts.buffer,
+    r.cluster_lists.buffer,
+  ];
+  VkDescriptorBufferInfo[5] infos;
+  VkWriteDescriptorSet[6] writes;
+  num w = 0;
+  for w < 5 {
+    infos[w] = VkDescriptorBufferInfo{
+      buffer = buffers[w],
+      offset = 0,
+      range = VK_WHOLE_SIZE
+    };
+    writes[w] = VkWriteDescriptorSet{
+      sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET,
+      dstSet = set,
+      dstBinding = slots[w],
+      descriptorCount = 1,
+      descriptorType = kinds[slots[w]],
+      pBufferInfo = &infos[w],
+    };
+    w += 1;
+  }
+  VkDescriptorImageInfo[4] volumes;
+  num v = 0;
+  for v < 4 {
+    volumes[v] = VkDescriptorImageInfo{
+      sampler = r.probe_sampler,
+      imageView = r.probe_volumes[v].view,
+      imageLayout = VK_IMAGE_LAYOUT_GENERAL,
+    };
+    v += 1;
+  }
+  writes[5] = VkWriteDescriptorSet{
+    sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET,
+    dstSet = set,
+    dstBinding = 7,
+    descriptorCount = 4,
+    descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER,
+    pImageInfo = &volumes[0],
+  };
+  c.vk.UpdateDescriptorSets(c.device, 6, &writes[0], 0, nil);
+  ret true;
+}
+
+// The probes' four volume textures, cleared to hold nothing and left in
+// the general layout, written by compute and sampled by shading, and the
+// sampler blending them, wrapping round as the grid does.
+fun probe_volumes(VkContext* c, Render3D* r) flag {
+  raw* cmd = c.run_once_begin();
+  f32[4] none = [0, 0, 0, 0];
+  num v = 0;
+  for v < 4 {
+    let made = c.create_volume(
+      PROBES_X as u32,
+      PROBES_Y as u32,
+      PROBES_Z as u32,
+      HDR_FORMAT,
+      VK_IMAGE_USAGE_STORAGE_BIT | VK_IMAGE_USAGE_SAMPLED_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT
+    );
+    if made.is_err() {
+      c.run_once_end(cmd);
+      ret false;
+    }
+    r.probe_volumes[v] = made.unwrap();
+    VkImageSubresourceRange all = color_range();
+    c.image_barrier(
+      cmd,
+      r.probe_volumes[v].image,
+      all,
+      VK_IMAGE_LAYOUT_UNDEFINED,
+      VK_IMAGE_LAYOUT_GENERAL,
+      0,
+      VK_ACCESS_TRANSFER_WRITE_BIT,
+      VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT,
+      VK_PIPELINE_STAGE_TRANSFER_BIT
+    );
+    c.vk.CmdClearColorImage(
+      cmd,
+      r.probe_volumes[v].image,
+      VK_IMAGE_LAYOUT_GENERAL,
+      &none[0],
+      1,
+      &all
+    );
+    c.image_barrier(
+      cmd,
+      r.probe_volumes[v].image,
+      all,
+      VK_IMAGE_LAYOUT_GENERAL,
+      VK_IMAGE_LAYOUT_GENERAL,
+      VK_ACCESS_TRANSFER_WRITE_BIT,
+      VK_ACCESS_SHADER_READ_BIT | VK_ACCESS_SHADER_WRITE_BIT,
+      VK_PIPELINE_STAGE_TRANSFER_BIT,
+      VK_PIPELINE_STAGE_ALL_COMMANDS_BIT
+    );
+    v += 1;
+  }
+  c.run_once_end(cmd);
+  VkSamplerCreateInfo info = VkSamplerCreateInfo{
+    sType = VK_STRUCTURE_TYPE_SAMPLER_CREATE_INFO,
+    magFilter = VK_FILTER_LINEAR,
+    minFilter = VK_FILTER_LINEAR,
+    mipmapMode = VK_SAMPLER_MIPMAP_MODE_NEAREST,
+    addressModeU = VK_SAMPLER_ADDRESS_MODE_REPEAT,
+    addressModeV = VK_SAMPLER_ADDRESS_MODE_REPEAT,
+    addressModeW = VK_SAMPLER_ADDRESS_MODE_REPEAT,
+    maxAnisotropy = 1,
+  };
+  ret c.vk.CreateSampler(c.device, &info, nil, &r.probe_sampler) == 0;
+}
+
+// What folding probe captures takes: each probe's grid position with
+// where it's kept in w, then the faces' size and how many probes.
+compound GiPush {
+  i32[16] at;
+  i32[4] info;
+  i32[4] dims;
+}
+
+// The probe projection's set layout, sets and pipeline.
+fun gi_descriptors(VkContext* c, Render3D* r) flag {
+  VkDescriptorSetLayoutBinding[3] bindings = [
+    VkDescriptorSetLayoutBinding{
+      binding = 0,
+      descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER,
+      descriptorCount = 1,
+      stageFlags = VK_SHADER_STAGE_COMPUTE_BIT,
+    },
+    VkDescriptorSetLayoutBinding{
+      binding = 1,
+      descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER,
+      descriptorCount = 1,
+      stageFlags = VK_SHADER_STAGE_COMPUTE_BIT,
+    },
+    VkDescriptorSetLayoutBinding{
+      binding = 2,
+      descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_IMAGE,
+      descriptorCount = 4,
+      stageFlags = VK_SHADER_STAGE_COMPUTE_BIT,
+    }
+  ];
+  VkDescriptorSetLayoutCreateInfo layout_info = VkDescriptorSetLayoutCreateInfo{
+    sType = VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO,
+    bindingCount = 3,
+    pBindings = &bindings[0],
+  };
+  if c.vk.CreateDescriptorSetLayout(c.device, &layout_info, nil, &r.gi_layout) != 0 {
+    ret false;
+  }
+  VkDescriptorPoolSize[3] sizes = [
+    VkDescriptorPoolSize{
+      kind = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER,
+      descriptorCount = FRAMES_IN_FLIGHT as u32,
+    },
+    VkDescriptorPoolSize{
+      kind = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER,
+      descriptorCount = FRAMES_IN_FLIGHT as u32,
+    },
+    VkDescriptorPoolSize{
+      kind = VK_DESCRIPTOR_TYPE_STORAGE_IMAGE,
+      descriptorCount = (4 * FRAMES_IN_FLIGHT) as u32,
+    }
+  ];
+  VkDescriptorPoolCreateInfo pool_info = VkDescriptorPoolCreateInfo{
+    sType = VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO,
+    maxSets = FRAMES_IN_FLIGHT as u32,
+    poolSizeCount = 3,
+    pPoolSizes = &sizes[0],
+  };
+  if c.vk.CreateDescriptorPool(c.device, &pool_info, nil, &r.gi_pool) != 0 {
+    ret false;
+  }
+  num f = 0;
+  for f < FRAMES_IN_FLIGHT {
+    VkDescriptorSetAllocateInfo alloc = VkDescriptorSetAllocateInfo{
+      sType = VK_STRUCTURE_TYPE_DESCRIPTOR_SET_ALLOCATE_INFO,
+      descriptorPool = r.gi_pool,
+      descriptorSetCount = 1,
+      pSetLayouts = &r.gi_layout,
+    };
+    if c.vk.AllocateDescriptorSets(c.device, &alloc, &r.gi_sets[f]) != 0 {
+      ret false;
+    }
+    f += 1;
+  }
+  let pipe = gpu_compute_new(
+    c,
+    &GI_PROJECT_COMP_SPV[0],
+    GI_PROJECT_COMP_SPV_WORDS,
+    sizeof(GiPush) as u32,
+    &r.gi_layout,
+    1
+  );
+  if pipe.is_err() {
+    ret false;
+  }
+  r.gi_pipe = pipe.unwrap();
+  ret true;
+}
+
+// The way face `f` of a probe's capture looks, and which way is up in it:
+// along +x, -x, +y, -y, +z and -z in turn, as gi_project.comp reads them.
+fun probe_face(num f, Vec3* forward, Vec3* up) {
+  fit f {
+    0 -> {
+      *forward = vec3(1, 0, 0);
+      *up = vec3(0, 1, 0);
+    }
+    1 -> {
+      *forward = vec3(-1, 0, 0);
+      *up = vec3(0, 1, 0);
+    }
+    2 -> {
+      *forward = vec3(0, 1, 0);
+      *up = vec3(0, 0, -1);
+    }
+    3 -> {
+      *forward = vec3(0, -1, 0);
+      *up = vec3(0, 0, 1);
+    }
+    4 -> {
+      *forward = vec3(0, 0, 1);
+      *up = vec3(0, 1, 0);
+    }
+    _ -> {
+      *forward = vec3(0, 0, -1);
+      *up = vec3(0, 1, 0);
+    }
+  }
 }
 
 fun material_descriptors(VkContext* c, Render3D* r) flag {
@@ -505,6 +799,14 @@ pub fun render3d_new(VkContext* c) Result<Render3D*, str> {
     ret .Err(pipe.unwrap_err());
   }
   r.pipe = pipe.unwrap();
+  PipelineDesc both = d;
+  both.cull_back = false;
+  let probe_pipe = gpu_pipeline_build(c, &both);
+  if probe_pipe.is_err() {
+    r.free();
+    ret .Err(probe_pipe.unwrap_err());
+  }
+  r.probe_pipe = probe_pipe.unwrap();
   PipelineDesc sd = PipelineDesc{
     vert = &SHADOW_VERT_SPV[0],
     vert_words = SHADOW_VERT_SPV_WORDS,
@@ -554,6 +856,12 @@ pub fun render3d_new(VkContext* c) Result<Render3D*, str> {
     ret .Err(cluster_pipe.unwrap_err());
   }
   r.cluster_pipe = cluster_pipe.unwrap();
+  if !gi_descriptors(c, r) {
+    r.free();
+    ret .Err("could not set up the light probes");
+  }
+  r.probe_grid = probe_grid(PROBES_X, PROBES_Y, PROBES_Z, 4);
+  r.picked.init(PROBES_PER_FRAME * 3);
   // Reads depths as they are; the shader compares them.
   VkSamplerCreateInfo shadow_info = VkSamplerCreateInfo{
     sType = VK_STRUCTURE_TYPE_SAMPLER_CREATE_INFO,
@@ -884,6 +1192,173 @@ impl Render3D {
       i += 1;
     }
     self.block.cascade_ends = [self.cascades.ends[0], self.cascades.ends[1], self.cascades.ends[2], 0];
+    // The light probes round `eye` to capture this frame.
+    if self.gi {
+      self.probe_grid.follow(eye);
+      self.probe_grid.pick(eye, PROBES_PER_FRAME, &self.picked);
+      self.block.gi_grid = [PROBES_X as i32, PROBES_Y as i32, PROBES_Z as i32, 1];
+      self.block.gi_params = [self.probe_grid.spacing, 0, 0, 0];
+    } else {
+      self.picked.clear();
+      self.block.gi_grid = [PROBES_X as i32, PROBES_Y as i32, PROBES_Z as i32, 0];
+    }
+  }
+
+  // Whether the world is lit by light probes, and the buffer they're in.
+  pub probes_on() flag {
+    ret self.gi;
+  }
+
+  pub probe_storage() u64 {
+    ret self.probe_buffer.buffer;
+  }
+
+  // Records, in the pass drawing into the probe faces image, each picked
+  // probe's six faces side by side, `PROBE_FACE` texels each: what's
+  // queued and the sky, lit by the sun and the probes as they are, so
+  // light bounces on from capture to capture.
+  pub record_probes() {
+    VkContext* c = self.ctx;
+    num slot = c.slot();
+    num count = self.picked.len() / 3;
+    if count == 0 {
+      ret;
+    }
+    self.upload_frame();
+    f32 far = self.probe_grid.spacing * (PROBES_X as f32);
+    Mat4 proj = mat4_perspective(PI as f32 / 2, 1, 0.05, far);
+    // A face keeps the camera's eye and view, which pick each shadow
+    // cascade, and leaves out fog and point lights.
+    FrameBlock face = self.block;
+    face.light_info[0] = 0;
+    // Marks what's seen from behind.
+    face.light_info[1] = 1;
+    face.fog = [0, 0, 0, 0];
+    face.screen = [PROBE_FACE as f32, PROBE_FACE as f32, 0.05, far];
+    num i = 0;
+    for i < count {
+      num gx = self.picked.get(i * 3);
+      num gy = self.picked.get(i * 3 + 1);
+      num gz = self.picked.get(i * 3 + 2);
+      Vec3 at = self.probe_grid.position(gx, gy, gz);
+      num f = 0;
+      for f < 6 {
+        Vec3 forward = vec3_splat(0);
+        Vec3 up = vec3_splat(0);
+        probe_face(f, &forward, &up);
+        Mat4 vp = proj * mat4_look_at(at, at + forward, up);
+        vp.store(&face.view_proj[0]);
+        vp.inverse().store(&face.inv_view_proj[0]);
+        num k = i * 6 + f;
+        memcpy(self.probe_frames[slot * PROBE_FACES + k].mapped, &face, sizeof(FrameBlock));
+        u64 set = self.probe_sets[slot * PROBE_FACES + k];
+        c.set_viewport_area((k * PROBE_FACE) as u32, 0, PROBE_FACE as u32, PROBE_FACE as u32);
+        self.probe_pipe.bind(c);
+        self.probe_pipe.bind_set_at(c, 0, set);
+        Vec<DrawRun> runs = self.runs(frustum_of(vp), true);
+        _ = self.draw_runs(&self.probe_pipe, &runs);
+        runs.free();
+        self.sky_pipe.bind(c);
+        self.sky_pipe.bind_set_at(c, 0, set);
+        c.vk.CmdDraw(c.cmd(), 3, 1, 0, 0);
+        f += 1;
+      }
+      self.probe_grid.captured_at(gx, gy, gz);
+      i += 1;
+    }
+  }
+
+  // Records, in the compute pass after the capture, the folding of the
+  // probe faces in image view `faces` into what each picked probe holds.
+  pub record_probe_light(u64 faces) {
+    VkContext* c = self.ctx;
+    num count = self.picked.len() / 3;
+    if count == 0 {
+      ret;
+    }
+    u64 set = self.gi_sets[c.slot()];
+    VkDescriptorImageInfo image = VkDescriptorImageInfo{
+      sampler = self.sampler,
+      imageView = faces,
+      imageLayout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL,
+    };
+    VkDescriptorBufferInfo storage = VkDescriptorBufferInfo{
+      buffer = self.probe_buffer.buffer,
+      offset = 0,
+      range = VK_WHOLE_SIZE
+    };
+    VkDescriptorImageInfo[4] volumes;
+    num v = 0;
+    for v < 4 {
+      volumes[v] = VkDescriptorImageInfo{
+        sampler = 0,
+        imageView = self.probe_volumes[v].view,
+        imageLayout = VK_IMAGE_LAYOUT_GENERAL,
+      };
+      v += 1;
+    }
+    VkWriteDescriptorSet[3] writes = [
+      VkWriteDescriptorSet{
+        sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET,
+        dstSet = set,
+        dstBinding = 0,
+        descriptorCount = 1,
+        descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER,
+        pImageInfo = &image,
+      },
+      VkWriteDescriptorSet{
+        sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET,
+        dstSet = set,
+        dstBinding = 1,
+        descriptorCount = 1,
+        descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER,
+        pBufferInfo = &storage,
+      },
+      VkWriteDescriptorSet{
+        sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET,
+        dstSet = set,
+        dstBinding = 2,
+        descriptorCount = 4,
+        descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_IMAGE,
+        pImageInfo = &volumes[0],
+      }
+    ];
+    c.vk.UpdateDescriptorSets(c.device, 3, &writes[0], 0, nil);
+    GiPush push;
+    memset(&push, 0, sizeof(GiPush));
+    num i = 0;
+    for i < count {
+      num gx = self.picked.get(i * 3);
+      num gy = self.picked.get(i * 3 + 1);
+      num gz = self.picked.get(i * 3 + 2);
+      push.at[i * 4] = gx as i32;
+      push.at[i * 4 + 1] = gy as i32;
+      push.at[i * 4 + 2] = gz as i32;
+      push.at[i * 4 + 3] = self.probe_grid.slot(gx, gy, gz) as i32;
+      i += 1;
+    }
+    push.info = [PROBE_FACE as i32, count as i32, 0, 0];
+    push.dims = [PROBES_X as i32, PROBES_Y as i32, PROBES_Z as i32, 0];
+    // The volumes are read by the last frame's shading and written here:
+    // its reads first, then these writes before this frame's.
+    c.memory_barrier(
+      c.cmd(),
+      VK_ACCESS_SHADER_READ_BIT,
+      VK_ACCESS_SHADER_WRITE_BIT,
+      VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT,
+      VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT
+    );
+    self.gi_pipe.bind(c);
+    self.gi_pipe.bind_set(c, set);
+    self.gi_pipe.push(c, &push);
+    c.vk.CmdDispatch(c.cmd(), count as u32, 1, 1);
+    c.memory_barrier(
+      c.cmd(),
+      VK_ACCESS_SHADER_WRITE_BIT,
+      VK_ACCESS_SHADER_READ_BIT,
+      VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,
+      VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT
+    );
   }
 
   // Samples `moving` as the shadow map drawn every frame, and `kept` as
@@ -909,15 +1384,21 @@ impl Render3D {
       imageView = view,
       imageLayout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL,
     };
-    VkWriteDescriptorSet write = VkWriteDescriptorSet{
-      sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET,
-      dstSet = self.frame_sets[c.slot()],
-      dstBinding = binding,
-      descriptorCount = 1,
-      descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER,
-      pImageInfo = &info,
-    };
-    c.vk.UpdateDescriptorSets(c.device, 1, &write, 0, nil);
+    // The camera's set and every probe face's of this frame slot.
+    num slot = c.slot();
+    num k = -1;
+    for k < PROBE_FACES {
+      VkWriteDescriptorSet write = VkWriteDescriptorSet{
+        sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET,
+        dstSet = k < 0 ? self.frame_sets[slot] : self.probe_sets[slot * PROBE_FACES + k],
+        dstBinding = binding,
+        descriptorCount = 1,
+        descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER,
+        pImageInfo = &info,
+      };
+      c.vk.UpdateDescriptorSets(c.device, 1, &write, 0, nil);
+      k += 1;
+    }
   }
 
   // Decides which cascades of the kept map `kept` to draw again this
@@ -1367,21 +1848,30 @@ impl Render3D {
     self.pipe.bind_set_at(c, 0, self.frame_sets[slot]);
     Vec<DrawRun> runs = self.runs(frustum_of(self.view_proj), true);
     defer runs.free();
-    u64 bound = 0;
-    self.drawn = 0;
     self.calls = runs.len();
-    for run : runs {
+    self.drawn = self.draw_runs(&self.pipe, &runs);
+    self.virtual_geometry.record_draw(self.frame_sets[slot], self.plain_set, 0);
+  }
+
+  // Records `runs` with mesh pipeline `pipe` bound, each run's material
+  // set bound as it changes; returns how many copies they draw.
+  draw_runs(GpuPipeline* pipe, Vec<DrawRun>* runs) num {
+    VkContext* c = self.ctx;
+    raw* cmd = c.cmd();
+    u64 bound = 0;
+    num drawn = 0;
+    for run : *runs {
       if run.set != bound {
-        self.pipe.bind_set_at(c, 1, run.set);
+        pipe.bind_set_at(c, 1, run.set);
         bound = run.set;
       }
       u64 offset = run.mesh.vertex_offset;
       c.vk.CmdBindVertexBuffers(cmd, 0, 1, &run.mesh.vertices.buffer, &offset);
       c.vk.CmdBindIndexBuffer(cmd, run.mesh.indices.buffer, 0, VK_INDEX_TYPE_UINT32);
       c.vk.CmdDrawIndexed(cmd, run.mesh.index_count, run.count, 0, 0, run.first);
-      self.drawn += run.count as num;
+      drawn += run.count as num;
     }
-    self.virtual_geometry.record_draw(self.frame_sets[slot], self.plain_set, 0);
+    ret drawn;
   }
 
   // Records into the pass being recorded, after `record` and the
@@ -1432,6 +1922,9 @@ impl Render3D {
     if self.pipe.pipeline != 0 {
       self.pipe.free(c);
     }
+    if self.probe_pipe.pipeline != 0 {
+      self.probe_pipe.free(c);
+    }
     num f = 0;
     for f < FRAMES_IN_FLIGHT {
       c.free_buffer(&self.frames[f]);
@@ -1452,6 +1945,33 @@ impl Render3D {
     }
     c.free_buffer(&self.cluster_counts);
     c.free_buffer(&self.cluster_lists);
+    c.free_buffer(&self.probe_buffer);
+    num v = 0;
+    for v < 4 {
+      c.free_image(&self.probe_volumes[v]);
+      v += 1;
+    }
+    if self.probe_sampler != 0 {
+      c.vk.DestroySampler(c.device, self.probe_sampler, nil);
+    }
+    f = 0;
+    for f < FRAMES_IN_FLIGHT * PROBE_FACES {
+      c.free_buffer(&self.probe_frames[f]);
+      f += 1;
+    }
+    if self.gi_pipe.pipeline != 0 {
+      self.gi_pipe.free(c);
+    }
+    if self.gi_pool != 0 {
+      c.vk.DestroyDescriptorPool(c.device, self.gi_pool, nil);
+    }
+    if self.gi_layout != 0 {
+      c.vk.DestroyDescriptorSetLayout(c.device, self.gi_layout, nil);
+    }
+    if self.probe_grid.held_x != nil {
+      self.probe_grid.free();
+    }
+    self.picked.free();
     self.lights.free();
     if self.shadow_sampler != 0 {
       c.vk.DestroySampler(c.device, self.shadow_sampler, nil);
@@ -1553,6 +2073,14 @@ impl Render3D as Scene3D {
 
   pub fog(f32 density, f32 falloff) {
     self.block.fog = [max(density, 0), max(falloff, 0), 0, 0];
+  }
+
+  pub global_illumination(f32 spacing) {
+    self.gi = spacing > 0;
+    if self.gi && spacing != self.probe_grid.spacing {
+      self.probe_grid.free();
+      self.probe_grid = probe_grid(PROBES_X, PROBES_Y, PROBES_Z, spacing);
+    }
   }
 
   pub antialiasing(flag on) {

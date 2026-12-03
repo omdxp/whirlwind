@@ -1,0 +1,175 @@
+// The `ww gi` scene: a room lit through a gap in its roof, its left wall
+// red and its right wall green, the sun falling on a white floor. With
+// light probes on, the floor's light bounces onto the walls, the walls'
+// colours onto the floor and the white blocks between them; with them
+// off, only the sky lights what the sun doesn't.
+
+use ..whirlwind.gfx;
+use ..whirlwind.gfx_host;
+use ..whirlwind.app;
+use ..whirlwind.color;
+use ..whirlwind.hud;
+use ..whirlwind.vmath;
+use ..whirlwind.mesh;
+use ..whirlwind.camera3d;
+use ..whirlwind.keys;
+use ..whirlwind.input;
+use ..whirlwind.scene3d;
+use ..whirlwind.scene3d_host;
+use std.math;
+use std.string;
+use std.c.mem;
+use std.io;
+
+pub compound GiStats {
+  // Frames drawn, or `NO_WINDOW` when no window or GPU could be had.
+  num frames;
+  f64 seconds;
+  str error;
+}
+
+// A box in the room: its middle, full size, and sRGB colour.
+compound RoomBox {
+  Vec3 at;
+  Vec3 size;
+  Vec3 color;
+}
+
+// Runs the room for `frames` frames, or until the window closes when
+// `frames` is 0, lit by light probes `spacing` metres apart, or by the
+// sky alone when `spacing` is 0. WASD and the arrows fly the camera.
+// `profile` prints each render pass's average time on the GPU at the end.
+pub fun run_gi(num frames, flag uncapped, str shot, f32 spacing, flag profile) GiStats {
+  GiStats stats = GiStats{frames = 0, seconds = 0, error = ""};
+  GfxHost* host = malloc(sizeof(GfxHost));
+  defer free(host);
+  str failed = gfx_open(host, "vulkan", 1280, 720, "Whirlwind gi", !uncapped);
+  if len(failed) > 0 {
+    stats.frames = NO_WINDOW;
+    stats.error = failed;
+    ret stats;
+  }
+  str why = "";
+  SceneRenderer* r = scene3d_open(host, &why);
+  if r == nil {
+    host.close();
+    stats.frames = NO_WINDOW;
+    stats.error = why;
+    ret stats;
+  }
+  MeshData cube_data = mesh_cube(1);
+  let made = r.upload_mesh(&cube_data);
+  cube_data.free();
+  if made.is_err() {
+    host.close();
+    stats.frames = NO_WINDOW;
+    stats.error = made.unwrap_err();
+    ret stats;
+  }
+  MeshId cube = made.unwrap();
+  r.global_illumination(spacing);
+  if profile {
+    str not_profiling = host.start_profiling();
+    if len(not_profiling) > 0 {
+      println_fmt("ww: {str}", not_profiling);
+    }
+  }
+  r.light(vec3(-0.35, -1, -0.25).normalize(), vec3(3.2, 3.0, 2.7));
+  r.sky(
+    vec3(0.25, 0.35, 0.55),
+    vec3(0.45, 0.5, 0.6),
+    vec3(0.15, 0.13, 0.12)
+  );
+
+  // The room: 12 m square inside, 5 m high, walls half a metre thick,
+  // the roof open in a strip across the middle.
+  RoomBox[9] room = [
+    RoomBox{
+      at = vec3(0, -0.25, 0),
+      size = vec3(13, 0.5, 13),
+      color = vec3(0.85, 0.85, 0.85)
+    },
+    RoomBox{
+      at = vec3(-6.25, 2.5, 0),
+      size = vec3(0.5, 5, 13),
+      color = vec3(0.8, 0.12, 0.1)
+    },
+    RoomBox{
+      at = vec3(6.25, 2.5, 0),
+      size = vec3(0.5, 5, 13),
+      color = vec3(0.12, 0.7, 0.15)
+    },
+    RoomBox{
+      at = vec3(0, 2.5, -6.25),
+      size = vec3(13, 5, 0.5),
+      color = vec3(0.85, 0.85, 0.85)
+    },
+    RoomBox{
+      at = vec3(0, 2.5, 6.25),
+      size = vec3(13, 5, 0.5),
+      color = vec3(0.85, 0.85, 0.85)
+    },
+    RoomBox{
+      at = vec3(0, 5.25, -4),
+      size = vec3(13, 0.5, 5),
+      color = vec3(0.85, 0.85, 0.85)
+    },
+    RoomBox{
+      at = vec3(0, 5.25, 4),
+      size = vec3(13, 0.5, 5),
+      color = vec3(0.85, 0.85, 0.85)
+    },
+    RoomBox{
+      at = vec3(-2.5, 1, -1.5),
+      size = vec3(2, 2, 2),
+      color = vec3(0.9, 0.9, 0.9)
+    },
+    RoomBox{
+      at = vec3(2.5, 1.5, 1.5),
+      size = vec3(1.5, 3, 1.5),
+      color = vec3(0.9, 0.9, 0.9)
+    }
+  ];
+
+  Gfx gfx = host.gfx();
+  Cam3D* cam = malloc(sizeof(Cam3D));
+  defer free(cam);
+  *cam = cam3d(vec3(0, 2.2, 5.4), 0, -0.12);
+  let on_step = fun(f32 dt) {
+    _ = dt;
+  };
+  let on_draw = fun(f32 alpha) {
+    _ = alpha;
+    Cam3DInput input = Cam3DInput{
+      forward = key_axis(gfx, KEY_W, KEY_S),
+      right = key_axis(gfx, KEY_D, KEY_A),
+      up = key_axis(gfx, KEY_E, KEY_Q),
+      turn_right = key_axis(gfx, KEY_RIGHT, KEY_LEFT),
+      turn_up = key_axis(gfx, KEY_UP, KEY_DOWN),
+      boost = gfx.key_down(KEY_LEFT_SHIFT) ? 4 : 1,
+    };
+    cam.update(input, gfx.frame_time());
+    r.look(cam.view(), 1.1, gfx.width() / gfx.height(), 0.05, 80, cam.position);
+    for b : room {
+      r.draw(cube, mat4_trs(b.at, quat_identity(), b.size), b.color);
+    }
+    str line1 = format("{num} fps on {str}", gfx.fps(), gfx.name());
+    defer free(line1);
+    str line2 = spacing > 0 ? format("lit by light probes {f32} m apart", spacing) : format(
+      "lit by the sky alone"
+    );
+    defer free(line2);
+    hud(gfx, line1, [line2], 1);
+  };
+  f64 started = gfx.time();
+  stats.frames = loop_gfx(gfx, rgba(150, 185, 220, 255), frames, shot, 60, on_step, on_draw);
+  stats.seconds = gfx.time() - started;
+  if profile {
+    print(host.profile());
+  }
+  on_step.free();
+  on_draw.free();
+  r.unload_mesh(cube);
+  host.close();
+  ret stats;
+}

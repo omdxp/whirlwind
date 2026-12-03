@@ -1,0 +1,129 @@
+#version 450
+// A light probe's six captured faces folded into first-order spherical
+// harmonics: one workgroup a probe, each thread summing some of its
+// texels weighted by the solid angle each covers, then blended into what
+// the probe held so it settles rather than flickers, and written to the
+// volume textures shading reads.
+layout(local_size_x = 64) in;
+
+layout(set = 0, binding = 0) uniform sampler2D faces;
+
+struct Probe {
+  vec4 sh[4];
+  ivec4 at;
+};
+
+layout(set = 0, binding = 1) buffer Probes {
+  Probe probes[];
+};
+
+layout(set = 0, binding = 2, rgba16f) uniform writeonly image3D volumes[4];
+
+layout(push_constant) uniform Push {
+  // Each probe captured: its grid position, and in w where it's kept.
+  ivec4 at[4];
+  // The faces' size in texels, and how many probes were captured.
+  ivec4 info;
+  // How many probes the grid has along x, y and z.
+  ivec4 dims;
+} pc;
+
+// Each face's forward and up, as the capture saw them.
+const vec3 FORWARD[6] = vec3[6](
+  vec3(1.0, 0.0, 0.0), vec3(-1.0, 0.0, 0.0), vec3(0.0, 1.0, 0.0),
+  vec3(0.0, -1.0, 0.0), vec3(0.0, 0.0, 1.0), vec3(0.0, 0.0, -1.0)
+);
+const vec3 UP[6] = vec3[6](
+  vec3(0.0, 1.0, 0.0), vec3(0.0, 1.0, 0.0), vec3(0.0, 0.0, -1.0),
+  vec3(0.0, 0.0, 1.0), vec3(0.0, 1.0, 0.0), vec3(0.0, 1.0, 0.0)
+);
+
+shared vec4 sum0[64];
+shared vec4 sum1[64];
+shared vec4 sum2[64];
+shared vec4 sum3[64];
+
+void main() {
+  uint probe = gl_WorkGroupID.x;
+  uint t = gl_LocalInvocationID.x;
+  int size = pc.info.x;
+  uint per_face = uint(size * size);
+  vec3 a0 = vec3(0.0);
+  vec3 a1 = vec3(0.0);
+  vec3 a2 = vec3(0.0);
+  vec3 a3 = vec3(0.0);
+  float weight = 0.0;
+  float behind = 0.0;
+  for (uint k = t; k < 6u * per_face; k += 64u) {
+    uint face = k / per_face;
+    uint r = k % per_face;
+    uint i = r % uint(size);
+    uint j = r / uint(size);
+    float x = 2.0 * (float(i) + 0.5) / float(size) - 1.0;
+    float y = 1.0 - 2.0 * (float(j) + 0.5) / float(size);
+    vec3 forward = FORWARD[face];
+    vec3 right = normalize(cross(forward, UP[face]));
+    vec3 up = cross(right, forward);
+    vec3 d = forward + right * x + up * y;
+    float len2 = dot(d, d);
+    vec3 dir = d * inversesqrt(len2);
+    // The solid angle a texel covers shrinks toward a face's edges.
+    float w = 1.0 / (len2 * sqrt(len2));
+    ivec2 at = ivec2((int(probe) * 6 + int(face)) * size + int(i), int(j));
+    vec4 seen = texelFetch(faces, at, 0);
+    // A texel that saw something from behind is clear, alpha 0.
+    if (seen.a < 0.5) {
+      behind += w;
+    }
+    vec3 light = max(seen.rgb, vec3(0.0)) * w;
+    a0 += light * 0.282095;
+    a1 += light * (0.488603 * dir.y);
+    a2 += light * (0.488603 * dir.z);
+    a3 += light * (0.488603 * dir.x);
+    weight += w;
+  }
+  sum0[t] = vec4(a0, weight);
+  sum1[t] = vec4(a1, behind);
+  sum2[t] = vec4(a2, 0.0);
+  sum3[t] = vec4(a3, 0.0);
+  barrier();
+  for (uint step = 32u; step > 0u; step >>= 1u) {
+    if (t < step) {
+      sum0[t] += sum0[t + step];
+      sum1[t] += sum1[t + step];
+      sum2[t] += sum2[t + step];
+      sum3[t] += sum3[t + step];
+    }
+    barrier();
+  }
+  if (t != 0u) {
+    return;
+  }
+  // The weights add up to the whole sphere.
+  float norm = 4.0 * 3.14159265 / max(sum0[0].w, 1e-6);
+  ivec4 at = pc.at[probe];
+  uint slot = uint(at.w);
+  ivec3 texel = ((at.xyz % pc.dims.xyz) + pc.dims.xyz) % pc.dims.xyz;
+  // Seeing much from behind, the probe is inside something: its light
+  // would leak through, so it gives none.
+  if (sum1[0].w / max(sum0[0].w, 1e-6) > 0.25) {
+    probes[slot].at = ivec4(at.xyz, 2);
+    imageStore(volumes[0], texel, vec4(0.0));
+    imageStore(volumes[1], texel, vec4(0.0, 0.0, 0.0, 1.0));
+    imageStore(volumes[2], texel, vec4(0.0));
+    imageStore(volumes[3], texel, vec4(0.0));
+    return;
+  }
+  Probe before = probes[slot];
+  bool same = before.at.w == 1 && before.at.xyz == at.xyz;
+  float keep = same ? 0.6 : 0.0;
+  probes[slot].sh[0] = vec4(mix(sum0[0].rgb * norm, before.sh[0].rgb, keep), 0.0);
+  probes[slot].sh[1] = vec4(mix(sum1[0].rgb * norm, before.sh[1].rgb, keep), 0.0);
+  probes[slot].sh[2] = vec4(mix(sum2[0].rgb * norm, before.sh[2].rgb, keep), 0.0);
+  probes[slot].sh[3] = vec4(mix(sum3[0].rgb * norm, before.sh[3].rgb, keep), 0.0);
+  probes[slot].at = ivec4(at.xyz, 1);
+  imageStore(volumes[0], texel, vec4(probes[slot].sh[0].rgb, 1.0));
+  imageStore(volumes[1], texel, vec4(probes[slot].sh[1].rgb, 1.0));
+  imageStore(volumes[2], texel, vec4(probes[slot].sh[2].rgb, 0.0));
+  imageStore(volumes[3], texel, vec4(probes[slot].sh[3].rgb, 0.0));
+}

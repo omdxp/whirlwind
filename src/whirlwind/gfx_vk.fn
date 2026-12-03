@@ -334,6 +334,45 @@ impl VkGfx {
         self.graph.computes(cull_pass, expanded);
         self.graph.computes(cull_pass, expanded_draws);
         self.graph.computes(cull_pass, seen);
+        // Light probes, when on: a few captured, then folded into what
+        // they hold, before the world draws with them.
+        num probe_store = self.graph.buffer("light probes", self.world.probe_storage());
+        if self.world.probes_on() {
+          u32 strip = (PROBE_FACE * 24) as u32;
+          let faces_made = self.graph.color_target_sized(
+            "probe faces",
+            HDR_FORMAT,
+            strip,
+            PROBE_FACE as u32
+          );
+          let face_depth_made = self.graph.depth_target_sized(
+            "probe depth",
+            strip,
+            PROBE_FACE as u32
+          );
+          if faces_made.is_ok() && face_depth_made.is_ok() {
+            num faces = faces_made.unwrap();
+            let capture = fun() {
+              me.world.record_probes();
+            };
+            num capture_pass = self.graph.pass("probe capture", capture);
+            self.graph.writes(capture_pass, faces, true, 0, 0, 0, 1);
+            self.graph.writes_depth(capture_pass, face_depth_made.unwrap(), true);
+            self.graph.reads(capture_pass, shadow);
+            self.graph.reads(capture_pass, kept);
+            self.graph.draws_from(capture_pass, bent);
+            self.graph.draws_from(capture_pass, counts);
+            self.graph.draws_from(capture_pass, lists);
+            self.graph.draws_from(capture_pass, probe_store);
+            u64 faces_view = self.graph.vk_view(faces);
+            let fold = fun() {
+              me.world.record_probe_light(faces_view);
+            };
+            num fold_pass = self.graph.pass("probe light", fold);
+            self.graph.compute_reads(fold_pass, faces);
+            self.graph.computes(fold_pass, probe_store);
+          }
+        }
         let draw_world = fun() {
           me.world.record();
         };
@@ -347,6 +386,7 @@ impl VkGfx {
         self.graph.draws_from(world_pass, counts);
         self.graph.draws_from(world_pass, bent);
         self.graph.draws_from(world_pass, lists);
+        self.graph.draws_from(world_pass, probe_store);
         self.graph.writes(
           world_pass,
           hdr,
@@ -384,6 +424,7 @@ impl VkGfx {
         self.graph.reads(late_pass, kept);
         self.graph.draws_from(late_pass, counts);
         self.graph.draws_from(late_pass, lists);
+        self.graph.draws_from(late_pass, probe_store);
         self.graph.writes(late_pass, hdr, false, 0, 0, 0, 0);
         self.graph.writes_depth(late_pass, depth, false);
         // Blended into the frames before it, when anti-aliasing is on,

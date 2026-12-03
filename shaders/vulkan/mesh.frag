@@ -24,6 +24,7 @@ layout(location = 5) flat in vec4 v_params;
 #include "frame.glsl"
 #include "sky.glsl"
 #include "fog.glsl"
+#include "gi.glsl"
 #include "lights.glsl"
 
 // Depths as the sun sees them; compared here rather than by the sampler,
@@ -159,7 +160,13 @@ void main() {
   vec2 env_brdf = vec2(-1.04, 1.04) * a004 + rr.zw;
   vec3 reflected = reflect(-v, n);
   vec3 env = mix(sky_color(reflected), sky_irradiance(reflected), rough * rough);
-  vec3 ambient = (1.0 - metallic) * base.rgb * sky_irradiance(n) +
+  // Light from all round: the probes' where they're on and captured, the
+  // sky's otherwise.
+  vec3 around = sky_irradiance(n);
+  if (frame.gi_grid.w != 0) {
+    around = probes_light(v_world, n, around);
+  }
+  vec3 ambient = (1.0 - metallic) * base.rgb * around +
     env * (f0 * env_brdf.x + env_brdf.y);
   // The point lights listed for this fragment's cluster.
   uvec2 tile = min(uvec2(gl_FragCoord.xy / frame.screen.xy * vec2(CLUSTERS_X, CLUSTERS_Y)), uvec2(CLUSTERS_X - 1u, CLUSTERS_Y - 1u));
@@ -170,6 +177,12 @@ void main() {
     direct += point_light(lights[cluster_lights[cluster * CLUSTER_LIGHTS + i]], n, v, base.rgb, metallic, rough, f0);
   }
   vec3 emitted = texture(emissive_tex, v_uv).rgb * v_emissive.rgb;
+  // A light probe's capture marks what it sees from behind, as from
+  // inside a wall, so a probe buried in one is told apart.
+  if (frame.light_info.y != 0u && !gl_FrontFacing) {
+    frag = vec4(0.0);
+    return;
+  }
   // Linear light: tone mapped once the frame is whole.
   frag = vec4(fogged(direct + ambient + emitted, v_world), base.a);
 }

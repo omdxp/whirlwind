@@ -27,4 +27,8 @@ layout(set = 0, binding = 0) uniform Frame {
   // Fog: how thick it is at height zero, per metre, and how fast it thins
   // going up, per metre; no fog at zero thickness.
   vec4 fog;
+  // Light probes: how many along x, y and z, with w 1 when they light the
+  // world; and how far apart they are, in x.
+  ivec4 gi_grid;
+  vec4 gi_params;
 } frame;
