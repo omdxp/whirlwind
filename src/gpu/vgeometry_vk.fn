@@ -267,8 +267,10 @@ pub compound GpuVirtualGeometry {
   // overlap.
   JobSystem* loader;
   LoaderShared* shared;
-  // Reads back but not placed yet, for want of room this frame.
+  // Reads back but not placed yet, for want of room this frame; and how
+  // many were placed this frame.
   Vec<PageRead> waiting;
+  num placed;
   // This frame's page table changes, one per page, the last made for a
   // page standing: its number, first corner and first vertex.
   Vec<u32> table_changes;
@@ -800,12 +802,14 @@ impl GpuVirtualGeometry {
     page.corner_first = corners;
     page.vertex_first = vertices;
     self.residency.arrived(read.page);
+    self.placed += 1;
     ret true;
   }
 
   // Places what the loader has read since last frame, and what didn't
   // fit then, as far as this frame has room.
   place_reads() {
+    self.placed = 0;
     _ = self.shared.lock.lock();
     for d : self.shared.done {
       self.waiting.push(d);
@@ -959,6 +963,11 @@ impl GpuVirtualGeometry {
     }
   }
 
+  // Pages placed in the pool this frame.
+  pub placed_count() num {
+    ret self.placed;
+  }
+
   pub copy_count() num {
     ret self.copies.len();
   }
@@ -994,7 +1003,8 @@ impl GpuVirtualGeometry {
     Mat4 view_proj,
     Mat4* light_vps,
     num cascades,
-    num shadow_size
+    num shadow_size,
+    num redraw
   ) str {
     VkContext* c = self.ctx;
     raw* cmd = c.cmd();
@@ -1050,7 +1060,7 @@ impl GpuVirtualGeometry {
       k = 0;
       for k < CASCADES {
         skip[k + 1] = count;
-        if cascade_views[k].sees_sphere(q.center, q.radius) {
+        if (redraw & (1 << k)) != 0 && cascade_views[k].sees_sphere(q.center, q.radius) {
           skip[k + 1] = clusters_to_skip(q.mesh, q.scale, texels[k], self.shadow_threshold);
         }
         k += 1;
@@ -1117,7 +1127,9 @@ impl GpuVirtualGeometry {
     );
     k = 0;
     for k < min(cascades, CASCADES) {
-      self.dispatch(frame_set, pixels_per_unit, texels[k], (2 + k) as u32, light_vps[k]);
+      if (redraw & (1 << k)) != 0 {
+        self.dispatch(frame_set, pixels_per_unit, texels[k], (2 + k) as u32, light_vps[k]);
+      }
       k += 1;
     }
     ret "";

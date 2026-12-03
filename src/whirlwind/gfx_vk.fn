@@ -190,7 +190,13 @@ impl VkGfx {
         (SHADOW_SIZE* CASCADES) as u32,
         SHADOW_SIZE as u32
       );
-      if depth_made.is_ok() && shadow_made.is_ok() {
+      // The shadows of what doesn't move, kept from frame to frame.
+      let kept_made = self.graph.depth_target_sized(
+        "kept shadow",
+        (SHADOW_SIZE* CASCADES) as u32,
+        SHADOW_SIZE as u32
+      );
+      if depth_made.is_ok() && shadow_made.is_ok() && kept_made.is_ok() {
         // Skinned meshes bent first, for both passes drawing them.
         num bent = self.graph.buffer("bent vertices", self.world.bent_vertices());
         let bend_meshes = fun() {
@@ -224,9 +230,17 @@ impl VkGfx {
         num shadow_pass = self.graph.pass("shadows", draw_shadows);
         self.graph.writes_depth(shadow_pass, shadow, true);
         self.graph.draws_from(shadow_pass, bent);
-        self.graph.draws_from(shadow_pass, picked);
-        self.graph.draws_from(shadow_pass, picked_draw);
-        self.world.use_shadow_map(self.graph.vk_view(shadow));
+        // The kept map, loaded as it was: only the cascades that changed
+        // are cleared and drawn again.
+        num kept = kept_made.unwrap();
+        let draw_kept = fun() {
+          me.world.record_kept_shadows();
+        };
+        num kept_pass = self.graph.pass("kept shadows", draw_kept);
+        self.graph.writes_depth(kept_pass, kept, false);
+        self.graph.draws_from(kept_pass, picked);
+        self.graph.draws_from(kept_pass, picked_draw);
+        self.world.use_shadow_maps(self.graph.vk_view(shadow), self.graph.vk_view(kept));
         // Then each cluster's point lights, listed by a compute pass.
         u64 counts_buffer = 0;
         u64 lists_buffer = 0;
@@ -255,6 +269,7 @@ impl VkGfx {
         self.graph.draws_from(world_pass, picked);
         self.graph.draws_from(world_pass, picked_draw);
         self.graph.reads(world_pass, shadow);
+        self.graph.reads(world_pass, kept);
         self.graph.draws_from(world_pass, counts);
         self.graph.draws_from(world_pass, bent);
         self.graph.draws_from(world_pass, lists);
@@ -288,6 +303,7 @@ impl VkGfx {
         self.graph.draws_from(late_pass, picked);
         self.graph.draws_from(late_pass, picked_draw);
         self.graph.reads(late_pass, shadow);
+        self.graph.reads(late_pass, kept);
         self.graph.draws_from(late_pass, counts);
         self.graph.draws_from(late_pass, lists);
         self.graph.writes(late_pass, scene, false, 0, 0, 0, 0);

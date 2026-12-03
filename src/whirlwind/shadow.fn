@@ -3,6 +3,11 @@
 // own shadow map seen from the light, fitted around a sphere holding the
 // slice so it keeps its size as the camera turns, and moved only in whole
 // shadow map texels so shadow edges don't crawl as the camera moves.
+//
+// With anchors, a cascade covers its slice with room to spare and stays
+// where it is until the slice leaves that room, so its view doesn't
+// change at all while the camera moves a little: what's drawn into it can
+// be kept from one frame to the next.
 
 use vmath;
 use std.math;
@@ -14,6 +19,25 @@ pub compound Cascades {
   Mat4[3] view_proj;
   // Where each cascade ends, as a distance along the camera's view.
   f32[3] ends;
+}
+
+// How much wider than its slice an anchored cascade is.
+pub const f32 CASCADE_ROOM = 1.25;
+
+// Where each cascade stays put: the sphere it covers, and the light it
+// was placed for.
+pub compound CascadeAnchors {
+  Vec3[3] center;
+  f32[3] radius;
+  flag[3] placed;
+  Vec3 light;
+}
+
+pub fun cascade_anchors() CascadeAnchors {
+  CascadeAnchors a;
+  a.placed = [false, false, false];
+  a.light = vec3_splat(0);
+  ret a;
 }
 
 // Where slice `i` of `count` between `near` and `far` ends: halfway between
@@ -28,7 +52,8 @@ pub fun cascade_end(f32 near, f32 far, num i, num count) f32 {
 
 // Fits the cascades for a camera with `view`, vertical field of view
 // `fov`, `aspect`, seeing from `near` to `far`, lit along `light_dir`,
-// with shadow maps `resolution` texels across.
+// with shadow maps `resolution` texels across. With `anchors`, each
+// cascade stays where it was while its slice still fits in it.
 pub fun cascades_fit(
   Mat4 view,
   f32 fov,
@@ -36,10 +61,16 @@ pub fun cascades_fit(
   f32 near,
   f32 far,
   Vec3 light_dir,
-  num resolution
+  num resolution,
+  CascadeAnchors* anchors
 ) Cascades {
   Cascades out;
   Vec3 dir = light_dir.normalize();
+  // A turned light places every cascade afresh.
+  if anchors != nil && (anchors.light - dir).length() > 1e-6 {
+    anchors.placed = [false, false, false];
+    anchors.light = dir;
+  }
   Vec3 up = abs(dir.y()) > 0.99 ? vec3(0, 0, 1) : vec3(0, 1, 0);
   f32 start = near;
   num i = 0;
@@ -70,6 +101,17 @@ pub fun cascades_fit(
     }
     // Rounded up, so small changes in the slice don't change its size.
     radius = ceil_f32(radius * 16) / 16;
+    if anchors != nil {
+      flag fits = anchors.placed[i] &&
+        (center - anchors.center[i]).length() + radius <= anchors.radius[i];
+      if !fits {
+        anchors.center[i] = center;
+        anchors.radius[i] = ceil_f32(radius * CASCADE_ROOM * 16) / 16;
+        anchors.placed[i] = true;
+      }
+      center = anchors.center[i];
+      radius = anchors.radius[i];
+    }
     // Far enough back along the light to catch anything casting into it.
     f32 back = radius + 60;
     Mat4 light_view = mat4_look_at(center - dir.scale(back), center, up);
@@ -105,7 +147,8 @@ test "a point in a slice lands inside that cascade's shadow map" {
     0.1,
     60,
     vec3(-0.4, -1, -0.3),
-    2048
+    2048,
+    nil
   );
   // Straight ahead of the camera, at a distance inside each slice.
   Vec3 eye = vec3(0, 5, 10);
@@ -130,12 +173,39 @@ test "moving the camera a little keeps the maps on the texel grid" {
     vec3(0.013, 0, 0),
     vec3(0, 1, 0)
   );
-  Cascades ca = cascades_fit(a, 0.9, 1.5, 0.1, 60, light, 2048);
-  Cascades cb = cascades_fit(b, 0.9, 1.5, 0.1, 60, light, 2048);
+  Cascades ca = cascades_fit(a, 0.9, 1.5, 0.1, 60, light, 2048, nil);
+  Cascades cb = cascades_fit(b, 0.9, 1.5, 0.1, 60, light, 2048, nil);
   // The world origin lands on a whole texel in both.
   f32 texels = 1024;
   Vec4 oa = ca.view_proj[0].transform(vec4(0, 0, 0, 1));
   Vec4 ob = cb.view_proj[0].transform(vec4(0, 0, 0, 1));
   assert abs(oa.x() * texels - round_f32(oa.x() * texels)) < 0.01, "expected the first map snapped";
   assert abs(ob.x() * texels - round_f32(ob.x() * texels)) < 0.01, "expected the moved map snapped";
+}
+
+test "an anchored cascade stays put while its slice fits, and moves once it doesn't" {
+  Vec3 light = vec3(-0.4, -1, -0.3);
+  CascadeAnchors anchors = cascade_anchors();
+  Mat4 a = mat4_look_at(vec3(0, 5, 10), vec3(0, 0, 0), vec3(0, 1, 0));
+  Mat4 b = mat4_look_at(vec3(0.05, 5, 10), vec3(0.05, 0, 0), vec3(0, 1, 0));
+  Mat4 far_away = mat4_look_at(vec3(40, 5, 10), vec3(40, 0, 0), vec3(0, 1, 0));
+  Cascades ca = cascades_fit(a, 0.9, 1.5, 0.1, 60, light, 2048, &anchors);
+  Cascades cb = cascades_fit(b, 0.9, 1.5, 0.1, 60, light, 2048, &anchors);
+  num i = 0;
+  for i < CASCADES {
+    num k = 0;
+    for k < 16 {
+      assert ca.view_proj[i].at(k % 4, k / 4) == cb.view_proj[i].at(k % 4, k / 4), "expected the same view a little further on";
+      k += 1;
+    }
+    i += 1;
+  }
+  Cascades cf = cascades_fit(far_away, 0.9, 1.5, 0.1, 60, light, 2048, &anchors);
+  assert cf.view_proj[0].at(0, 3) != ca.view_proj[0].at(0, 3), "expected the near cascade moved far away";
+  // Still holding every point of its slice.
+  Vec3 eye = vec3(40, 5, 10);
+  Vec3 forward = (vec3(40, 0, 0) - eye).normalize();
+  Vec3 p = eye + forward.scale(cf.ends[0] * 0.5);
+  Vec4 clip = cf.view_proj[0].transform(vec4(p.x(), p.y(), p.z(), 1));
+  assert abs(clip.x()) < 1 && abs(clip.y()) < 1, "expected the moved cascade around its slice";
 }

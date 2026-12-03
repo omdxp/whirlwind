@@ -9,7 +9,8 @@
 // window shows. Normal maps are applied in a
 // frame made from screen-space derivatives, so meshes need no tangents.
 // The sun's light is shadowed by three cascaded shadow maps side by side
-// in one atlas, each filtered over nine texels. Point lights add their own
+// in one atlas, each filtered over nine texels: one for what moves, drawn
+// every frame, and one kept for what doesn't. Point lights add their own
 // light, unshadowed, read from the cluster this fragment falls in.
 layout(location = 0) in vec3 v_world;
 layout(location = 1) in vec3 v_normal;
@@ -28,6 +29,10 @@ layout(location = 5) flat in vec4 v_params;
 // Depths as the sun sees them; compared here rather than by the sampler,
 // which not every Vulkan implementation allows.
 layout(set = 0, binding = 1) uniform sampler2D shadow_map;
+// The same for what's kept from frame to frame, laid out the same way:
+// the shadows of things that don't move, drawn again only when they or a
+// cascade do.
+layout(set = 0, binding = 6) uniform sampler2D shadow_cache;
 
 layout(set = 1, binding = 0) uniform sampler2D base_tex;
 layout(set = 1, binding = 1) uniform sampler2D metal_rough_tex;
@@ -79,10 +84,13 @@ float sunlight(vec3 n, float nl) {
   vec2 texel = 1.0 / size;
   // Kept a texel inside this cascade's third of the atlas.
   uv.x = clamp((uv.x + float(c)) / 3.0, (float(c) + 0.0) / 3.0 + texel.x, (float(c) + 1.0) / 3.0 - texel.x);
+  // Lit only where neither map has anything nearer the sun.
   float lit = 0.0;
   for (int y = -1; y <= 1; y++) {
     for (int x = -1; x <= 1; x++) {
-      lit += depth <= texture(shadow_map, uv + vec2(x, y) * texel).r ? 1.0 : 0.0;
+      vec2 at = uv + vec2(x, y) * texel;
+      float nearest = min(texture(shadow_map, at).r, texture(shadow_cache, at).r);
+      lit += depth <= nearest ? 1.0 : 0.0;
     }
   }
   return lit / 9.0;

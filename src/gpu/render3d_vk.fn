@@ -5,7 +5,9 @@
 // model matrix and the material's factors. Draws are queued during the
 // frame and recorded in the render graph pass that owns the depth image.
 // The sun casts shadows through three cascades side by side in one shadow
-// map, drawn by a pass of their own ahead of the scene.
+// map, drawn by a pass of their own ahead of the scene; virtual meshes,
+// which don't move, cast into a second map kept from frame to frame, a
+// cascade drawn again only when it or they change.
 
 use vkcontext;
 use vkpipeline;
@@ -178,8 +180,19 @@ pub compound Render3D {
   // Draws the sky behind everything else.
   GpuPipeline sky_pipe;
   u64 shadow_sampler;
-  // The shadow map each frame slot's descriptor set samples.
+  // The shadow maps each frame slot's descriptor set samples: the one
+  // drawn every frame, and the one kept.
   u64[2] shadow_views;
+  u64[2] kept_views;
+  // Where the cascades stay put, and what the kept map holds: each
+  // cascade's view as drawn, the virtual meshes' draws it was drawn
+  // with, the kept map it was drawn into, and which cascades this frame
+  // draws again.
+  CascadeAnchors anchors;
+  Mat4[3] kept_cascades;
+  num kept_draws;
+  u64 kept_image;
+  num redraw;
   Cascades cascades;
   Vec3 sun;
   FrameBlock block;
@@ -203,27 +216,29 @@ pub compound Render3D {
 
 fun frame_descriptors(VkContext* c, Render3D* r) flag {
   // The frame's block, the shadow map, the instances, the point
-  // lights, and each cluster's light count and list.
-  u32[6] kinds = [
+  // lights, each cluster's light count and list, and the kept shadow map.
+  u32[7] kinds = [
     VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER,
     VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER,
     VK_DESCRIPTOR_TYPE_STORAGE_BUFFER,
     VK_DESCRIPTOR_TYPE_STORAGE_BUFFER,
     VK_DESCRIPTOR_TYPE_STORAGE_BUFFER,
     VK_DESCRIPTOR_TYPE_STORAGE_BUFFER,
+    VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER,
   ];
   u32 lit = VK_SHADER_STAGE_FRAGMENT_BIT | VK_SHADER_STAGE_COMPUTE_BIT;
-  u32[6] stages = [
+  u32[7] stages = [
     VK_SHADER_STAGE_VERTEX_BIT | lit,
     VK_SHADER_STAGE_FRAGMENT_BIT,
     VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_COMPUTE_BIT,
     lit,
     lit,
     lit,
+    VK_SHADER_STAGE_FRAGMENT_BIT,
   ];
-  VkDescriptorSetLayoutBinding[6] bindings;
+  VkDescriptorSetLayoutBinding[7] bindings;
   u32 b = 0;
-  for b < 6 {
+  for b < 7 {
     bindings[b] = VkDescriptorSetLayoutBinding{
       binding = b,
       descriptorType = kinds[b],
@@ -234,7 +249,7 @@ fun frame_descriptors(VkContext* c, Render3D* r) flag {
   }
   VkDescriptorSetLayoutCreateInfo layout_info = VkDescriptorSetLayoutCreateInfo{
     sType = VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO,
-    bindingCount = 6,
+    bindingCount = 7,
     pBindings = &bindings[0],
   };
   if c.vk.CreateDescriptorSetLayout(c.device, &layout_info, nil, &r.frame_layout) != 0 {
@@ -247,7 +262,7 @@ fun frame_descriptors(VkContext* c, Render3D* r) flag {
     },
     VkDescriptorPoolSize{
       kind = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER,
-      descriptorCount = FRAMES_IN_FLIGHT as u32,
+      descriptorCount = (2 * FRAMES_IN_FLIGHT) as u32,
     },
     VkDescriptorPoolSize{
       kind = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER,
@@ -400,6 +415,8 @@ pub fun render3d_new(VkContext* c) Result<Render3D*, str> {
   r.virtual_draws.init(16);
   r.virtual_meshes.init(4);
   r.focal = 1;
+  r.anchors = cascade_anchors();
+  r.redraw = 7;
   if !frame_descriptors(c, r) || !material_descriptors(c, r) {
     r.free();
     ret .Err("could not set up 3D drawing's descriptors");
@@ -797,7 +814,16 @@ impl Render3D {
     Mat4 to_world = view.inverse();
     Vec3 forward = to_world.transform_dir(vec3(0, 0, -1)).normalize();
     self.block.view_dir = [forward.x(), forward.y(), forward.z(), 0];
-    self.cascades = cascades_fit(view, fov, aspect, near, far, self.sun, SHADOW_SIZE);
+    self.cascades = cascades_fit(
+      view,
+      fov,
+      aspect,
+      near,
+      far,
+      self.sun,
+      SHADOW_SIZE,
+      &self.anchors
+    );
     num i = 0;
     for i < CASCADES {
       self.cascades.view_proj[i].store(&self.block.light_vp[i * 16]);
@@ -806,16 +832,24 @@ impl Render3D {
     self.block.cascade_ends = [self.cascades.ends[0], self.cascades.ends[1], self.cascades.ends[2], 0];
   }
 
-  // Samples `view` as the shadow map from this frame on.
-  pub use_shadow_map(u64 view) {
-    VkContext* c = self.ctx;
-    num slot = c.slot();
+  // Samples `moving` as the shadow map drawn every frame, and `kept` as
+  // the one kept from frame to frame, from this frame on.
+  pub use_shadow_maps(u64 moving, u64 kept) {
+    num slot = self.ctx.slot();
     // A slot's set is free to change: its last frame finished before this
     // one began.
-    if self.shadow_views[slot] == view {
-      ret;
+    if self.shadow_views[slot] != moving {
+      self.shadow_views[slot] = moving;
+      self.write_shadow_binding(1, moving);
     }
-    self.shadow_views[slot] = view;
+    if self.kept_views[slot] != kept {
+      self.kept_views[slot] = kept;
+      self.write_shadow_binding(6, kept);
+    }
+  }
+
+  write_shadow_binding(u32 binding, u64 view) {
+    VkContext* c = self.ctx;
     VkDescriptorImageInfo info = VkDescriptorImageInfo{
       sampler = self.shadow_sampler,
       imageView = view,
@@ -823,13 +857,51 @@ impl Render3D {
     };
     VkWriteDescriptorSet write = VkWriteDescriptorSet{
       sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET,
-      dstSet = self.frame_sets[slot],
-      dstBinding = 1,
+      dstSet = self.frame_sets[c.slot()],
+      dstBinding = binding,
       descriptorCount = 1,
       descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER,
       pImageInfo = &info,
     };
     c.vk.UpdateDescriptorSets(c.device, 1, &write, 0, nil);
+  }
+
+  // Decides which cascades of the kept map `kept` to draw again this
+  // frame: those whose view moved, all of them when the virtual meshes'
+  // draws changed, new pages arrived, or the map itself is new.
+  decide_redraw(u64 kept) {
+    // The draws, as one number: their meshes and where each is.
+    num h = 1469598103934665603;
+    for d : self.virtual_draws {
+      h = (h ^ (d.mesh as num)) * 1099511628211;
+      num k = 0;
+      for k < 16 {
+        u32* bits = (&d.data.model[k]) as u32*;
+        h = (h ^ (*bits as num)) * 1099511628211;
+        k += 1;
+      }
+    }
+    self.redraw = 0;
+    flag all = h != self.kept_draws || kept != self.kept_image ||
+      self.virtual_geometry.placed_count() > 0;
+    num i = 0;
+    for i < CASCADES {
+      flag moved = false;
+      num k = 0;
+      for k < 16 {
+        if self.cascades.view_proj[i].at(k % 4, k / 4) != self.kept_cascades[i].at(k % 4, k / 4) {
+          moved = true;
+        }
+        k += 1;
+      }
+      if all || moved {
+        self.redraw = self.redraw | (1 << i);
+      }
+      self.kept_cascades[i] = self.cascades.view_proj[i];
+      i += 1;
+    }
+    self.kept_draws = h;
+    self.kept_image = kept;
   }
 
   // Lights the world with the sun, its light travelling along `dir` in
@@ -985,6 +1057,7 @@ impl Render3D {
       self.virtual_geometry.queue(d.mesh, self.instance_count as u32, d.center, d.radius, d.scale);
       self.instance_count += 1;
     }
+    self.decide_redraw(self.kept_views[c.slot()]);
     ret self.virtual_geometry.record_shadow_cull(
       self.frame_sets[c.slot()],
       self.pixels_per_unit(),
@@ -992,7 +1065,8 @@ impl Render3D {
       self.view_proj,
       &self.cascades.view_proj[0],
       CASCADES,
-      SHADOW_SIZE
+      SHADOW_SIZE,
+      self.redraw
     );
   }
 
@@ -1148,17 +1222,16 @@ impl Render3D {
   }
 
   // Records the queued draws' depth from the sun into each cascade's part
-  // of the shadow map, in the pass being recorded: what each cascade sees,
-  // one instanced draw per mesh, and the virtual meshes' clusters the
-  // cascade picked.
+  // of the shadow map drawn every frame, in the pass being recorded: what
+  // each cascade sees, one instanced draw per mesh. Virtual meshes cast
+  // into the kept map instead (`record_kept_shadows`).
   pub record_shadows() {
     VkContext* c = self.ctx;
     raw* cmd = c.cmd();
+    self.shadow_pipe.bind(c);
+    self.shadow_pipe.bind_set(c, self.frame_sets[c.slot()]);
     num i = 0;
     for i < CASCADES {
-      // Bound again each cascade: the virtual meshes' draw binds its own.
-      self.shadow_pipe.bind(c);
-      self.shadow_pipe.bind_set(c, self.frame_sets[c.slot()]);
       c.set_viewport_area(
         (i * SHADOW_SIZE) as u32,
         0,
@@ -1177,9 +1250,52 @@ impl Render3D {
         c.vk.CmdDrawIndexed(cmd, run.mesh.index_count, run.count, 0, 0, run.first);
       }
       runs.free();
-      self.virtual_geometry.record_shadow_draw(self.frame_sets[c.slot()], i, light);
       i += 1;
     }
+  }
+
+  // Records, into the kept shadow map's pass being recorded, the virtual
+  // meshes' shadows in each cascade drawn again this frame, that
+  // cascade's part of the map cleared first; the others keep what they
+  // hold.
+  pub record_kept_shadows() {
+    VkContext* c = self.ctx;
+    num i = 0;
+    for i < CASCADES {
+      if (self.redraw & (1 << i)) != 0 {
+        VkRect2D area = VkRect2D{
+          offset = VkOffset2D{x = (i * SHADOW_SIZE) as i32, y = 0},
+          extent = VkExtent2D{width = SHADOW_SIZE as u32, height = SHADOW_SIZE as u32},
+        };
+        c.set_viewport_area(area.offset.x as u32, 0, SHADOW_SIZE as u32, SHADOW_SIZE as u32);
+        VkClearAttachment far = VkClearAttachment{
+          aspectMask = VK_IMAGE_ASPECT_DEPTH_BIT,
+          colorAttachment = 0,
+          clearValue = [1, 0, 0, 0],
+        };
+        VkClearRect rect = VkClearRect{rect = area, baseArrayLayer = 0, layerCount = 1};
+        c.vk.CmdClearAttachments(c.cmd(), 1, &far, 1, &rect);
+        self.virtual_geometry.record_shadow_draw(
+          self.frame_sets[c.slot()],
+          i,
+          self.cascades.view_proj[i]
+        );
+      }
+      i += 1;
+    }
+  }
+
+  // Cascades of the kept shadow map drawn again in a recent frame.
+  pub kept_redraws() num {
+    num n = 0;
+    num i = 0;
+    for i < CASCADES {
+      if (self.redraw & (1 << i)) != 0 {
+        n += 1;
+      }
+      i += 1;
+    }
+    ret n;
   }
 
   // Records the queued draws into the pass being recorded: what the
