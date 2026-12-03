@@ -108,3 +108,45 @@ test "a body weighs the mass it was given" {
   assert va > 4.9 && va < 5.1, format("expected 5 m/s, got {f32}", va);
   assert vb > 0.49 && vb < 0.51, format("expected 0.5 m/s, got {f32}", vb);
 }
+
+test "a ball dropped on a heightfield rests on its slope" {
+  PhysicsEngine p;
+  str failed = physics_open(&p, 64);
+  if len(failed) > 0 {
+    ret;
+  }
+  defer physics_close(&p);
+  // Ground rising 0.25 m a metre going +x, 33 samples a metre apart.
+  num n = 33;
+  f32* values = malloc(n * n * sizeof(f32));
+  defer free(values);
+  num i = 0;
+  for i < n * n {
+    values[i] = ((i % n) as f32) * 0.25;
+    i += 1;
+  }
+  Heights ground = Heights{samples = n, spacing = 1, values = values};
+  _ = p.add(body_desc(.Heightfield(&ground), vec3(-16, 0, -16), .Static));
+  // Where the ball lands, x = 4, the ground is 0.25 * 20 = 5 m up.
+  BodyDesc ball_desc = body_desc(.Sphere(0.5), vec3(4, 12, 0), .Dynamic);
+  ball_desc.friction = 1;
+  BodyId ball = p.add(ball_desc);
+  RayHit down = p.raycast(vec3(10, 50, 3), vec3(0, -100, 0));
+  assert down.hit, "expected a ray down to find the heightfield";
+  // At x = 10, sample 26: 6.5 m up.
+  f32 ground_y = down.point.y();
+  assert abs(ground_y - 6.5) < 0.01, format("expected the ground at 6.5, got {f32}", ground_y);
+  num steps = 0;
+  for steps < 120 {
+    p.step(1.0 / 60.0);
+    steps += 1;
+  }
+  // Fallen onto the slope, not through it.
+  Vec3 at = p.position(ball);
+  f32 below = 0.25 * (at.x() + 16);
+  assert at.y() > below && at.y() < below + 0.6, format(
+    "expected it on the slope, got y = {f32} over {f32}",
+    at.y(),
+    below
+  );
+}

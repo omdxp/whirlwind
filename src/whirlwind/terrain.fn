@@ -88,6 +88,25 @@ impl Terrain {
     }
     ret m;
   }
+
+  // The heights of the same square of ground `tile` makes, `quads` + 1 a
+  // side, row after row going +z, each row going +x: what a heightfield
+  // collider takes, its first height at (`x0`, `z0`).
+  pub samples(f32 x0, f32 z0, f32 size, num quads) Vec<f32> {
+    Vec<f32> out;
+    out.init((quads + 1) * (quads + 1));
+    f32 step = size / (quads as f32);
+    num j = 0;
+    for j <= quads {
+      num i = 0;
+      for i <= quads {
+        out.push(self.height_at(x0 + (i as f32) * step, z0 + (j as f32) * step));
+        i += 1;
+      }
+      j += 1;
+    }
+    ret out;
+  }
 }
 
 // Hangs a wall `depth` deep from the edge of the `quads` by `quads` grid
@@ -218,5 +237,19 @@ test "a fine tile and a coarse one agree where their edge points meet" {
       k += 1;
     }
     j += 1;
+  }
+}
+
+test "samples are the tile's own heights, in heightfield order" {
+  Terrain t = terrain_new(3, 40, 300, 5);
+  MeshData m = t.tile(512, 256, 256, 8, 0);
+  defer m.free();
+  Vec<f32> h = t.samples(512, 256, 256, 8);
+  defer h.free();
+  assert h.len() == 81, "expected 9 by 9 heights";
+  num v = 0;
+  for v < 81 {
+    assert h.get(v) == m.vertices.get(v * MESH_FLOATS + 1), "expected the tile's height";
+    v += 1;
   }
 }
