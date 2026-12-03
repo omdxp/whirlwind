@@ -24,4 +24,7 @@ layout(set = 0, binding = 0) uniform Frame {
   mat4 inv_proj;
   vec4 screen;
   uvec4 light_info;
+  // Fog: how thick it is at height zero, per metre, and how fast it thins
+  // going up, per metre; no fog at zero thickness.
+  vec4 fog;
 } frame;
