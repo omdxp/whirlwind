@@ -4,7 +4,11 @@
 // from 0 within it, then its clusters' corners counting into them, so a
 // page can go anywhere in memory on its own.
 //
-// Saved to a `.wwv` file, a cooked virtual mesh: "WWV2" and how long the
+// Clusters are kept in order of their parents' errors, least first: a
+// copy seen from far enough that parents up to some error are fine
+// enough draws none of those, and they all come first.
+//
+// Saved to a `.wwv` file, a cooked virtual mesh: "WWV3" and how long the
 // header is, then the header (the clusters and the page table), then the
 // pages one after another. Opened, only the header is read; each page is
 // read from the file when it's wanted.
@@ -21,8 +25,8 @@ use std.error;
 use std.result;
 use std.c.mem;
 
-// "WWV2", the first four bytes of a cooked virtual mesh.
-const num WWV_MAGIC = 0x32565757;
+// "WWV3", the first four bytes of a cooked virtual mesh.
+const num WWV_MAGIC = 0x33565757;
 // The magic, then the header's length.
 const num WWV_PREFIX = 12;
 
@@ -70,9 +74,33 @@ pub fun virtual_pages(VirtualMesh* vm, MeshData* m) VirtualPages {
   out.data_start = 0;
   out.levels = vm.levels;
   m.bounding_sphere(&out.center, &out.radius);
-  for c : vm.set.clusters {
-    out.clusters.push(c);
+  // Each cluster by its parent's error, least first; its corners'
+  // start in its page goes with it.
+  Vec<num> order;
+  order.init(vm.set.clusters.len());
+  defer order.free();
+  num ci = 0;
+  for ci < vm.set.clusters.len() {
+    order.push(ci);
+    ci += 1;
+  }
+  Cluster* all = vm.set.clusters.data;
+  order.sort_by(fun(num a, num b) num {
+    f32 ea = all[a].parent_error;
+    f32 eb = all[b].parent_error;
+    ret ea < eb ? -1 : (ea > eb ? 1 : (a < b ? -1 : (a > b ? 1 : 0)));
+  });
+  // Where each cluster of `vm` lands.
+  Vec<num> place;
+  place.init(order.len());
+  defer place.free();
+  place.resize(order.len(), 0);
+  num at_order = 0;
+  for o : order {
+    out.clusters.push(vm.set.clusters.get(o));
     out.page_corners.push(0);
+    place.set(o, at_order);
+    at_order += 1;
   }
   // Each mesh vertex's number in the page being cut, or -1.
   Vec<num> local;
@@ -93,7 +121,7 @@ pub fun virtual_pages(VirtualMesh* vm, MeshData* m) VirtualPages {
     for i < vm.set.clusters.len() {
       Cluster* c = vm.set.clusters.get_ptr(i);
       if c.page == p {
-        out.page_corners.set(i, corners.len());
+        out.page_corners.set(place.get(i), corners.len());
         num t = 0;
         for t < c.triangle_count {
           num k = 0;
@@ -329,9 +357,15 @@ test "a mesh is cut into pages holding their own vertices, and saved and loaded 
   Vec<u8> data;
   data.init(0);
   defer data.free();
+  // Kept in order of their parents' errors.
+  num j = 1;
+  for j < pages.clusters.len() {
+    assert pages.clusters.get(j).parent_error >= pages.clusters.get(j - 1).parent_error, "expected clusters by parent error";
+    j += 1;
+  }
   num i = 0;
-  for i < vm.set.clusters.len() {
-    Cluster* c = vm.set.clusters.get_ptr(i);
+  for i < pages.clusters.len() {
+    Cluster* c = pages.clusters.get_ptr(i);
     assert pages.read_page(c.page, &data), "expected the page read";
     u32* corners = data.data as u32*;
     f32* vertices = &data.data[pages.pages.get(c.page).corner_count * 4] as f32*;

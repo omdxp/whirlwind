@@ -121,9 +121,6 @@ compound GpuCopy {
 const num MAX_CHUNKS = 1 << 19;
 const num CHUNK_TABLES = 1 + CASCADES;
 
-// The most levels a virtual mesh has.
-const num MAX_MESH_LEVELS = 32;
-
 // The culling shader's push constants.
 compound CullPush {
   u32 chunk_count;
@@ -171,26 +168,31 @@ pub compound GpuVirtualMesh {
   num page_count;
   Vec3 center;
   f32 radius;
-  // Its clusters come finest first: where each level starts, and the
-  // largest parent error in it.
-  num level_count;
-  num[33] level_first;
-  f32[32] level_parent_max;
+  // Where its clusters came from, in order of their parents' errors;
+  // and how far from `center` any of its clusters' parents' spheres
+  // reaches, which can be past `radius`, as merged spheres are.
+  VirtualPages* source;
+  f32 reach;
 }
 
-// How many of `mesh`'s clusters can be passed over when no cluster
-// placed by `scale` needs drawing unless its parent's error covers more
-// than `threshold` at `per_unit` (pixels or texels a unit): every level
-// whose parents are all fine enough by then.
+// How many of `mesh`'s clusters can be passed over when none placed by
+// `scale` is drawn unless its parent's error covers more than
+// `threshold` at `per_unit` (pixels or texels a unit): the clusters come
+// in order of their parents' errors, so those fine enough by then come
+// first, and are found by halving.
 fun clusters_to_skip(GpuVirtualMesh* mesh, f32 scale, f32 per_unit, f32 threshold) num {
-  num level = 0;
-  for level < mesh.level_count {
-    if mesh.level_parent_max[level] * scale * per_unit > threshold {
-      ret mesh.level_first[level];
+  f32 enough = threshold / max(scale * per_unit, 1e-12);
+  num lo = 0;
+  num hi = mesh.cluster_count;
+  for lo < hi {
+    num mid = (lo + hi) / 2;
+    if mesh.source.clusters.get(mid).parent_error <= enough {
+      lo = mid + 1;
+    } else {
+      hi = mid;
     }
-    level += 1;
   }
-  ret mesh.cluster_count;
+  ret lo;
 }
 
 // A page as the pool knows it: where its data comes from, its size, and
@@ -677,17 +679,14 @@ impl GpuVirtualGeometry {
     }
     GpuCluster* clusters = malloc(max(cluster_count, 1) * sizeof(GpuCluster));
     defer free(clusters);
-    out.level_count = 0;
+    out.source = source;
+    out.reach = out.radius;
     num i = 0;
     for i < cluster_count {
       Cluster c = source.clusters.get(i);
-      num level = min(c.level, MAX_MESH_LEVELS - 1);
-      for out.level_count <= level {
-        out.level_first[out.level_count] = i;
-        out.level_parent_max[out.level_count] = 0;
-        out.level_count += 1;
+      if c.parent_error < NO_PARENT {
+        out.reach = max(out.reach, (c.parent_center - out.center).length() + c.parent_radius);
       }
-      out.level_parent_max[level] = max(out.level_parent_max[level], c.parent_error);
       u32 child = NO_PAGE;
       if c.child_page >= 0 {
         child = (out.first_page + c.child_page) as u32;
@@ -1154,9 +1153,9 @@ impl GpuVirtualGeometry {
         first_bit = bits as u32;
         bits += count;
       }
-      // Seen from as near as the copy reaches, a level whose parents
-      // are fine enough even there is never drawn.
-      f32 nearest = max((q.center - eye).length() - q.radius, 1e-4);
+      // Seen from as near as any of the copy's parents' spheres reach,
+      // a cluster whose parent is fine enough even there is never drawn.
+      f32 nearest = max((q.center - eye).length() - q.mesh.reach * q.scale, 1e-4);
       // A copy out of a view is passed over whole there.
       num[4] skip;
       skip[0] = count;
