@@ -45,6 +45,12 @@ pub const u32 VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO = 30;
 pub const u32 VK_STRUCTURE_TYPE_SAMPLER_CREATE_INFO = 31;
 pub const u32 VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO = 32;
 pub const u32 VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO = 33;
+pub const u32 VK_STRUCTURE_TYPE_QUERY_POOL_CREATE_INFO = 11;
+pub const u32 VK_QUERY_TYPE_TIMESTAMP = 2;
+pub const u32 VK_QUERY_RESULT_64_BIT = 0x00000001;
+// Where `timestampPeriod`, the nanoseconds a timestamp counts, sits in
+// `VkPhysicalDeviceProperties`, inside its limits.
+pub const num VK_TIMESTAMP_PERIOD_OFFSET = 720;
 pub const u32 VK_STRUCTURE_TYPE_DESCRIPTOR_SET_ALLOCATE_INFO = 34;
 pub const u32 VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET = 35;
 pub const u32 VK_STRUCTURE_TYPE_SWAPCHAIN_CREATE_INFO_KHR = 1000001000;
@@ -853,6 +859,15 @@ pub compound VkDescriptorPoolSize {
   u32 descriptorCount;
 }
 
+pub compound VkQueryPoolCreateInfo {
+  u32 sType;
+  raw* pNext;
+  u32 flags;
+  u32 queryType;
+  u32 queryCount;
+  u32 pipelineStatistics;
+}
+
 pub compound VkDescriptorPoolCreateInfo {
   u32 sType;
   raw* pNext;
@@ -961,6 +976,11 @@ pub compound Vk {
   fun(raw*, u32, u32, u32, u32) void CmdDraw;
   fun(raw*, u32, u32, u32, i32, u32) void CmdDrawIndexed;
   fun(raw*, u64, u64, u32, u32) void CmdDrawIndirect;
+  fun(raw*, VkQueryPoolCreateInfo*, raw*, u64*) i32 CreateQueryPool;
+  fun(raw*, u64, raw*) void DestroyQueryPool;
+  fun(raw*, u64, u32, u32) void CmdResetQueryPool;
+  fun(raw*, u32, u64, u32) void CmdWriteTimestamp;
+  fun(raw*, u64, u32, u32, u64, raw*, u64, u32) i32 GetQueryPoolResults;
   fun(raw*, u32, VkClearAttachment*, u32, VkClearRect*) void CmdClearAttachments;
   fun(raw*, u64, u32, VkComputePipelineCreateInfo*, raw*, u64*) i32 CreateComputePipelines;
   fun(raw*, u32, u32, u32) void CmdDispatch;
@@ -1187,6 +1207,11 @@ impl Vk {
     ) as fun(raw*, u64, raw*) void;
     self.CreateDescriptorPool = self.device_proc(dev, "vkCreateDescriptorPool", &m) as fun(raw*, VkDescriptorPoolCreateInfo*, raw*, u64*) i32;
     self.DestroyDescriptorPool = self.device_proc(dev, "vkDestroyDescriptorPool", &m) as fun(raw*, u64, raw*) void;
+    self.CreateQueryPool = self.device_proc(dev, "vkCreateQueryPool", &m) as fun(raw*, VkQueryPoolCreateInfo*, raw*, u64*) i32;
+    self.DestroyQueryPool = self.device_proc(dev, "vkDestroyQueryPool", &m) as fun(raw*, u64, raw*) void;
+    self.CmdResetQueryPool = self.device_proc(dev, "vkCmdResetQueryPool", &m) as fun(raw*, u64, u32, u32) void;
+    self.CmdWriteTimestamp = self.device_proc(dev, "vkCmdWriteTimestamp", &m) as fun(raw*, u32, u64, u32) void;
+    self.GetQueryPoolResults = self.device_proc(dev, "vkGetQueryPoolResults", &m) as fun(raw*, u64, u32, u32, u64, raw*, u64, u32) i32;
     self.AllocateDescriptorSets = self.device_proc(dev, "vkAllocateDescriptorSets", &m) as fun(raw*, VkDescriptorSetAllocateInfo*, u64*) i32;
     self.FreeDescriptorSets = self.device_proc(dev, "vkFreeDescriptorSets", &m) as fun(raw*, u64, u32, u64*) i32;
     self.UpdateDescriptorSets = self.device_proc(dev, "vkUpdateDescriptorSets", &m) as fun(raw*, u32, VkWriteDescriptorSet*, u32, raw*) void;

@@ -37,9 +37,6 @@ struct VCopy {
   uint first_cluster;
   uint cluster_count;
   uint first_bit;
-  // Clusters passed over, finer than could be needed: by the camera, then
-  // each shadow cascade.
-  uvec4 skip;
 };
 
 const uint NO_BITS = 0xFFFFFFFFu;
@@ -84,6 +81,12 @@ layout(std430, set = 2, binding = 8) PICKED_ACCESS buffer Wanted {
 };
 layout(std430, set = 2, binding = 9) PICKED_ACCESS buffer Used {
   uint used[];
+};
+// What the culling shader goes over: runs of up to 64 clusters, as a copy
+// and the first cluster of the run, a table each for the camera and each
+// shadow cascade. Clusters a copy can't need aren't in any run.
+layout(std430, set = 2, binding = 10) readonly buffer Chunks {
+  uvec2 chunks[];
 };
 
 // The pool vertex at corner `k` of cluster `c`, which must be loaded.

@@ -32,7 +32,8 @@ layout(local_size_x = 64) in;
 layout(set = 3, binding = 0) uniform sampler2D pyramid;
 
 layout(push_constant) uniform Push {
-  uint copy_count;
+  // Runs in this phase's table of `chunks`.
+  uint chunk_count;
   // Pixels a unit spans one unit away from the camera, and the most
   // pixels a cluster's error may cover.
   float pixels_per_unit;
@@ -51,7 +52,8 @@ layout(push_constant) uniform Push {
   float texels_per_unit;
   // This frame's number, for the pages wanted and used.
   uint frame;
-  float pad1;
+  // Where this phase's table starts in `chunks`.
+  uint chunk_base;
   float pad2;
   // A shadow cascade's view from the light.
   mat4 light_vp;
@@ -156,14 +158,14 @@ void pick(uint phase, uint instance, uint index) {
 }
 
 void main() {
-  uint copy = gl_GlobalInvocationID.y;
-  uint k = gl_GlobalInvocationID.x;
-  if (copy >= pc.copy_count) {
+  // One workgroup a run, laid out over two dimensions for room.
+  uint chunk = gl_WorkGroupID.y * 65535u + gl_WorkGroupID.x;
+  if (chunk >= pc.chunk_count) {
     return;
   }
-  VCopy cp = copies[copy];
-  // Clusters finer than this copy could need are never visited.
-  k += pc.phase >= 2u ? cp.skip[pc.phase - 1u] : cp.skip.x;
+  uvec2 run = chunks[pc.chunk_base + chunk];
+  VCopy cp = copies[run.x];
+  uint k = run.y + gl_LocalInvocationID.x;
   if (k >= cp.cluster_count) {
     return;
   }

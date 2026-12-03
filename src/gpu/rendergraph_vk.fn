@@ -32,12 +32,34 @@ pub compound VkRenderGraph {
   Vec<VkGraphImage> targets;
   // One per pass this frame, by the same index.
   Vec<closure() void> records;
+  // When profiling: each frame slot's timestamps, two a pass, and the
+  // names of the passes it timed; and the time each pass has taken, in
+  // total, by name.
+  flag profiling;
+  u64[2] timers;
+  Vec<str>[2] timed;
+  Vec<PassTime> times;
 }
+
+// The time a pass has taken over the frames profiled.
+pub compound PassTime {
+  str name;
+  f64 total_ms;
+  num frames;
+}
+
+// Passes a frame can time.
+const num MAX_TIMED_PASSES = 64;
 
 pub fun vk_graph_new(VkContext* ctx, VkQuads* quads) VkRenderGraph {
   VkRenderGraph g = VkRenderGraph{ctx = ctx, quads = quads, graph = render_graph_new()};
   g.targets.init(4);
   g.records.init(4);
+  g.profiling = false;
+  g.timers = [0, 0];
+  g.timed[0].init(16);
+  g.timed[1].init(16);
+  g.times.init(16);
   ret g;
 }
 
@@ -242,14 +264,118 @@ impl VkRenderGraph {
     ret self.targets.get(i).view;
   }
 
+  // Times every pass on the GPU from now on, for `profile`.
+  pub start_profiling() str {
+    VkContext* c = self.ctx;
+    num slot = 0;
+    for slot < FRAMES_IN_FLIGHT {
+      VkQueryPoolCreateInfo info = VkQueryPoolCreateInfo{
+        sType = VK_STRUCTURE_TYPE_QUERY_POOL_CREATE_INFO,
+        queryType = VK_QUERY_TYPE_TIMESTAMP,
+        queryCount = (MAX_TIMED_PASSES * 2) as u32,
+      };
+      if c.vk.CreateQueryPool(c.device, &info, nil, &self.timers[slot]) != 0 {
+        ret "could not create a timestamp query pool";
+      }
+      slot += 1;
+    }
+    self.profiling = true;
+    ret "";
+  }
+
+  // Each pass's average time on the GPU over the frames profiled, a line
+  // each, slowest first.
+  pub profile() str {
+    StringBuilder out = string_builder_init(256);
+    Vec<num> order;
+    order.init(self.times.len());
+    defer order.free();
+    num i = 0;
+    for i < self.times.len() {
+      order.push(i);
+      i += 1;
+    }
+    PassTime* t = self.times.data;
+    order.sort_by(fun(num a, num b) num {
+      f64 x = t[a].total_ms / (max(t[a].frames, 1) as f64);
+      f64 y = t[b].total_ms / (max(t[b].frames, 1) as f64);
+      ret x > y ? -1 : (x < y ? 1 : 0);
+    });
+    for k : order {
+      PassTime p = self.times.get(k);
+      out.append(format("{f64} ms  {str}\n", p.total_ms / (max(p.frames, 1) as f64), p.name));
+    }
+    ret out.build();
+  }
+
+  // Adds up the times this frame slot took last time round, now its
+  // frame is done, and starts timing again.
+  read_timers(raw* cmd) {
+    VkContext* c = self.ctx;
+    num slot = c.slot();
+    Vec<str>* names = &self.timed[slot];
+    num n = names.len();
+    if n > 0 {
+      u64[128] stamps;
+      i32 got = c.vk.GetQueryPoolResults(
+        c.device,
+        self.timers[slot],
+        0,
+        (n * 2) as u32,
+        (n * 16) as u64,
+        &stamps[0] as raw*,
+        8,
+        VK_QUERY_RESULT_64_BIT
+      );
+      if got == 0 {
+        num i = 0;
+        for i < n {
+          f64 ms = ((stamps[i * 2 + 1] - stamps[i * 2]) as f64) * (c.timestamp_ns as f64) / 1000000;
+          self.add_time(names.get(i), ms);
+          i += 1;
+        }
+      }
+    }
+    names.clear();
+    c.vk.CmdResetQueryPool(cmd, self.timers[slot], 0, (MAX_TIMED_PASSES * 2) as u32);
+  }
+
+  add_time(str name, f64 ms) {
+    num i = 0;
+    for i < self.times.len() {
+      PassTime* t = self.times.get_ptr(i);
+      if equals(t.name, name) {
+        t.total_ms += ms;
+        t.frames += 1;
+        ret;
+      }
+      i += 1;
+    }
+    self.times.push(PassTime{name = name, total_ms = ms, frames = 1});
+  }
+
   // Plans this frame's passes, records the needed ones in order with the
   // barriers between them, and gets ready for the next frame.
   pub execute() {
     self.graph.plan();
     VkContext* c = self.ctx;
     raw* cmd = c.cmd();
+    num slot = c.slot();
+    if self.profiling {
+      self.read_timers(cmd);
+    }
     num t = 0;
     for p : self.graph.order {
+      num timed = self.timed[slot].len();
+      flag timing = self.profiling && timed < MAX_TIMED_PASSES;
+      if timing {
+        c.vk.CmdWriteTimestamp(
+          cmd,
+          VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT,
+          self.timers[slot],
+          (timed * 2) as u32
+        );
+      }
       for t < self.graph.transitions.len() && self.graph.transitions.get(t).pass == p {
         RgTransition tr = self.graph.transitions.get(t);
         RgAccess from = tr.from;
@@ -337,6 +463,15 @@ impl VkRenderGraph {
       if renders {
         c.vk.CmdEndRendering(cmd);
       }
+      if timing {
+        c.vk.CmdWriteTimestamp(
+          cmd,
+          VK_PIPELINE_STAGE_BOTTOM_OF_PIPE_BIT,
+          self.timers[slot],
+          (timed * 2 + 1) as u32
+        );
+        self.timed[slot].push(self.graph.passes.get(p).name);
+      }
     }
     for r : self.records {
       r.free();
@@ -360,6 +495,15 @@ impl VkRenderGraph {
       r.free();
     }
     self.records.free();
+    num slot = 0;
+    for slot < FRAMES_IN_FLIGHT {
+      if self.timers[slot] != 0 {
+        self.ctx.vk.DestroyQueryPool(self.ctx.device, self.timers[slot], nil);
+      }
+      self.timed[slot].free();
+      slot += 1;
+    }
+    self.times.free();
     self.graph.free();
   }
 }

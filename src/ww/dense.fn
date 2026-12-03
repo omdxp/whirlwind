@@ -24,6 +24,7 @@ use std.rand;
 use std.math;
 use std.string;
 use std.c.mem;
+use std.io;
 use std.result;
 use std.error;
 use std.fs;
@@ -92,6 +93,7 @@ fun boulder_pages(num rings, str cooked) Result<VirtualPages, Error> {
 // `budget_mb` above zero keeps at most that many megabytes of the
 // boulder's triangles loaded. A non-empty `cooked` streams the boulder
 // from that cooked file, cooking it there first when it doesn't exist.
+// `profile` prints each render pass's average time on the GPU at the end.
 // `uncapped` turns vsync off to measure; a non-empty `shot` saves the
 // last frame.
 pub fun run_dense(
@@ -102,7 +104,8 @@ pub fun run_dense(
   num rings,
   flag occlusion,
   num budget_mb,
-  str cooked
+  str cooked,
+  flag profile
 ) DenseStats {
   DenseStats stats = DenseStats{
     frames = 0,
@@ -155,6 +158,12 @@ pub fun run_dense(
   }
   VirtualId rock = up.unwrap();
   r.occlusion_culling(occlusion);
+  if profile {
+    str not_profiling = host.start_profiling();
+    if len(not_profiling) > 0 {
+      println_fmt("ww: {str}", not_profiling);
+    }
+  }
   if budget_mb > 0 {
     r.virtual_budget(budget_mb << 20);
   }
@@ -279,6 +288,9 @@ pub fun run_dense(
     on_draw
   );
   stats.seconds = gfx.time() - started;
+  if profile {
+    print(host.profile());
+  }
   stats.clusters = *last_clusters;
   stats.shadow_clusters = r.shadow_clusters();
   on_step.free();
