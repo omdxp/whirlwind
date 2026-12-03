@@ -27,7 +27,4 @@ void main() {
   v_params = inst.params;
   v_uv = uv;
   gl_Position = frame.view_proj * world;
-  // The camera's projection maps depth to -1..1 as OpenGL does; Vulkan
-  // keeps 0..1.
-  gl_Position.z = 0.5 * (gl_Position.z + gl_Position.w);
 }

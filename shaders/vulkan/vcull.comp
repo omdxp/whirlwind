@@ -145,10 +145,10 @@ bool hidden(vec3 center, float radius) {
       stored = max(stored, texelFetch(pyramid, ivec2(x, y), level).r);
     }
   }
-  // The sphere's nearest depth, as the projection stores it.
+  // The sphere's nearest depth, as the projection stores it: 0 at the
+  // near plane, 1 at the far.
   float d = c.z - radius;
-  float ndc = (far + near) / (far - near) - 2.0 * far * near / ((far - near) * d);
-  return 0.5 * (ndc + 1.0) > stored;
+  return far * (d - near) / ((far - near) * d) > stored;
 }
 
 // Appends cluster `index` of the copy at `instance` to phase `phase`'s
@@ -244,12 +244,13 @@ void main() {
       atomicAnd(seen[bit >> 5], ~(1u << (bit & 31u)));
     }
   }
-  if (seen_now) {
-    used[c.meta.z] = pc.frame;
-    // Drawn in place of children not loaded: ask for them.
-    if (!fine_enough) {
-      wanted[c.meta.w] = pc.frame;
-    }
+  // What's in view is kept loaded and asked for in finer detail whether
+  // or not something hides it now: occlusion decides only what's drawn,
+  // so detail never waits on a test the coarser stand-in skews, and
+  // nothing pops in coarse when it comes out from behind.
+  used[c.meta.z] = pc.frame;
+  if (!fine_enough) {
+    wanted[c.meta.w] = pc.frame;
   }
   if (seen_now && !was_seen) {
     pick(1u, cp.instance, index);

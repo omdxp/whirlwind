@@ -31,7 +31,4 @@ void main() {
   v_normal = mat3(inst.model) * normal;
   v_uv = vec2(vertices[at + 6u], vertices[at + 7u]);
   gl_Position = frame.view_proj * world;
-  // The camera's projection maps depth to -1..1 as OpenGL does; Vulkan
-  // keeps 0..1.
-  gl_Position.z = 0.5 * (gl_Position.z + gl_Position.w);
 }

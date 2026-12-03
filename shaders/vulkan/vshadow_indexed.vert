@@ -18,5 +18,8 @@ void main() {
   uint at = (pages[c.meta.z].y + (index & ((1u << PAGE_VERTEX_BITS) - 1u))) * 8u;
   vec3 pos = vec3(vertices[at], vertices[at + 1u], vertices[at + 2u]);
   gl_Position = pc.light_vp * instances[pick.x].model * vec4(pos, 1.0);
+  // The light's projection maps depth to 0..1; halved toward the middle,
+  // a caster between the light and the cascade's near plane still casts
+  // rather than being clipped. Shading reads it back the same way.
   gl_Position.z = 0.5 * (gl_Position.z + gl_Position.w);
 }

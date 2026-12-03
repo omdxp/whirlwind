@@ -84,7 +84,7 @@ void main() {
   // and on through last frame's camera.
   vec2 uv = (vec2(p) + 0.5) / vec2(size);
   float d = texelFetch(depth, p, 0).r;
-  vec4 then = pc.reproject * vec4(uv.x * 2.0 - 1.0, 1.0 - uv.y * 2.0, d * 2.0 - 1.0, 1.0);
+  vec4 then = pc.reproject * vec4(uv.x * 2.0 - 1.0, 1.0 - uv.y * 2.0, d, 1.0);
   vec2 was = then.xy / then.w;
   vec2 was_uv = vec2(was.x * 0.5 + 0.5, 0.5 - was.y * 0.5);
   if (any(lessThan(was_uv, vec2(0.0))) || any(greaterThan(was_uv, vec2(1.0)))) {
