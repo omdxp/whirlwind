@@ -1,0 +1,252 @@
+// A large world cut into square cells on the ground, and which of them
+// to keep loaded around any number of viewers: a cell loads once a
+// viewer comes within the load radius of it, nearest first, and only
+// unloads once every viewer is a little further than that, so a viewer
+// pacing along a cell's edge doesn't load and unload it over and over.
+// Nothing here touches cell data; callers load and free what `update`
+// decides.
+
+use std.vec;
+use std.math;
+
+// A viewer's place on the ground.
+pub compound CellViewer {
+  f32 x;
+  f32 z;
+}
+
+// `side` by `side` cells, each `size` across, the first's corner at
+// (`origin_x`, `origin_z`). Cell `x + z * side` is column `x`, row `z`.
+pub compound CellGrid {
+  num side;
+  f32 size;
+  f32 origin_x;
+  f32 origin_z;
+}
+
+pub fun cell_grid(num side, f32 size, f32 origin_x, f32 origin_z) CellGrid {
+  ret CellGrid{side = side, size = size, origin_x = origin_x, origin_z = origin_z};
+}
+
+impl CellGrid {
+  pub count() num {
+    ret self.side * self.side;
+  }
+
+  // The column holding `x`, which may be outside the grid.
+  pub column(f32 x) num {
+    ret floor_f32((x - self.origin_x) / self.size) as num;
+  }
+
+  // The row holding `z`, which may be outside the grid.
+  pub row(f32 z) num {
+    ret floor_f32((z - self.origin_z) / self.size) as num;
+  }
+
+  // How far `p` is from the nearest point of cell `cell`, zero inside it.
+  pub distance(num cell, CellViewer p) f32 {
+    f32 x0 = self.origin_x + ((cell % self.side) as f32) * self.size;
+    f32 z0 = self.origin_z + ((cell / self.side) as f32) * self.size;
+    f32 dx = max(max(x0 - p.x, p.x - (x0 + self.size)), 0);
+    f32 dz = max(max(z0 - p.z, p.z - (z0 + self.size)), 0);
+    ret sqrt_f32(dx * dx + dz * dz);
+  }
+}
+
+compound CellWanted {
+  num cell;
+  f32 distance;
+}
+
+pub compound CellStreamer {
+  CellGrid grid;
+  f32 load_radius;
+  // How far past the load radius every viewer must be before a cell
+  // unloads.
+  f32 hysteresis;
+  Vec<flag> loaded;
+  // The cells loaded, in no order.
+  Vec<num> resident;
+  // What the last update decided: cells to load, nearest first, and
+  // cells to free.
+  Vec<num> to_load;
+  Vec<num> to_unload;
+  Vec<CellWanted> wanted;
+  // The update each cell was last counted as wanted in, so a cell near
+  // two viewers is wanted once.
+  Vec<num> seen;
+  num updates;
+}
+
+pub fun cell_streamer_new(CellGrid grid, f32 load_radius, f32 hysteresis) CellStreamer {
+  CellStreamer s;
+  s.grid = grid;
+  s.load_radius = load_radius;
+  s.hysteresis = hysteresis;
+  s.loaded.init(grid.count());
+  s.seen.init(grid.count());
+  num i = 0;
+  for i < grid.count() {
+    s.loaded.push(false);
+    s.seen.push(-1);
+    i += 1;
+  }
+  s.resident.init(64);
+  s.to_load.init(64);
+  s.to_unload.init(64);
+  s.wanted.init(64);
+  s.updates = 0;
+  ret s;
+}
+
+impl CellStreamer {
+  pub free() {
+    self.loaded.free();
+    self.seen.free();
+    self.resident.free();
+    self.to_load.free();
+    self.to_unload.free();
+    self.wanted.free();
+  }
+
+  pub is_loaded(num cell) flag {
+    ret self.loaded.get(cell);
+  }
+
+  // Decides what to load and free for `viewers` where they are now:
+  // every loaded cell no viewer is within the load radius plus the
+  // hysteresis of is freed, and of the unloaded cells within the load
+  // radius of some viewer, the `max_loads` nearest are loaded. Both
+  // take effect at once; the lists say what changed.
+  pub update(Vec<CellViewer>* viewers, num max_loads) {
+    self.to_load.clear();
+    self.to_unload.clear();
+    self.wanted.clear();
+    self.updates += 1;
+    f32 keep = self.load_radius + self.hysteresis;
+
+    num k = 0;
+    for k < self.resident.len() {
+      num cell = self.resident.get(k);
+      if self.nearest(cell, viewers) > keep {
+        self.loaded.set(cell, false);
+        self.to_unload.push(cell);
+        self.resident.swap_remove(k);
+      } else {
+        k += 1;
+      }
+    }
+
+    num reach = ceil_f32(self.load_radius / self.grid.size) as num;
+    for v : *viewers {
+      num c0 = max(self.grid.column(v.x) - reach, 0);
+      num c1 = min(self.grid.column(v.x) + reach, self.grid.side - 1);
+      num r0 = max(self.grid.row(v.z) - reach, 0);
+      num r1 = min(self.grid.row(v.z) + reach, self.grid.side - 1);
+      num r = r0;
+      for r <= r1 {
+        num c = c0;
+        for c <= c1 {
+          num cell = c + r * self.grid.side;
+          if !self.loaded.get(cell) && self.seen.get(cell) != self.updates {
+            f32 d = self.nearest(cell, viewers);
+            if d <= self.load_radius {
+              self.seen.set(cell, self.updates);
+              self.wanted.push(CellWanted{cell = cell, distance = d});
+            }
+          }
+          c += 1;
+        }
+        r += 1;
+      }
+    }
+
+    self.wanted.sort_by(fun(CellWanted a, CellWanted b) num {
+      if a.distance != b.distance {
+        ret a.distance < b.distance ? -1 : 1;
+      }
+      ret a.cell - b.cell;
+    });
+    for w : self.wanted {
+      if self.to_load.len() >= max_loads {
+        break;
+      }
+      self.loaded.set(w.cell, true);
+      self.resident.push(w.cell);
+      self.to_load.push(w.cell);
+    }
+  }
+
+  // How far the nearest of `viewers` is from cell `cell`.
+  nearest(num cell, Vec<CellViewer>* viewers) f32 {
+    f32 best = 1e30;
+    for v : *viewers {
+      best = min(best, self.grid.distance(cell, v));
+    }
+    ret best;
+  }
+}
+
+test "a grid finds cells and how far points are from them" {
+  CellGrid g = cell_grid(4, 256, -512, -512);
+  assert g.count() == 16, "expected 4 by 4 cells";
+  assert g.column(-512) == 0 && g.column(511) == 3, "expected the columns";
+  assert g.row(-513) == -1, "expected a row outside the grid";
+  CellViewer inside = CellViewer{x = -400, z = -400};
+  assert g.distance(0, inside) == 0, "expected zero inside the cell";
+  CellViewer beside = CellViewer{x = 266, z = -400};
+  assert g.distance(1, beside) == 266, "expected the distance to the cell's edge";
+  CellViewer corner = CellViewer{x = -253, z = -252};
+  assert g.distance(0, corner) == 5, "expected the distance to the cell's corner";
+}
+
+test "cells load nearest first within the radius, a few at a time" {
+  CellStreamer s = cell_streamer_new(cell_grid(16, 256, 0, 0), 300, 64);
+  defer s.free();
+  Vec<CellViewer> viewers;
+  viewers.init(2);
+  defer viewers.free();
+  viewers.push(CellViewer{x = 1000, z = 1000});
+  s.update(&viewers, 2);
+  assert s.to_load.len() == 2, "expected only as many loads as allowed";
+  assert s.to_load.get(0) == 3 + 3 * 16, "expected the viewer's own cell first";
+  s.update(&viewers, 100);
+  // Columns and rows 2 to 5 are 232, 0, 24 and 280 away; all but the 4
+  // cells two of the far ones make are within 300.
+  assert s.resident.len() == 12, "expected 12 cells loaded";
+  s.update(&viewers, 100);
+  assert s.to_load.len() == 0 && s.to_unload.len() == 0, "expected nothing to change";
+}
+
+test "a cell unloads only once every viewer is past the hysteresis" {
+  // Cell 2 spans 512 to 768 across; the load radius is 300 and cells
+  // stay loaded out to 364.
+  CellStreamer s = cell_streamer_new(cell_grid(16, 256, 0, 0), 300, 64);
+  defer s.free();
+  Vec<CellViewer> viewers;
+  viewers.init(2);
+  defer viewers.free();
+  viewers.push(CellViewer{x = 250, z = 128});
+  s.update(&viewers, 100);
+  assert s.is_loaded(2), "expected the cell 262 away loaded";
+  viewers.set(0, CellViewer{x = 200, z = 128});
+  s.update(&viewers, 100);
+  assert s.is_loaded(2), "expected it kept 312 away, within the hysteresis";
+  viewers.set(0, CellViewer{x = 140, z = 128});
+  s.update(&viewers, 100);
+  assert !s.is_loaded(2), "expected it freed 372 away";
+  assert s.to_unload.contains(2), "expected the unload reported";
+  viewers.set(0, CellViewer{x = 200, z = 128});
+  s.update(&viewers, 100);
+  assert !s.is_loaded(2), "expected it not loaded again 312 away";
+  // A second viewer near it loads it, and it stays while either is near.
+  viewers.push(CellViewer{x = 600, z = 128});
+  s.update(&viewers, 100);
+  assert s.is_loaded(2), "expected the second viewer to load it";
+  viewers.set(1, CellViewer{x = 4000, z = 4000});
+  s.update(&viewers, 100);
+  assert s.is_loaded(2), "expected the first viewer to keep it";
+  viewers.set(0, CellViewer{x = 20, z = 128});
+  s.update(&viewers, 100);
+  assert !s.is_loaded(2), "expected it freed once both are far";
+}

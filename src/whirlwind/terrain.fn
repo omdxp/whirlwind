@@ -1,0 +1,124 @@
+// Rolling ground for a large world: heights from fractal noise, the same
+// at any point on every machine, and meshes of square tiles of it. A
+// tile's positions and normals come from the height function at world
+// coordinates, never from its own triangles, so neighbouring tiles meet
+// without cracks or lighting seams.
+
+use vmath;
+use mesh;
+use noise;
+use std.math;
+
+pub compound Terrain {
+  num seed;
+  // How high the hills rise and dip, about.
+  f32 height;
+  // How far apart the broadest hills are.
+  f32 scale;
+  num octaves;
+}
+
+pub fun terrain_new(num seed, f32 height, f32 scale, num octaves) Terrain {
+  ret Terrain{seed = seed, height = height, scale = scale, octaves = octaves};
+}
+
+impl Terrain {
+  pub height_at(f32 x, f32 z) f32 {
+    ret fractal2(x / self.scale, z / self.scale, self.seed, self.octaves) * self.height;
+  }
+
+  // The ground's normal at (`x`, `z`), from the heights `step` to each
+  // side.
+  pub normal_at(f32 x, f32 z, f32 step) Vec3 {
+    f32 dx = self.height_at(x + step, z) - self.height_at(x - step, z);
+    f32 dz = self.height_at(x, z + step) - self.height_at(x, z - step);
+    ret vec3(-dx, 2 * step, -dz).normalize();
+  }
+
+  // The square of ground `size` across with its corner at (`x0`, `z0`),
+  // `quads` quads a side, positioned relative to its centre so it is
+  // drawn moved there. Texture coordinates run 0 to 1 across it.
+  pub tile(f32 x0, f32 z0, f32 size, num quads) MeshData {
+    MeshData m = mesh_new();
+    f32 step = size / (quads as f32);
+    f32 half = size / 2;
+    num j = 0;
+    for j <= quads {
+      num i = 0;
+      for i <= quads {
+        f32 lx = (i as f32) * step;
+        f32 lz = (j as f32) * step;
+        f32 x = x0 + lx;
+        f32 z = z0 + lz;
+        m.vertex(
+          vec3(lx - half, self.height_at(x, z), lz - half),
+          self.normal_at(x, z, step),
+          lx / size,
+          lz / size
+        );
+        i += 1;
+      }
+      j += 1;
+    }
+    u32 row = (quads + 1) as u32;
+    u32 q = quads as u32;
+    u32 zj = 0;
+    for zj < q {
+      u32 xi = 0;
+      for xi < q {
+        u32 d = xi + zj * row;
+        u32 c = d + 1;
+        u32 a = d + row;
+        u32 b = a + 1;
+        m.triangle(a, b, c);
+        m.triangle(a, c, d);
+        xi += 1;
+      }
+      zj += 1;
+    }
+    ret m;
+  }
+}
+
+test "heights are the same at a point, and tiles meet without seams" {
+  Terrain t = terrain_new(3, 40, 300, 5);
+  assert t.height_at(100, 200) == t.height_at(100, 200), "expected the same height";
+  MeshData left = t.tile(0, 0, 256, 16);
+  defer left.free();
+  MeshData right = t.tile(256, 0, 256, 16);
+  defer right.free();
+  assert left.vertex_count() == 17 * 17, "expected a vertex per grid point";
+  assert left.indices.len() == 16 * 16 * 6, "expected two triangles a quad";
+  // The left tile's right edge is the right tile's left edge, 256 over.
+  num j = 0;
+  for j <= 16 {
+    num a = (16 + j * 17) * MESH_FLOATS;
+    num b = (j * 17) * MESH_FLOATS;
+    assert left.vertices.get(a) - 128 == right.vertices.get(b) + 128, "expected the edges to line up";
+    num k = 1;
+    for k < 6 {
+      assert left.vertices.get(a + k) == right.vertices.get(b + k), "expected the same height and normal";
+      k += 1;
+    }
+    j += 1;
+  }
+}
+
+test "a tile faces up" {
+  Terrain t = terrain_new(3, 40, 300, 5);
+  MeshData m = t.tile(512, 512, 256, 8);
+  defer m.free();
+  num k = 0;
+  for k < m.indices.len() {
+    Vec3 a = m.position(m.indices.get(k) as num);
+    Vec3 b = m.position(m.indices.get(k + 1) as num);
+    Vec3 c = m.position(m.indices.get(k + 2) as num);
+    assert (b - a).cross(c - a).y() > 0, "expected counter-clockwise seen from above";
+    k += 3;
+  }
+  num v = 0;
+  for v < m.vertex_count() {
+    assert m.vertices.get(v * MESH_FLOATS + 4) > 0.5, "expected normals pointing up";
+    v += 1;
+  }
+}
