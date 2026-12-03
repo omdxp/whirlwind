@@ -23,7 +23,7 @@ void main() {
   v_base = inst.base;
   v_emissive = inst.emissive;
   v_params = inst.params;
-  if (uint(gl_VertexIndex) / 3u >= c.meta.y) {
+  if (uint(gl_VertexIndex) / 3u >= triangle_count(c)) {
     v_world = vec3(0.0);
     v_normal = vec3(0.0, 1.0, 0.0);
     v_uv = vec2(0.0);

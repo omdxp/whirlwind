@@ -41,6 +41,12 @@ struct VCopy {
 
 const uint NO_BITS = 0xFFFFFFFFu;
 const uint NO_PAGE = 0xFFFFFFFFu;
+// Set in a cluster's triangle count when its page has too many vertices
+// to number in an expanded index, so it's always drawn the plain way.
+const uint NO_EXPAND = 0x80000000u;
+// An expanded index: the picked cluster's slot, then the vertex's
+// number in its page, in this many bits.
+const uint PAGE_VERTEX_BITS = 10u;
 
 struct DrawCommand {
   uint vertex_count;
@@ -88,6 +94,45 @@ layout(std430, set = 2, binding = 9) PICKED_ACCESS buffer Used {
 layout(std430, set = 2, binding = 10) readonly buffer Chunks {
   uvec2 chunks[];
 };
+
+// Expanding picked clusters into one index list a phase, drawn with one
+// indexed draw so vertices shared by triangles are shaded once: how many
+// indices are written so far, and each phase's first index, clusters
+// left to the plain draw for want of room, and clusters picked.
+struct ExpandPhase {
+  uint start;
+  uint fallback;
+  uint picked;
+  uint pad;
+};
+layout(std430, set = 2, binding = 11) PICKED_ACCESS buffer Expansion {
+  uint index_total;
+  uint expand_pad0;
+  uint expand_pad1;
+  uint expand_pad2;
+  ExpandPhase phases[5];
+};
+layout(std430, set = 2, binding = 12) PICKED_ACCESS buffer Indices {
+  uint indices[];
+};
+struct IndexedDraw {
+  uint index_count;
+  uint instance_count;
+  uint first_index;
+  int vertex_offset;
+  uint first_instance;
+};
+layout(std430, set = 2, binding = 13) PICKED_ACCESS buffer IndexedDraws {
+  IndexedDraw indexed[5];
+};
+layout(std430, set = 2, binding = 14) PICKED_ACCESS buffer DispatchArgs {
+  uint dispatch_args[];
+};
+
+// How many triangles cluster `c` has.
+uint triangle_count(VCluster c) {
+  return c.meta.y & 0xFFFFu;
+}
 
 // The pool vertex at corner `k` of cluster `c`, which must be loaded.
 uint corner_vertex(VCluster c, uint k) {

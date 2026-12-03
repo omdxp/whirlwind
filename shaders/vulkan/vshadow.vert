@@ -14,7 +14,7 @@ layout(push_constant) uniform Push {
 void main() {
   uvec2 pick = picked[gl_InstanceIndex];
   VCluster c = clusters[pick.y];
-  if (uint(gl_VertexIndex) / 3u >= c.meta.y) {
+  if (uint(gl_VertexIndex) / 3u >= triangle_count(c)) {
     gl_Position = vec4(2.0, 2.0, 2.0, 1.0);
     return;
   }

@@ -13,6 +13,11 @@
 // second. Whether each cluster of each copy was seen is kept for the next
 // frame, a bit each.
 //
+// Each phase's picked clusters are expanded into one list of triangle
+// indices and drawn with a single indexed draw, so a vertex several
+// triangles share is shaded once; any that don't fit are drawn the plain
+// way, a cluster an instance.
+//
 // Shadow cascades pick their own clusters too, before the shadow map is
 // drawn, by the detail their own texels can show, leaving out what faces
 // away from the sun.
@@ -58,7 +63,13 @@ pub const num MAX_VIRTUAL_VERTICES = 1 << 21;
 const num PHASES = 2 + CASCADES;
 // Clusters a frame can pick in each phase, and copies of virtual meshes
 // it can draw.
-pub const num MAX_PICKED = 1 << 20;
+pub const num MAX_PICKED = 1 << 19;
+// Triangle indices a frame's phases can expand into, together.
+pub const num MAX_INDICES = 1 << 25;
+// Bits of an expanded index numbering a vertex within its page; a page
+// with more vertices is drawn the plain way.
+const num PAGE_VERTEX_BITS = 10;
+const u32 NO_EXPAND = 0x80000000;
 pub const num MAX_COPIES = 65535;
 // Clusters of copies whose visibility is remembered between frames;
 // copies past it are tested afresh every frame.
@@ -129,6 +140,19 @@ compound CullPush {
   f32 pad;
   f32[16] light_vp;
 }
+
+// The expansion shader's push constants.
+compound ExpandPush {
+  u32 phase;
+  u32 step;
+  u32 max_picked;
+  u32 capacity;
+  u32 fallback_base;
+}
+
+// Bytes of the expansion's state: the index total, then each phase's
+// first index, clusters left out and clusters picked.
+const num EXPANSION_BYTES = 16 + 16 * 5;
 
 // The indirect draw, as Vulkan reads it.
 compound DrawCommand {
@@ -224,6 +248,15 @@ pub compound GpuVirtualGeometry {
   GpuBuffer draw;
   // Whether each cluster of each copy was seen, a bit each.
   GpuBuffer seen;
+  // Expanding picked clusters into indices: its state, the indices, the
+  // indexed draws, and the dispatches over each phase's clusters.
+  GpuBuffer expansion;
+  GpuBuffer indices;
+  GpuBuffer indexed_draws;
+  GpuBuffer dispatch_args;
+  GpuPipeline expand_pipe;
+  GpuPipeline indexed_pipe;
+  GpuPipeline indexed_shadow_pipe;
   // Each frame slot's copy of the draws as the frame before it left
   // them, read once the slot's frame is done; and the counts read from
   // it, a phase each.
@@ -283,9 +316,9 @@ pub compound GpuVirtualGeometry {
 
 fun geometry_descriptors(VkContext* c, GpuVirtualGeometry* g) flag {
   u32 both = VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_COMPUTE_BIT;
-  VkDescriptorSetLayoutBinding[11] bindings;
+  VkDescriptorSetLayoutBinding[15] bindings;
   u32 b = 0;
-  for b < 11 {
+  for b < 15 {
     bindings[b] = VkDescriptorSetLayoutBinding{
       binding = b,
       descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER,
@@ -296,7 +329,7 @@ fun geometry_descriptors(VkContext* c, GpuVirtualGeometry* g) flag {
   }
   VkDescriptorSetLayoutCreateInfo layout_info = VkDescriptorSetLayoutCreateInfo{
     sType = VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO,
-    bindingCount = 11,
+    bindingCount = 15,
     pBindings = &bindings[0],
   };
   if c.vk.CreateDescriptorSetLayout(c.device, &layout_info, nil, &g.layout) != 0 {
@@ -304,7 +337,7 @@ fun geometry_descriptors(VkContext* c, GpuVirtualGeometry* g) flag {
   }
   VkDescriptorPoolSize size = VkDescriptorPoolSize{
     kind = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER,
-    descriptorCount = 11 * FRAMES_IN_FLIGHT as u32,
+    descriptorCount = 15 * FRAMES_IN_FLIGHT as u32,
   };
   VkDescriptorPoolCreateInfo pool_info = VkDescriptorPoolCreateInfo{
     sType = VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO,
@@ -326,7 +359,7 @@ fun geometry_descriptors(VkContext* c, GpuVirtualGeometry* g) flag {
     if c.vk.AllocateDescriptorSets(c.device, &alloc, &g.sets[f]) != 0 {
       ret false;
     }
-    u64[11] buffers = [
+    u64[15] buffers = [
       g.clusters.buffer,
       g.corners.buffer,
       g.vertices.buffer,
@@ -338,11 +371,15 @@ fun geometry_descriptors(VkContext* c, GpuVirtualGeometry* g) flag {
       g.wanted.buffer,
       g.used.buffer,
       g.chunk_buffers[f].buffer,
+      g.expansion.buffer,
+      g.indices.buffer,
+      g.indexed_draws.buffer,
+      g.dispatch_args.buffer,
     ];
-    VkDescriptorBufferInfo[11] infos;
-    VkWriteDescriptorSet[11] writes;
+    VkDescriptorBufferInfo[15] infos;
+    VkWriteDescriptorSet[15] writes;
     b = 0;
-    for b < 11 {
+    for b < 15 {
       infos[b] = VkDescriptorBufferInfo{
         buffer = buffers[b],
         offset = 0,
@@ -358,7 +395,7 @@ fun geometry_descriptors(VkContext* c, GpuVirtualGeometry* g) flag {
       };
       b += 1;
     }
-    c.vk.UpdateDescriptorSets(c.device, 11, &writes[0], 0, nil);
+    c.vk.UpdateDescriptorSets(c.device, 15, &writes[0], 0, nil);
     f += 1;
   }
   ret true;
@@ -373,7 +410,7 @@ fun geometry_buffers(VkContext* c, GpuVirtualGeometry* g) flag {
   let corners = c.device_buffer((MAX_VIRTUAL_CORNERS * 4) as u64, pooled);
   let vertices = c.device_buffer((MAX_VIRTUAL_VERTICES* VERTEX_BYTES) as u64, pooled);
   let picked = c.device_buffer(
-    (PHASES * MAX_PICKED * 8) as u64,
+    (2 * PHASES * MAX_PICKED * 8) as u64,
     VK_BUFFER_USAGE_STORAGE_BUFFER_BIT
   );
   let seen = c.device_buffer((MAX_SEEN / 8) as u64, pooled);
@@ -417,6 +454,24 @@ fun geometry_buffers(VkContext* c, GpuVirtualGeometry* g) flag {
     phase += 1;
   }
   let table = c.device_buffer((MAX_VIRTUAL_PAGES * 8) as u64, pooled);
+  u32 indirect = VK_BUFFER_USAGE_STORAGE_BUFFER_BIT | VK_BUFFER_USAGE_INDIRECT_BUFFER_BIT | VK_BUFFER_USAGE_TRANSFER_DST_BIT;
+  let expansion = c.device_buffer(
+    EXPANSION_BYTES as u64,
+    VK_BUFFER_USAGE_STORAGE_BUFFER_BIT | VK_BUFFER_USAGE_TRANSFER_DST_BIT | VK_BUFFER_USAGE_TRANSFER_SRC_BIT
+  );
+  let indices = c.device_buffer(
+    (MAX_INDICES * 4) as u64,
+    VK_BUFFER_USAGE_STORAGE_BUFFER_BIT | VK_BUFFER_USAGE_INDEX_BUFFER_BIT
+  );
+  let indexed_draws = c.device_buffer((PHASES * 20) as u64, indirect);
+  let dispatch_args = c.device_buffer((PHASES * 12) as u64, indirect);
+  if expansion.is_err() || indices.is_err() || indexed_draws.is_err() || dispatch_args.is_err() {
+    ret false;
+  }
+  g.expansion = expansion.unwrap();
+  g.indices = indices.unwrap();
+  g.indexed_draws = indexed_draws.unwrap();
+  g.dispatch_args = dispatch_args.unwrap();
   let wanted = c.host_buffer((MAX_VIRTUAL_PAGES * 4) as u64, VK_BUFFER_USAGE_STORAGE_BUFFER_BIT);
   let used = c.host_buffer((MAX_VIRTUAL_PAGES * 4) as u64, VK_BUFFER_USAGE_STORAGE_BUFFER_BIT);
   if table.is_err() || wanted.is_err() || used.is_err() {
@@ -442,15 +497,12 @@ fun geometry_buffers(VkContext* c, GpuVirtualGeometry* g) flag {
       ret false;
     }
     g.copy_buffers[f] = copies.unwrap();
-    let counts = c.host_buffer(
-      (PHASES * sizeof(DrawCommand)) as u64,
-      VK_BUFFER_USAGE_TRANSFER_DST_BIT
-    );
+    let counts = c.host_buffer(EXPANSION_BYTES as u64, VK_BUFFER_USAGE_TRANSFER_DST_BIT);
     if counts.is_err() {
       ret false;
     }
     g.counts[f] = counts.unwrap();
-    memset(g.counts[f].mapped, 0, PHASES * sizeof(DrawCommand));
+    memset(g.counts[f].mapped, 0, EXPANSION_BYTES);
     let staging = c.host_buffer(STAGING_BYTES as u64, VK_BUFFER_USAGE_TRANSFER_SRC_BIT);
     if staging.is_err() {
       ret false;
@@ -543,6 +595,28 @@ pub fun gpu_virtual_geometry_new(
     ret .Err(pipe.unwrap_err());
   }
   g.draw_pipe = pipe.unwrap();
+  let expand = gpu_compute_new(
+    c,
+    &EXPAND_COMP_SPV[0],
+    EXPAND_COMP_SPV_WORDS,
+    sizeof(ExpandPush) as u32,
+    &layouts[0],
+    4
+  );
+  if expand.is_err() {
+    g.free();
+    ret .Err(expand.unwrap_err());
+  }
+  g.expand_pipe = expand.unwrap();
+  PipelineDesc indexed = d;
+  indexed.vert = &VMESH_INDEXED_VERT_SPV[0];
+  indexed.vert_words = VMESH_INDEXED_VERT_SPV_WORDS;
+  let indexed_pipe = gpu_pipeline_build(c, &indexed);
+  if indexed_pipe.is_err() {
+    g.free();
+    ret .Err(indexed_pipe.unwrap_err());
+  }
+  g.indexed_pipe = indexed_pipe.unwrap();
   PipelineDesc sd = PipelineDesc{
     vert = &VSHADOW_VERT_SPV[0],
     vert_words = VSHADOW_VERT_SPV_WORDS,
@@ -561,6 +635,15 @@ pub fun gpu_virtual_geometry_new(
     ret .Err(shadow_pipe.unwrap_err());
   }
   g.shadow_pipe = shadow_pipe.unwrap();
+  PipelineDesc indexed_shadow = sd;
+  indexed_shadow.vert = &VSHADOW_INDEXED_VERT_SPV[0];
+  indexed_shadow.vert_words = VSHADOW_INDEXED_VERT_SPV_WORDS;
+  let indexed_shadow_pipe = gpu_pipeline_build(c, &indexed_shadow);
+  if indexed_shadow_pipe.is_err() {
+    g.free();
+    ret .Err(indexed_shadow_pipe.unwrap_err());
+  }
+  g.indexed_shadow_pipe = indexed_shadow_pipe.unwrap();
   ret .Ok(g);
 }
 
@@ -610,6 +693,12 @@ impl GpuVirtualGeometry {
         child = (out.first_page + c.child_page) as u32;
       }
       Vec3 pc = c.parent_center;
+      // A page with too many vertices to number in an expanded index is
+      // always drawn the plain way.
+      u32 triangles = c.triangle_count as u32;
+      if source.pages.get(c.page).vertex_count >(1 << PAGE_VERTEX_BITS) {
+        triangles = triangles | NO_EXPAND;
+      }
       clusters[i] = GpuCluster{
         bounds = [c.center.x(), c.center.y(), c.center.z(), c.radius],
         cone = [c.axis.x(), c.axis.y(), c.axis.z(), c.spread],
@@ -618,7 +707,7 @@ impl GpuVirtualGeometry {
         errors = [c.error, c.parent_error, 0, 0],
         meta = [
           source.page_corners.get(i) as u32,
-          c.triangle_count as u32,
+          triangles,
           (out.first_page + c.page) as u32,
           child
         ],
@@ -850,10 +939,11 @@ impl GpuVirtualGeometry {
   // read to decide the pages loaded this frame.
   pub begin_frame() {
     self.copies.clear();
-    DrawCommand* seen = self.counts[self.ctx.slot()].mapped as DrawCommand*;
+    // Each phase's picked clusters, the third word of its expansion state.
+    u32* state = self.counts[self.ctx.slot()].mapped as u32*;
     num phase = 0;
     for phase < PHASES {
-      self.last_counts[phase] = seen[phase].instance_count;
+      self.last_counts[phase] = state[4 + phase * 4 + 2];
       phase += 1;
     }
     self.frame += 1;
@@ -1105,12 +1195,8 @@ impl GpuVirtualGeometry {
     // The last frame's counts kept for this slot, read once it's done;
     // then every count starts at zero, and the shader adds each cluster
     // it picks.
-    VkBufferCopy keep = VkBufferCopy{
-      srcOffset = 0,
-      dstOffset = 0,
-      size = (PHASES * sizeof(DrawCommand)) as u64,
-    };
-    c.vk.CmdCopyBuffer(cmd, self.draw.buffer, self.counts[slot].buffer, 1, &keep);
+    VkBufferCopy keep = VkBufferCopy{srcOffset = 0, dstOffset = 0, size = EXPANSION_BYTES as u64};
+    c.vk.CmdCopyBuffer(cmd, self.expansion.buffer, self.counts[slot].buffer, 1, &keep);
     c.buffer_barrier(
       cmd,
       self.counts[slot].buffer,
@@ -1119,14 +1205,17 @@ impl GpuVirtualGeometry {
       VK_PIPELINE_STAGE_TRANSFER_BIT,
       VK_PIPELINE_STAGE_HOST_BIT
     );
-    c.buffer_barrier(
+    c.memory_barrier(
       cmd,
-      self.draw.buffer,
-      VK_ACCESS_TRANSFER_READ_BIT,
+      VK_ACCESS_TRANSFER_READ_BIT | VK_ACCESS_INDIRECT_COMMAND_READ_BIT | VK_ACCESS_SHADER_READ_BIT,
       VK_ACCESS_TRANSFER_WRITE_BIT,
-      VK_PIPELINE_STAGE_TRANSFER_BIT,
+      VK_PIPELINE_STAGE_TRANSFER_BIT | VK_PIPELINE_STAGE_DRAW_INDIRECT_BIT | VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,
       VK_PIPELINE_STAGE_TRANSFER_BIT
     );
+    // The expansion starts empty, and no phase draws anything indexed
+    // until its expansion says so.
+    c.vk.CmdFillBuffer(cmd, self.expansion.buffer, 0, VK_WHOLE_SIZE, 0);
+    c.vk.CmdFillBuffer(cmd, self.indexed_draws.buffer, 0, VK_WHOLE_SIZE, 0);
     phase = 0;
     for phase < PHASES {
       c.vk.CmdFillBuffer(
@@ -1138,13 +1227,12 @@ impl GpuVirtualGeometry {
       );
       phase += 1;
     }
-    c.buffer_barrier(
+    c.memory_barrier(
       cmd,
-      self.draw.buffer,
       VK_ACCESS_TRANSFER_WRITE_BIT,
-      VK_ACCESS_SHADER_READ_BIT | VK_ACCESS_SHADER_WRITE_BIT,
+      VK_ACCESS_SHADER_READ_BIT | VK_ACCESS_SHADER_WRITE_BIT | VK_ACCESS_INDIRECT_COMMAND_READ_BIT,
       VK_PIPELINE_STAGE_TRANSFER_BIT,
-      VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT
+      VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT | VK_PIPELINE_STAGE_DRAW_INDIRECT_BIT
     );
     k = 0;
     for k < min(cascades, CASCADES) {
@@ -1231,6 +1319,42 @@ impl GpuVirtualGeometry {
     light_vp.store(&push.light_vp[0]);
     self.cull_pipe.push(c, &push);
     c.vk.CmdDispatch(c.cmd(), min(runs, 65535) as u32, ((runs + 65534) / 65535) as u32, 1);
+    self.expand(phase);
+  }
+
+  // Records the expansion of phase `phase`'s picked clusters into
+  // indices, after the dispatch that picked them.
+  expand(u32 phase) {
+    VkContext* c = self.ctx;
+    raw* cmd = c.cmd();
+    u32 compute = VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT;
+    u32 rw = VK_ACCESS_SHADER_READ_BIT | VK_ACCESS_SHADER_WRITE_BIT;
+    self.expand_pipe.bind(c);
+    self.expand_pipe.bind_set_at(c, 2, self.sets[c.slot()]);
+    ExpandPush push = ExpandPush{
+      phase = phase,
+      step = 0,
+      max_picked = MAX_PICKED as u32,
+      capacity = MAX_INDICES as u32,
+      fallback_base = (PHASES* MAX_PICKED) as u32,
+    };
+    c.memory_barrier(cmd, rw, rw, compute, compute);
+    self.expand_pipe.push(c, &push);
+    c.vk.CmdDispatch(cmd, 1, 1, 1);
+    c.memory_barrier(
+      cmd,
+      VK_ACCESS_SHADER_WRITE_BIT,
+      rw | VK_ACCESS_INDIRECT_COMMAND_READ_BIT,
+      compute,
+      compute | VK_PIPELINE_STAGE_DRAW_INDIRECT_BIT
+    );
+    push.step = 1;
+    self.expand_pipe.push(c, &push);
+    c.vk.CmdDispatchIndirect(cmd, self.dispatch_args.buffer, (phase * 12) as u64);
+    c.memory_barrier(cmd, rw, rw, compute, compute);
+    push.step = 2;
+    self.expand_pipe.push(c, &push);
+    c.vk.CmdDispatch(cmd, 1, 1, 1);
   }
 
   // Records the draw of phase `phase`'s picked clusters into the pass
@@ -1241,6 +1365,13 @@ impl GpuVirtualGeometry {
       ret;
     }
     VkContext* c = self.ctx;
+    self.indexed_pipe.bind(c);
+    self.indexed_pipe.bind_set_at(c, 0, frame_set);
+    self.indexed_pipe.bind_set_at(c, 1, material_set);
+    self.indexed_pipe.bind_set_at(c, 2, self.sets[c.slot()]);
+    c.vk.CmdBindIndexBuffer(c.cmd(), self.indices.buffer, 0, VK_INDEX_TYPE_UINT32);
+    c.vk.CmdDrawIndexedIndirect(c.cmd(), self.indexed_draws.buffer, (phase * 20) as u64, 1, 20);
+    // Then any left out of the expansion, a cluster an instance.
     self.draw_pipe.bind(c);
     self.draw_pipe.bind_set_at(c, 0, frame_set);
     self.draw_pipe.bind_set_at(c, 1, material_set);
@@ -1262,11 +1393,23 @@ impl GpuVirtualGeometry {
       ret;
     }
     VkContext* c = self.ctx;
+    f32[16] light_cols;
+    light_vp.store(&light_cols[0]);
+    self.indexed_shadow_pipe.bind(c);
+    self.indexed_shadow_pipe.bind_set_at(c, 0, frame_set);
+    self.indexed_shadow_pipe.bind_set_at(c, 2, self.sets[c.slot()]);
+    self.indexed_shadow_pipe.push(c, &light_cols[0]);
+    c.vk.CmdBindIndexBuffer(c.cmd(), self.indices.buffer, 0, VK_INDEX_TYPE_UINT32);
+    c.vk.CmdDrawIndexedIndirect(
+      c.cmd(),
+      self.indexed_draws.buffer,
+      ((2 + cascade) * 20) as u64,
+      1,
+      20
+    );
     self.shadow_pipe.bind(c);
     self.shadow_pipe.bind_set_at(c, 0, frame_set);
     self.shadow_pipe.bind_set_at(c, 2, self.sets[c.slot()]);
-    f32[16] light_cols;
-    light_vp.store(&light_cols[0]);
     self.shadow_pipe.push(c, &light_cols[0]);
     c.vk.CmdDrawIndirect(
       c.cmd(),
@@ -1284,6 +1427,15 @@ impl GpuVirtualGeometry {
     if self.shadow_pipe.pipeline != 0 {
       self.shadow_pipe.free(c);
     }
+    for pipe : [self.expand_pipe, self.indexed_pipe, self.indexed_shadow_pipe] {
+      if pipe.pipeline != 0 {
+        pipe.free(c);
+      }
+    }
+    c.free_buffer(&self.expansion);
+    c.free_buffer(&self.indices);
+    c.free_buffer(&self.indexed_draws);
+    c.free_buffer(&self.dispatch_args);
     if self.cull_pipe.pipeline != 0 {
       self.cull_pipe.free(c);
     }

@@ -1,0 +1,87 @@
+#version 450
+#extension GL_GOOGLE_include_directive : require
+// Turns a phase's picked clusters into one list of triangle indices, so
+// the phase is drawn with a single indexed draw and each vertex shared by
+// several triangles is shaded once. An index is the picked cluster's
+// slot, then the vertex's number within its page. In three steps:
+// preparing (counting the clusters into an indirect dispatch), expanding
+// (a workgroup a cluster) and finishing (the indexed draw, and the plain
+// draw of any cluster left out for want of room).
+layout(local_size_x = 64) in;
+
+#define CULLING
+#include "vgeometry.glsl"
+
+layout(push_constant) uniform Push {
+  uint phase;
+  // 0 prepares, 1 expands, 2 finishes.
+  uint step;
+  uint max_picked;
+  // Indices the list holds; where the clusters left out are listed.
+  uint capacity;
+  uint fallback_base;
+} pc;
+
+shared uint first;
+shared bool fits;
+
+void main() {
+  uint p = pc.phase;
+  if (pc.step == 0u) {
+    if (gl_GlobalInvocationID.x == 0u) {
+      uint n = draws[p].instance_count;
+      phases[p].start = min(index_total, pc.capacity);
+      phases[p].fallback = 0u;
+      phases[p].picked = n;
+      dispatch_args[p * 3u] = min(n, 65535u);
+      dispatch_args[p * 3u + 1u] = (n + 65534u) / 65535u;
+      dispatch_args[p * 3u + 2u] = 1u;
+    }
+    return;
+  }
+  if (pc.step == 2u) {
+    if (gl_GlobalInvocationID.x == 0u) {
+      uint start = phases[p].start;
+      uint end = min(index_total, pc.capacity);
+      indexed[p].index_count = end > start ? end - start : 0u;
+      indexed[p].instance_count = 1u;
+      indexed[p].first_index = start;
+      indexed[p].vertex_offset = 0;
+      indexed[p].first_instance = 0u;
+      // The plain draw is left with the clusters that didn't fit.
+      draws[p].instance_count = phases[p].fallback;
+      draws[p].first_instance = pc.fallback_base + p * pc.max_picked;
+    }
+    return;
+  }
+  uint gid = gl_WorkGroupID.y * 65535u + gl_WorkGroupID.x;
+  uint slot = p * pc.max_picked + gid;
+  uvec2 pick = picked[slot];
+  VCluster c = clusters[pick.y];
+  uint n = triangle_count(c) * 3u;
+  if (gl_LocalInvocationID.x == 0u) {
+    bool expandable = (c.meta.y & NO_EXPAND) == 0u;
+    first = expandable ? atomicAdd(index_total, n) : 0xFFFFFFFFu;
+    fits = expandable && first <= pc.capacity && n <= pc.capacity - first;
+    if (!fits) {
+      uint f = atomicAdd(phases[p].fallback, 1u);
+      picked[pc.fallback_base + p * pc.max_picked + f] = pick;
+    }
+  }
+  barrier();
+  uvec2 at = pages[c.meta.z];
+  uint base = at.x + c.meta.x;
+  uint tag = slot << PAGE_VERTEX_BITS;
+  if (fits) {
+    for (uint j = gl_LocalInvocationID.x; j < n; j += 64u) {
+      indices[first + j] = tag | corners[base + j];
+    }
+  } else if (first < pc.capacity) {
+    // Cut off by the end of the list: what part of it it has is filled
+    // with one vertex over and over, triangles with no area.
+    uint stop = min(first + n, pc.capacity);
+    for (uint j = first + gl_LocalInvocationID.x; j < stop; j += 64u) {
+      indices[j] = tag | corners[base];
+    }
+  }
+}

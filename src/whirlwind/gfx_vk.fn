@@ -209,7 +209,18 @@ impl VkGfx {
         u64 picked_buffer = 0;
         u64 draw_buffer = 0;
         u64 seen_buffer = 0;
-        self.world.virtual_buffers(&picked_buffer, &draw_buffer, &seen_buffer);
+        u64 indices_buffer = 0;
+        u64 indexed_buffer = 0;
+        self.world.virtual_buffers(
+          &picked_buffer,
+          &draw_buffer,
+          &seen_buffer,
+          &indices_buffer,
+          &indexed_buffer
+        );
+        // The picked clusters' expanded indices, and the indexed draws.
+        num expanded = self.graph.buffer("expanded indices", indices_buffer);
+        num expanded_draws = self.graph.buffer("expanded draws", indexed_buffer);
         num picked = self.graph.buffer("picked clusters", picked_buffer);
         num picked_draw = self.graph.buffer("picked cluster draws", draw_buffer);
         num seen = self.graph.buffer("seen clusters", seen_buffer);
@@ -222,6 +233,8 @@ impl VkGfx {
         num shadow_cull_pass = self.graph.pass("virtual shadow culling", pick_shadow_clusters);
         self.graph.computes(shadow_cull_pass, picked);
         self.graph.computes(shadow_cull_pass, picked_draw);
+        self.graph.computes(shadow_cull_pass, expanded);
+        self.graph.computes(shadow_cull_pass, expanded_draws);
         // The sun's shadow map next, then the world sampling it.
         num shadow = shadow_made.unwrap();
         let draw_shadows = fun() {
@@ -240,6 +253,8 @@ impl VkGfx {
         self.graph.writes_depth(kept_pass, kept, false);
         self.graph.draws_from(kept_pass, picked);
         self.graph.draws_from(kept_pass, picked_draw);
+        self.graph.draws_from(kept_pass, expanded);
+        self.graph.draws_from(kept_pass, expanded_draws);
         self.world.use_shadow_maps(self.graph.vk_view(shadow), self.graph.vk_view(kept));
         // Then each cluster's point lights, listed by a compute pass.
         u64 counts_buffer = 0;
@@ -261,6 +276,8 @@ impl VkGfx {
         num cull_pass = self.graph.pass("virtual culling", pick_clusters);
         self.graph.computes(cull_pass, picked);
         self.graph.computes(cull_pass, picked_draw);
+        self.graph.computes(cull_pass, expanded);
+        self.graph.computes(cull_pass, expanded_draws);
         self.graph.computes(cull_pass, seen);
         let draw_world = fun() {
           me.world.record();
@@ -268,6 +285,8 @@ impl VkGfx {
         num world_pass = self.graph.pass("world", draw_world);
         self.graph.draws_from(world_pass, picked);
         self.graph.draws_from(world_pass, picked_draw);
+        self.graph.draws_from(world_pass, expanded);
+        self.graph.draws_from(world_pass, expanded_draws);
         self.graph.reads(world_pass, shadow);
         self.graph.reads(world_pass, kept);
         self.graph.draws_from(world_pass, counts);
@@ -295,6 +314,8 @@ impl VkGfx {
         self.graph.compute_reads(occlusion_pass, depth);
         self.graph.computes(occlusion_pass, picked);
         self.graph.computes(occlusion_pass, picked_draw);
+        self.graph.computes(occlusion_pass, expanded);
+        self.graph.computes(occlusion_pass, expanded_draws);
         self.graph.computes(occlusion_pass, seen);
         let draw_rest = fun() {
           me.world.record_late();
@@ -302,6 +323,8 @@ impl VkGfx {
         num late_pass = self.graph.pass("world, late", draw_rest);
         self.graph.draws_from(late_pass, picked);
         self.graph.draws_from(late_pass, picked_draw);
+        self.graph.draws_from(late_pass, expanded);
+        self.graph.draws_from(late_pass, expanded_draws);
         self.graph.reads(late_pass, shadow);
         self.graph.reads(late_pass, kept);
         self.graph.draws_from(late_pass, counts);
