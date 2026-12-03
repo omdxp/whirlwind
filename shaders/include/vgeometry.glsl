@@ -37,6 +37,9 @@ struct VCopy {
   uint first_cluster;
   uint cluster_count;
   uint first_bit;
+  // Clusters passed over, finer than could be needed: by the camera, then
+  // each shadow cascade.
+  uvec4 skip;
 };
 
 const uint NO_BITS = 0xFFFFFFFFu;

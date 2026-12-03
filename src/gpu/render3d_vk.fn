@@ -122,6 +122,7 @@ compound VirtualDraw {
   InstanceData data;
   Vec3 center;
   f32 radius;
+  f32 scale;
 }
 
 // One queued draw, and the sphere holding it in the world.
@@ -934,7 +935,8 @@ impl Render3D {
     d.data.emissive = [0, 0, 0, 0];
     d.data.params = [0, 0.6, 1, 0];
     d.center = model.transform_point(mesh.center);
-    d.radius = mesh.radius * model.max_scale();
+    d.scale = model.max_scale();
+    d.radius = mesh.radius * d.scale;
     self.virtual_draws.push(d);
   }
 
@@ -980,12 +982,14 @@ impl Render3D {
         break;
       }
       slots[self.instance_count] = d.data;
-      self.virtual_geometry.queue(d.mesh, self.instance_count as u32);
+      self.virtual_geometry.queue(d.mesh, self.instance_count as u32, d.center, d.radius, d.scale);
       self.instance_count += 1;
     }
     ret self.virtual_geometry.record_shadow_cull(
       self.frame_sets[c.slot()],
       self.pixels_per_unit(),
+      vec3(self.block.eye[0], self.block.eye[1], self.block.eye[2]),
+      self.view_proj,
       &self.cascades.view_proj[0],
       CASCADES,
       SHADOW_SIZE

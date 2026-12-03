@@ -43,6 +43,7 @@ use std.atomic;
 use std.time;
 use pyramid_vk;
 use ..whirlwind.shadow;
+use ..whirlwind.frustum;
 use std.vec;
 use std.result;
 use std.c.mem;
@@ -79,6 +80,10 @@ const num TABLE_ROOM = 256 << 10;
 const num VERTEX_BYTES = MESH_FLOATS * 4;
 // Invocations per workgroup of the culling shader.
 const num CULL_GROUP = 64;
+// Shadow map texels a cluster's error may cover: the map is filtered over
+// three by three texels, which hides an error of two; finer costs twice
+// the clusters for a hundredth of the pixels changing.
+const f32 SHADOW_THRESHOLD = 2;
 
 // A cluster as the shaders read it.
 compound GpuCluster {
@@ -91,14 +96,20 @@ compound GpuCluster {
 }
 
 // A copy of a virtual mesh as the shaders read it: its instance in the
-// frame's instance buffer, its clusters in the pool, and where its
-// visibility bits start.
+// frame's instance buffer, its clusters in the pool, where its visibility
+// bits start, and how many of its clusters the camera, then each shadow
+// cascade, can pass over, being finer than they could need from where
+// this copy is.
 compound GpuCopy {
   u32 instance;
   u32 first_cluster;
   u32 cluster_count;
   u32 first_bit;
+  u32[4] skip;
 }
+
+// The most levels a virtual mesh has.
+const num MAX_MESH_LEVELS = 32;
 
 // The culling shader's push constants.
 compound CullPush {
@@ -133,6 +144,26 @@ pub compound GpuVirtualMesh {
   num page_count;
   Vec3 center;
   f32 radius;
+  // Its clusters come finest first: where each level starts, and the
+  // largest parent error in it.
+  num level_count;
+  num[33] level_first;
+  f32[32] level_parent_max;
+}
+
+// How many of `mesh`'s clusters can be passed over when no cluster
+// placed by `scale` needs drawing unless its parent's error covers more
+// than `threshold` at `per_unit` (pixels or texels a unit): every level
+// whose parents are all fine enough by then.
+fun clusters_to_skip(GpuVirtualMesh* mesh, f32 scale, f32 per_unit, f32 threshold) num {
+  num level = 0;
+  for level < mesh.level_count {
+    if mesh.level_parent_max[level] * scale * per_unit > threshold {
+      ret mesh.level_first[level];
+    }
+    level += 1;
+  }
+  ret mesh.cluster_count;
 }
 
 // A page as the pool knows it: where its data comes from, its size, and
@@ -164,11 +195,15 @@ compound LoaderShared {
   JobCounter pending;
 }
 
-// A copy queued this frame: its mesh, and where it is in the frame's
-// instance buffer.
+// A copy queued this frame: its mesh, where it is in the frame's
+// instance buffer, and the sphere holding it in the world and how much
+// it's scaled.
 pub compound VirtualCopy {
   GpuVirtualMesh* mesh;
   u32 instance;
+  Vec3 center;
+  f32 radius;
+  f32 scale;
 }
 
 pub compound GpuVirtualGeometry {
@@ -192,8 +227,9 @@ pub compound GpuVirtualGeometry {
   GpuBuffer[2] counts;
   u32[PHASES] last_counts;
   DepthPyramid* pyramid;
-  // Clusters in the copy with the most, this frame.
-  num widest;
+  // Clusters left to test in the copy with the most, each phase, this
+  // frame.
+  num[5] widest;
   // Each frame slot's copies.
   GpuBuffer[2] copy_buffers;
   u64 layout;
@@ -204,8 +240,11 @@ pub compound GpuVirtualGeometry {
   // Draws a cascade's picked clusters' depth into the shadow map.
   GpuPipeline shadow_pipe;
   Vec<VirtualCopy> copies;
-  // The most pixels a cluster's error may cover.
+  // The most pixels a cluster's error may cover, and the most shadow
+  // map texels: the shadow map is filtered over several texels, which
+  // hides more.
   f32 threshold;
+  f32 shadow_threshold;
   // Whether what's hidden behind nearer things is left out.
   flag occlusion;
   // Where each page is loaded, as the shaders read it; and the frames
@@ -442,6 +481,7 @@ pub fun gpu_virtual_geometry_new(
   g.table_changes.init(64);
   g.copies.init(16);
   g.threshold = 1;
+  g.shadow_threshold = SHADOW_THRESHOLD;
   g.occlusion = true;
   if !geometry_buffers(c, g) {
     g.free();
@@ -538,9 +578,17 @@ impl GpuVirtualGeometry {
     }
     GpuCluster* clusters = malloc(max(cluster_count, 1) * sizeof(GpuCluster));
     defer free(clusters);
+    out.level_count = 0;
     num i = 0;
     for i < cluster_count {
       Cluster c = source.clusters.get(i);
+      num level = min(c.level, MAX_MESH_LEVELS - 1);
+      for out.level_count <= level {
+        out.level_first[out.level_count] = i;
+        out.level_parent_max[out.level_count] = 0;
+        out.level_count += 1;
+      }
+      out.level_parent_max[level] = max(out.level_parent_max[level], c.parent_error);
       u32 child = NO_PAGE;
       if c.child_page >= 0 {
         child = (out.first_page + c.child_page) as u32;
@@ -895,10 +943,19 @@ impl GpuVirtualGeometry {
   }
 
   // Queues a copy of `mesh`, its instance already written at `instance`
-  // in the frame's instance buffer.
-  pub queue(GpuVirtualMesh* mesh, u32 instance) {
+  // in the frame's instance buffer, held in the world by the sphere at
+  // `center` of `radius` and scaled by `scale`.
+  pub queue(GpuVirtualMesh* mesh, u32 instance, Vec3 center, f32 radius, f32 scale) {
     if self.copies.len() < MAX_COPIES {
-      self.copies.push(VirtualCopy{mesh = mesh, instance = instance});
+      self.copies.push(
+        VirtualCopy{
+          mesh = mesh,
+          instance = instance,
+          center = center,
+          radius = radius,
+          scale = scale
+        }
+      );
     }
   }
 
@@ -933,6 +990,8 @@ impl GpuVirtualGeometry {
   pub record_shadow_cull(
     u64 frame_set,
     f32 pixels_per_unit,
+    Vec3 eye,
+    Mat4 view_proj,
     Mat4* light_vps,
     num cascades,
     num shadow_size
@@ -946,8 +1005,26 @@ impl GpuVirtualGeometry {
     if len(ready) > 0 {
       ret ready;
     }
+    // A cascade's view is parallel: the texels a unit spans are the same
+    // everywhere in it, its first row's length (two over its width) times
+    // half the map's width in texels.
+    f32[3] texels;
+    Frustum[3] cascade_views;
+    Frustum camera_view = frustum_of(view_proj);
+    num k = 0;
+    for k < CASCADES {
+      Mat4 vp = light_vps[min(k, cascades - 1)];
+      cascade_views[k] = frustum_of(vp);
+      f32 per_unit = vec3(vp.at(0, 0), vp.at(0, 1), vp.at(0, 2)).length();
+      texels[k] = per_unit * (shadow_size as f32) * 0.5;
+      k += 1;
+    }
     GpuCopy* out = self.copy_buffers[slot].mapped as GpuCopy*;
-    self.widest = 0;
+    num phase = 0;
+    for phase < PHASES {
+      self.widest[phase] = 0;
+      phase += 1;
+    }
     num bits = 0;
     num i = 0;
     for i < self.copies.len() {
@@ -961,13 +1038,37 @@ impl GpuVirtualGeometry {
         first_bit = bits as u32;
         bits += count;
       }
+      // Seen from as near as the copy reaches, a level whose parents
+      // are fine enough even there is never drawn.
+      f32 nearest = max((q.center - eye).length() - q.radius, 1e-4);
+      // A copy out of a view is passed over whole there.
+      num[4] skip;
+      skip[0] = count;
+      if camera_view.sees_sphere(q.center, q.radius) {
+        skip[0] = clusters_to_skip(q.mesh, q.scale, pixels_per_unit / nearest, self.threshold);
+      }
+      k = 0;
+      for k < CASCADES {
+        skip[k + 1] = count;
+        if cascade_views[k].sees_sphere(q.center, q.radius) {
+          skip[k + 1] = clusters_to_skip(q.mesh, q.scale, texels[k], self.shadow_threshold);
+        }
+        k += 1;
+      }
       out[i] = GpuCopy{
         instance = q.instance,
         first_cluster = q.mesh.first_cluster as u32,
         cluster_count = count as u32,
         first_bit = first_bit,
+        skip = [skip[0] as u32, skip[1] as u32, skip[2] as u32, skip[3] as u32],
       };
-      self.widest = max(self.widest, count);
+      self.widest[0] = max(self.widest[0], count - skip[0]);
+      self.widest[1] = self.widest[0];
+      k = 0;
+      for k < CASCADES {
+        self.widest[2 + k] = max(self.widest[2 + k], count - skip[k + 1]);
+        k += 1;
+      }
       i += 1;
     }
     // The last frame's counts kept for this slot, read once it's done;
@@ -995,7 +1096,7 @@ impl GpuVirtualGeometry {
       VK_PIPELINE_STAGE_TRANSFER_BIT,
       VK_PIPELINE_STAGE_TRANSFER_BIT
     );
-    num phase = 0;
+    phase = 0;
     for phase < PHASES {
       c.vk.CmdFillBuffer(
         cmd,
@@ -1014,15 +1115,9 @@ impl GpuVirtualGeometry {
       VK_PIPELINE_STAGE_TRANSFER_BIT,
       VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT
     );
-    // A cascade's view is parallel: the texels a unit spans are the same
-    // everywhere in it, its first row's length (two over its width) times
-    // half the map's width in texels.
-    num k = 0;
+    k = 0;
     for k < min(cascades, CASCADES) {
-      Mat4 vp = light_vps[k];
-      f32 per_unit = vec3(vp.at(0, 0), vp.at(0, 1), vp.at(0, 2)).length();
-      f32 texels = per_unit * (shadow_size as f32) * 0.5;
-      self.dispatch(frame_set, pixels_per_unit, texels, (2 + k) as u32, vp);
+      self.dispatch(frame_set, pixels_per_unit, texels[k], (2 + k) as u32, light_vps[k]);
       k += 1;
     }
     ret "";
@@ -1084,7 +1179,7 @@ impl GpuVirtualGeometry {
     CullPush push = CullPush{
       copy_count = self.copies.len() as u32,
       pixels_per_unit = pixels_per_unit,
-      threshold = self.threshold,
+      threshold = phase >= 2 ? self.shadow_threshold : self.threshold,
       max_picked = MAX_PICKED as u32,
       phase = phase,
       pyramid_width = self.pyramid.width(),
@@ -1098,7 +1193,7 @@ impl GpuVirtualGeometry {
     self.cull_pipe.push(c, &push);
     c.vk.CmdDispatch(
       c.cmd(),
-      ((self.widest + CULL_GROUP - 1) / CULL_GROUP) as u32,
+      ((self.widest[phase] + CULL_GROUP - 1) / CULL_GROUP) as u32,
       self.copies.len() as u32,
       1
     );
