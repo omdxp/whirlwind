@@ -685,7 +685,7 @@ impl VkContext {
       VK_IMAGE_LAYOUT_UNDEFINED,
       VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL,
       0,
-      VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT,
+      VK_ACCESS_COLOR_ATTACHMENT_READ_BIT | VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT,
       VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT,
       VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT
     );
@@ -1166,36 +1166,35 @@ impl VkContext {
     GpuBuffer staging = staged.unwrap();
     memcpy(staging.mapped, data, size as num);
     VkBufferCopy region = VkBufferCopy{srcOffset = 0, dstOffset = offset, size = size};
+    raw* cmd = self.frame_open ? self.cmd() : self.run_once_begin();
+    u32 reads = VK_ACCESS_VERTEX_ATTRIBUTE_READ_BIT | VK_ACCESS_INDEX_READ_BIT |
+      VK_ACCESS_SHADER_READ_BIT | VK_ACCESS_UNIFORM_READ_BIT |
+      VK_ACCESS_INDIRECT_COMMAND_READ_BIT | VK_ACCESS_TRANSFER_READ_BIT;
+    u32 uses = reads | VK_ACCESS_SHADER_WRITE_BIT | VK_ACCESS_TRANSFER_WRITE_BIT;
+    // Earlier uses of `dst` finish before the copy writes it, and the copy
+    // before anything after uses it, in this submit or a later one.
+    self.memory_barrier(
+      cmd,
+      uses,
+      VK_ACCESS_TRANSFER_WRITE_BIT,
+      VK_PIPELINE_STAGE_ALL_COMMANDS_BIT,
+      VK_PIPELINE_STAGE_TRANSFER_BIT
+    );
+    self.vk.CmdCopyBuffer(cmd, staging.buffer, dst.buffer, 1, &region);
+    self.memory_barrier(
+      cmd,
+      VK_ACCESS_TRANSFER_WRITE_BIT,
+      uses,
+      VK_PIPELINE_STAGE_TRANSFER_BIT,
+      VK_PIPELINE_STAGE_ALL_COMMANDS_BIT
+    );
     if self.frame_open {
-      raw* frame = self.cmd();
-      u32 reads = VK_ACCESS_VERTEX_ATTRIBUTE_READ_BIT | VK_ACCESS_INDEX_READ_BIT |
-        VK_ACCESS_SHADER_READ_BIT | VK_ACCESS_UNIFORM_READ_BIT |
-        VK_ACCESS_INDIRECT_COMMAND_READ_BIT | VK_ACCESS_TRANSFER_READ_BIT;
-      // Earlier reads of `dst` finish before the copy writes it, and the
-      // copy before anything after reads it.
-      self.memory_barrier(
-        frame,
-        reads | VK_ACCESS_SHADER_WRITE_BIT | VK_ACCESS_TRANSFER_WRITE_BIT,
-        VK_ACCESS_TRANSFER_WRITE_BIT,
-        VK_PIPELINE_STAGE_ALL_COMMANDS_BIT,
-        VK_PIPELINE_STAGE_TRANSFER_BIT
-      );
-      self.vk.CmdCopyBuffer(frame, staging.buffer, dst.buffer, 1, &region);
-      self.memory_barrier(
-        frame,
-        VK_ACCESS_TRANSFER_WRITE_BIT,
-        reads | VK_ACCESS_SHADER_WRITE_BIT | VK_ACCESS_TRANSFER_WRITE_BIT,
-        VK_PIPELINE_STAGE_TRANSFER_BIT,
-        VK_PIPELINE_STAGE_ALL_COMMANDS_BIT
-      );
       VkContext* me = self;
       self.later(fun() {
         me.free_buffer(&staging);
       });
       ret "";
     }
-    raw* cmd = self.run_once_begin();
-    self.vk.CmdCopyBuffer(cmd, staging.buffer, dst.buffer, 1, &region);
     self.run_once_end(cmd);
     self.free_buffer(&staging);
     ret "";
