@@ -51,6 +51,7 @@ pub compound VkGfx {
   flag taa_history;
   u32 taa_width;
   u32 taa_height;
+  u32 taa_render_w;
   // Particles living on the GPU, or nil.
   GpuParticles* particles;
   // Lit 3D meshes, or nil.
@@ -152,6 +153,7 @@ pub fun vk_gfx_open(i32 width, i32 height, str title, flag vsync, VkGfx* out) st
   out.taa_history = false;
   out.taa_width = 0;
   out.taa_height = 0;
+  out.taa_render_w = 0;
   out.particles = nil;
   out.world = nil;
   out.live = false;
@@ -237,8 +239,13 @@ impl VkGfx {
     // what it drew.
     flag sprites_clear = true;
     if self.world != nil {
-      let hdr_made = self.graph.color_target("world", HDR_FORMAT);
-      let depth_made = self.graph.depth_target("depth");
+      // The world drawn at its render size, which anti-aliasing builds
+      // up to the window's.
+      u32 render_w = 0;
+      u32 render_h = 0;
+      self.world.render_size(&render_w, &render_h);
+      let hdr_made = self.graph.color_target_sized("world", HDR_FORMAT, render_w, render_h);
+      let depth_made = self.graph.depth_target_sized("depth", render_w, render_h);
       let shadow_made = self.graph.depth_target_sized(
         "shadow",
         (SHADOW_SIZE* CASCADES) as u32,
@@ -494,12 +501,20 @@ impl VkGfx {
       ret hdr;
     }
     VkContext* c = &self.ctx;
-    // A new size starts the history over.
-    if c.extent.width != self.taa_width || c.extent.height != self.taa_height {
+    u32 render_w = 0;
+    u32 render_h = 0;
+    self.world.render_size(&render_w, &render_h);
+    // A new size, of the window or of what's drawn, starts the history
+    // over.
+    if c.extent.width != self.taa_width || c.extent.height != self.taa_height ||
+      render_w != self.taa_render_w {
       self.taa_history = false;
       self.taa_width = c.extent.width;
       self.taa_height = c.extent.height;
+      self.taa_render_w = render_w;
     }
+    flag upscaled = render_w != c.extent.width || render_h != c.extent.height;
+    Vector2 jitter = self.world.nudge();
     num write = self.taa_flip == 0 ? a.unwrap() : b.unwrap();
     num read = self.taa_flip == 0 ? b.unwrap() : a.unwrap();
     u64 hdr_view = self.graph.vk_view(hdr);
@@ -509,7 +524,7 @@ impl VkGfx {
     flag has_history = self.taa_history;
     Taa* taa = self.taa;
     let resolve = fun() {
-      taa.record(hdr_view, depth_view, read_view, reproject, has_history);
+      taa.record(hdr_view, depth_view, read_view, reproject, has_history, jitter, upscaled);
     };
     num pass = self.graph.pass("anti-aliasing", resolve);
     self.graph.reads(pass, hdr);

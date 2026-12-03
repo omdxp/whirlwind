@@ -9,6 +9,7 @@ use vkpipeline;
 use shaders;
 use ..vulkan.vk;
 use ..whirlwind.vmath;
+use ..whirlwind.types;
 use std.result;
 use std.c.mem;
 
@@ -19,6 +20,7 @@ pub const f32 TAA_BLEND = 0.1;
 compound TaaPush {
   f32[16] reproject;
   f32[4] params;
+  f32[4] upscale;
 }
 
 pub compound Taa {
@@ -120,8 +122,18 @@ impl Taa {
   // Records, in the pass drawing into the new history, the blend of this
   // frame's `current` color with the `history` before it, found through
   // `depth` and `reproject`, this frame's clip space to the last's.
-  // Without `has_history`, the frame is taken as it is.
-  pub record(u64 current, u64 depth, u64 history, Mat4 reproject, flag has_history) {
+  // Without `has_history`, the frame is taken as it is. `jitter` is how
+  // far, in clip space, the camera was nudged this frame, and `upscaled`
+  // says the world was drawn smaller than the history it builds.
+  pub record(
+    u64 current,
+    u64 depth,
+    u64 history,
+    Mat4 reproject,
+    flag has_history,
+    Vector2 jitter,
+    flag upscaled
+  ) {
     VkContext* c = self.ctx;
     u64 set = self.sets[c.slot()];
     VkDescriptorImageInfo[3] infos = [
@@ -170,7 +182,8 @@ impl Taa {
     c.vk.UpdateDescriptorSets(c.device, 3, &writes[0], 0, nil);
     TaaPush push;
     reproject.store(&push.reproject[0]);
-    push.params = [has_history ? 1 : 0, TAA_BLEND, 0, 0];
+    push.params = [has_history ? 1 : 0, TAA_BLEND, jitter.x, jitter.y];
+    push.upscale = [upscaled ? 1 : 0, 0, 0, 0];
     self.pipe.bind(c);
     self.pipe.bind_set(c, set);
     self.pipe.push(c, &push);

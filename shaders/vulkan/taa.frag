@@ -16,6 +16,9 @@ layout(push_constant) uniform Push {
   // Whether there is a history to blend with, and how much of this frame
   // goes into it.
   vec4 params;
+  // x 1 when the world was drawn smaller than the history, which this
+  // pass then builds up to full size.
+  vec4 upscale;
 } pc;
 
 layout(location = 0) out vec4 frag;
@@ -63,8 +66,16 @@ float luma(vec3 c) {
 
 void main() {
   ivec2 size = textureSize(current, 0);
-  ivec2 p = ivec2(gl_FragCoord.xy);
-  vec3 now = max(texelFetch(current, p, 0).rgb, vec3(0.0));
+  ivec2 out_size = textureSize(history, 0);
+  // Where this pixel is in what was drawn: the same pixel, or, drawn
+  // smaller, the point under it with this frame's nudge undone.
+  vec2 uv = gl_FragCoord.xy / vec2(out_size);
+  bool upscaled = pc.upscale.x > 0.5;
+  if (upscaled) {
+    uv += vec2(pc.params.z * 0.5, -pc.params.w * 0.5);
+  }
+  ivec2 p = upscaled ? clamp(ivec2(uv * vec2(size)), ivec2(0), size - 1) : ivec2(gl_FragCoord.xy);
+  vec3 now = upscaled ? max(texture(current, uv).rgb, vec3(0.0)) : max(texelFetch(current, p, 0).rgb, vec3(0.0));
   if (pc.params.x < 0.5) {
     frag = vec4(now, 1.0);
     return;
@@ -82,7 +93,9 @@ void main() {
   }
   // Where this pixel was last frame: back to the world through its depth,
   // and on through last frame's camera.
-  vec2 uv = (vec2(p) + 0.5) / vec2(size);
+  if (!upscaled) {
+    uv = (vec2(p) + 0.5) / vec2(size);
+  }
   float d = texelFetch(depth, p, 0).r;
   vec4 then = pc.reproject * vec4(uv.x * 2.0 - 1.0, 1.0 - uv.y * 2.0, d, 1.0);
   vec2 was = then.xy / then.w;

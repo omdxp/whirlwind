@@ -24,6 +24,7 @@ use ..whirlwind.frustum;
 use ..whirlwind.scene3d;
 use ..whirlwind.virtual_pages;
 use ..whirlwind.probes;
+use ..whirlwind.types;
 use std.math;
 use std.c.mem;
 use std.result;
@@ -204,10 +205,14 @@ pub compound Render3D {
   // camera of the frame before (without its nudge) and whether there is
   // one, and this frame's clip space to the last's.
   flag taa;
+  // The share of the window's width and height the world is drawn at,
+  // anti-aliasing filling in the rest over frames.
+  f32 render_scale;
   num taa_frame;
   Mat4 prev_view_proj;
   flag has_prev;
   Mat4 reproject;
+  Vector2 jitter;
   u64 material_layout;
   u64 material_pool;
   u64 sampler;
@@ -728,6 +733,7 @@ pub fun render3d_new(VkContext* c) Result<Render3D*, str> {
   memset(r, 0, sizeof(Render3D));
   r.ctx = c;
   r.taa = true;
+  r.render_scale = 1;
   r.draws.init(64);
   r.meshes.init(16);
   r.models.init(4);
@@ -1128,11 +1134,18 @@ impl Render3D {
   use_view_proj(Mat4 view_proj) {
     self.view_proj = view_proj;
     Mat4 drawn = view_proj;
+    self.jitter = Vector2{x = 0, y = 0};
     if self.taa {
       self.taa_frame += 1;
-      VkContext* c = self.ctx;
-      f32 jx = (halton(self.taa_frame, 2) - 0.5) * 2 / max(c.extent.width as f32, 1);
-      f32 jy = (halton(self.taa_frame, 3) - 0.5) * 2 / max(c.extent.height as f32, 1);
+      u32 w = 0;
+      u32 h = 0;
+      self.render_size(&w, &h);
+      // A sequence long enough to cover every pixel the world is drawn
+      // short of, when drawn smaller than the window.
+      num phase = (self.taa_frame % 32) + 1;
+      f32 jx = (halton(phase, 2) - 0.5) * 2 / (w as f32);
+      f32 jy = (halton(phase, 3) - 0.5) * 2 / (h as f32);
+      self.jitter = Vector2{x = jx, y = jy};
       drawn = mat4_translation(vec3(jx, jy, 0)) * view_proj;
     }
     Mat4 back = drawn.inverse();
@@ -1141,6 +1154,19 @@ impl Render3D {
     self.has_prev = self.taa;
     drawn.store(&self.block.view_proj[0]);
     back.store(&self.block.inv_view_proj[0]);
+  }
+
+  // The size the world is drawn at: the window's, scaled by the render
+  // scale.
+  pub render_size(u32* width, u32* height) {
+    VkContext* c = self.ctx;
+    *width = max(((c.extent.width as f32) * self.render_scale) as u32, 1);
+    *height = max(((c.extent.height as f32) * self.render_scale) as u32, 1);
+  }
+
+  // This frame's nudge of the camera, in clip space.
+  pub nudge() Vector2 {
+    ret self.jitter;
   }
 
   // Whether the world is anti-aliased over time, and from this frame's
@@ -1492,8 +1518,11 @@ impl Render3D {
   upload_frame() {
     VkContext* c = self.ctx;
     num slot = c.slot();
-    self.block.screen[0] = c.extent.width as f32;
-    self.block.screen[1] = c.extent.height as f32;
+    u32 w = 0;
+    u32 h = 0;
+    self.render_size(&w, &h);
+    self.block.screen[0] = w as f32;
+    self.block.screen[1] = h as f32;
     self.block.light_info[0] = self.lights.len() as u32;
     memcpy(self.frames[slot].mapped, &self.block, sizeof(FrameBlock));
     if self.lights.len() > 0 {
@@ -1560,7 +1589,10 @@ impl Render3D {
 
   // Pixels a unit spans one unit away from the camera.
   pixels_per_unit() f32 {
-    ret self.ctx.extent.height as f32 * 0.5 * self.focal;
+    u32 w = 0;
+    u32 h = 0;
+    self.render_size(&w, &h);
+    ret h as f32 * 0.5 * self.focal;
   }
 
   // Records, in the compute pass being recorded, the depth pyramid built
@@ -1568,12 +1600,15 @@ impl Render3D {
   // clusters it doesn't hide that the world pass didn't draw.
   pub record_virtual_occlusion(u64 depth_view) {
     VkContext* c = self.ctx;
+    u32 w = 0;
+    u32 h = 0;
+    self.render_size(&w, &h);
     self.virtual_geometry.record_occlusion(
       self.frame_sets[c.slot()],
       self.pixels_per_unit(),
       depth_view,
-      c.extent.width,
-      c.extent.height
+      w,
+      h
     );
   }
 
@@ -1595,9 +1630,14 @@ impl Render3D {
       self.instance_count += 1;
     }
     self.decide_redraw(self.kept_views[c.slot()]);
+    u32 w = 0;
+    u32 h = 0;
+    self.render_size(&w, &h);
     ret self.virtual_geometry.record_shadow_cull(
       self.frame_sets[c.slot()],
       self.pixels_per_unit(),
+      w,
+      h,
       vec3(self.block.eye[0], self.block.eye[1], self.block.eye[2]),
       self.view_proj,
       &self.cascades.view_proj[0],
@@ -2081,6 +2121,11 @@ impl Render3D as Scene3D {
       self.probe_grid.free();
       self.probe_grid = probe_grid(PROBES_X, PROBES_Y, PROBES_Z, spacing);
     }
+  }
+
+  pub render_scale(f32 scale) {
+    self.render_scale = clamp(scale, 0.25, 1);
+    self.has_prev = false;
   }
 
   pub antialiasing(flag on) {
