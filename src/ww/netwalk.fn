@@ -33,6 +33,7 @@ use ..whirlwind.terrain;
 use ..whirlwind.cells;
 use ..whirlwind.ground;
 use ..whirlwind.jobs;
+use ..whirlwind.terrain_view;
 use walk;
 use fox;
 use std.net;
@@ -52,9 +53,14 @@ const f64 STEP_SECONDS = 1.0 / 60.0;
 // Network ids: crates by their place in the level, players above these.
 const num PLAYER_ID = 100000;
 // On a scene's terrain: how far around each player the server keeps the
-// ground in its physics world, and how finely.
+// ground in its physics world, and how finely; a client keeps its own
+// player's the same way, so it predicts where the server will hold it.
 const f32 GROUND_RADIUS = 200;
 const num GROUND_QUADS = 64;
+// How far ahead a player's ground must be loaded for it to walk on.
+const f32 GROUND_AHEAD = 4;
+// How far around your player a window draws the ground fine.
+const f32 VIEW_RADIUS = 700;
 
 pub compound NetWalkStats {
   num frames;
@@ -166,6 +172,15 @@ fun read_position(Blob b) Vec3 {
   f32 y = r.get_f32();
   f32 z = r.get_f32();
   ret vec3(x, y, z);
+}
+
+// `wish`, or standing still when the ground a step ahead of `at` hasn't
+// loaded yet: the same rule on the server and in a client's prediction.
+fun held(GroundStreamer* ground, Vec3 at, Vec3 wish) Vec3 {
+  if !ground.ready_at(at.x() + wish.x() * GROUND_AHEAD, at.z() + wish.z() * GROUND_AHEAD) {
+    ret vec3_splat(0);
+  }
+  ret wish;
 }
 
 impl WalkServer {
@@ -292,11 +307,7 @@ impl WalkServer {
         }
         Vec3 wish = pl.current.wish;
         if self.ground != nil {
-          // Held still where the ground ahead hasn't loaded yet.
-          Vec3 at = pl.walker.position(p);
-          if !self.ground.ready_at(at.x() + wish.x() * 4, at.z() + wish.z() * 4) {
-            wish = vec3_splat(0);
-          }
+          wish = held(self.ground, pl.walker.position(p), wish);
         }
         pl.walker.step(p, wish, pl.current.jump, dt);
       }
@@ -912,13 +923,18 @@ fun blend_crate(ReplicationClient* view, Moment m, num id, Vec3* at, Quat* turn)
 
 // Your own player, moved by your inputs at once instead of a round trip
 // later. It walks a copy of the level's still boxes in a world of its own,
-// and each time a snapshot arrives it goes back to where the server had
-// it, then replays the inputs the server hadn't moved it by yet. Where
-// the replay lands differs from where it was drawn only when the
-// prediction was wrong; that difference is eased out over a few frames
-// rather than jumped.
+// on terrain the ground streamed around it, and each time a snapshot
+// arrives it goes back to where the server had it, then replays the
+// inputs the server hadn't moved it by yet. Where the replay lands
+// differs from where it was drawn only when the prediction was wrong;
+// that difference is eased out over a few frames rather than jumped.
 compound Predictor {
   PhysicsEngine* world;
+  // On a scene's terrain, the ground around your player; nil without.
+  Terrain* terrain;
+  JobSystem* workers;
+  GroundStreamer* ground;
+  Vec<CellViewer> viewers;
   Walker walker;
   flag ready;
   // The snapshot last caught up with.
@@ -947,6 +963,27 @@ fun predictor_open(Predictor* pr, Scene* scene) str {
       _ = pr.world.add(d);
     }
   }
+  pr.terrain = nil;
+  pr.workers = nil;
+  pr.ground = nil;
+  pr.viewers.init(1);
+  pr.viewers.push(CellViewer{x = scene.spawn.x(), z = scene.spawn.z()});
+  if scene.has_terrain {
+    SceneTerrain st = scene.terrain;
+    pr.terrain = malloc(sizeof(Terrain));
+    *pr.terrain = terrain_new(st.seed, st.height, st.scale, st.octaves);
+    pr.workers = job_system_new(2);
+    f32 side = (st.cells as f32) * st.cell_size;
+    pr.ground = malloc(sizeof(GroundStreamer));
+    *pr.ground = ground_streamer(
+      pr.terrain,
+      cell_grid(st.cells, st.cell_size, -side / 2, -side / 2),
+      GROUND_RADIUS,
+      GROUND_QUADS,
+      pr.world,
+      pr.workers
+    );
+  }
   CharacterDesc body = character_desc(scene.spawn);
   body.height = 1;
   body.radius = 0.3;
@@ -961,10 +998,24 @@ fun predictor_open(Predictor* pr, Scene* scene) str {
 }
 
 impl Predictor {
-  // Moves by `input`, the one just sent.
+  // `wish` as the server will move by it: held still at the edge of
+  // ground not yet loaded.
+  holding(Vec3 wish) Vec3 {
+    if self.ground == nil {
+      ret wish;
+    }
+    ret held(self.ground, self.walker.position(self.world), wish);
+  }
+
+  // Moves by `input`, the one just sent, streaming the ground around it.
   advance(Input input, f32 dt) {
+    if self.ground != nil && self.ready {
+      Vec3 at = self.walker.position(self.world);
+      self.viewers.set(0, CellViewer{x = at.x(), z = at.z()});
+      self.ground.update(&self.viewers);
+    }
     if self.ready {
-      self.walker.step(self.world, input.wish, input.jump, dt);
+      self.walker.step(self.world, self.holding(input.wish), input.jump, dt);
     }
   }
 
@@ -988,7 +1039,7 @@ impl Predictor {
     );
     for input : me.sent {
       if input.seq > applied {
-        self.walker.step(self.world, input.wish, input.jump, STEP_SECONDS as f32);
+        self.walker.step(self.world, self.holding(input.wish), input.jump, STEP_SECONDS as f32);
       }
     }
     Vec3 after = self.walker.position(self.world);
@@ -1008,9 +1059,18 @@ impl Predictor {
   }
 
   close() {
+    if self.ground != nil {
+      self.ground.free();
+      free(self.ground);
+      free(self.terrain);
+    }
+    self.viewers.free();
     self.world.remove_character(self.walker.body);
     physics_close(self.world);
     free(self.world);
+    if self.workers != nil {
+      self.workers.free();
+    }
   }
 }
 
@@ -1114,6 +1174,37 @@ pub fun run_netwalk_window(
   Vec3* mine = malloc(sizeof(Vec3));
   defer free(mine);
   *mine = nw.scene.spawn;
+  // On terrain, its ground drawn around your player, out to the world's
+  // edge through the fog.
+  TerrainView* ground_view = nil;
+  f32 far = 200;
+  Vec<CellViewer>* viewers = malloc(sizeof(Vec<CellViewer>));
+  defer free(viewers);
+  viewers.init(1);
+  defer viewers.free();
+  viewers.push(CellViewer{x = mine.x(), z = mine.z()});
+  if nw.scene.has_terrain {
+    SceneTerrain st = nw.scene.terrain;
+    f32 side = (st.cells as f32) * st.cell_size;
+    let viewed = terrain_view(
+      r,
+      predicted.terrain,
+      cell_grid(st.cells, st.cell_size, -side / 2, -side / 2),
+      VIEW_RADIUS,
+      predicted.workers,
+      terrain_look()
+    );
+    if viewed.is_err() {
+      host.close();
+      stats.frames = NO_WINDOW;
+      stats.error = viewed.unwrap_err();
+      ret stats;
+    }
+    ground_view = viewed.unwrap();
+    far = side * 1.5;
+    r.shadow_distance(150);
+    r.fog(1.3 / VIEW_RADIUS, 0.004);
+  }
   Gfx gfx = host.gfx();
 
   let on_step = fun(f32 dt) {
@@ -1188,9 +1279,14 @@ pub fun run_netwalk_window(
       0.95,
       gfx.width() / gfx.height(),
       0.1,
-      200,
+      far,
       eye
     );
+    if ground_view != nil {
+      viewers.set(0, CellViewer{x = mine.x(), z = mine.z()});
+      ground_view.update(viewers);
+      ground_view.draw();
+    }
     num k = 0;
     for b : nw.scene.boxes {
       if b.moves {
@@ -1269,6 +1365,9 @@ pub fun run_netwalk_window(
   }
   moves.free();
   facing.free();
+  if ground_view != nil {
+    ground_view.free();
+  }
   r.unload_mesh(cube);
   fox.free(r);
   host.close();
