@@ -32,6 +32,7 @@ use ..whirlwind.vmath;
 use ..whirlwind.mesh;
 use ..whirlwind.cluster;
 use ..whirlwind.virtual_mesh;
+use ..whirlwind.virtual_pages;
 use ..whirlwind.ranges;
 use ..whirlwind.residency;
 use pyramid_vk;
@@ -128,12 +129,13 @@ pub compound GpuVirtualMesh {
   f32 radius;
 }
 
-// A page's triangles, kept here to load whenever it's wanted: its
-// corners, as vertex numbers within the page, and its vertices; and
-// where they're loaded in the pool, or -1.
+// A page as the pool knows it: where its data comes from, its size, and
+// where it's loaded, or -1.
 compound PageData {
-  Vec<u32> corners;
-  Vec<f32> vertices;
+  VirtualPages* source;
+  num local;
+  num corner_count;
+  num vertex_count;
   num corner_first;
   num vertex_first;
 }
@@ -198,6 +200,8 @@ pub compound GpuVirtualGeometry {
   Vec<VkBufferCopy> to_corners;
   Vec<VkBufferCopy> to_vertices;
   Vec<VkBufferCopy> to_table;
+  // A page's data as read, before it's staged.
+  Vec<u8> page_bytes;
   // This frame's page table changes, one per page, the last made for a
   // page standing: its number, first corner and first vertex.
   Vec<u32> table_changes;
@@ -397,6 +401,7 @@ pub fun gpu_virtual_geometry_new(
   g.vertex_slots = ranges(MAX_VIRTUAL_VERTICES);
   g.page_slots = ranges(MAX_VIRTUAL_PAGES);
   g.pages.init(64);
+  g.page_bytes.init(65536);
   g.residency = residency_new(MAX_VIRTUAL_CORNERS * 4 + MAX_VIRTUAL_VERTICES* VERTEX_BYTES);
   g.to_corners.init(64);
   g.to_vertices.init(64);
@@ -471,121 +476,78 @@ pub fun gpu_virtual_geometry_new(
 }
 
 impl GpuVirtualGeometry {
-  // Places `vm`, built from `m`, in the pool: its clusters on the GPU
-  // now, its pages kept here to load as they're wanted, the coarsest
-  // straight away.
-  pub upload(VirtualMesh* vm, MeshData* m) Result<GpuVirtualMesh, str> {
-    ClusterSet* set = &vm.set;
-    num cluster_count = set.clusters.len();
+  // Places the virtual mesh cut into `source` in the pool: its clusters
+  // on the GPU now, its pages read from `source` as they're wanted, the
+  // coarsest straight away. `source` must outlive the mesh's upload.
+  pub upload(VirtualPages* source) Result<GpuVirtualMesh, str> {
+    num cluster_count = source.clusters.len();
+    num page_count = source.page_count();
     GpuVirtualMesh out;
     out.cluster_count = cluster_count;
-    out.page_count = vm.page_count;
+    out.page_count = page_count;
+    out.center = source.center;
+    out.radius = source.radius;
     out.first_cluster = self.cluster_slots.take(cluster_count);
-    out.first_page = self.page_slots.take(vm.page_count);
+    out.first_page = self.page_slots.take(page_count);
     if out.first_cluster < 0 || out.first_page < 0 {
       if out.first_cluster >= 0 {
         self.cluster_slots.give(out.first_cluster, cluster_count);
       }
       if out.first_page >= 0 {
-        self.page_slots.give(out.first_page, vm.page_count);
+        self.page_slots.give(out.first_page, page_count);
       }
       ret .Err("the virtual geometry pool is full");
     }
-    m.bounding_sphere(&out.center, &out.radius);
-    for self.pages.len() < out.first_page + vm.page_count {
-      PageData empty;
-      empty.corners.init(0);
-      empty.vertices.init(0);
-      empty.corner_first = -1;
-      empty.vertex_first = -1;
-      self.pages.push(empty);
+    for self.pages.len() < out.first_page + page_count {
+      self.pages.push(PageData{source = nil, corner_first = -1, vertex_first = -1});
     }
-    // Each page's own vertices, numbered within the page, and each of its
-    // clusters' corners counted from the page's first.
-    Vec<num> local;
-    local.init(m.vertex_count());
-    local.resize(m.vertex_count(), -1);
-    defer local.free();
     GpuCluster* clusters = malloc(max(cluster_count, 1) * sizeof(GpuCluster));
     defer free(clusters);
+    num i = 0;
+    for i < cluster_count {
+      Cluster c = source.clusters.get(i);
+      u32 child = NO_PAGE;
+      if c.child_page >= 0 {
+        child = (out.first_page + c.child_page) as u32;
+      }
+      Vec3 pc = c.parent_center;
+      clusters[i] = GpuCluster{
+        bounds = [c.center.x(), c.center.y(), c.center.z(), c.radius],
+        cone = [c.axis.x(), c.axis.y(), c.axis.z(), c.spread],
+        self_sphere = [c.error_center.x(), c.error_center.y(), c.error_center.z(), c.error_radius],
+        parent_sphere = [pc.x(), pc.y(), pc.z(), c.parent_radius],
+        errors = [c.error, c.parent_error, 0, 0],
+        meta = [
+          source.page_corners.get(i) as u32,
+          c.triangle_count as u32,
+          (out.first_page + c.page) as u32,
+          child
+        ],
+      };
+      i += 1;
+    }
+    Vec<num> parents;
+    parents.init(4);
+    defer parents.free();
     num p = 0;
-    for p < vm.page_count {
-      PageData* page = self.pages.get_ptr(out.first_page + p);
-      page.corners.clear();
-      page.vertices.clear();
-      page.corner_first = -1;
-      page.vertex_first = -1;
-      num i = 0;
-      for i < cluster_count {
-        Cluster* c = set.clusters.get_ptr(i);
-        if c.page == p {
-          u32 child = NO_PAGE;
-          if c.child_page >= 0 {
-            child = (out.first_page + c.child_page) as u32;
-          }
-          Vec3 pc = c.parent_center;
-          clusters[i] = GpuCluster{
-            bounds = [c.center.x(), c.center.y(), c.center.z(), c.radius],
-            cone = [c.axis.x(), c.axis.y(), c.axis.z(), c.spread],
-            self_sphere = [c.error_center.x(), c.error_center.y(), c.error_center.z(), c.error_radius],
-            parent_sphere = [pc.x(), pc.y(), pc.z(), c.parent_radius],
-            errors = [c.error, c.parent_error, 0, 0],
-            meta = [
-              page.corners.len() as u32,
-              c.triangle_count as u32,
-              (out.first_page + p) as u32,
-              child
-            ],
-          };
-          num t = 0;
-          for t < c.triangle_count {
-            num k = 0;
-            for k < 3 {
-              num v = set.corner(c, t, k) as num;
-              if local.get(v) < 0 {
-                local.set(v, page.vertices.len() / MESH_FLOATS);
-                num f = 0;
-                for f < MESH_FLOATS {
-                  page.vertices.push(m.vertices.get(v * MESH_FLOATS + f));
-                  f += 1;
-                }
-              }
-              page.corners.push(local.get(v) as u32);
-              k += 1;
-            }
-            t += 1;
-          }
+    for p < page_count {
+      PageInfo info = source.pages.get(p);
+      self.pages.set(
+        out.first_page + p,
+        PageData{
+          source = source,
+          local = p,
+          corner_count = info.corner_count,
+          vertex_count = info.vertex_count,
+          corner_first = -1,
+          vertex_first = -1
         }
-        i += 1;
+      );
+      parents.clear();
+      for q : info.parents {
+        parents.push(out.first_page + q);
       }
-      // Numbered afresh for the next page.
-      num i2 = 0;
-      for i2 < cluster_count {
-        Cluster* c = set.clusters.get_ptr(i2);
-        if c.page == p {
-          num t = 0;
-          for t < c.triangle_count {
-            num k = 0;
-            for k < 3 {
-              local.set(set.corner(c, t, k) as num, -1);
-              k += 1;
-            }
-            t += 1;
-          }
-        }
-        i2 += 1;
-      }
-      Vec<num> parents;
-      parents.init(4);
-      vm.parent_pages(p, &parents);
-      num k = 0;
-      for k < parents.len() {
-        parents.set(k, out.first_page + parents.get(k));
-        k += 1;
-      }
-      num cost = page.corners.len() * 4 + page.vertices.len() * 4;
-      self.residency.add(out.first_page + p, &parents, cost, p == vm.page_count - 1);
-      parents.free();
+      self.residency.add(out.first_page + p, &parents, info.bytes(), p == source.root_page());
       p += 1;
     }
     str up = self.ctx.upload_into(
@@ -641,9 +603,9 @@ impl GpuVirtualGeometry {
     }
     self.stage_table(id, NO_PAGE, NO_PAGE);
     num corners = page.corner_first;
-    num corner_count = page.corners.len();
+    num corner_count = page.corner_count;
     num vertices = page.vertex_first;
-    num vertex_count = page.vertices.len() / MESH_FLOATS;
+    num vertex_count = page.vertex_count;
     page.corner_first = -1;
     page.vertex_first = -1;
     GpuVirtualGeometry* me = self;
@@ -688,8 +650,8 @@ impl GpuVirtualGeometry {
   // false when there's no room for it.
   load_page(num id) flag {
     PageData* page = self.pages.get_ptr(id);
-    num corner_count = page.corners.len();
-    num vertex_count = page.vertices.len() / MESH_FLOATS;
+    num corner_count = page.corner_count;
+    num vertex_count = page.vertex_count;
     // Room is kept for the page table's changes, staged last.
     num bytes = corner_count * 4 + vertex_count * VERTEX_BYTES + 64 + TABLE_ROOM;
     if self.staged + bytes > STAGING_BYTES {
@@ -706,9 +668,14 @@ impl GpuVirtualGeometry {
       }
       ret false;
     }
-    _ = self.stage(page.corners.data as raw*, corner_count * 4, &self.to_corners, corners * 4);
+    if !page.source.read_page(page.local, &self.page_bytes) {
+      self.corner_slots.give(corners, corner_count);
+      self.vertex_slots.give(vertices, vertex_count);
+      ret false;
+    }
+    _ = self.stage(self.page_bytes.data as raw*, corner_count * 4, &self.to_corners, corners * 4);
     _ = self.stage(
-      page.vertices.data as raw*,
+      &self.page_bytes.data[corner_count * 4] as raw*,
       vertex_count * VERTEX_BYTES,
       &self.to_vertices,
       vertices * VERTEX_BYTES
@@ -1131,11 +1098,8 @@ impl GpuVirtualGeometry {
     self.corner_slots.free();
     self.vertex_slots.free();
     self.page_slots.free();
-    for page : self.pages {
-      page.corners.free();
-      page.vertices.free();
-    }
     self.pages.free();
+    self.page_bytes.free();
     self.residency.free();
     self.to_corners.free();
     self.to_vertices.free();
