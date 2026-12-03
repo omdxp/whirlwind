@@ -21,8 +21,10 @@
 // are loaded a page at a time (see `virtual_mesh`), within a budget: the
 // culling shader marks the pages it would draw finer from and those it
 // draws from, and each frame the pages wanted are loaded and those unused
-// longest dropped (see `residency`). Pages travel through a per-frame
-// staging buffer, copied into place at the start of the frame's culling.
+// longest dropped (see `residency`). A page is read on a loader thread,
+// then placed through a per-frame staging buffer, copied into place at
+// the start of a frame's culling; until then the coarser clusters above
+// it are drawn.
 
 use vkcontext;
 use vkpipeline;
@@ -35,6 +37,10 @@ use ..whirlwind.virtual_mesh;
 use ..whirlwind.virtual_pages;
 use ..whirlwind.ranges;
 use ..whirlwind.residency;
+use ..whirlwind.jobs;
+use std.sync;
+use std.atomic;
+use std.time;
 use pyramid_vk;
 use ..whirlwind.shadow;
 use std.vec;
@@ -130,7 +136,8 @@ pub compound GpuVirtualMesh {
 }
 
 // A page as the pool knows it: where its data comes from, its size, and
-// where it's loaded, or -1.
+// where it's loaded, or -1. Its generation goes up whenever it's dropped,
+// so a read started before that is thrown away when it comes back.
 compound PageData {
   VirtualPages* source;
   num local;
@@ -138,6 +145,23 @@ compound PageData {
   num vertex_count;
   num corner_first;
   num vertex_first;
+  num generation;
+}
+
+// A page's data read by the loader, for the generation it was read for.
+compound PageRead {
+  num page;
+  num generation;
+  Vec<u8> bytes;
+  flag ok;
+}
+
+// What the loader thread hands back: the reads finished, under a lock,
+// and how many are still going.
+compound LoaderShared {
+  Mutex lock;
+  Vec<PageRead> done;
+  JobCounter pending;
 }
 
 // A copy queued this frame: its mesh, and where it is in the frame's
@@ -200,8 +224,12 @@ pub compound GpuVirtualGeometry {
   Vec<VkBufferCopy> to_corners;
   Vec<VkBufferCopy> to_vertices;
   Vec<VkBufferCopy> to_table;
-  // A page's data as read, before it's staged.
-  Vec<u8> page_bytes;
+  // Reads one page at a time: on Windows, reads of one file mustn't
+  // overlap.
+  JobSystem* loader;
+  LoaderShared* shared;
+  // Reads back but not placed yet, for want of room this frame.
+  Vec<PageRead> waiting;
   // This frame's page table changes, one per page, the last made for a
   // page standing: its number, first corner and first vertex.
   Vec<u32> table_changes;
@@ -401,7 +429,12 @@ pub fun gpu_virtual_geometry_new(
   g.vertex_slots = ranges(MAX_VIRTUAL_VERTICES);
   g.page_slots = ranges(MAX_VIRTUAL_PAGES);
   g.pages.init(64);
-  g.page_bytes.init(65536);
+  g.waiting.init(16);
+  g.loader = job_system_new(1);
+  g.shared = malloc(sizeof(LoaderShared));
+  g.shared.lock = mutex_new();
+  g.shared.done.init(16);
+  g.shared.pending = job_counter();
   g.residency = residency_new(MAX_VIRTUAL_CORNERS * 4 + MAX_VIRTUAL_VERTICES* VERTEX_BYTES);
   g.to_corners.init(64);
   g.to_vertices.init(64);
@@ -499,7 +532,9 @@ impl GpuVirtualGeometry {
       ret .Err("the virtual geometry pool is full");
     }
     for self.pages.len() < out.first_page + page_count {
-      self.pages.push(PageData{source = nil, corner_first = -1, vertex_first = -1});
+      self.pages.push(
+        PageData{source = nil, corner_first = -1, vertex_first = -1, generation = 0}
+      );
     }
     GpuCluster* clusters = malloc(max(cluster_count, 1) * sizeof(GpuCluster));
     defer free(clusters);
@@ -540,7 +575,8 @@ impl GpuVirtualGeometry {
           corner_count = info.corner_count,
           vertex_count = info.vertex_count,
           corner_first = -1,
-          vertex_first = -1
+          vertex_first = -1,
+          generation = self.pages.get(out.first_page + p).generation + 1
         }
       );
       parents.clear();
@@ -563,7 +599,10 @@ impl GpuVirtualGeometry {
   }
 
   // Gives the pool back what `m` took, once no frame in flight draws it.
+  // Reads of its pages still going are waited for first: they read from
+  // its source.
   pub unload(GpuVirtualMesh* m) {
+    self.drain_loader();
     GpuVirtualMesh gone = *m;
     Vec<num> dropped;
     dropped.init(4);
@@ -594,10 +633,19 @@ impl GpuVirtualGeometry {
     ret self.residency.used;
   }
 
+  // Waits for every read the loader has, leaving them all to its own
+  // thread.
+  drain_loader() {
+    for self.shared.pending.left.load() > 0 {
+      sleep_ms(1);
+    }
+  }
+
   // Marks page `id` not loaded, and gives its space back once no frame
-  // in flight reads it.
+  // in flight reads it; a read of it still going is thrown away.
   drop_page(num id) {
     PageData* page = self.pages.get_ptr(id);
+    page.generation += 1;
     if page.corner_first < 0 {
       ret;
     }
@@ -646,10 +694,35 @@ impl GpuVirtualGeometry {
     self.table_changes.push(vertex);
   }
 
-  // Loads page `id` into the pool by way of this frame's staging buffer;
-  // false when there's no room for it.
-  load_page(num id) flag {
-    PageData* page = self.pages.get_ptr(id);
+  // Starts reading page `id` on the loader thread.
+  request_page(num id) {
+    PageData page = self.pages.get(id);
+    LoaderShared* shared = self.shared;
+    VirtualPages* source = page.source;
+    num local = page.local;
+    num generation = page.generation;
+    self.loader.submit(fun() {
+      PageRead read = PageRead{page = id, generation = generation, ok = false};
+      read.bytes.init(0);
+      read.ok = source.read_page(local, &read.bytes);
+      _ = shared.lock.lock();
+      shared.done.push(read);
+      _ = shared.lock.unlock();
+    }, &shared.pending);
+  }
+
+  // Places a page read into the pool by way of this frame's staging
+  // buffer: true when it's placed or no longer wanted, false when
+  // there's no room for it this frame.
+  place_page(PageRead* read) flag {
+    PageData* page = self.pages.get_ptr(read.page);
+    if read.generation != page.generation || !self.residency.is_loading(read.page) {
+      ret true;
+    }
+    if !read.ok {
+      self.residency.undo_load(read.page);
+      ret true;
+    }
     num corner_count = page.corner_count;
     num vertex_count = page.vertex_count;
     // Room is kept for the page table's changes, staged last.
@@ -668,22 +741,42 @@ impl GpuVirtualGeometry {
       }
       ret false;
     }
-    if !page.source.read_page(page.local, &self.page_bytes) {
-      self.corner_slots.give(corners, corner_count);
-      self.vertex_slots.give(vertices, vertex_count);
-      ret false;
-    }
-    _ = self.stage(self.page_bytes.data as raw*, corner_count * 4, &self.to_corners, corners * 4);
+    _ = self.stage(read.bytes.data as raw*, corner_count * 4, &self.to_corners, corners * 4);
     _ = self.stage(
-      &self.page_bytes.data[corner_count * 4] as raw*,
+      &read.bytes.data[corner_count * 4] as raw*,
       vertex_count * VERTEX_BYTES,
       &self.to_vertices,
       vertices * VERTEX_BYTES
     );
-    self.stage_table(id, corners as u32, vertices as u32);
+    self.stage_table(read.page, corners as u32, vertices as u32);
     page.corner_first = corners;
     page.vertex_first = vertices;
+    self.residency.arrived(read.page);
     ret true;
+  }
+
+  // Places what the loader has read since last frame, and what didn't
+  // fit then, as far as this frame has room.
+  place_reads() {
+    _ = self.shared.lock.lock();
+    for d : self.shared.done {
+      self.waiting.push(d);
+    }
+    self.shared.done.clear();
+    _ = self.shared.lock.unlock();
+    num kept = 0;
+    num i = 0;
+    for i < self.waiting.len() {
+      PageRead* read = self.waiting.get_ptr(i);
+      if self.place_page(read) {
+        read.bytes.free();
+      } else {
+        self.waiting.set(kept, *read);
+        kept += 1;
+      }
+      i += 1;
+    }
+    self.waiting.resize(kept, PageRead{page = 0});
   }
 
   // Starts a frame: this slot's last frame is done, so the counts it
@@ -721,14 +814,13 @@ impl GpuVirtualGeometry {
     Vec<num> evictions;
     evictions.init(16);
     defer evictions.free();
+    self.place_reads();
     self.residency.plan(self.frame, MAX_LOADS, &loads, &evictions);
     for e : evictions {
       self.drop_page(e);
     }
     for l : loads {
-      if !self.load_page(l) {
-        self.residency.undo_load(l);
-      }
+      self.request_page(l);
     }
   }
 
@@ -1099,7 +1191,21 @@ impl GpuVirtualGeometry {
     self.vertex_slots.free();
     self.page_slots.free();
     self.pages.free();
-    self.page_bytes.free();
+    if self.loader != nil {
+      self.drain_loader();
+      self.loader.free();
+    }
+    for w : self.waiting {
+      w.bytes.free();
+    }
+    self.waiting.free();
+    if self.shared != nil {
+      for d : self.shared.done {
+        d.bytes.free();
+      }
+      self.shared.done.free();
+      free(self.shared);
+    }
     self.residency.free();
     self.to_corners.free();
     self.to_vertices.free();

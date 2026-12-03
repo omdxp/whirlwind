@@ -3,6 +3,10 @@
 // and when the budget is spent the pages unused the longest make room,
 // any page's children going before it. Nothing here touches memory;
 // callers move the data for what `plan` decides.
+//
+// A page `plan` starts loading is only loading until the caller says its
+// data has `arrived`: its cost is counted and its parents are kept from
+// the start, but its own children wait for it to arrive.
 
 use std.vec;
 use std.math;
@@ -18,6 +22,8 @@ pub compound PageState {
   // What it costs loaded, in whatever unit the budget is in.
   num cost;
   flag loaded;
+  // Started loading, its data not here yet.
+  flag loading;
   // Always loaded, and never made room by.
   flag pinned;
   flag removed;
@@ -58,6 +64,7 @@ impl Residency {
     p.loaded_children = 0;
     p.cost = cost;
     p.loaded = false;
+    p.loading = false;
     p.pinned = pinned;
     p.removed = false;
     p.last_used = -1000;
@@ -68,7 +75,7 @@ impl Residency {
   // can go.
   pub remove(num id, Vec<num>* evicted) {
     PageState* p = self.pages.get_ptr(id);
-    if p.loaded {
+    if p.loaded || p.loading {
       self.unload(id);
       evicted.push(id);
     }
@@ -93,6 +100,19 @@ impl Residency {
     ret self.pages.get(id).loaded;
   }
 
+  pub is_loading(num id) flag {
+    ret self.pages.get(id).loading;
+  }
+
+  // Page `id`, which `plan` started loading, has its data here.
+  pub arrived(num id) {
+    PageState* p = self.pages.get_ptr(id);
+    if p.loading {
+      p.loading = false;
+      p.loaded = true;
+    }
+  }
+
   // True when every page `id` needs is loaded.
   parents_loaded(num id) flag {
     for q : self.pages.get(id).parents {
@@ -105,7 +125,7 @@ impl Residency {
 
   load(num id) {
     PageState* p = self.pages.get_ptr(id);
-    p.loaded = true;
+    p.loading = true;
     self.used += p.cost;
     for q : p.parents {
       self.pages.get_ptr(q).loaded_children += 1;
@@ -115,6 +135,7 @@ impl Residency {
   unload(num id) {
     PageState* p = self.pages.get_ptr(id);
     p.loaded = false;
+    p.loading = false;
     self.used -= p.cost;
     for q : p.parents {
       self.pages.get_ptr(q).loaded_children -= 1;
@@ -150,7 +171,7 @@ impl Residency {
       num i = 0;
       for i < self.pages.len() && loads.len() < max_loads {
         PageState p = self.pages.get(i);
-        flag candidate = !p.removed && !p.loaded &&
+        flag candidate = !p.removed && !p.loaded && !p.loading &&
           (pass == 0 ? p.pinned : frame - p.last_wanted <= RECENT_FRAMES);
         if candidate && self.parents_loaded(i) {
           flag room = true;
@@ -177,7 +198,8 @@ impl Residency {
   // Takes back a load `plan` decided that couldn't be carried out, such
   // as for want of space.
   pub undo_load(num id) {
-    if self.pages.get(id).loaded {
+    PageState p = self.pages.get(id);
+    if p.loaded || p.loading {
       self.unload(id);
     }
   }
@@ -187,6 +209,14 @@ impl Residency {
       p.parents.free();
     }
     self.pages.free();
+  }
+}
+
+// Marks every page in `loads` arrived, as a caller does once their data
+// is in place.
+fun arrive_all(Residency* r, Vec<num>* loads) {
+  for id : *loads {
+    r.arrived(id);
   }
 }
 
@@ -219,11 +249,21 @@ test "pinned pages load first, and a page only after its parents" {
   r.wanted(2, 1);
   r.plan(1, 8, &loads, &gone);
   assert loads.len() == 1 && loads.get(0) == 0, "expected only the pinned root";
+  // Until the root arrives, nothing under it starts.
   r.wanted(1, 2);
-  r.wanted(2, 2);
   loads.clear();
   r.plan(2, 8, &loads, &gone);
-  assert loads.len() == 2 && loads.get(0) == 1 && loads.get(1) == 2, "expected parent then child";
+  assert loads.len() == 0, "expected the child to wait for its parent's data";
+  r.arrived(0);
+  r.wanted(1, 3);
+  r.wanted(2, 3);
+  r.plan(3, 8, &loads, &gone);
+  assert loads.len() == 1 && loads.get(0) == 1, "expected the parent first";
+  arrive_all(&r, &loads);
+  loads.clear();
+  r.plan(3, 8, &loads, &gone);
+  assert loads.len() == 1 && loads.get(0) == 2, "expected the child once its parent arrived";
+  arrive_all(&r, &loads);
   assert r.used == 30, "expected all three counted";
 }
 
@@ -244,8 +284,12 @@ test "the budget evicts the page unused longest, children before parents" {
   defer gone.free();
   r.wanted(1, 1);
   r.plan(1, 8, &loads, &gone);
+  arrive_all(&r, &loads);
+  r.plan(1, 8, &loads, &gone);
+  arrive_all(&r, &loads);
   r.wanted(2, 2);
   r.plan(2, 8, &loads, &gone);
+  arrive_all(&r, &loads);
   assert r.used == 30, "expected the budget full";
   // Page 3 is wanted much later; 1 and 2 weren't used since. Page 1 has
   // a loaded child, so 2 goes first, which is all the room needed.
@@ -272,6 +316,9 @@ test "nothing used lately is evicted, so a full budget waits instead" {
   defer gone.free();
   r.wanted(1, 1);
   r.plan(1, 8, &loads, &gone);
+  arrive_all(&r, &loads);
+  r.plan(1, 8, &loads, &gone);
+  arrive_all(&r, &loads);
   r.used_at(1, 5);
   r.wanted(2, 5);
   gone.clear();
