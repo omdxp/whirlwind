@@ -4,22 +4,27 @@
 // from 0 within it, then its clusters' corners counting into them, so a
 // page can go anywhere in memory on its own.
 //
-// Saved to a `.wwv` file, a cooked virtual mesh: "WWV1", the clusters and
-// the page table, then the pages one after another.
+// Saved to a `.wwv` file, a cooked virtual mesh: "WWV2" and how long the
+// header is, then the header (the clusters and the page table), then the
+// pages one after another. Opened, only the header is read; each page is
+// read from the file when it's wanted.
 
 use mesh;
 use cluster;
 use virtual_mesh;
 use vmath;
 use std.vec;
+use std.io;
 use std.bytes;
 use std.fs;
 use std.error;
 use std.result;
 use std.c.mem;
 
-// "WWV1", the first four bytes of a cooked virtual mesh.
-const num WWV_MAGIC = 0x31565757;
+// "WWV2", the first four bytes of a cooked virtual mesh.
+const num WWV_MAGIC = 0x32565757;
+// The magic, then the header's length.
+const num WWV_PREFIX = 12;
 
 // One page: how many corners and vertices it has, the pages that must
 // be loaded before it, and where its data starts.
@@ -47,8 +52,11 @@ pub compound VirtualPages {
   // A sphere holding all of it.
   Vec3 center;
   f32 radius;
-  // Every page's data, each at its offset.
+  // Every page's data, each at its offset: here, or in `file` from
+  // `data_start` on when opened from one.
   Vec<u8> data;
+  File file;
+  num data_start;
 }
 
 // Cuts `vm`, built from `m`, into pages.
@@ -58,6 +66,8 @@ pub fun virtual_pages(VirtualMesh* vm, MeshData* m) VirtualPages {
   out.page_corners.init(vm.set.clusters.len());
   out.pages.init(vm.page_count);
   out.data.init(1024);
+  out.file.handle = nil;
+  out.data_start = 0;
   out.levels = vm.levels;
   m.bounding_sphere(&out.center, &out.radius);
   for c : vm.set.clusters {
@@ -129,12 +139,17 @@ impl VirtualPages {
     ret self.pages.len() - 1;
   }
 
-  // Page `page`'s data, its corners then its vertices, into `out`.
+  // Page `page`'s data, its corners then its vertices, into `out`: from
+  // memory, or read from the file it was opened from.
   pub read_page(num page, Vec<u8>* out) flag {
     PageInfo info = self.pages.get(page);
     out.clear();
-    out.push_many(&self.data.data[info.offset], info.bytes());
-    ret true;
+    if self.file.handle == nil {
+      out.push_many(&self.data.data[info.offset], info.bytes());
+      ret true;
+    }
+    out.resize(info.bytes(), 0);
+    ret self.file.read_at(self.data_start + info.offset, out.data, info.bytes()) == info.bytes();
   }
 
   pub free() {
@@ -145,6 +160,9 @@ impl VirtualPages {
     self.page_corners.free();
     self.pages.free();
     self.data.free();
+    if self.file.handle != nil {
+      self.file.close();
+    }
   }
 }
 
@@ -172,65 +190,82 @@ fun get_page(ByteReader* r) num {
 
 // Saves `pages` to `path` as a cooked virtual mesh.
 pub fun virtual_pages_save(VirtualPages* pages, str path) Result<flag, Error> {
-  ByteWriter w = byte_writer(pages.data.len() + 4096);
-  defer w.free();
-  w.put_u32(WWV_MAGIC);
-  w.put_u32(pages.levels);
-  put_vec3(&w, pages.center);
-  w.put_f32(pages.radius);
-  w.put_u32(pages.clusters.len());
+  ByteWriter h = byte_writer(4096);
+  defer h.free();
+  h.put_u32(pages.levels);
+  put_vec3(&h, pages.center);
+  h.put_f32(pages.radius);
+  h.put_u32(pages.clusters.len());
   num i = 0;
   for i < pages.clusters.len() {
     Cluster c = pages.clusters.get(i);
-    put_vec3(&w, c.center);
-    w.put_f32(c.radius);
-    put_vec3(&w, c.axis);
-    w.put_f32(c.spread);
-    w.put_f32(c.error);
-    put_vec3(&w, c.error_center);
-    w.put_f32(c.error_radius);
-    w.put_f32(c.parent_error);
-    put_vec3(&w, c.parent_center);
-    w.put_f32(c.parent_radius);
-    w.put_u32(c.level);
-    w.put_u32(c.triangle_count);
-    put_page(&w, c.page);
-    put_page(&w, c.child_page);
-    w.put_u32(pages.page_corners.get(i));
+    put_vec3(&h, c.center);
+    h.put_f32(c.radius);
+    put_vec3(&h, c.axis);
+    h.put_f32(c.spread);
+    h.put_f32(c.error);
+    put_vec3(&h, c.error_center);
+    h.put_f32(c.error_radius);
+    h.put_f32(c.parent_error);
+    put_vec3(&h, c.parent_center);
+    h.put_f32(c.parent_radius);
+    h.put_u32(c.level);
+    h.put_u32(c.triangle_count);
+    put_page(&h, c.page);
+    put_page(&h, c.child_page);
+    h.put_u32(pages.page_corners.get(i));
     i += 1;
   }
-  w.put_u32(pages.pages.len());
+  h.put_u32(pages.pages.len());
   for p : pages.pages {
-    w.put_u32(p.corner_count);
-    w.put_u32(p.vertex_count);
-    w.put_u64(p.offset);
-    w.put_u32(p.parents.len());
+    h.put_u32(p.corner_count);
+    h.put_u32(p.vertex_count);
+    h.put_u64(p.offset);
+    h.put_u32(p.parents.len());
     for q : p.parents {
-      w.put_u32(q);
+      h.put_u32(q);
     }
   }
-  w.put_u64(pages.data.len());
+  ByteWriter w = byte_writer(WWV_PREFIX + h.len() + pages.data.len());
+  defer w.free();
+  w.put_u32(WWV_MAGIC);
+  w.put_u64(h.len());
+  w.put_bytes(h.ptr() as raw*, h.len());
   w.put_bytes(pages.data.data as raw*, pages.data.len());
   ret write_binary(path, w.ptr(), w.len());
 }
 
-// Loads a cooked virtual mesh from `path`.
-pub fun virtual_pages_load(str path) Result<VirtualPages, Error> {
+// Opens the cooked virtual mesh at `path`: its header read now, its
+// pages read from the file as they're wanted, the file kept open until
+// `free`.
+pub fun virtual_pages_open(str path) Result<VirtualPages, Error> {
   VirtualPages out;
   out.clusters.init(0);
   out.page_corners.init(0);
   out.pages.init(0);
   out.data.init(0);
-  let read = read_binary(path);
-  if read.is_err() {
-    ret err_kind(.Io, read.unwrap_err().message, out);
+  out.file = open_read(path);
+  if out.file.handle == nil {
+    ret err_kind(.Io, format("could not open {str}", path), out);
   }
-  Vec<u8> bytes = read.unwrap();
-  defer bytes.free();
-  ByteReader r = byte_reader(bytes.data, bytes.len());
-  if r.get_u32() != WWV_MAGIC {
+  u8[12] prefix;
+  if out.file.read_at(0, &prefix[0], WWV_PREFIX) != WWV_PREFIX {
+    ret err_kind(.Parse, format("{str} is cut short", path), out);
+  }
+  ByteReader pr = byte_reader(&prefix[0], WWV_PREFIX);
+  if pr.get_u32() != WWV_MAGIC {
     ret err_kind(.Parse, format("{str} isn't a cooked virtual mesh", path), out);
   }
+  num header_bytes = pr.get_u64();
+  Vec<u8> header;
+  header.init(header_bytes);
+  defer header.free();
+  header.resize(header_bytes, 0);
+  if out.file.read_at(WWV_PREFIX, header.data, header_bytes) != header_bytes {
+    ret err_kind(.Parse, format("{str} is cut short", path), out);
+  }
+  out.data_start = WWV_PREFIX + header_bytes;
+  ByteReader r = byte_reader(header.data, header_bytes);
   out.levels = r.get_u32();
   out.center = get_vec3(&r);
   out.radius = r.get_f32();
@@ -275,12 +310,9 @@ pub fun virtual_pages_load(str path) Result<VirtualPages, Error> {
     out.pages.push(info);
     p += 1;
   }
-  num data_bytes = r.get_u64();
-  if !r.ok() || r.remaining() < data_bytes {
-    ret err_kind(.Parse, format("{str} is cut short", path), out);
+  if !r.ok() {
+    ret err_kind(.Parse, format("{str} has a broken header", path), out);
   }
-  out.data.resize(data_bytes, 0);
-  _ = r.get_bytes(out.data.data as raw*, data_bytes);
   ret .Ok(out);
 }
 
@@ -324,12 +356,21 @@ test "a mesh is cut into pages holding their own vertices, and saved and loaded 
   str path = "fun-out/pages_test.wwv";
   defer remove_file(path);
   assert virtual_pages_save(&pages, path).is_ok(), "expected it saved";
-  VirtualPages back = virtual_pages_load(path).unwrap();
+  VirtualPages back = virtual_pages_open(path).unwrap();
   defer back.free();
   assert back.clusters.len() == pages.clusters.len(), "expected every cluster back";
   assert back.page_count() == pages.page_count(), "expected every page back";
-  assert back.data.len() == pages.data.len(), "expected all the data back";
-  assert memcmp(back.data.data, pages.data.data, pages.data.len()) == 0, "expected the data unchanged";
+  assert back.data.len() == 0, "expected no page data held, only the file";
+  // Each page read from the file is the page as it was cut.
+  Vec<u8> from_file;
+  from_file.init(0);
+  defer from_file.free();
+  num pg = 0;
+  for pg < pages.page_count() {
+    assert pages.read_page(pg, &data) && back.read_page(pg, &from_file), "expected the page read both ways";
+    assert data.len() == from_file.len() && memcmp(data.data, from_file.data, data.len()) == 0, "expected the page unchanged";
+    pg += 1;
+  }
   num k = 0;
   for k < pages.clusters.len() {
     Cluster a = pages.clusters.get(k);

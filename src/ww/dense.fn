@@ -24,6 +24,9 @@ use std.rand;
 use std.math;
 use std.string;
 use std.c.mem;
+use std.result;
+use std.error;
+use std.fs;
 
 // What `run_dense` reports back.
 pub compound DenseStats {
@@ -59,11 +62,35 @@ fun boulder(num rings) MeshData {
   ret m;
 }
 
+// The boulder of `rings` rings cut into pages: built here, or, with a
+// non-empty `cooked`, opened from that file to be read as it's needed,
+// built and saved there first when it isn't one yet.
+fun boulder_pages(num rings, str cooked) Result<VirtualPages, Error> {
+  if len(cooked) > 0 && exists(cooked) {
+    ret virtual_pages_open(cooked);
+  }
+  MeshData rock = boulder(rings);
+  defer rock.free();
+  VirtualMesh levels = virtual_mesh(&rock);
+  defer levels.free();
+  VirtualPages pages = virtual_pages(&levels, &rock);
+  if len(cooked) == 0 {
+    ret .Ok(pages);
+  }
+  let saved = virtual_pages_save(&pages, cooked);
+  pages.free();
+  if saved.is_err() {
+    ret .Err(saved.unwrap_err());
+  }
+  ret virtual_pages_open(cooked);
+}
+
 // Runs the field, `side` boulders a side, for `frames` frames, or until
 // the window closes when `frames` is 0, the boulder `rings` rings fine.
 // `occlusion` leaves out what's hidden behind nearer boulders; a
 // `budget_mb` above zero keeps at most that many megabytes of the
-// boulder's triangles loaded.
+// boulder's triangles loaded. A non-empty `cooked` streams the boulder
+// from that cooked file, cooking it there first when it doesn't exist.
 // `uncapped` turns vsync off to measure; a non-empty `shot` saves the
 // last frame.
 pub fun run_dense(
@@ -73,7 +100,8 @@ pub fun run_dense(
   num side,
   num rings,
   flag occlusion,
-  num budget_mb
+  num budget_mb,
+  str cooked
 ) DenseStats {
   DenseStats stats = DenseStats{
     frames = 0,
@@ -99,15 +127,22 @@ pub fun run_dense(
     stats.error = why;
     ret stats;
   }
-  MeshData rock_data = boulder(rings);
-  defer rock_data.free();
-  VirtualMesh rock_levels = virtual_mesh(&rock_data);
-  defer rock_levels.free();
-  VirtualPages rock_pages = virtual_pages(&rock_levels, &rock_data);
+  let made = boulder_pages(rings, cooked);
+  if made.is_err() {
+    host.close();
+    stats.frames = NO_WINDOW;
+    stats.error = made.unwrap_err().message;
+    ret stats;
+  }
+  VirtualPages rock_pages = made.unwrap();
   defer rock_pages.free();
   MeshData ground_data = mesh_plane(800, 400);
   defer ground_data.free();
-  stats.triangles = rock_data.indices.len() / 3;
+  for c : rock_pages.clusters {
+    if c.level == 0 {
+      stats.triangles += c.triangle_count;
+    }
+  }
   let up = r.upload_virtual(&rock_pages);
   let gr = r.upload_mesh(&ground_data);
   if up.is_err() || gr.is_err() {
