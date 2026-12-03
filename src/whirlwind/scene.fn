@@ -16,6 +16,17 @@
 // A box may also say `turn = [x, y, z]` (degrees about each axis, applied
 // x, then y, then z), `moves = true` for one physics pushes about, `mass`
 // in kilograms and `friction`.
+//
+// A large world adds rolling ground, made from noise and streamed in
+// cells around players rather than built whole:
+//
+// [terrain]
+// seed = 11
+// height = 60
+// scale = 700
+// octaves = 6
+// cells = 16
+// cell_size = 256
 
 use vmath;
 use std.toml;
@@ -42,11 +53,26 @@ pub compound SceneBox {
   f32 friction;
 }
 
+// Rolling ground: `cells` by `cells` cells, `cell_size` metres across,
+// centred on the origin, its heights from noise with `seed` rising and
+// falling about `height` metres over hills about `scale` apart, `octaves`
+// layers of detail deep.
+pub compound SceneTerrain {
+  num seed;
+  f32 height;
+  f32 scale;
+  num octaves;
+  num cells;
+  f32 cell_size;
+}
+
 pub compound Scene {
   str name;
   Vec3 spawn;
   Vec<SceneBox> boxes;
   Vec<Vec3> tour;
+  flag has_terrain;
+  SceneTerrain terrain;
 }
 
 pub fun scene_new(str name) Scene {
@@ -55,6 +81,8 @@ pub fun scene_new(str name) Scene {
   s.spawn = vec3_splat(0);
   s.boxes.init(16);
   s.tour.init(4);
+  s.has_terrain = false;
+  s.terrain = SceneTerrain{seed = 0, height = 0, scale = 1, octaves = 1, cells = 1, cell_size = 1};
   ret s;
 }
 
@@ -145,6 +173,16 @@ impl Scene {
       }
       t.set(owned("friction"), .Float(b.friction as dec));
       doc.add_array_table(t);
+    }
+    if self.has_terrain {
+      TomlTable t = toml_table_init(owned("terrain"));
+      t.set(owned("seed"), .Int(self.terrain.seed));
+      t.set(owned("height"), .Float(self.terrain.height as dec));
+      t.set(owned("scale"), .Float(self.terrain.scale as dec));
+      t.set(owned("octaves"), .Int(self.terrain.octaves));
+      t.set(owned("cells"), .Int(self.terrain.cells));
+      t.set(owned("cell_size"), .Float(self.terrain.cell_size as dec));
+      doc.add_table(t);
     }
     ret doc.stringify();
   }
@@ -245,6 +283,25 @@ pub fun scene_parse(str text, str origin) Result<Scene, str> {
     }
     s.boxes.push(b);
   }
+  let terrain = doc.table("terrain");
+  if terrain.is_some() {
+    TomlTable t = terrain.unwrap();
+    s.has_terrain = true;
+    s.terrain = SceneTerrain{
+      seed = t.get("seed").is_some() ? t.get("seed").unwrap().as_num().unwrap_or(0) as num : 0,
+      height = t.get("height").is_some() ? t.get("height").unwrap().as_num().unwrap_or(40) as f32 : 40,
+      scale = t.get("scale").is_some() ? t.get("scale").unwrap().as_num().unwrap_or(500) as f32 : 500,
+      octaves = t.get("octaves").is_some() ? t.get("octaves").unwrap().as_num().unwrap_or(5) as num : 5,
+      cells = t.get("cells").is_some() ? t.get("cells").unwrap().as_num().unwrap_or(16) as num : 16,
+      cell_size = t.get("cell_size").is_some() ? t.get("cell_size").unwrap().as_num().unwrap_or(
+        256
+      ) as f32 : 256
+    };
+    if s.terrain.cells < 1 || s.terrain.cell_size <= 0 || s.terrain.scale <= 0 {
+      s.free();
+      ret .Err(format("{str}: terrain needs cells, cell_size and scale above zero", origin));
+    }
+  }
   ret .Ok(s);
 }
 
@@ -318,4 +375,34 @@ test "a scene missing what a box needs says which box" {
   assert contains(bad.unwrap_err(), "level.toml: box 2 needs"), bad.unwrap_err();
   assert scene_parse("spawn = 3\n", "x").is_err(), "expected a spawn that isn't a point refused";
   assert scene_load("no/such.toml").is_err(), "expected a missing file refused";
+}
+
+test "a scene's terrain writes as TOML and reads back the same" {
+  Scene s = scene_new("open");
+  defer s.free();
+  s.has_terrain = true;
+  s.terrain = SceneTerrain{
+    seed = 11,
+    height = 60,
+    scale = 700,
+    octaves = 6,
+    cells = 16,
+    cell_size = 256
+  };
+  str text = s.to_toml();
+  defer free(text);
+  let back = scene_parse(text, "open.toml");
+  assert back.is_ok(), "expected it to read back";
+  Scene r = back.unwrap();
+  defer r.free();
+  assert r.has_terrain, "expected the terrain kept";
+  assert r.terrain.seed == 11 && r.terrain.octaves == 6 && r.terrain.cells == 16, "expected its counts";
+  assert r.terrain.height == 60 && r.terrain.scale == 700 && r.terrain.cell_size == 256, "expected its sizes";
+  let bad = scene_parse("[terrain]\ncells = 0\n", "bad.toml");
+  assert bad.is_err(), "expected no cells to be refused";
+  let none = scene_parse("name = \"flat\"\n", "flat.toml");
+  assert none.is_ok(), "expected a scene without terrain to read";
+  Scene flat = none.unwrap();
+  defer flat.free();
+  assert !flat.has_terrain, "expected no terrain unless asked";
 }
