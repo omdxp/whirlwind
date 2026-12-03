@@ -159,6 +159,13 @@ impl GroundStreamer {
     ret self.cells[col + row * grid.side].ready;
   }
 
+  // Waits for the heights being worked out, so the next update makes
+  // bodies of them: for a run that must go the same way every time, as a
+  // test or a replay, rather than as fast as the workers manage.
+  pub wait() {
+    self.workers.wait(&self.arrived.pending);
+  }
+
   // Cells whose ground is in the physics world.
   pub ready_cells() num {
     ret self.ready_count;
@@ -228,6 +235,8 @@ test "players far apart each keep the ground under them, and nothing between" {
   num step = 0;
   for step < 1200 {
     g.update(&viewers);
+    // Repeatable whatever else the machine is doing.
+    g.wait();
     num i = 0;
     for i < 4 {
       Vec3 s = starts.get(i);
@@ -258,7 +267,12 @@ test "players far apart each keep the ground under them, and nothing between" {
       if started.get(i) {
         Vec3 at = walkers.get_ptr(i).position(&p);
         viewers.set(i, CellViewer{x = at.x(), z = at.z()});
-        sank = max(sank, t.height_at(at.x(), at.z()) - at.y());
+        // Against the ground the physics world has there, which between
+        // its samples is a little off the terrain's own heights.
+        RayHit under = p.raycast(at + vec3(0, 3, 0), vec3(0, -6, 0));
+        if under.hit {
+          sank = max(sank, under.point.y() - at.y());
+        }
       }
       i += 1;
     }
@@ -274,7 +288,7 @@ test "players far apart each keep the ground under them, and nothing between" {
     assert (at - s).length() > 100, "expected each player to have walked";
     i += 1;
   }
-  assert sank < 0.2, "expected no player to sink into the ground";
+  assert sank < 0.05, format("expected no player to sink into the ground, sank {f32}", sank);
   // Each player needs a few cells around it, never the 256 of the world.
   assert most_cells <= 4 * 9, "expected only cells near players loaded";
 }
