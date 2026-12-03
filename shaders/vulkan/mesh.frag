@@ -23,7 +23,6 @@ layout(location = 5) flat in vec4 v_params;
 
 #include "frame.glsl"
 #include "sky.glsl"
-#include "tonemap.glsl"
 #include "fog.glsl"
 #include "lights.glsl"
 
@@ -171,5 +170,6 @@ void main() {
     direct += point_light(lights[cluster_lights[cluster * CLUSTER_LIGHTS + i]], n, v, base.rgb, metallic, rough, f0);
   }
   vec3 emitted = texture(emissive_tex, v_uv).rgb * v_emissive.rgb;
-  frag = vec4(to_display(fogged(direct + ambient + emitted, v_world)), base.a);
+  // Linear light: tone mapped once the frame is whole.
+  frag = vec4(fogged(direct + ambient + emitted, v_world), base.a);
 }

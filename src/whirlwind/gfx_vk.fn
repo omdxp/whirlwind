@@ -5,7 +5,9 @@
 // whole frame belong. GPU particles, when turned on, are moved by a compute
 // pass ahead of the scene and drawn under its sprites. With 3D turned on,
 // a pass draws the sun's shadow map, a world pass draws lit meshes with
-// depth sampling it, and the sprites go over them.
+// depth sampling it into an image of linear light, anti-aliasing blends
+// that into the frames before it, tone mapping brings it into the scene,
+// and the sprites go over them.
 
 use types;
 use camera;
@@ -22,6 +24,7 @@ use ..gpu.vkpipeline;
 use ..gpu.rendergraph_vk;
 use ..gpu.particles_vk;
 use ..gpu.render3d_vk;
+use ..gpu.taa_vk;
 use shadow;
 use ..gpu.shaders;
 use std.result;
@@ -37,6 +40,17 @@ pub compound VkGfx {
   VkRenderGraph graph;
   // Draws a sampled image over the whole frame.
   GpuPipeline post;
+  // Draws a sampled image of linear light over the whole frame, tone
+  // mapped.
+  GpuPipeline tonemap;
+  // Blends the world into the frames before it, once 3D is on; which of
+  // two history images it writes this frame, and whether the other holds
+  // a history of this size to blend with.
+  Taa* taa;
+  num taa_flip;
+  flag taa_history;
+  u32 taa_width;
+  u32 taa_height;
   // Particles living on the GPU, or nil.
   GpuParticles* particles;
   // Lit 3D meshes, or nil.
@@ -111,6 +125,33 @@ pub fun vk_gfx_open(i32 width, i32 height, str title, flag vsync, VkGfx* out) st
     ret post.unwrap_err();
   }
   out.post = post.unwrap();
+  let tonemap = gpu_pipeline_new(
+    &out.ctx,
+    &POST_VERT_SPV[0],
+    POST_VERT_SPV_WORDS,
+    &TONEMAP_FRAG_SPV[0],
+    TONEMAP_FRAG_SPV_WORDS,
+    0,
+    nil,
+    0,
+    0,
+    out.quads.set_layout,
+    false
+  );
+  if tonemap.is_err() {
+    out.post.free(&out.ctx);
+    out.graph.free();
+    out.batch.free();
+    out.ctx.close();
+    out.window.close();
+    ret tonemap.unwrap_err();
+  }
+  out.tonemap = tonemap.unwrap();
+  out.taa = nil;
+  out.taa_flip = 0;
+  out.taa_history = false;
+  out.taa_width = 0;
+  out.taa_height = 0;
   out.particles = nil;
   out.world = nil;
   out.live = false;
@@ -133,6 +174,10 @@ pub fun vk_gfx_close(VkGfx* g) {
   if g.world != nil {
     g.world.free();
   }
+  if g.taa != nil {
+    g.taa.free();
+  }
+  g.tonemap.free(&g.ctx);
   g.post.free(&g.ctx);
   g.batch.free();
   g.ctx.close();
@@ -165,6 +210,14 @@ impl VkGfx {
         ret nil;
       }
       self.world = made.unwrap();
+      let taa = taa_new(&self.ctx);
+      if taa.is_err() {
+        *failed = taa.unwrap_err();
+        self.world.free();
+        self.world = nil;
+        ret nil;
+      }
+      self.taa = taa.unwrap();
     }
     ret self.world;
   }
@@ -184,6 +237,7 @@ impl VkGfx {
     // what it drew.
     flag sprites_clear = true;
     if self.world != nil {
+      let hdr_made = self.graph.color_target("world", HDR_FORMAT);
       let depth_made = self.graph.depth_target("depth");
       let shadow_made = self.graph.depth_target_sized(
         "shadow",
@@ -196,7 +250,8 @@ impl VkGfx {
         (SHADOW_SIZE* CASCADES) as u32,
         SHADOW_SIZE as u32
       );
-      if depth_made.is_ok() && shadow_made.is_ok() && kept_made.is_ok() {
+      if hdr_made.is_ok() && depth_made.is_ok() && shadow_made.is_ok() && kept_made.is_ok() {
+        num hdr = hdr_made.unwrap();
         // Skinned meshes bent first, for both passes drawing them.
         num bent = self.graph.buffer("bent vertices", self.world.bent_vertices());
         let bend_meshes = fun() {
@@ -294,7 +349,7 @@ impl VkGfx {
         self.graph.draws_from(world_pass, lists);
         self.graph.writes(
           world_pass,
-          scene,
+          hdr,
           true,
           (self.clear.r as f32) / 255,
           (self.clear.g as f32) / 255,
@@ -329,8 +384,25 @@ impl VkGfx {
         self.graph.reads(late_pass, kept);
         self.graph.draws_from(late_pass, counts);
         self.graph.draws_from(late_pass, lists);
-        self.graph.writes(late_pass, scene, false, 0, 0, 0, 0);
+        self.graph.writes(late_pass, hdr, false, 0, 0, 0, 0);
         self.graph.writes_depth(late_pass, depth, false);
+        // Blended into the frames before it, when anti-aliasing is on,
+        // then tone mapped into the scene for the sprites to go over.
+        num shown = hdr;
+        if self.world.temporal() {
+          shown = self.record_taa(hdr, depth);
+        } else {
+          self.taa_history = false;
+        }
+        u32 shown_texture = self.graph.texture(shown).id;
+        let map_tones = fun() {
+          me.tonemap.bind(&me.ctx);
+          me.quads.bind_post_texture(me.tonemap.layout, shown_texture);
+          me.ctx.vk.CmdDraw(me.ctx.cmd(), 3, 1, 0, 0);
+        };
+        num tone_pass = self.graph.pass("tone mapping", map_tones);
+        self.graph.reads(tone_pass, shown);
+        self.graph.writes(tone_pass, scene, false, 0, 0, 0, 0);
         sprites_clear = false;
       }
     }
@@ -367,6 +439,45 @@ impl VkGfx {
     self.graph.reads(post_pass, scene);
     self.graph.writes(post_pass, back, false, 0, 0, 0, 1);
     self.graph.execute();
+  }
+}
+
+impl VkGfx {
+  // Adds the pass blending the world drawn in `hdr`, found through
+  // `depth`, into its history; returns the history image it writes.
+  record_taa(num hdr, num depth) num {
+    let a = self.graph.color_target("history a", HDR_FORMAT);
+    let b = self.graph.color_target("history b", HDR_FORMAT);
+    if a.is_err() || b.is_err() {
+      self.taa_history = false;
+      ret hdr;
+    }
+    VkContext* c = &self.ctx;
+    // A new size starts the history over.
+    if c.extent.width != self.taa_width || c.extent.height != self.taa_height {
+      self.taa_history = false;
+      self.taa_width = c.extent.width;
+      self.taa_height = c.extent.height;
+    }
+    num write = self.taa_flip == 0 ? a.unwrap() : b.unwrap();
+    num read = self.taa_flip == 0 ? b.unwrap() : a.unwrap();
+    u64 hdr_view = self.graph.vk_view(hdr);
+    u64 depth_view = self.graph.vk_view(depth);
+    u64 read_view = self.graph.vk_view(read);
+    Mat4 reproject = self.world.reprojection();
+    flag has_history = self.taa_history;
+    Taa* taa = self.taa;
+    let resolve = fun() {
+      taa.record(hdr_view, depth_view, read_view, reproject, has_history);
+    };
+    num pass = self.graph.pass("anti-aliasing", resolve);
+    self.graph.reads(pass, hdr);
+    self.graph.reads(pass, depth);
+    self.graph.reads(pass, read);
+    self.graph.writes(pass, write, false, 0, 0, 0, 0);
+    self.taa_flip = 1 - self.taa_flip;
+    self.taa_history = true;
+    ret write;
   }
 }
 

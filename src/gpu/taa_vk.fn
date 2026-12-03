@@ -1,0 +1,198 @@
+// Temporal anti-aliasing on Vulkan: each frame of the 3D world, drawn
+// from a camera nudged a fraction of a pixel differently every frame, is
+// blended into a history of the frames before it, so edges and fine
+// detail come out smooth without drawing more than once. See taa.frag
+// for how a pixel finds itself in the history.
+
+use vkcontext;
+use vkpipeline;
+use shaders;
+use ..vulkan.vk;
+use ..whirlwind.vmath;
+use std.result;
+use std.c.mem;
+
+// How much of each new frame goes into the history: lower is smoother
+// and slower to follow change.
+pub const f32 TAA_BLEND = 0.1;
+
+compound TaaPush {
+  f32[16] reproject;
+  f32[4] params;
+}
+
+pub compound Taa {
+  VkContext* ctx;
+  GpuPipeline pipe;
+  u64 set_layout;
+  u64 pool;
+  // One set a frame in flight, written each frame while its frame is
+  // being recorded, when nothing uses it.
+  u64[2] sets;
+  u64 sampler;
+}
+
+fun image_binding(u32 binding) VkDescriptorSetLayoutBinding {
+  ret VkDescriptorSetLayoutBinding{
+    binding = binding,
+    descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER,
+    descriptorCount = 1,
+    stageFlags = VK_SHADER_STAGE_FRAGMENT_BIT,
+  };
+}
+
+// The resolve's pipeline, sets and sampler on `c`.
+pub fun taa_new(VkContext* c) Result<Taa*, str> {
+  Taa* t = malloc(sizeof(Taa));
+  memset(t, 0, sizeof(Taa));
+  t.ctx = c;
+  VkDescriptorSetLayoutBinding[3] bindings = [image_binding(0), image_binding(1), image_binding(2)];
+  VkDescriptorSetLayoutCreateInfo layout_info = VkDescriptorSetLayoutCreateInfo{
+    sType = VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO,
+    bindingCount = 3,
+    pBindings = &bindings[0],
+  };
+  if c.vk.CreateDescriptorSetLayout(c.device, &layout_info, nil, &t.set_layout) != 0 {
+    t.free();
+    ret .Err("could not create the anti-aliasing descriptor layout");
+  }
+  VkDescriptorPoolSize size = VkDescriptorPoolSize{
+    kind = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER,
+    descriptorCount = (3 * FRAMES_IN_FLIGHT) as u32,
+  };
+  VkDescriptorPoolCreateInfo pool_info = VkDescriptorPoolCreateInfo{
+    sType = VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO,
+    maxSets = FRAMES_IN_FLIGHT as u32,
+    poolSizeCount = 1,
+    pPoolSizes = &size,
+  };
+  if c.vk.CreateDescriptorPool(c.device, &pool_info, nil, &t.pool) != 0 {
+    t.free();
+    ret .Err("could not create the anti-aliasing descriptor pool");
+  }
+  num i = 0;
+  for i < FRAMES_IN_FLIGHT {
+    VkDescriptorSetAllocateInfo alloc = VkDescriptorSetAllocateInfo{
+      sType = VK_STRUCTURE_TYPE_DESCRIPTOR_SET_ALLOCATE_INFO,
+      descriptorPool = t.pool,
+      descriptorSetCount = 1,
+      pSetLayouts = &t.set_layout,
+    };
+    if c.vk.AllocateDescriptorSets(c.device, &alloc, &t.sets[i]) != 0 {
+      t.free();
+      ret .Err("could not allocate the anti-aliasing descriptor sets");
+    }
+    i += 1;
+  }
+  VkSamplerCreateInfo sampler = VkSamplerCreateInfo{
+    sType = VK_STRUCTURE_TYPE_SAMPLER_CREATE_INFO,
+    magFilter = VK_FILTER_LINEAR,
+    minFilter = VK_FILTER_LINEAR,
+    mipmapMode = VK_SAMPLER_MIPMAP_MODE_NEAREST,
+    addressModeU = VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_EDGE,
+    addressModeV = VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_EDGE,
+    addressModeW = VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_EDGE,
+    maxAnisotropy = 1,
+  };
+  if c.vk.CreateSampler(c.device, &sampler, nil, &t.sampler) != 0 {
+    t.free();
+    ret .Err("could not create the anti-aliasing sampler");
+  }
+  PipelineDesc d = PipelineDesc{
+    vert = &POST_VERT_SPV[0],
+    vert_words = POST_VERT_SPV_WORDS,
+    frag = &TAA_FRAG_SPV[0],
+    frag_words = TAA_FRAG_SPV_WORDS,
+    push_size = sizeof(TaaPush) as u32,
+    set_layout = t.set_layout,
+    color_format = HDR_FORMAT,
+  };
+  let pipe = gpu_pipeline_build(c, &d);
+  if pipe.is_err() {
+    t.free();
+    ret .Err(pipe.unwrap_err());
+  }
+  t.pipe = pipe.unwrap();
+  ret .Ok(t);
+}
+
+impl Taa {
+  // Records, in the pass drawing into the new history, the blend of this
+  // frame's `current` color with the `history` before it, found through
+  // `depth` and `reproject`, this frame's clip space to the last's.
+  // Without `has_history`, the frame is taken as it is.
+  pub record(u64 current, u64 depth, u64 history, Mat4 reproject, flag has_history) {
+    VkContext* c = self.ctx;
+    u64 set = self.sets[c.slot()];
+    VkDescriptorImageInfo[3] infos = [
+      VkDescriptorImageInfo{
+        sampler = self.sampler,
+        imageView = current,
+        imageLayout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL,
+      },
+      VkDescriptorImageInfo{
+        sampler = self.sampler,
+        imageView = depth,
+        imageLayout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL,
+      },
+      VkDescriptorImageInfo{
+        sampler = self.sampler,
+        imageView = history,
+        imageLayout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL,
+      }
+    ];
+    VkWriteDescriptorSet[3] writes = [
+      VkWriteDescriptorSet{
+        sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET,
+        dstSet = set,
+        dstBinding = 0,
+        descriptorCount = 1,
+        descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER,
+        pImageInfo = &infos[0],
+      },
+      VkWriteDescriptorSet{
+        sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET,
+        dstSet = set,
+        dstBinding = 1,
+        descriptorCount = 1,
+        descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER,
+        pImageInfo = &infos[1],
+      },
+      VkWriteDescriptorSet{
+        sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET,
+        dstSet = set,
+        dstBinding = 2,
+        descriptorCount = 1,
+        descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER,
+        pImageInfo = &infos[2],
+      }
+    ];
+    c.vk.UpdateDescriptorSets(c.device, 3, &writes[0], 0, nil);
+    TaaPush push;
+    reproject.store(&push.reproject[0]);
+    push.params = [has_history ? 1 : 0, TAA_BLEND, 0, 0];
+    self.pipe.bind(c);
+    self.pipe.bind_set(c, set);
+    self.pipe.push(c, &push);
+    c.vk.CmdDraw(c.cmd(), 3, 1, 0, 0);
+  }
+
+  // Frees everything, once the GPU is done with it.
+  pub free() {
+    VkContext* c = self.ctx;
+    c.drain();
+    if self.pipe.pipeline != 0 {
+      self.pipe.free(c);
+    }
+    if self.sampler != 0 {
+      c.vk.DestroySampler(c.device, self.sampler, nil);
+    }
+    if self.pool != 0 {
+      c.vk.DestroyDescriptorPool(c.device, self.pool, nil);
+    }
+    if self.set_layout != 0 {
+      c.vk.DestroyDescriptorSetLayout(c.device, self.set_layout, nil);
+    }
+    free(self);
+  }
+}

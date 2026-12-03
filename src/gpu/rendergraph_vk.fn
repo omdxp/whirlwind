@@ -129,25 +129,31 @@ impl VkRenderGraph {
   // The graph's own image named `name`, the size of the frame and in its
   // format, made or remade when the frame's size changes.
   pub target(str name) Result<num, str> {
-    ret self.make_target(name, false, 0, 0);
+    ret self.make_target(name, false, 0, 0, 0);
+  }
+
+  // The graph's own image named `name`, the size of the frame, in
+  // `format`, which later passes can sample.
+  pub color_target(str name, u32 format) Result<num, str> {
+    ret self.make_target(name, false, 0, 0, format);
   }
 
   // The graph's own depth image named `name`, the size of the frame,
   // made or remade when the frame's size changes.
   pub depth_target(str name) Result<num, str> {
-    ret self.make_target(name, true, 0, 0);
+    ret self.make_target(name, true, 0, 0, 0);
   }
 
   // The graph's own depth image named `name`, `width` by `height`
   // whatever the frame's size, which later passes can sample, as a
   // shadow map.
   pub depth_target_sized(str name, u32 width, u32 height) Result<num, str> {
-    ret self.make_target(name, true, width, height);
+    ret self.make_target(name, true, width, height, 0);
   }
 
   // An image of the graph's own, `width` by `height`, or the frame's size
-  // when they're 0.
-  make_target(str name, flag depth, u32 width, u32 height) Result<num, str> {
+  // when they're 0, in `format`, or the window's for 0.
+  make_target(str name, flag depth, u32 width, u32 height, u32 format) Result<num, str> {
     num i = self.graph.image(name, false);
     self.graph.images.get_ptr(i).depth = depth;
     self.ensure_slot(i);
@@ -155,6 +161,7 @@ impl VkRenderGraph {
     VkContext* c = self.ctx;
     u32 w = width > 0 ? width : c.extent.width;
     u32 h = height > 0 ? height : c.extent.height;
+    u32 color = format != 0 ? format : c.format;
     if t.image != 0 && t.width == w && t.height == h {
       ret .Ok(i);
     }
@@ -165,7 +172,7 @@ impl VkRenderGraph {
     let made = c.create_image(
       w,
       h,
-      depth ? VK_FORMAT_D32_SFLOAT : c.format,
+      depth ? VK_FORMAT_D32_SFLOAT : color,
       1,
       depth ? VK_IMAGE_USAGE_DEPTH_STENCIL_ATTACHMENT_BIT | VK_IMAGE_USAGE_SAMPLED_BIT :
       VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT | VK_IMAGE_USAGE_SAMPLED_BIT,

@@ -1,0 +1,101 @@
+#version 450
+// Temporal anti-aliasing: this frame, drawn from a camera nudged a
+// fraction of a pixel differently each frame, blended into the history
+// of frames before it, found where each pixel was last frame from its
+// depth. The history is kept within the colours around the pixel now,
+// so what moved or came into view doesn't smear.
+layout(location = 0) in vec2 v_uv;
+
+layout(set = 0, binding = 0) uniform sampler2D current;
+layout(set = 0, binding = 1) uniform sampler2D depth;
+layout(set = 0, binding = 2) uniform sampler2D history;
+
+layout(push_constant) uniform Push {
+  // From this frame's clip space to last frame's.
+  mat4 reproject;
+  // Whether there is a history to blend with, and how much of this frame
+  // goes into it.
+  vec4 params;
+} pc;
+
+layout(location = 0) out vec4 frag;
+
+vec3 to_ycocg(vec3 c) {
+  return vec3(
+    0.25 * c.r + 0.5 * c.g + 0.25 * c.b,
+    0.5 * c.r - 0.5 * c.b,
+    -0.25 * c.r + 0.5 * c.g - 0.25 * c.b
+  );
+}
+
+vec3 from_ycocg(vec3 c) {
+  return vec3(c.x + c.y - c.z, c.x + c.z, c.x - c.y - c.z);
+}
+
+// The history at `uv` through a Catmull-Rom filter, from five bilinear
+// reads: sharper than one bilinear read, which blurs a little more every
+// frame the camera moves.
+vec3 history_at(vec2 uv) {
+  vec2 size = vec2(textureSize(history, 0));
+  vec2 at = uv * size;
+  vec2 mid = floor(at - 0.5) + 0.5;
+  vec2 f = at - mid;
+  vec2 w0 = f * (-0.5 + f * (1.0 - 0.5 * f));
+  vec2 w1 = 1.0 + f * f * (-2.5 + 1.5 * f);
+  vec2 w2 = f * (0.5 + f * (2.0 - 1.5 * f));
+  vec2 w3 = f * f * (-0.5 + 0.5 * f);
+  vec2 w12 = w1 + w2;
+  vec2 t0 = (mid - 1.0) / size;
+  vec2 t3 = (mid + 2.0) / size;
+  vec2 t12 = (mid + w2 / w12) / size;
+  vec3 c = texture(history, vec2(t12.x, t0.y)).rgb * (w12.x * w0.y) +
+    texture(history, vec2(t0.x, t12.y)).rgb * (w0.x * w12.y) +
+    texture(history, vec2(t12.x, t12.y)).rgb * (w12.x * w12.y) +
+    texture(history, vec2(t3.x, t12.y)).rgb * (w3.x * w12.y) +
+    texture(history, vec2(t12.x, t3.y)).rgb * (w12.x * w3.y);
+  float total = w12.x * w0.y + w0.x * w12.y + w12.x * w12.y + w3.x * w12.y + w12.x * w3.y;
+  return max(c / total, vec3(0.0));
+}
+
+float luma(vec3 c) {
+  return dot(c, vec3(0.2126, 0.7152, 0.0722));
+}
+
+void main() {
+  ivec2 size = textureSize(current, 0);
+  ivec2 p = ivec2(gl_FragCoord.xy);
+  vec3 now = max(texelFetch(current, p, 0).rgb, vec3(0.0));
+  if (pc.params.x < 0.5) {
+    frag = vec4(now, 1.0);
+    return;
+  }
+  // The range of colours around this pixel now.
+  vec3 lo = vec3(1e9);
+  vec3 hi = vec3(-1e9);
+  for (int y = -1; y <= 1; y++) {
+    for (int x = -1; x <= 1; x++) {
+      ivec2 q = clamp(p + ivec2(x, y), ivec2(0), size - 1);
+      vec3 c = to_ycocg(max(texelFetch(current, q, 0).rgb, vec3(0.0)));
+      lo = min(lo, c);
+      hi = max(hi, c);
+    }
+  }
+  // Where this pixel was last frame: back to the world through its depth,
+  // and on through last frame's camera.
+  vec2 uv = (vec2(p) + 0.5) / vec2(size);
+  float d = texelFetch(depth, p, 0).r;
+  vec4 then = pc.reproject * vec4(uv.x * 2.0 - 1.0, 1.0 - uv.y * 2.0, d * 2.0 - 1.0, 1.0);
+  vec2 was = then.xy / then.w;
+  vec2 was_uv = vec2(was.x * 0.5 + 0.5, 0.5 - was.y * 0.5);
+  if (any(lessThan(was_uv, vec2(0.0))) || any(greaterThan(was_uv, vec2(1.0)))) {
+    frag = vec4(now, 1.0);
+    return;
+  }
+  vec3 before = to_ycocg(history_at(was_uv));
+  before = from_ycocg(clamp(before, lo, hi));
+  // Blended weighting each by how dark it is, so a bright pixel coming
+  // and going doesn't flicker.
+  float w_now = pc.params.y / (1.0 + luma(now));
+  float w_before = (1.0 - pc.params.y) / (1.0 + luma(before));
+  frag = vec4((now * w_now + before * w_before) / (w_now + w_before), 1.0);
+}
