@@ -60,7 +60,9 @@ fun boulder(num rings) MeshData {
 
 // Runs the field, `side` boulders a side, for `frames` frames, or until
 // the window closes when `frames` is 0, the boulder `rings` rings fine.
-// `occlusion` leaves out what's hidden behind nearer boulders.
+// `occlusion` leaves out what's hidden behind nearer boulders; a
+// `budget_mb` above zero keeps at most that many megabytes of the
+// boulder's triangles loaded.
 // `uncapped` turns vsync off to measure; a non-empty `shot` saves the
 // last frame.
 pub fun run_dense(
@@ -69,7 +71,8 @@ pub fun run_dense(
   str shot,
   num side,
   num rings,
-  flag occlusion
+  flag occlusion,
+  num budget_mb
 ) DenseStats {
   DenseStats stats = DenseStats{
     frames = 0,
@@ -112,6 +115,9 @@ pub fun run_dense(
   }
   VirtualId rock = up.unwrap();
   r.occlusion_culling(occlusion);
+  if budget_mb > 0 {
+    r.virtual_budget(budget_mb << 20);
+  }
   MeshId ground = gr.unwrap();
   // The field: boulders on a grid, nudged, turned and sized at random.
   num count = side * side;
@@ -212,11 +218,12 @@ pub fun run_dense(
     str line1 = format("{num} fps on {str}", gfx.fps(), gfx.name());
     defer free(line1);
     str line2 = format(
-      "{num} boulders of {num} triangles, {num} clusters drawn, {num} into shadows",
+      "{num} boulders of {num} triangles, {num} clusters drawn, {num} into shadows, {num} KB loaded",
       count,
       stats.triangles,
       *last_clusters,
-      r.shadow_clusters()
+      r.shadow_clusters(),
+      r.virtual_loaded() >> 10
     );
     defer free(line2);
     hud(gfx, line1, [line2], 1);

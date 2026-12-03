@@ -30,7 +30,7 @@ void main() {
     gl_Position = vec4(2.0, 2.0, 2.0, 1.0);
     return;
   }
-  uint at = corners[c.meta.x + uint(gl_VertexIndex)] * 8u;
+  uint at = corner_vertex(c, uint(gl_VertexIndex)) * 8u;
   vec3 pos = vec3(vertices[at], vertices[at + 1u], vertices[at + 2u]);
   vec3 normal = vec3(vertices[at + 3u], vertices[at + 4u], vertices[at + 5u]);
   vec4 world = inst.model * vec4(pos, 1.0);

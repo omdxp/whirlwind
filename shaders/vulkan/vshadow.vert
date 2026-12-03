@@ -18,7 +18,7 @@ void main() {
     gl_Position = vec4(2.0, 2.0, 2.0, 1.0);
     return;
   }
-  uint at = corners[c.meta.x + uint(gl_VertexIndex)] * 8u;
+  uint at = corner_vertex(c, uint(gl_VertexIndex)) * 8u;
   vec3 pos = vec3(vertices[at], vertices[at + 1u], vertices[at + 2u]);
   gl_Position = pc.light_vp * instances[pick.x].model * vec4(pos, 1.0);
   gl_Position.z = 0.5 * (gl_Position.z + gl_Position.w);

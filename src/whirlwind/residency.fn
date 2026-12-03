@@ -1,0 +1,281 @@
+// Which pages of streamed data are loaded, within a budget: each frame,
+// the pages wanted lately are loaded, those whose parents already are,
+// and when the budget is spent the pages unused the longest make room,
+// any page's children going before it. Nothing here touches memory;
+// callers move the data for what `plan` decides.
+
+use std.vec;
+use std.math;
+
+// Frames a page counts as wanted or used after it last was.
+pub const num RECENT_FRAMES = 2;
+
+pub compound PageState {
+  // The pages that must be loaded before this one.
+  Vec<num> parents;
+  // How many of the pages that need this one are loaded.
+  num loaded_children;
+  // What it costs loaded, in whatever unit the budget is in.
+  num cost;
+  flag loaded;
+  // Always loaded, and never made room by.
+  flag pinned;
+  flag removed;
+  num last_used;
+  num last_wanted;
+}
+
+pub compound Residency {
+  Vec<PageState> pages;
+  num budget;
+  num used;
+}
+
+pub fun residency_new(num budget) Residency {
+  Residency r;
+  r.pages.init(64);
+  r.budget = budget;
+  r.used = 0;
+  ret r;
+}
+
+impl Residency {
+  // Adds a page costing `cost`, needing `parents` loaded first, at
+  // number `id` (pages may be added in any order); `pinned` keeps it
+  // loaded from the next plan on.
+  pub add(num id, Vec<num>* parents, num cost, flag pinned) {
+    for self.pages.len() <= id {
+      PageState empty;
+      empty.parents.init(0);
+      empty.removed = true;
+      self.pages.push(empty);
+    }
+    PageState* p = self.pages.get_ptr(id);
+    p.parents.clear();
+    for q : *parents {
+      p.parents.push(q);
+    }
+    p.loaded_children = 0;
+    p.cost = cost;
+    p.loaded = false;
+    p.pinned = pinned;
+    p.removed = false;
+    p.last_used = -1000;
+    p.last_wanted = -1000;
+  }
+
+  // Forgets page `id`; a loaded one is reported in `evicted` so its data
+  // can go.
+  pub remove(num id, Vec<num>* evicted) {
+    PageState* p = self.pages.get_ptr(id);
+    if p.loaded {
+      self.unload(id);
+      evicted.push(id);
+    }
+    p.removed = true;
+  }
+
+  pub wanted(num id, num frame) {
+    if id >= 0 && id < self.pages.len() {
+      PageState* p = self.pages.get_ptr(id);
+      p.last_wanted = max(p.last_wanted, frame);
+    }
+  }
+
+  pub used_at(num id, num frame) {
+    if id >= 0 && id < self.pages.len() {
+      PageState* p = self.pages.get_ptr(id);
+      p.last_used = max(p.last_used, frame);
+    }
+  }
+
+  pub is_loaded(num id) flag {
+    ret self.pages.get(id).loaded;
+  }
+
+  // True when every page `id` needs is loaded.
+  parents_loaded(num id) flag {
+    for q : self.pages.get(id).parents {
+      if !self.pages.get(q).loaded {
+        ret false;
+      }
+    }
+    ret true;
+  }
+
+  load(num id) {
+    PageState* p = self.pages.get_ptr(id);
+    p.loaded = true;
+    self.used += p.cost;
+    for q : p.parents {
+      self.pages.get_ptr(q).loaded_children += 1;
+    }
+  }
+
+  unload(num id) {
+    PageState* p = self.pages.get_ptr(id);
+    p.loaded = false;
+    self.used -= p.cost;
+    for q : p.parents {
+      self.pages.get_ptr(q).loaded_children -= 1;
+    }
+  }
+
+  // The loaded page to make room by at `frame`: not pinned, nothing
+  // loaded needing it, not used lately, and unused the longest. -1 when
+  // there's none.
+  victim(num frame) num {
+    num best = -1;
+    num i = 0;
+    for i < self.pages.len() {
+      PageState p = self.pages.get(i);
+      if p.loaded && !p.pinned && p.loaded_children == 0 &&
+        frame - p.last_used > RECENT_FRAMES &&
+        (best < 0 || p.last_used < self.pages.get(best).last_used) {
+        best = i;
+      }
+      i += 1;
+    }
+    ret best;
+  }
+
+  // Decides this frame's changes: pinned pages and those wanted lately
+  // are loaded, at most `max_loads` of them, parents before children,
+  // pages unused the longest evicted to keep within the budget. Appends
+  // what to load to `loads` and what to drop to `evictions`.
+  pub plan(num frame, num max_loads, Vec<num>* loads, Vec<num>* evictions) {
+    // Pinned first, then by how recently wanted.
+    num pass = 0;
+    for pass < 2 {
+      num i = 0;
+      for i < self.pages.len() && loads.len() < max_loads {
+        PageState p = self.pages.get(i);
+        flag candidate = !p.removed && !p.loaded &&
+          (pass == 0 ? p.pinned : frame - p.last_wanted <= RECENT_FRAMES);
+        if candidate && self.parents_loaded(i) {
+          flag room = true;
+          for self.used + p.cost > self.budget {
+            num v = self.victim(frame);
+            if v < 0 {
+              room = false;
+              break;
+            }
+            self.unload(v);
+            evictions.push(v);
+          }
+          if room {
+            self.load(i);
+            loads.push(i);
+          }
+        }
+        i += 1;
+      }
+      pass += 1;
+    }
+  }
+
+  // Takes back a load `plan` decided that couldn't be carried out, such
+  // as for want of space.
+  pub undo_load(num id) {
+    if self.pages.get(id).loaded {
+      self.unload(id);
+    }
+  }
+
+  pub free() {
+    for p : self.pages {
+      p.parents.free();
+    }
+    self.pages.free();
+  }
+}
+
+// A chain of three pages, root first, each needing the one before.
+fun chain(Residency* r) {
+  Vec<num> none;
+  none.init(0);
+  defer none.free();
+  Vec<num> one;
+  one.init(1);
+  defer one.free();
+  r.add(0, &none, 10, true);
+  one.push(0);
+  r.add(1, &one, 10, false);
+  one.set(0, 1);
+  r.add(2, &one, 10, false);
+}
+
+test "pinned pages load first, and a page only after its parents" {
+  Residency r = residency_new(100);
+  defer r.free();
+  chain(&r);
+  Vec<num> loads;
+  loads.init(4);
+  defer loads.free();
+  Vec<num> gone;
+  gone.init(4);
+  defer gone.free();
+  // Page 2 wanted, but its parent isn't loaded yet.
+  r.wanted(2, 1);
+  r.plan(1, 8, &loads, &gone);
+  assert loads.len() == 1 && loads.get(0) == 0, "expected only the pinned root";
+  r.wanted(1, 2);
+  r.wanted(2, 2);
+  loads.clear();
+  r.plan(2, 8, &loads, &gone);
+  assert loads.len() == 2 && loads.get(0) == 1 && loads.get(1) == 2, "expected parent then child";
+  assert r.used == 30, "expected all three counted";
+}
+
+test "the budget evicts the page unused longest, children before parents" {
+  Residency r = residency_new(30);
+  defer r.free();
+  chain(&r);
+  Vec<num> under_root;
+  under_root.init(1);
+  defer under_root.free();
+  under_root.push(0);
+  r.add(3, &under_root, 10, false);
+  Vec<num> loads;
+  loads.init(4);
+  defer loads.free();
+  Vec<num> gone;
+  gone.init(4);
+  defer gone.free();
+  r.wanted(1, 1);
+  r.plan(1, 8, &loads, &gone);
+  r.wanted(2, 2);
+  r.plan(2, 8, &loads, &gone);
+  assert r.used == 30, "expected the budget full";
+  // Page 3 is wanted much later; 1 and 2 weren't used since. Page 1 has
+  // a loaded child, so 2 goes first, which is all the room needed.
+  r.used_at(1, 2);
+  r.used_at(2, 2);
+  r.wanted(3, 10);
+  gone.clear();
+  loads.clear();
+  r.plan(10, 8, &loads, &gone);
+  assert gone.len() == 1 && gone.get(0) == 2, "expected the child evicted, not its parent";
+  assert loads.len() == 1 && loads.get(0) == 3, "expected the wanted page loaded";
+  assert r.is_loaded(1) && !r.is_loaded(2), "expected the parent kept";
+}
+
+test "nothing used lately is evicted, so a full budget waits instead" {
+  Residency r = residency_new(20);
+  defer r.free();
+  chain(&r);
+  Vec<num> loads;
+  loads.init(4);
+  defer loads.free();
+  Vec<num> gone;
+  gone.init(4);
+  defer gone.free();
+  r.wanted(1, 1);
+  r.plan(1, 8, &loads, &gone);
+  r.used_at(1, 5);
+  r.wanted(2, 5);
+  gone.clear();
+  loads.clear();
+  r.plan(5, 8, &loads, &gone);
+  assert gone.len() == 0 && loads.len() == 0, "expected nothing changed while page 1 is in use";
+}

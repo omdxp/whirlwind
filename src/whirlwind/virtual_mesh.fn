@@ -14,6 +14,13 @@
 // is small enough but its parent's isn't (`VirtualMesh.drawn`). Errors grow
 // and bounds widen going up, so exactly one cluster on every path from full
 // detail to the coarsest is chosen.
+//
+// Clusters are loaded a page at a time, a page being the clusters one
+// group was made of; the clusters made from a group know it as their
+// child page. The clusters never grouped, the coarsest, make the last
+// page. A cluster whose children's page isn't loaded is drawn in their
+// place, so whatever is loaded, the parents of what's loaded being
+// loaded too, a complete surface is drawn.
 
 use mesh;
 use cluster;
@@ -30,6 +37,8 @@ const num MAX_LEVELS = 24;
 pub compound VirtualMesh {
   ClusterSet set;
   num levels;
+  // Pages in all; the last holds the coarsest clusters.
+  num page_count;
 }
 
 // How a view judges detail: where it looks from, how many pixels a unit
@@ -61,11 +70,38 @@ impl VirtualMesh {
   }
 
   // True when cluster `i` is the one to draw for its part of the mesh,
-  // seen from `view`.
+  // seen from `view`, with every page loaded.
   pub drawn(num i, DetailView* view) flag {
+    ret self.drawn_loaded(i, view, nil);
+  }
+
+  // True when cluster `i` is the one to draw for its part of the mesh,
+  // seen from `view`, with only the pages marked in `loaded` there (all
+  // of them when nil): one loaded whose parent is too coarse, and whose
+  // own error is small enough or whose children aren't loaded to be
+  // drawn instead. The parents of every loaded page must be loaded too.
+  pub drawn_loaded(num i, DetailView* view, Vec<flag>* loaded) flag {
     Cluster* c = self.set.clusters.get_ptr(i);
-    ret projected_error(view, c.error, c.error_center, c.error_radius) <= view.threshold &&
-      projected_error(view, c.parent_error, c.parent_center, c.parent_radius) > view.threshold;
+    if loaded != nil && !loaded.get(c.page) {
+      ret false;
+    }
+    if projected_error(view, c.parent_error, c.parent_center, c.parent_radius) <= view.threshold {
+      ret false;
+    }
+    if loaded != nil && c.child_page >= 0 && !loaded.get(c.child_page) {
+      ret true;
+    }
+    ret projected_error(view, c.error, c.error_center, c.error_radius) <= view.threshold;
+  }
+
+  // The pages holding the clusters made from page `page`'s clusters,
+  // added to `out`: those that must be loaded before it is.
+  pub parent_pages(num page, Vec<num>* out) {
+    for c : self.set.clusters {
+      if c.child_page == page && !out.contains(c.page) {
+        out.push(c.page);
+      }
+    }
   }
 
   pub free() {
@@ -383,9 +419,18 @@ impl Builder {
       self.next.push(i);
       i += 1;
     }
+    // The group becomes a page, the child page of what it was made into.
+    num page = self.out.page_count;
+    self.out.page_count += 1;
+    num made = first;
+    for made < set.clusters.len() {
+      set.clusters.get_ptr(made).child_page = page;
+      made += 1;
+    }
     at = from;
     for at < to {
       Cluster* c = set.clusters.get_ptr(self.members.get(at));
+      c.page = page;
       c.parent_error = error;
       c.parent_center = center;
       c.parent_radius = radius;
@@ -414,6 +459,7 @@ pub fun virtual_mesh(MeshData* m) VirtualMesh {
   b.mesh = m;
   b.out.set = mesh_clusters(m);
   b.out.levels = 1;
+  b.out.page_count = 0;
   b.weld = mesh_weld(m);
   b.owner.init(vcount);
   b.locked.init(vcount);
@@ -438,6 +484,17 @@ pub fun virtual_mesh(MeshData* m) VirtualMesh {
     b.current.push_many(b.next.data, b.next.len());
     b.out.levels += 1;
   }
+  // What was never grouped is the coarsest there is: the last page.
+  num root_page = b.out.page_count;
+  b.out.page_count += 1;
+  num k = 0;
+  for k < b.out.set.clusters.len() {
+    Cluster* c = b.out.set.clusters.get_ptr(k);
+    if c.page < 0 {
+      c.page = root_page;
+    }
+    k += 1;
+  }
   ret b.out;
 }
 
@@ -452,6 +509,7 @@ fun drawn_edges(
   MeshData* m,
   VirtualMesh* vm,
   DetailView* view,
+  Vec<flag>* loaded,
   Vec<num>* weld,
   Vec<num>* forward,
   Vec<num>* back
@@ -461,7 +519,7 @@ fun drawn_edges(
   num count = 0;
   num i = 0;
   for i < vm.cluster_count() {
-    if !vm.drawn(i, view) {
+    if !vm.drawn_loaded(i, view, loaded) {
       i += 1;
       continue;
     }
@@ -536,7 +594,7 @@ test "the clusters drawn close a surface with no cracks, coarser the farther awa
       pixels_per_unit = 1000,
       threshold = 1
     };
-    num drawn = drawn_edges(&m, &vm, &view, &weld, &forward, &back);
+    num drawn = drawn_edges(&m, &vm, &view, nil, &weld, &forward, &back);
     assert forward.len() == back.len(), "expected every edge once each way";
     num k = 0;
     for k < forward.len() {
@@ -548,4 +606,103 @@ test "the clusters drawn close a surface with no cracks, coarser the farther awa
     i += 1;
   }
   assert last * 8 < m.indices.len() / 3, "expected far fewer triangles from far away";
+}
+
+test "every page's clusters come from one group, made into its parents' clusters" {
+  MeshData m = mesh_sphere(1, 48, 64);
+  defer m.free();
+  VirtualMesh vm = virtual_mesh(&m);
+  defer vm.free();
+  assert vm.page_count > 1, "expected several pages";
+  for c : vm.set.clusters {
+    assert c.page >= 0 && c.page < vm.page_count, "expected every cluster in a page";
+    assert (c.level == 0) == (c.child_page < 0), "expected only full detail without children";
+  }
+  // A cluster's children all name it as their parent: same error.
+  for c : vm.set.clusters {
+    if c.child_page < 0 {
+      continue;
+    }
+    for d : vm.set.clusters {
+      if d.page == c.child_page {
+        assert d.parent_error == c.error, "expected the child page made into this cluster";
+      }
+    }
+  }
+}
+
+test "whatever pages are loaded, parents first, the clusters drawn close a surface" {
+  MeshData m = mesh_sphere(1, 64, 96);
+  defer m.free();
+  VirtualMesh vm = virtual_mesh(&m);
+  defer vm.free();
+  Vec<num> weld = mesh_weld(&m);
+  defer weld.free();
+  Vec<num> forward;
+  forward.init(0);
+  defer forward.free();
+  Vec<num> back;
+  back.init(0);
+  defer back.free();
+  Vec<num> parents;
+  parents.init(4);
+  defer parents.free();
+  num round = 0;
+  for round < 3 {
+    // Pages loaded coarsest first, each only when its parents are,
+    // and some left out each round.
+    Vec<flag> loaded;
+    loaded.init(vm.page_count);
+    defer loaded.free();
+    loaded.resize(vm.page_count, false);
+    loaded.set(vm.page_count - 1, true);
+    num level = vm.levels;
+    for level >= 0 {
+      num p = 0;
+      for p < vm.page_count - 1 {
+        flag at_level = false;
+        for c : vm.set.clusters {
+          if c.page == p && c.level == level {
+            at_level = true;
+            break;
+          }
+        }
+        parents.clear();
+        vm.parent_pages(p, &parents);
+        flag ready = true;
+        for q : parents {
+          if !loaded.get(q) {
+            ready = false;
+          }
+        }
+        if at_level && ready && (p * 7919 + round) % 4 != 0 {
+          loaded.set(p, true);
+        }
+        p += 1;
+      }
+      level -= 1;
+    }
+    num missing = 0;
+    for l : loaded {
+      if !l {
+        missing += 1;
+      }
+    }
+    assert missing > 0, "expected some pages left out";
+    DetailView view = DetailView{
+      eye = vec3(1.5, 0.3, 0.2),
+      pixels_per_unit = 1000,
+      threshold = 1
+    };
+    num full = drawn_edges(&m, &vm, &view, nil, &weld, &forward, &back);
+    num drawn = drawn_edges(&m, &vm, &view, &loaded, &weld, &forward, &back);
+    assert drawn > 0 && drawn < full, "expected coarser clusters standing in for missing ones";
+    assert forward.len() == back.len(), "expected every edge once each way";
+    num k = 0;
+    for k < forward.len() {
+      assert forward.get(k) == back.get(k), "expected no cracks with pages missing";
+      k += 1;
+    }
+    round += 1;
+  }
 }

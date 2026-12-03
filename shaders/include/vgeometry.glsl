@@ -5,8 +5,9 @@
 // frame, drawn first, then those found only after, then those each shadow
 // cascade sees), this frame's copies
 // of virtual meshes, and a bit per cluster of each copy saying whether it
-// was seen last frame. Only the culling shader writes; define `CULLING`
-// before including it there.
+// was seen last frame; then where each page of clusters is loaded, and
+// the frame each page was last wanted and last drawn from. Only the
+// culling shader writes; define `CULLING` before including it there.
 #ifdef CULLING
 #define PICKED_ACCESS
 #else
@@ -22,7 +23,9 @@ struct VCluster {
   vec4 self_sphere;
   vec4 parent_sphere;
   vec4 errors;
-  // Where its corners start, and how many triangles it has.
+  // Where its corners start in its page, how many triangles it has, its
+  // page, and the page of the clusters it was made from (`NO_PAGE` at
+  // full detail).
   uvec4 meta;
 };
 
@@ -37,6 +40,7 @@ struct VCopy {
 };
 
 const uint NO_BITS = 0xFFFFFFFFu;
+const uint NO_PAGE = 0xFFFFFFFFu;
 
 struct DrawCommand {
   uint vertex_count;
@@ -67,3 +71,20 @@ layout(std430, set = 2, binding = 5) readonly buffer Copies {
 layout(std430, set = 2, binding = 6) PICKED_ACCESS buffer Seen {
   uint seen[];
 };
+// Each page's first corner and first vertex in the pool, `NO_PAGE` while
+// it isn't loaded.
+layout(std430, set = 2, binding = 7) readonly buffer Pages {
+  uvec2 pages[];
+};
+layout(std430, set = 2, binding = 8) PICKED_ACCESS buffer Wanted {
+  uint wanted[];
+};
+layout(std430, set = 2, binding = 9) PICKED_ACCESS buffer Used {
+  uint used[];
+};
+
+// The pool vertex at corner `k` of cluster `c`, which must be loaded.
+uint corner_vertex(VCluster c, uint k) {
+  uvec2 at = pages[c.meta.z];
+  return at.y + corners[at.x + c.meta.x + k];
+}

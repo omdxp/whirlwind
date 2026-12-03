@@ -15,6 +15,12 @@
 // next frame, and picks those seen now but not drawn in the first. Each
 // one picked is appended to its phase's list and counted into its
 // indirect draw's instances.
+//
+// Clusters are loaded a page at a time. A cluster whose page isn't loaded
+// is never drawn; one whose children's page isn't loaded is drawn in
+// their place, and asks for it by writing the frame into `wanted`. Every
+// page drawn from has the frame written into `used`, so the pages unused
+// longest can make room.
 layout(local_size_x = 64) in;
 
 #define CULLING
@@ -43,7 +49,8 @@ layout(push_constant) uniform Push {
   // For a shadow cascade, which sees straight on from the light, the
   // texels a unit spans anywhere in its view.
   float texels_per_unit;
-  float pad0;
+  // This frame's number, for the pages wanted and used.
+  uint frame;
   float pad1;
   float pad2;
   // A shadow cascade's view from the light.
@@ -160,15 +167,22 @@ void main() {
   }
   uint index = cp.first_cluster + k;
   VCluster c = clusters[index];
+  // Only a loaded cluster can be drawn; one whose children aren't
+  // loaded is drawn in their place, and asks for them.
+  if (pages[c.meta.z].x == NO_PAGE) {
+    return;
+  }
+  bool children_loaded = c.meta.w == NO_PAGE || pages[c.meta.w].x != NO_PAGE;
   mat4 model = instances[cp.instance].model;
   float scale = max(length(model[0].xyz), max(length(model[1].xyz), length(model[2].xyz)));
   vec3 own = (model * vec4(c.self_sphere.xyz, 1.0)).xyz;
   vec3 parent = (model * vec4(c.parent_sphere.xyz, 1.0)).xyz;
-  if (projected(c.errors.x * scale, own, c.self_sphere.w * scale) > pc.threshold) {
-    return;
-  }
   if (c.errors.y < NO_PARENT &&
       projected(c.errors.y * scale, parent, c.parent_sphere.w * scale) <= pc.threshold) {
+    return;
+  }
+  bool fine_enough = projected(c.errors.x * scale, own, c.self_sphere.w * scale) <= pc.threshold;
+  if (!fine_enough && children_loaded) {
     return;
   }
   vec3 center = (model * vec4(c.bounds.xyz, 1.0)).xyz;
@@ -185,6 +199,10 @@ void main() {
     }
     if (in_view(pc.light_vp, center, radius)) {
       pick(pc.phase, cp.instance, index);
+      used[c.meta.z] = pc.frame;
+      if (!fine_enough) {
+        wanted[c.meta.w] = pc.frame;
+      }
     }
     return;
   }
@@ -204,6 +222,7 @@ void main() {
   if (pc.phase == 0u) {
     if (was_seen) {
       pick(0u, cp.instance, index);
+      used[c.meta.z] = pc.frame;
     }
     return;
   }
@@ -213,6 +232,13 @@ void main() {
       atomicOr(seen[bit >> 5], 1u << (bit & 31u));
     } else {
       atomicAnd(seen[bit >> 5], ~(1u << (bit & 31u)));
+    }
+  }
+  if (seen_now) {
+    used[c.meta.z] = pc.frame;
+    // Drawn in place of children not loaded: ask for them.
+    if (!fine_enough) {
+      wanted[c.meta.w] = pc.frame;
     }
   }
   if (seen_now && !was_seen) {
