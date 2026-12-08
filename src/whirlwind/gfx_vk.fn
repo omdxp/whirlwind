@@ -20,6 +20,7 @@ use ..gpu.batch;
 use ..gpu.batch_vk;
 use ttf;
 use ..gpu.vkcontext;
+use ..gpu.caps;
 use ..gpu.vkpipeline;
 use ..gpu.rendergraph_vk;
 use ..gpu.particles_vk;
@@ -83,7 +84,8 @@ pub fun vk_gfx_open(i32 width, i32 height, str title, flag vsync, VkGfx* out) st
     width,
     height,
     title,
-    out.ctx.vk.GetInstanceProcAddr as raw*
+    out.ctx.vk.GetInstanceProcAddr as raw*,
+    true
   );
   if opened.is_err() {
     out.ctx.vk.lib.close();
@@ -165,7 +167,45 @@ pub fun vk_gfx_open(i32 width, i32 height, str title, flag vsync, VkGfx* out) st
   out.shown_fps = 0;
   out.frame_wheel = 0;
   out.pending_shot = "";
+  str paths = out.ctx.caps.summary();
+  println_fmt("ww: {str}", paths);
+  free(paths);
   ret "";
+}
+
+// Opens Vulkan on a hidden window just long enough to read what the GPU
+// offers into `out`. Returns why opening failed, or "", and fills `out`
+// even when the failure is a path `-paths` forced that this GPU can't take.
+pub fun vk_caps_probe(GpuCaps* out) str {
+  VkContext c = VkContext{instance = nil};
+  let loaded = vk_load(&c.vk);
+  if loaded.is_err() {
+    ret loaded.unwrap_err();
+  }
+  let opened = window_open_vulkan(
+    64,
+    64,
+    "Whirlwind caps",
+    c.vk.GetInstanceProcAddr as raw*,
+    false
+  );
+  if opened.is_err() {
+    c.vk.lib.close();
+    ret "no window";
+  }
+  Window w = opened.unwrap();
+  let ready = vk_context_open(&c, w.handle, true);
+  str why = "";
+  if ready.is_err() {
+    why = ready.unwrap_err();
+  }
+  if c.caps.device != nil {
+    *out = c.caps;
+    out.device = format("{str}", c.caps.device);
+  }
+  c.close();
+  w.close();
+  ret why;
 }
 
 pub fun vk_gfx_close(VkGfx* g) {

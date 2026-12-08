@@ -63,6 +63,20 @@ pub const u32 VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_TIMELINE_SEMAPHORE_FEATURES = 10
 pub const u32 VK_STRUCTURE_TYPE_SEMAPHORE_TYPE_CREATE_INFO = 1000207002;
 pub const u32 VK_STRUCTURE_TYPE_TIMELINE_SEMAPHORE_SUBMIT_INFO = 1000207003;
 pub const u32 VK_STRUCTURE_TYPE_SEMAPHORE_WAIT_INFO = 1000207004;
+pub const u32 VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FEATURES_2 = 1000059000;
+pub const u32 VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_2_FEATURES = 51;
+pub const u32 VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_SHADER_IMAGE_ATOMIC_INT64_FEATURES_EXT = 1000234000;
+pub const u32 VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FRAGMENT_SHADER_BARYCENTRIC_FEATURES_KHR = 1000203000;
+pub const u32 VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_RAY_QUERY_FEATURES_KHR = 1000348013;
+pub const u32 VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_ACCELERATION_STRUCTURE_FEATURES_KHR = 1000150013;
+pub const u32 VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_MESH_SHADER_FEATURES_EXT = 1000328000;
+
+// Where features Whirlwind reads sit among the flags of
+// `VkPhysicalDeviceFeatures` and `VkPhysicalDeviceVulkan12Features`.
+pub const num VK_FEATURE_MULTI_DRAW_INDIRECT = 9;
+pub const num VK_FEATURE_SHADER_INT64 = 40;
+pub const num VK12_FEATURE_DRAW_INDIRECT_COUNT = 1;
+pub const num VK12_FEATURE_SHADER_BUFFER_INT64_ATOMICS = 5;
 
 pub const u32 VK_SHADER_STAGE_VERTEX_BIT = 0x00000001;
 pub const u32 VK_SHADER_STAGE_FRAGMENT_BIT = 0x00000010;
@@ -213,6 +227,10 @@ pub fun vk_version_minor(u32 v) u32 {
   ret (v >> 12) & 0x3FF;
 }
 
+pub fun vk_version_patch(u32 v) u32 {
+  ret v & 0xFFF;
+}
+
 pub compound VkExtent2D {
   u32 width;
   u32 height;
@@ -350,6 +368,59 @@ pub compound VkPhysicalDeviceTimelineSemaphoreFeatures {
   u32 sType;
   raw* pNext;
   u32 timelineSemaphore;
+}
+
+// The core features, their 55 flags in the order Vulkan declares them.
+pub compound VkPhysicalDeviceFeatures2 {
+  u32 sType;
+  raw* pNext;
+  u32[55] features;
+}
+
+// Vulkan 1.2's features, its 47 flags in the order Vulkan declares them.
+pub compound VkPhysicalDeviceVulkan12Features {
+  u32 sType;
+  raw* pNext;
+  u32[47] features;
+}
+
+pub compound VkPhysicalDeviceShaderImageAtomicInt64FeaturesEXT {
+  u32 sType;
+  raw* pNext;
+  u32 shaderImageInt64Atomics;
+  u32 sparseImageInt64Atomics;
+}
+
+pub compound VkPhysicalDeviceFragmentShaderBarycentricFeaturesKHR {
+  u32 sType;
+  raw* pNext;
+  u32 fragmentShaderBarycentric;
+}
+
+pub compound VkPhysicalDeviceRayQueryFeaturesKHR {
+  u32 sType;
+  raw* pNext;
+  u32 rayQuery;
+}
+
+pub compound VkPhysicalDeviceAccelerationStructureFeaturesKHR {
+  u32 sType;
+  raw* pNext;
+  u32 accelerationStructure;
+  u32 accelerationStructureCaptureReplay;
+  u32 accelerationStructureIndirectBuild;
+  u32 accelerationStructureHostCommands;
+  u32 descriptorBindingAccelerationStructureUpdateAfterBind;
+}
+
+pub compound VkPhysicalDeviceMeshShaderFeaturesEXT {
+  u32 sType;
+  raw* pNext;
+  u32 taskShader;
+  u32 meshShader;
+  u32 multiviewMeshShader;
+  u32 primitiveFragmentShadingRateMeshShader;
+  u32 meshShaderQueries;
 }
 
 pub compound VkSurfaceCapabilitiesKHR {
@@ -944,6 +1015,7 @@ pub compound Vk {
   fun(raw*, u64, VkSurfaceCapabilitiesKHR*) i32 GetPhysicalDeviceSurfaceCapabilitiesKHR;
   fun(raw*, u64, u32*, VkSurfaceFormatKHR*) i32 GetPhysicalDeviceSurfaceFormatsKHR;
   fun(raw*, u64, u32*, u32*) i32 GetPhysicalDeviceSurfacePresentModesKHR;
+  fun(raw*, VkPhysicalDeviceFeatures2*) void GetPhysicalDeviceFeatures2;
   // Device functions.
   fun(raw*, raw*) void DestroyDevice;
   fun(raw*, u32, u32, raw**) void GetDeviceQueue;
@@ -1140,6 +1212,11 @@ impl Vk {
       "vkGetPhysicalDeviceSurfacePresentModesKHR",
       &m
     ) as fun(raw*, u64, u32*, u32*) i32;
+    self.GetPhysicalDeviceFeatures2 = self.instance_proc(
+      inst,
+      "vkGetPhysicalDeviceFeatures2",
+      &m
+    ) as fun(raw*, VkPhysicalDeviceFeatures2*) void;
     ret m;
   }
 
