@@ -18,6 +18,11 @@
 // triangles share is shaded once; any that don't fit are drawn the plain
 // way, a cluster an instance.
 //
+// Where 64-bit atomics allow, picked clusters are drawn into a visibility
+// buffer instead: each pixel keeps only the nearest triangle's depth and
+// number, and a pass afterwards shades each pixel once from that, however
+// many triangles were drawn over it.
+//
 // Shadow cascades pick their own clusters too, before the shadow map is
 // drawn, by the detail their own texels can show, leaving out what faces
 // away from the sun.
@@ -32,6 +37,7 @@
 // it are drawn.
 
 use vkcontext;
+use caps;
 use vkpipeline;
 use shaders;
 use ..vulkan.vk;
@@ -137,6 +143,11 @@ compound CullPush {
   f32 pad;
   f32[16] light_vp;
 }
+
+// Bindings in the descriptor set the virtual geometry shaders share; the
+// last is the visibility buffer, bound only when there is one.
+const num BINDINGS = 16;
+const u32 VIS_BINDING = 15;
 
 // The expansion shader's push constants.
 compound ExpandPush {
@@ -287,6 +298,17 @@ pub compound GpuVirtualGeometry {
   f32 shadow_threshold;
   // Whether what's hidden behind nearer things is left out.
   flag occlusion;
+  // Whether the picked clusters are drawn into a visibility buffer and
+  // shaded from it: the buffer, the size it's for, what each frame slot's
+  // set has bound, and the pipelines drawing into it and shading from it.
+  flag visibility;
+  GpuBuffer vis;
+  u32 vis_width;
+  u32 vis_height;
+  u64[2] vis_bound;
+  GpuPipeline vis_pipe;
+  GpuPipeline vis_plain_pipe;
+  GpuPipeline shade_pipe;
   // Where each page is loaded, as the shaders read it; and the frames
   // the shaders last wanted and used each page, read back.
   GpuBuffer page_table;
@@ -317,21 +339,21 @@ pub compound GpuVirtualGeometry {
 }
 
 fun geometry_descriptors(VkContext* c, GpuVirtualGeometry* g) flag {
-  u32 both = VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_COMPUTE_BIT;
-  VkDescriptorSetLayoutBinding[15] bindings;
+  u32 stages = VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT | VK_SHADER_STAGE_COMPUTE_BIT;
+  VkDescriptorSetLayoutBinding[16] bindings;
   u32 b = 0;
-  for b < 15 {
+  for b < BINDINGS as u32 {
     bindings[b] = VkDescriptorSetLayoutBinding{
       binding = b,
       descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER,
       descriptorCount = 1,
-      stageFlags = both,
+      stageFlags = stages,
     };
     b += 1;
   }
   VkDescriptorSetLayoutCreateInfo layout_info = VkDescriptorSetLayoutCreateInfo{
     sType = VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO,
-    bindingCount = 15,
+    bindingCount = BINDINGS as u32,
     pBindings = &bindings[0],
   };
   if c.vk.CreateDescriptorSetLayout(c.device, &layout_info, nil, &g.layout) != 0 {
@@ -339,7 +361,7 @@ fun geometry_descriptors(VkContext* c, GpuVirtualGeometry* g) flag {
   }
   VkDescriptorPoolSize size = VkDescriptorPoolSize{
     kind = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER,
-    descriptorCount = 15 * FRAMES_IN_FLIGHT as u32,
+    descriptorCount = (BINDINGS* FRAMES_IN_FLIGHT) as u32,
   };
   VkDescriptorPoolCreateInfo pool_info = VkDescriptorPoolCreateInfo{
     sType = VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO,
@@ -647,7 +669,52 @@ pub fun gpu_virtual_geometry_new(
     ret .Err(indexed_shadow_pipe.unwrap_err());
   }
   g.indexed_shadow_pipe = indexed_shadow_pipe.unwrap();
+  g.visibility = c.caps.path(.VisibilityBuffer).fast;
+  if g.visibility {
+    str failed = visibility_pipelines(c, g, &d);
+    if len(failed) > 0 {
+      g.free();
+      ret .Err(failed);
+    }
+  }
   ret .Ok(g);
+}
+
+// Builds the pipelines drawing picked clusters into the visibility buffer
+// and shading from it, alike to `lit` but for their shaders. Returns what
+// went wrong, or "".
+fun visibility_pipelines(VkContext* c, GpuVirtualGeometry* g, PipelineDesc* lit) str {
+  PipelineDesc vis = *lit;
+  vis.vert = &VIS_VERT_SPV[0];
+  vis.vert_words = VIS_VERT_SPV_WORDS;
+  vis.frag = &VIS_FRAG_SPV[0];
+  vis.frag_words = VIS_FRAG_SPV_WORDS;
+  vis.no_color_writes = true;
+  let indexed = gpu_pipeline_build(c, &vis);
+  if indexed.is_err() {
+    ret indexed.unwrap_err();
+  }
+  g.vis_pipe = indexed.unwrap();
+  vis.vert = &VIS_PLAIN_VERT_SPV[0];
+  vis.vert_words = VIS_PLAIN_VERT_SPV_WORDS;
+  let plain = gpu_pipeline_build(c, &vis);
+  if plain.is_err() {
+    ret plain.unwrap_err();
+  }
+  g.vis_plain_pipe = plain.unwrap();
+  PipelineDesc shade = *lit;
+  shade.vert = &VIS_SHADE_VERT_SPV[0];
+  shade.vert_words = VIS_SHADE_VERT_SPV_WORDS;
+  shade.frag = &VIS_SHADE_FRAG_SPV[0];
+  shade.frag_words = VIS_SHADE_FRAG_SPV_WORDS;
+  shade.cull_back = false;
+  shade.depth_or_equal = true;
+  let shading = gpu_pipeline_build(c, &shade);
+  if shading.is_err() {
+    ret shading.unwrap_err();
+  }
+  g.shade_pipe = shading.unwrap();
+  ret "";
 }
 
 impl GpuVirtualGeometry {
@@ -1249,6 +1316,10 @@ impl GpuVirtualGeometry {
   // Records, in the compute pass being recorded, the first phase of the
   // camera's picking: the clusters it saw last frame.
   pub record_cull(u64 frame_set, f32 pixels_per_unit) {
+    // Nothing is in the visibility buffer until the phases draw.
+    if self.visibility && self.vis.buffer != 0 {
+      self.ctx.vk.CmdFillBuffer(self.ctx.cmd(), self.vis.buffer, 0, VK_WHOLE_SIZE, 0xFFFFFFFF);
+    }
     self.dispatch(frame_set, pixels_per_unit, 0, 0, mat4_identity());
   }
 
@@ -1359,11 +1430,100 @@ impl GpuVirtualGeometry {
     c.vk.CmdDispatch(cmd, 1, 1, 1);
   }
 
+  // The visibility buffer for a frame `width` by `height`, made again when
+  // that changes, and bound in the set of the frame slot being recorded,
+  // whose last frame is done. Returns 0 when there's no visibility buffer.
+  pub visibility_buffer(u32 width, u32 height) u64 {
+    if !self.visibility {
+      ret 0;
+    }
+    VkContext* c = self.ctx;
+    if self.vis.buffer == 0 || self.vis_width != width || self.vis_height != height {
+      if self.vis.buffer != 0 {
+        GpuBuffer gone = self.vis;
+        c.later(fun() {
+          GpuBuffer held = gone;
+          c.free_buffer(&held);
+        });
+        self.vis.buffer = 0;
+      }
+      let made = c.device_buffer(
+        ((width as num) * (height as num) * 8) as u64,
+        VK_BUFFER_USAGE_STORAGE_BUFFER_BIT | VK_BUFFER_USAGE_TRANSFER_DST_BIT
+      );
+      if made.is_err() {
+        ret 0;
+      }
+      self.vis = made.unwrap();
+      self.vis_width = width;
+      self.vis_height = height;
+    }
+    num slot = c.slot();
+    if self.vis_bound[slot] != self.vis.buffer {
+      VkDescriptorBufferInfo info = VkDescriptorBufferInfo{
+        buffer = self.vis.buffer,
+        offset = 0,
+        range = VK_WHOLE_SIZE
+      };
+      VkWriteDescriptorSet write = VkWriteDescriptorSet{
+        sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET,
+        dstSet = self.sets[slot],
+        dstBinding = VIS_BINDING,
+        descriptorCount = 1,
+        descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER,
+        pBufferInfo = &info,
+      };
+      c.vk.UpdateDescriptorSets(c.device, 1, &write, 0, nil);
+      self.vis_bound[slot] = self.vis.buffer;
+    }
+    ret self.vis.buffer;
+  }
+
+  // Records, into the pass being recorded after both phases have drawn,
+  // the shading of every pixel the visibility buffer holds a triangle at,
+  // with frame descriptor set `frame_set` and material set `material_set`.
+  pub record_shade(u64 frame_set, u64 material_set) {
+    VkContext* c = self.ctx;
+    self.shade_pipe.bind(c);
+    self.shade_pipe.bind_set_at(c, 0, frame_set);
+    self.shade_pipe.bind_set_at(c, 1, material_set);
+    self.shade_pipe.bind_set_at(c, 2, self.sets[c.slot()]);
+    c.vk.CmdDraw(c.cmd(), 3, 1, 0, 0);
+  }
+
+  // Records phase `phase`'s picked clusters drawn into the visibility
+  // buffer: the expanded list, then any left to the plain draw. The list
+  // is drawn without an index buffer, each vertex reading its own index,
+  // so the vertex numbers count triangles: the indexed draw's first three
+  // words read the same as a plain draw's, and its vertex offset, always
+  // 0, as the first instance.
+  record_visible(u64 frame_set, num phase) {
+    VkContext* c = self.ctx;
+    self.vis_pipe.bind(c);
+    self.vis_pipe.bind_set_at(c, 0, frame_set);
+    self.vis_pipe.bind_set_at(c, 2, self.sets[c.slot()]);
+    c.vk.CmdDrawIndirect(c.cmd(), self.indexed_draws.buffer, (phase * 20) as u64, 1, 20);
+    self.vis_plain_pipe.bind(c);
+    self.vis_plain_pipe.bind_set_at(c, 0, frame_set);
+    self.vis_plain_pipe.bind_set_at(c, 2, self.sets[c.slot()]);
+    c.vk.CmdDrawIndirect(
+      c.cmd(),
+      self.draw.buffer,
+      (phase * sizeof(DrawCommand)) as u64,
+      1,
+      sizeof(DrawCommand) as u32
+    );
+  }
+
   // Records the draw of phase `phase`'s picked clusters into the pass
   // being recorded, with frame descriptor set `frame_set` and material set
   // `material_set`.
   pub record_draw(u64 frame_set, u64 material_set, num phase) {
     if self.copies.len() == 0 {
+      ret;
+    }
+    if self.visibility {
+      self.record_visible(frame_set, phase);
       ret;
     }
     VkContext* c = self.ctx;
@@ -1429,10 +1589,20 @@ impl GpuVirtualGeometry {
     if self.shadow_pipe.pipeline != 0 {
       self.shadow_pipe.free(c);
     }
-    for pipe : [self.expand_pipe, self.indexed_pipe, self.indexed_shadow_pipe] {
+    for pipe : [
+      self.expand_pipe,
+      self.indexed_pipe,
+      self.indexed_shadow_pipe,
+      self.vis_pipe,
+      self.vis_plain_pipe,
+      self.shade_pipe
+    ] {
       if pipe.pipeline != 0 {
         pipe.free(c);
       }
+    }
+    if self.vis.buffer != 0 {
+      c.free_buffer(&self.vis);
     }
     c.free_buffer(&self.expansion);
     c.free_buffer(&self.indices);

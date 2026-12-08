@@ -70,6 +70,12 @@ pub compound PipelineDesc {
   // With `depth`: tests without writing, passing where the depth is
   // equal too, as a sky drawn at the far plane behind everything needs.
   flag depth_behind;
+  // With `depth`: passes where the depth is equal too, and writes it, as
+  // shading what was drawn to that depth before needs.
+  flag depth_or_equal;
+  // Leaves the color attachment as it is, for a fragment shader that
+  // writes its results elsewhere.
+  flag no_color_writes;
   // Pushes each depth written away by this much, and by this much more
   // per unit of slope, as shadow maps need.
   f32 depth_bias;
@@ -219,7 +225,7 @@ pub fun gpu_pipeline_build(VkContext* c, PipelineDesc* d) Result<GpuPipeline, st
     srcAlphaBlendFactor = VK_BLEND_FACTOR_ONE,
     dstAlphaBlendFactor = VK_BLEND_FACTOR_ONE_MINUS_SRC_ALPHA,
     alphaBlendOp = VK_BLEND_OP_ADD,
-    colorWriteMask = VK_COLOR_COMPONENT_RGBA,
+    colorWriteMask = d.no_color_writes ? 0 : VK_COLOR_COMPONENT_RGBA,
   };
   VkPipelineColorBlendStateCreateInfo blending = VkPipelineColorBlendStateCreateInfo{
     sType = VK_STRUCTURE_TYPE_PIPELINE_COLOR_BLEND_STATE_CREATE_INFO,
@@ -243,7 +249,7 @@ pub fun gpu_pipeline_build(VkContext* c, PipelineDesc* d) Result<GpuPipeline, st
     sType = VK_STRUCTURE_TYPE_PIPELINE_DEPTH_STENCIL_STATE_CREATE_INFO,
     depthTestEnable = d.depth ? VK_TRUE : 0,
     depthWriteEnable = d.depth && !d.depth_behind ? VK_TRUE : 0,
-    depthCompareOp = d.depth_behind ? VK_COMPARE_OP_LESS_OR_EQUAL : VK_COMPARE_OP_LESS,
+    depthCompareOp = d.depth_behind || d.depth_or_equal ? VK_COMPARE_OP_LESS_OR_EQUAL : VK_COMPARE_OP_LESS,
     maxDepthBounds = 1,
   };
   VkGraphicsPipelineCreateInfo info = VkGraphicsPipelineCreateInfo{

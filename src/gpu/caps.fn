@@ -14,7 +14,8 @@ pub compound GpuCaps {
   u32 api_version;
   // The GPU writes how many indirect draws to make.
   flag draw_count;
-  // 64-bit integer atomics on storage buffers and storage images.
+  // 64-bit integer atomics on storage buffers, from fragment shaders as
+  // well as compute.
   flag atomics64;
   // Fragment shaders read where in their triangle they are.
   flag barycentrics;
@@ -69,7 +70,7 @@ pub fun gpu_feature_info(GpuFeature f) FeatureInfo {
       info = FeatureInfo{
         name = "visibility-buffer",
         needs = "64-bit atomics",
-        fast = "triangle ids written by 64-bit atomics, shaded once a pixel",
+        fast = "nearest triangles kept by 64-bit atomics, shaded once a pixel",
         fallback = "clusters shaded as they are drawn"
       };
     }
@@ -98,7 +99,7 @@ fun gpu_feature_built(GpuFeature f) flag {
   flag built = false;
   fit f {
     .DrawCount -> { built = false; }
-    .VisibilityBuffer -> { built = false; }
+    .VisibilityBuffer -> { built = true; }
     .RayQuery -> { built = false; }
     .MeshShaders -> { built = false; }
   }
@@ -335,6 +336,9 @@ test "paths follow what the GPU offers until forced" {
   GpuCaps caps = GpuCaps{device = "test", api_version = 0, draw_count = true};
   assert !caps.path(.DrawCount).fast, "expected the fallback while the fast path isn't built";
   assert equals(caps.path(.DrawCount).why, "not built yet"), "expected the reason named";
+  assert !caps.path(.VisibilityBuffer).fast, "expected the fallback without 64-bit atomics";
+  caps.atomics64 = true;
+  assert caps.path(.VisibilityBuffer).fast, "expected the visibility buffer with 64-bit atomics";
   assert !caps.offers(.MeshShaders), "expected no mesh shaders offered";
   assert len(gpu_paths_force("mesh-shaders=fast")) == 0, "expected the force to apply";
   assert caps.path(.MeshShaders).refused, "expected a forced fast path refused where not offered";
