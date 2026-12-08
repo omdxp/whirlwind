@@ -66,7 +66,7 @@ one, which is how CI runs it.
   `-paths draw-count=fallback,ray-query=fast` to force paths for comparison,
   for `draw-count`, `visibility-buffer`, `ray-query` and `mesh-shaders`; a
   fast path the GPU can't take is refused with the reason.
-- Any scene takes `-window 2560x1440` to open its window at that size in
+- Any scene takes `-size 2560x1440` to open its window at that size in
   place of its own, to measure at the resolution a game would run at.
 - `ww world`: a camera circling cubes and spheres on a wide ground
   scattered with 8,000 rocks, lit by the sun and the sky, with shadows and
