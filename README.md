@@ -220,4 +220,4 @@ Braille Institute of America, under the SIL Open Font License 1.1 (its
 
 ## License
 
-MIT, see [LICENSE](LICENSE).
+MIT, see [LICENSE](LICENSE). The models, typeface and other works by others in the repository, and the libraries the build downloads, keep their own licenses, listed with their credits in [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md).

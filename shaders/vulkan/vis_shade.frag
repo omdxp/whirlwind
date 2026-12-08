@@ -27,32 +27,33 @@ struct Barycentrics {
   vec3 dy;
 };
 
-// The perspective-correct barycentric coordinates of the pixel at `ndc`
-// in the triangle whose corners are at clip positions `p0`, `p1` and
-// `p2`, on a frame `size` pixels across whose rows run down the screen.
+// The signed area of the parallelogram `a` and `b` span.
+float cross2(vec2 a, vec2 b) {
+  return a.x * b.y - a.y * b.x;
+}
+
+// The barycentric coordinates of the point at `ndc` in the triangle whose
+// corners are at clip positions `p0`, `p1` and `p2`: each corner's share
+// of the screen-space triangle's area, the edge across from it against
+// the point, divided by that corner's distance and normalized, which
+// undoes the projection's divide.
+vec3 barycentric_at(vec4 p0, vec4 p1, vec4 p2, vec2 ndc) {
+  vec2 s0 = p0.xy / p0.w;
+  vec2 s1 = p1.xy / p1.w;
+  vec2 s2 = p2.xy / p2.w;
+  vec3 screen = vec3(cross2(s1 - ndc, s2 - ndc), cross2(s2 - ndc, s0 - ndc), cross2(s0 - ndc, s1 - ndc));
+  vec3 world = screen / vec3(p0.w, p1.w, p2.w);
+  return world / (world.x + world.y + world.z);
+}
+
+// The barycentric coordinates of the pixel at `ndc` in that triangle, on
+// a frame `size` pixels across whose rows run down the screen, and how
+// they change to the pixel right of it and the one below, found there.
 Barycentrics barycentrics(vec4 p0, vec4 p1, vec4 p2, vec2 ndc, vec2 size) {
-  vec3 inv_w = 1.0 / vec3(p0.w, p1.w, p2.w);
-  vec2 n0 = p0.xy * inv_w.x;
-  vec2 n1 = p1.xy * inv_w.y;
-  vec2 n2 = p2.xy * inv_w.z;
-  float inv_det = 1.0 / determinant(mat2(n2 - n1, n0 - n1));
-  vec3 ddx = vec3(n1.y - n2.y, n2.y - n0.y, n0.y - n1.y) * inv_det * inv_w;
-  vec3 ddy = vec3(n2.x - n1.x, n0.x - n2.x, n1.x - n0.x) * inv_det * inv_w;
-  float ddx_sum = dot(ddx, vec3(1.0));
-  float ddy_sum = dot(ddy, vec3(1.0));
-  vec2 delta = ndc - n0;
-  float interp_inv_w = inv_w.x + delta.x * ddx_sum + delta.y * ddy_sum;
-  float interp_w = 1.0 / interp_inv_w;
   Barycentrics b;
-  b.at = interp_w * (vec3(inv_w.x, 0.0, 0.0) + delta.x * ddx + delta.y * ddy);
-  // A pixel right is 2 / width across clip space; a pixel down is
-  // 2 / height the other way.
-  ddx *= 2.0 / size.x;
-  ddx_sum *= 2.0 / size.x;
-  ddy *= -2.0 / size.y;
-  ddy_sum *= -2.0 / size.y;
-  b.dx = (1.0 / (interp_inv_w + ddx_sum)) * (b.at * interp_inv_w + ddx) - b.at;
-  b.dy = (1.0 / (interp_inv_w + ddy_sum)) * (b.at * interp_inv_w + ddy) - b.at;
+  b.at = barycentric_at(p0, p1, p2, ndc);
+  b.dx = barycentric_at(p0, p1, p2, ndc + vec2(2.0 / size.x, 0.0)) - b.at;
+  b.dy = barycentric_at(p0, p1, p2, ndc - vec2(0.0, 2.0 / size.y)) - b.at;
   return b;
 }
 
