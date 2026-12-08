@@ -3,6 +3,7 @@
 // buffers and synchronization. Frames render with dynamic rendering, so
 // there are no render pass or framebuffer objects.
 
+use caps;
 use ..vulkan.vk;
 use ..glfw.glfw;
 use ..whirlwind.png;
@@ -35,6 +36,8 @@ pub compound VkContext {
   str device_name;
   u32 api_version;
   f32 timestamp_ns;
+  // What the GPU offers beyond the baseline, and so which paths it takes.
+  GpuCaps caps;
   VkPhysicalDeviceMemoryProperties memory;
   raw* window;
   flag vsync;
@@ -212,6 +215,74 @@ fun pick_device(VkContext* c) Result<flag, str> {
     ret .Err("no GPU with Vulkan 1.3 that can draw into this window");
   }
   ret .Ok(true);
+}
+
+// Reads what the picked GPU offers beyond the baseline into `c.caps`,
+// asking only about features whose extensions it lists.
+fun query_caps(VkContext* c) {
+  u32 ext_count = 0;
+  _ = c.vk.EnumerateDeviceExtensionProperties(c.physical, nil, &ext_count, nil);
+  VkExtensionProperties* exts = malloc((ext_count as num) * sizeof(VkExtensionProperties));
+  defer free(exts);
+  _ = c.vk.EnumerateDeviceExtensionProperties(c.physical, nil, &ext_count, exts);
+  VkPhysicalDeviceVulkan12Features v12 = VkPhysicalDeviceVulkan12Features{
+    sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_2_FEATURES,
+  };
+  VkPhysicalDeviceFeatures2 features = VkPhysicalDeviceFeatures2{
+    sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FEATURES_2,
+    pNext = &v12,
+  };
+  VkPhysicalDeviceShaderImageAtomicInt64FeaturesEXT image64 = VkPhysicalDeviceShaderImageAtomicInt64FeaturesEXT{
+    sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_SHADER_IMAGE_ATOMIC_INT64_FEATURES_EXT,
+  };
+  VkPhysicalDeviceFragmentShaderBarycentricFeaturesKHR bary = VkPhysicalDeviceFragmentShaderBarycentricFeaturesKHR{
+    sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FRAGMENT_SHADER_BARYCENTRIC_FEATURES_KHR,
+  };
+  VkPhysicalDeviceRayQueryFeaturesKHR ray = VkPhysicalDeviceRayQueryFeaturesKHR{
+    sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_RAY_QUERY_FEATURES_KHR,
+  };
+  VkPhysicalDeviceAccelerationStructureFeaturesKHR accel = VkPhysicalDeviceAccelerationStructureFeaturesKHR{
+    sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_ACCELERATION_STRUCTURE_FEATURES_KHR,
+  };
+  VkPhysicalDeviceMeshShaderFeaturesEXT mesh = VkPhysicalDeviceMeshShaderFeaturesEXT{
+    sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_MESH_SHADER_FEATURES_EXT,
+  };
+  // Each structure joins the chain only when its extension is listed, so
+  // the driver is never asked about one it doesn't know.
+  flag has_image64 = has_extension(exts, ext_count, "VK_EXT_shader_image_atomic_int64");
+  flag has_bary = has_extension(exts, ext_count, "VK_KHR_fragment_shader_barycentric");
+  flag has_ray = has_extension(exts, ext_count, "VK_KHR_ray_query") &&
+    has_extension(exts, ext_count, "VK_KHR_acceleration_structure") &&
+    has_extension(exts, ext_count, "VK_KHR_deferred_host_operations");
+  flag has_mesh = has_extension(exts, ext_count, "VK_EXT_mesh_shader");
+  if has_image64 {
+    image64.pNext = v12.pNext;
+    v12.pNext = &image64;
+  }
+  if has_bary {
+    bary.pNext = v12.pNext;
+    v12.pNext = &bary;
+  }
+  if has_ray {
+    ray.pNext = v12.pNext;
+    accel.pNext = &ray;
+    v12.pNext = &accel;
+  }
+  if has_mesh {
+    mesh.pNext = v12.pNext;
+    v12.pNext = &mesh;
+  }
+  c.vk.GetPhysicalDeviceFeatures2(c.physical, &features);
+  c.caps = GpuCaps{device = c.device_name, api_version = c.api_version};
+  c.caps.draw_count = v12.features[VK12_FEATURE_DRAW_INDIRECT_COUNT] == VK_TRUE &&
+    features.features[VK_FEATURE_MULTI_DRAW_INDIRECT] == VK_TRUE;
+  c.caps.atomics64 = features.features[VK_FEATURE_SHADER_INT64] == VK_TRUE &&
+    v12.features[VK12_FEATURE_SHADER_BUFFER_INT64_ATOMICS] == VK_TRUE &&
+    has_image64 &&
+    image64.shaderImageInt64Atomics == VK_TRUE;
+  c.caps.barycentrics = has_bary && bary.fragmentShaderBarycentric == VK_TRUE;
+  c.caps.ray_query = has_ray && ray.rayQuery == VK_TRUE && accel.accelerationStructure == VK_TRUE;
+  c.caps.mesh_shader = has_mesh && mesh.meshShader == VK_TRUE && mesh.taskShader == VK_TRUE;
 }
 
 fun create_device(VkContext* c) Result<flag, str> {
@@ -489,6 +560,11 @@ pub fun vk_context_open(VkContext* c, raw* window, flag vsync) Result<flag, str>
   let picked = pick_device(c);
   if picked.is_err() {
     ret picked;
+  }
+  query_caps(c);
+  str refused = c.caps.refusal();
+  if len(refused) > 0 {
+    ret .Err(refused);
   }
   let dev = create_device(c);
   if dev.is_err() {

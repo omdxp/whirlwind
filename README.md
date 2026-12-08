@@ -59,6 +59,13 @@ one, which is how CI runs it.
 - `ww vk`: the same spinning triangle as `ww gl`, drawn through Vulkan 1.3
   from the same shader source; it names the GPU and the Vulkan version it
   found.
+- `ww caps`: what the GPU offers beyond what every machine runs (draw
+  indirect count, 64-bit atomics, fragment barycentrics, ray queries, mesh
+  shaders) and the path each feature takes on it, fast or fallback. Every
+  Vulkan scene prints the paths in one line as it starts. Any command takes
+  `-paths draw-count=fallback,ray-query=fast` to force paths for comparison,
+  for `draw-count`, `visibility-buffer`, `ray-query` and `mesh-shaders`; a
+  fast path the GPU can't take is refused with the reason.
 - `ww world`: a camera circling cubes and spheres on a wide ground
   scattered with 8,000 rocks, lit by the sun and the sky, with shadows and
   depth, through Vulkan; it shows how many meshes were drawn, of how many,

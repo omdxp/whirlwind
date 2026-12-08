@@ -17,6 +17,8 @@ use ..whirlwind.model;
 use ..whirlwind.gltf;
 use ..whirlwind.app;
 use ..vulkan.vk;
+use ..gpu.caps;
+use ..whirlwind.gfx_vk;
 use std.io;
 use std.sys;
 use std.cli;
@@ -104,12 +106,19 @@ fun print_usage() {
     `  physics [-balls N] [-frames N] [-uncapped] [-shot FILE]
     `      balls raining on a pyramid of crates, simulated by the physics engine
     `      and drawn through Vulkan
+    `  caps
+    `      what the GPU offers beyond what every machine runs, and the path each
+    `      feature takes on it
     `  cook IN OUT
     `      cook the glTF or glb model IN into OUT, a file that loads with no parsing
     `  version
     `      print the Whirlwind version
     `  help
-    `      show this message`
+    `      show this message
+    `
+    `every command takes -paths FEATURE=PATH,... to force a feature's path,
+    `fast, fallback or auto, for draw-count, visibility-buffer, ray-query or
+    `mesh-shaders`
   );
 }
 
@@ -144,9 +153,34 @@ fun main(str[] args) num {
   value_flags.push("directory");
   value_flags.push("name");
   value_flags.push("seconds");
+  value_flags.push("paths");
   let cli = cli_parse_flags(args, &value_flags);
   value_flags.free();
   str command = cli.at_positional(0).unwrap_or("help");
+  if cli.has("paths") {
+    str bad = gpu_paths_force(cli.get_or("paths", ""));
+    if len(bad) > 0 {
+      println_fmt("ww: -paths: {str}", bad);
+      ret 2;
+    }
+  }
+  if equals(command, "caps") {
+    GpuCaps caps = GpuCaps{device = nil};
+    str failed = vk_caps_probe(&caps);
+    if caps.device == nil {
+      println_fmt("ww: no Vulkan: {str}", failed);
+      ret EXIT_NO_WINDOW;
+    }
+    str report = caps.report();
+    print(report);
+    free(report);
+    free(caps.device);
+    if len(failed) > 0 {
+      println_fmt("ww: {str}", failed);
+      ret 2;
+    }
+    ret 0;
+  }
   if equals(command, "demo") {
     num frames = parse_int(cli.get_or("frames", "0"));
     num ran = run_demo(frames, cli.get_or("shot", ""), cli.get_or("gpu", "gl"));

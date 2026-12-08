@@ -1,0 +1,349 @@
+// What a GPU offers beyond the baseline every Whirlwind machine runs, and
+// the path each feature with a faster way takes on it. A fast path is taken
+// where the GPU offers what it needs and the path is built; `-paths` forces
+// either one, to compare them.
+
+use ..vulkan.vk;
+use std.io;
+use std.vec;
+use std.string;
+
+pub compound GpuCaps {
+  // The GPU's name and the Vulkan version its driver offers.
+  str device;
+  u32 api_version;
+  // The GPU writes how many indirect draws to make.
+  flag draw_count;
+  // 64-bit integer atomics on storage buffers and storage images.
+  flag atomics64;
+  // Fragment shaders read where in their triangle they are.
+  flag barycentrics;
+  // Any shader traces rays through acceleration structures.
+  flag ray_query;
+  // Mesh and task shaders.
+  flag mesh_shader;
+}
+
+// The features with a fast path on some GPUs and a fallback every GPU runs.
+pub enum GpuFeature {
+  DrawCount,
+  VisibilityBuffer,
+  RayQuery,
+  MeshShaders,
+}
+
+pub const num GPU_FEATURE_COUNT = 4;
+
+// The `i`th feature, in the order `ww caps` lists them.
+pub fun gpu_feature(num i) GpuFeature {
+  if i == 1 {
+    ret .VisibilityBuffer;
+  } elif i == 2 {
+    ret .RayQuery;
+  } elif i == 3 {
+    ret .MeshShaders;
+  }
+  ret .DrawCount;
+}
+
+// How a feature is named on the command line and described by `ww caps`.
+pub compound FeatureInfo {
+  str name;
+  str needs;
+  str fast;
+  str fallback;
+}
+
+pub fun gpu_feature_info(GpuFeature f) FeatureInfo {
+  FeatureInfo info = FeatureInfo{name = "", needs = "", fast = "", fallback = ""};
+  fit f {
+    .DrawCount -> {
+      info = FeatureInfo{
+        name = "draw-count",
+        needs = "draw indirect count",
+        fast = "an indirect draw a cluster, the GPU writing how many",
+        fallback = "clusters expanded into one index list, drawn at once"
+      };
+    }
+    .VisibilityBuffer -> {
+      info = FeatureInfo{
+        name = "visibility-buffer",
+        needs = "64-bit atomics",
+        fast = "triangle ids written by 64-bit atomics, shaded once a pixel",
+        fallback = "clusters shaded as they are drawn"
+      };
+    }
+    .RayQuery -> {
+      info = FeatureInfo{
+        name = "ray-query",
+        needs = "ray queries",
+        fast = "probes and shadows traced with ray queries",
+        fallback = "probes drawn as cube faces, cascaded shadow maps"
+      };
+    }
+    .MeshShaders -> {
+      info = FeatureInfo{
+        name = "mesh-shaders",
+        needs = "mesh shaders",
+        fast = "clusters drawn by mesh shaders",
+        fallback = "clusters expanded into one index list, drawn at once"
+      };
+    }
+  }
+  ret info;
+}
+
+// Whether Whirlwind has the fast path of `f` yet.
+fun gpu_feature_built(GpuFeature f) flag {
+  flag built = false;
+  fit f {
+    .DrawCount -> { built = false; }
+    .VisibilityBuffer -> { built = false; }
+    .RayQuery -> { built = false; }
+    .MeshShaders -> { built = false; }
+  }
+  ret built;
+}
+
+// A path forced on the command line, or left to what the GPU offers.
+pub enum PathChoice {
+  Auto,
+  Fast,
+  Fallback,
+}
+
+// The path forced for each feature, read only once `paths_set` is.
+PathChoice[4] forced_paths;
+flag paths_set;
+
+fun feature_index(GpuFeature f) num {
+  num i = 0;
+  fit f {
+    .DrawCount -> { i = 0; }
+    .VisibilityBuffer -> { i = 1; }
+    .RayQuery -> { i = 2; }
+    .MeshShaders -> { i = 3; }
+  }
+  ret i;
+}
+
+// The path forced for `f`, `.Auto` when none was.
+pub fun gpu_path_forced(GpuFeature f) PathChoice {
+  if !paths_set {
+    ret .Auto;
+  }
+  ret forced_paths[feature_index(f)];
+}
+
+// Forces paths from a list like `draw-count=fallback,ray-query=fast`, each
+// feature by its name and `fast`, `fallback` or `auto`. Returns what was
+// wrong with the list, or "" once every entry is applied.
+pub fun gpu_paths_force(str spec) str {
+  if !paths_set {
+    num k = 0;
+    for k < GPU_FEATURE_COUNT {
+      forced_paths[k] = .Auto;
+      k += 1;
+    }
+    paths_set = true;
+  }
+  Vec<str> entries = split(spec, ',');
+  str why = "";
+  for entry : entries {
+    if len(why) == 0 && len(entry) > 0 {
+      why = force_one(entry);
+    }
+    free(entry);
+  }
+  entries.free();
+  ret why;
+}
+
+fun force_one(str entry) str {
+  num eq = index_of_char(entry, '=');
+  if eq < 0 {
+    ret format("'{str}' needs a path after '=' (fast, fallback or auto)", entry);
+  }
+  str name = substr(entry, 0, eq);
+  defer free(name);
+  str choice = substr(entry, eq + 1, len(entry) - eq - 1);
+  defer free(choice);
+  PathChoice picked = .Auto;
+  if equals(choice, "fast") {
+    picked = .Fast;
+  } elif equals(choice, "fallback") {
+    picked = .Fallback;
+  } elif !equals(choice, "auto") {
+    ret format("unknown path '{str}' for {str} (fast, fallback or auto)", choice, name);
+  }
+  num i = 0;
+  for i < GPU_FEATURE_COUNT {
+    if equals(gpu_feature_info(gpu_feature(i)).name, name) {
+      forced_paths[i] = picked;
+      ret "";
+    }
+    i += 1;
+  }
+  ret format(
+    "unknown feature '{str}' (draw-count, visibility-buffer, ray-query or mesh-shaders)",
+    name
+  );
+}
+
+// The path a feature takes, and why when that isn't simply what the GPU
+// offers.
+pub compound PathTaken {
+  flag fast;
+  str why;
+  // Set when the path forced can't be taken on this GPU.
+  flag refused;
+}
+
+impl GpuCaps {
+  // Whether the GPU offers everything the fast path of `f` needs.
+  pub offers(GpuFeature f) flag {
+    flag yes = false;
+    fit f {
+      .DrawCount -> { yes = self.draw_count; }
+      .VisibilityBuffer -> { yes = self.atomics64; }
+      .RayQuery -> { yes = self.ray_query; }
+      .MeshShaders -> { yes = self.mesh_shader; }
+    }
+    ret yes;
+  }
+
+  // The path `f` takes on this GPU, as forced or else the fastest it can.
+  pub path(GpuFeature f) PathTaken {
+    PathChoice forced = gpu_path_forced(f);
+    if forced == .Fallback {
+      ret PathTaken{fast = false, why = "forced", refused = false};
+    }
+    if !self.offers(f) {
+      ret PathTaken{fast = false, why = "not offered", refused = forced == .Fast};
+    }
+    if !gpu_feature_built(f) {
+      ret PathTaken{fast = false, why = "not built yet", refused = forced == .Fast};
+    }
+    ret PathTaken{fast = true, why = forced == .Fast ? "forced" : "", refused = false};
+  }
+
+  // Why the paths forced can't all be taken here, or "" when they can.
+  pub refusal() str {
+    num i = 0;
+    for i < GPU_FEATURE_COUNT {
+      GpuFeature f = gpu_feature(i);
+      PathTaken p = self.path(f);
+      if p.refused {
+        FeatureInfo info = gpu_feature_info(f);
+        ret format(
+          "-paths asks for the fast {str} path, but it is {str} on {str}",
+          info.name,
+          p.why,
+          self.device
+        );
+      }
+      i += 1;
+    }
+    ret "";
+  }
+
+  // One line naming the GPU and the path each feature takes.
+  pub summary() str {
+    StringBuilder sb = string_builder_init(160);
+    str head = format(
+      "{str}, Vulkan {u32}.{u32}:",
+      self.device,
+      vk_version_major(self.api_version),
+      vk_version_minor(self.api_version)
+    );
+    sb.append(head);
+    free(head);
+    num i = 0;
+    for i < GPU_FEATURE_COUNT {
+      GpuFeature f = gpu_feature(i);
+      sb.append(i == 0 ? " " : ", ");
+      sb.append(gpu_feature_info(f).name);
+      sb.append(self.path(f).fast ? " fast" : " fallback");
+      i += 1;
+    }
+    ret sb.build();
+  }
+
+  // What `ww caps` prints: what the GPU offers and each feature's path.
+  pub report() str {
+    StringBuilder sb = string_builder_init(1024);
+    str head = format(
+      "{str}, Vulkan {u32}.{u32}.{u32}\n\noffers\n",
+      self.device,
+      vk_version_major(self.api_version),
+      vk_version_minor(self.api_version),
+      vk_version_patch(self.api_version)
+    );
+    sb.append(head);
+    free(head);
+    append_offer(&sb, "draw indirect count", self.draw_count);
+    append_offer(&sb, "64-bit atomics", self.atomics64);
+    append_offer(&sb, "fragment barycentrics", self.barycentrics);
+    append_offer(&sb, "ray queries", self.ray_query);
+    append_offer(&sb, "mesh shaders", self.mesh_shader);
+    sb.append("\npaths\n");
+    num i = 0;
+    for i < GPU_FEATURE_COUNT {
+      GpuFeature f = gpu_feature(i);
+      FeatureInfo info = gpu_feature_info(f);
+      PathTaken p = self.path(f);
+      str name = pad(info.name, 18);
+      str line = format(
+        "  {str} {str}: {str}{str}{str}{str}\n",
+        name,
+        p.fast ? "fast    " : "fallback",
+        p.fast ? info.fast : info.fallback,
+        len(p.why) > 0 ? " (" : "",
+        p.why,
+        len(p.why) > 0 ? ")" : ""
+      );
+      sb.append(line);
+      free(line);
+      free(name);
+      i += 1;
+    }
+    ret sb.build();
+  }
+}
+
+fun append_offer(StringBuilder* sb, str what, flag yes) {
+  str name = pad(what, 22);
+  str line = format("  {str} {str}\n", name, yes ? "yes" : "no");
+  sb.append(line);
+  free(line);
+  free(name);
+}
+
+// `s` followed by spaces out to `width` characters.
+fun pad(str s, num width) str {
+  StringBuilder sb = string_builder_init(width + 1);
+  sb.append(s);
+  num i = len(s);
+  for i < width {
+    sb.append_char(' ');
+    i += 1;
+  }
+  ret sb.build();
+}
+
+test "paths follow what the GPU offers until forced" {
+  GpuCaps caps = GpuCaps{device = "test", api_version = 0, draw_count = true};
+  assert !caps.path(.DrawCount).fast, "expected the fallback while the fast path isn't built";
+  assert equals(caps.path(.DrawCount).why, "not built yet"), "expected the reason named";
+  assert !caps.offers(.MeshShaders), "expected no mesh shaders offered";
+  assert len(gpu_paths_force("mesh-shaders=fast")) == 0, "expected the force to apply";
+  assert caps.path(.MeshShaders).refused, "expected a forced fast path refused where not offered";
+  assert len(caps.refusal()) > 0, "expected the refusal explained";
+  assert len(gpu_paths_force("mesh-shaders=auto,draw-count=fallback")) == 0, "expected both to apply";
+  assert len(caps.refusal()) == 0, "expected nothing refused once back to auto";
+  assert equals(caps.path(.DrawCount).why, "forced"), "expected the forced fallback named";
+  assert len(gpu_paths_force("warp-drive=fast")) > 0, "expected an unknown feature refused";
+  assert len(gpu_paths_force("draw-count=sideways")) > 0, "expected an unknown path refused";
+  assert len(gpu_paths_force("draw-count")) > 0, "expected a missing path refused";
+  assert len(gpu_paths_force("draw-count=auto")) == 0, "expected the reset to apply";
+}
