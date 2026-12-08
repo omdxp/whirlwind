@@ -118,7 +118,7 @@ fun print_usage() {
     `
     `every command takes -paths FEATURE=PATH,... to force a feature's path,
     `fast, fallback or auto, for draw-count, visibility-buffer, ray-query or
-    `mesh-shaders`
+    `mesh-shaders, and -size WIDTHxHEIGHT to open its window at that size`
   );
 }
 
@@ -154,6 +154,7 @@ fun main(str[] args) num {
   value_flags.push("name");
   value_flags.push("seconds");
   value_flags.push("paths");
+  value_flags.push("size");
   let cli = cli_parse_flags(args, &value_flags);
   value_flags.free();
   str command = cli.at_positional(0).unwrap_or("help");
@@ -163,6 +164,25 @@ fun main(str[] args) num {
       println_fmt("ww: -paths: {str}", bad);
       ret 2;
     }
+  }
+  if cli.has("size") {
+    str size = cli.get_or("size", "");
+    num x = index_of_char(size, 'x');
+    num width = 0;
+    num height = 0;
+    if x > 0 {
+      str w = substr(size, 0, x);
+      str h = substr(size, x + 1, len(size) - x - 1);
+      width = parse_int(w);
+      height = parse_int(h);
+      free(w);
+      free(h);
+    }
+    if width <= 0 || height <= 0 {
+      println_fmt("ww: -size takes a size like 2560x1440, not '{str}'", size);
+      ret 2;
+    }
+    gfx_force_window_size(width as i32, height as i32);
   }
   if equals(command, "caps") {
     GpuCaps caps = GpuCaps{device = nil};
