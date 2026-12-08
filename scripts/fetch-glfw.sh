@@ -38,7 +38,13 @@ TMP="$(mktemp -d)"
 trap 'rm -rf "$TMP"' EXIT
 echo "downloading $URL"
 curl -fsSL "$URL" -o "$TMP/$ASSET"
-unzip -q "$TMP/$ASSET" -d "$TMP/x"
+mkdir -p "$TMP/x"
+if command -v unzip >/dev/null; then
+  unzip -q "$TMP/$ASSET" -d "$TMP/x"
+else
+  # Git for Windows has no unzip, but Windows ships a tar that reads zips.
+  "$SYSTEMROOT/System32/tar.exe" -xf "$TMP/$ASSET" -C "$TMP/x"
+fi
 SRC="$(find "$TMP/x" -mindepth 1 -maxdepth 1 -type d | head -1)"
 
 rm -rf "$DEST"
