@@ -280,7 +280,8 @@ fun frame_descriptors(VkContext* c, Render3D* r) flag {
   u32[8] stages = [
     VK_SHADER_STAGE_VERTEX_BIT | lit,
     VK_SHADER_STAGE_FRAGMENT_BIT,
-    VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_COMPUTE_BIT,
+    // Instances are read when shading from the visibility buffer too.
+    VK_SHADER_STAGE_VERTEX_BIT | lit,
     lit,
     lit,
     lit,
@@ -1916,14 +1917,45 @@ impl Render3D {
 
   // Records into the pass being recorded, after `record` and the
   // occlusion test, the virtual meshes' clusters found only by that, then
-  // the sky.
+  // the sky; or, when they're drawn into the visibility buffer, only the
+  // clusters, `record_shading` drawing the rest.
   pub record_late() {
     VkContext* c = self.ctx;
     num slot = c.slot();
     self.virtual_geometry.record_draw(self.frame_sets[slot], self.plain_set, 1);
-    // The sky last, where nothing in front of it was drawn.
+    if !self.visibility() {
+      self.record_sky();
+    }
+  }
+
+  // Whether virtual meshes are drawn into a visibility buffer and shaded
+  // from it in a pass of their own.
+  pub visibility() flag {
+    ret self.virtual_geometry.visibility;
+  }
+
+  // The visibility buffer, sized to the frame drawn, or 0 when there is
+  // none.
+  pub visibility_buffer() u64 {
+    u32 w = 0;
+    u32 h = 0;
+    self.render_size(&w, &h);
+    ret self.virtual_geometry.visibility_buffer(w, h);
+  }
+
+  // Records into the pass being recorded, after `record_late`, the
+  // shading of what the visibility buffer holds, then the sky.
+  pub record_shading() {
+    VkContext* c = self.ctx;
+    self.virtual_geometry.record_shade(self.frame_sets[c.slot()], self.plain_set);
+    self.record_sky();
+  }
+
+  // The sky, where nothing in front of it was drawn.
+  record_sky() {
+    VkContext* c = self.ctx;
     self.sky_pipe.bind(c);
-    self.sky_pipe.bind_set_at(c, 0, self.frame_sets[slot]);
+    self.sky_pipe.bind_set_at(c, 0, self.frame_sets[c.slot()]);
     c.vk.CmdDraw(c.cmd(), 3, 1, 0, 0);
   }
 

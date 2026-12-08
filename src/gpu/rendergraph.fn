@@ -23,13 +23,15 @@ pub enum RgAccess {
   // Read while drawing: by a vertex or fragment shader, or as indirect
   // draw counts.
   DrawRead,
+  // Written, and read, by a fragment shader while drawing.
+  DrawWrite,
   // Tested and written as the depth attachment.
   DepthWrite,
 }
 
 // Whether `a` writes the resource.
 pub fun rg_is_write(RgAccess a) flag {
-  ret a == .ColorWrite || a == .ComputeWrite || a == .DepthWrite;
+  ret a == .ColorWrite || a == .ComputeWrite || a == .DepthWrite || a == .DrawWrite;
 }
 
 // One resource a pass uses.
@@ -157,6 +159,12 @@ impl RenderGraph {
   pub draws_from(num pass, num buffer) {
     RgPass* p = self.passes.get_ptr(pass);
     p.uses.push(RgUse{image = buffer, access = .DrawRead});
+  }
+
+  // Pass `pass` writes buffer `buffer` from its fragment shaders.
+  pub draws_into(num pass, num buffer) {
+    RgPass* p = self.passes.get_ptr(pass);
+    p.uses.push(RgUse{image = buffer, access = .DrawWrite});
   }
 
   // Works out `order` and `transitions` for this frame's passes.

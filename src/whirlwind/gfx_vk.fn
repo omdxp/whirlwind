@@ -326,6 +326,11 @@ impl VkGfx {
         num picked = self.graph.buffer("picked clusters", picked_buffer);
         num picked_draw = self.graph.buffer("picked cluster draws", draw_buffer);
         num seen = self.graph.buffer("seen clusters", seen_buffer);
+        // Where virtual meshes keep the nearest triangle at each pixel,
+        // when they're shaded from a visibility buffer.
+        u64 vis_buffer = self.world.visibility_buffer();
+        flag visibility = vis_buffer != 0;
+        num vis = visibility ? self.graph.buffer("visibility", vis_buffer) : -1;
         let pick_shadow_clusters = fun() {
           str failed = me.world.record_virtual_shadow_culling();
           if len(failed) > 0 {
@@ -381,6 +386,9 @@ impl VkGfx {
         self.graph.computes(cull_pass, expanded);
         self.graph.computes(cull_pass, expanded_draws);
         self.graph.computes(cull_pass, seen);
+        if visibility {
+          self.graph.computes(cull_pass, vis);
+        }
         // Light probes, when on: a few captured, then folded into what
         // they hold, before the world draws with them.
         num probe_store = self.graph.buffer("light probes", self.world.probe_storage());
@@ -445,6 +453,9 @@ impl VkGfx {
         );
         num depth = depth_made.unwrap();
         self.graph.writes_depth(world_pass, depth, true);
+        if visibility {
+          self.graph.draws_into(world_pass, vis);
+        }
         // The depth drawn so far hides what's behind it: every cluster
         // is tested against it, and those it doesn't hide that weren't
         // drawn are, with the sky after them.
@@ -474,6 +485,25 @@ impl VkGfx {
         self.graph.draws_from(late_pass, probe_store);
         self.graph.writes(late_pass, hdr, false, 0, 0, 0, 0);
         self.graph.writes_depth(late_pass, depth, false);
+        // Then every pixel the visibility buffer holds a triangle at
+        // shaded once, and the sky.
+        if visibility {
+          self.graph.draws_into(late_pass, vis);
+          let shade_visible = fun() {
+            me.world.record_shading();
+          };
+          num shade_pass = self.graph.pass("visibility shading", shade_visible);
+          self.graph.draws_from(shade_pass, vis);
+          self.graph.draws_from(shade_pass, picked);
+          self.graph.draws_from(shade_pass, expanded);
+          self.graph.reads(shade_pass, shadow);
+          self.graph.reads(shade_pass, kept);
+          self.graph.draws_from(shade_pass, counts);
+          self.graph.draws_from(shade_pass, lists);
+          self.graph.draws_from(shade_pass, probe_store);
+          self.graph.writes(shade_pass, hdr, false, 0, 0, 0, 0);
+          self.graph.writes_depth(shade_pass, depth, false);
+        }
         // Blended into the frames before it, when anti-aliasing is on,
         // then tone mapped into the scene for the sprites to go over.
         num shown = hdr;

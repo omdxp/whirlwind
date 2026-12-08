@@ -129,6 +129,25 @@ layout(std430, set = 2, binding = 14) PICKED_ACCESS buffer DispatchArgs {
   uint dispatch_args[];
 };
 
+// The visibility buffer, a pixel a word of 64 bits: its depth's bits
+// above, then which triangle is nearest there; all ones where nothing is.
+// A triangle drawn from the expanded list is its first index over three;
+// one drawn the plain way has the top bit set, then its cluster's slot
+// among the picked, then its number in the cluster, in seven bits. Written
+// with 64-bit atomics where VISIBILITY_WRITE is defined, read as pairs of
+// words, low word first, where VISIBILITY_READ is.
+const uint PLAIN_TRIANGLE = 0x80000000u;
+#ifdef VISIBILITY_WRITE
+layout(std430, set = 2, binding = 15) buffer Visibility {
+  uint64_t vis[];
+};
+#endif
+#ifdef VISIBILITY_READ
+layout(std430, set = 2, binding = 15) readonly buffer Visibility {
+  uvec2 vis[];
+};
+#endif
+
 // How many triangles cluster `c` has.
 uint triangle_count(VCluster c) {
   return c.meta.y & 0xFFFFu;
