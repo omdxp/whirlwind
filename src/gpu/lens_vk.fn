@@ -1,0 +1,401 @@
+// What a camera does with the light it takes in, once the world is drawn:
+// bloom, the glow bright light spreads into; an exposure that follows how
+// bright the frame is; and tone mapping into what the window shows.
+//
+// Bloom is a chain of levels, each half the one before, made from the
+// frame by `bloom_down.frag` and then, from the smallest up, each added
+// onto the level above by `bloom_up.frag`, so the largest ends with every
+// glow, narrow and wide. The exposure is measured from a coarse level of
+// that chain by `exposure.comp`, and kept between frames, so it adjusts
+// over a second or so rather than at once.
+
+use vkcontext;
+use vkpipeline;
+use shaders;
+use ..vulkan.vk;
+use std.result;
+use std.c.mem;
+
+// Levels in the bloom chain: the first half the frame's size, each after
+// half the one before.
+pub const num BLOOM_LEVELS = 6;
+// The level the exposure is measured from: small enough to read whole in
+// one workgroup, large enough that a small bright thing still counts.
+pub const num EXPOSURE_LEVEL = 4;
+// How much of the bloom is mixed into the frame.
+const f32 BLOOM_STRENGTH = 0.04;
+// The average luminance a frame is brought toward, which a daylit scene
+// already has; how far toward it, in logarithmic terms, so a dim scene is
+// brightened but still reads as dim; how fast the exposure follows a
+// change, per second; and the least and most it may be, so a black or
+// blinding frame doesn't swing it wildly.
+const f32 EXPOSURE_KEY = 0.3;
+const f32 EXPOSURE_ADAPT = 0.5;
+const f32 EXPOSURE_SPEED = 1.5;
+const f32 EXPOSURE_LOWEST = 0.25;
+const f32 EXPOSURE_HIGHEST = 4;
+
+// The bloom passes' push constants: a pixel of the level read, in its
+// texture coordinates, and for a step down whether it's the first.
+pub compound BloomPush {
+  f32[2] texel;
+  f32 first;
+  f32 pad;
+}
+
+compound ExposurePush {
+  f32 dt;
+  f32 key;
+  f32 adapt;
+  f32 speed;
+  f32 lowest;
+  f32 highest;
+}
+
+compound TonePush {
+  f32 strength;
+}
+
+pub compound Lens {
+  VkContext* ctx;
+  // Drawing a step down and a step up the chain, each from the one level
+  // it reads, bound through `texture_layout`.
+  GpuPipeline down_pipe;
+  GpuPipeline up_pipe;
+  // Measuring and keeping the exposure, and tone mapping, each with a set
+  // per frame slot.
+  u64 exposure_layout;
+  GpuPipeline exposure_pipe;
+  u64 tone_layout;
+  GpuPipeline tone_pipe;
+  u64 pool;
+  u64[2] exposure_sets;
+  u64[2] tone_sets;
+  u64 sampler;
+  // The exposure kept between frames and the luminance last measured.
+  GpuBuffer state;
+}
+
+fun lens_binding(u32 binding, u32 kind, u32 stages) VkDescriptorSetLayoutBinding {
+  ret VkDescriptorSetLayoutBinding{
+    binding = binding,
+    descriptorType = kind,
+    descriptorCount = 1,
+    stageFlags = stages,
+  };
+}
+
+fun lens_layouts(VkContext* c, Lens* l) flag {
+  VkDescriptorSetLayoutBinding[2] measure = [
+    lens_binding(0, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, VK_SHADER_STAGE_COMPUTE_BIT),
+    lens_binding(1, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, VK_SHADER_STAGE_COMPUTE_BIT)
+  ];
+  VkDescriptorSetLayoutCreateInfo measure_info = VkDescriptorSetLayoutCreateInfo{
+    sType = VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO,
+    bindingCount = 2,
+    pBindings = &measure[0],
+  };
+  if c.vk.CreateDescriptorSetLayout(c.device, &measure_info, nil, &l.exposure_layout) != 0 {
+    ret false;
+  }
+  VkDescriptorSetLayoutBinding[3] tone = [
+    lens_binding(0, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, VK_SHADER_STAGE_FRAGMENT_BIT),
+    lens_binding(1, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, VK_SHADER_STAGE_FRAGMENT_BIT),
+    lens_binding(2, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, VK_SHADER_STAGE_FRAGMENT_BIT)
+  ];
+  VkDescriptorSetLayoutCreateInfo tone_info = VkDescriptorSetLayoutCreateInfo{
+    sType = VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO,
+    bindingCount = 3,
+    pBindings = &tone[0],
+  };
+  if c.vk.CreateDescriptorSetLayout(c.device, &tone_info, nil, &l.tone_layout) != 0 {
+    ret false;
+  }
+  VkDescriptorPoolSize[2] sizes = [
+    VkDescriptorPoolSize{
+      kind = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER,
+      descriptorCount = (3 * FRAMES_IN_FLIGHT) as u32,
+    },
+    VkDescriptorPoolSize{
+      kind = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER,
+      descriptorCount = (2 * FRAMES_IN_FLIGHT) as u32,
+    }
+  ];
+  VkDescriptorPoolCreateInfo pool_info = VkDescriptorPoolCreateInfo{
+    sType = VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO,
+    maxSets = (2 * FRAMES_IN_FLIGHT) as u32,
+    poolSizeCount = 2,
+    pPoolSizes = &sizes[0],
+  };
+  if c.vk.CreateDescriptorPool(c.device, &pool_info, nil, &l.pool) != 0 {
+    ret false;
+  }
+  num f = 0;
+  for f < FRAMES_IN_FLIGHT {
+    VkDescriptorSetAllocateInfo measure_alloc = VkDescriptorSetAllocateInfo{
+      sType = VK_STRUCTURE_TYPE_DESCRIPTOR_SET_ALLOCATE_INFO,
+      descriptorPool = l.pool,
+      descriptorSetCount = 1,
+      pSetLayouts = &l.exposure_layout,
+    };
+    VkDescriptorSetAllocateInfo tone_alloc = VkDescriptorSetAllocateInfo{
+      sType = VK_STRUCTURE_TYPE_DESCRIPTOR_SET_ALLOCATE_INFO,
+      descriptorPool = l.pool,
+      descriptorSetCount = 1,
+      pSetLayouts = &l.tone_layout,
+    };
+    if c.vk.AllocateDescriptorSets(c.device, &measure_alloc, &l.exposure_sets[f]) != 0 ||
+      c.vk.AllocateDescriptorSets(c.device, &tone_alloc, &l.tone_sets[f]) != 0 {
+      ret false;
+    }
+    f += 1;
+  }
+  ret true;
+}
+
+// Sets up the lens on `c`, its bloom passes reading the level they're
+// made from through descriptor sets laid out by `texture_layout`.
+pub fun lens_new(VkContext* c, u64 texture_layout) Result<Lens*, str> {
+  Lens* l = malloc(sizeof(Lens));
+  memset(l, 0, sizeof(Lens));
+  l.ctx = c;
+  if !lens_layouts(c, l) {
+    l.free();
+    ret .Err("could not set up the lens's descriptors");
+  }
+  VkSamplerCreateInfo sampler = VkSamplerCreateInfo{
+    sType = VK_STRUCTURE_TYPE_SAMPLER_CREATE_INFO,
+    magFilter = VK_FILTER_LINEAR,
+    minFilter = VK_FILTER_LINEAR,
+    mipmapMode = VK_SAMPLER_MIPMAP_MODE_NEAREST,
+    addressModeU = VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_EDGE,
+    addressModeV = VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_EDGE,
+    addressModeW = VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_EDGE,
+    maxAnisotropy = 1,
+  };
+  if c.vk.CreateSampler(c.device, &sampler, nil, &l.sampler) != 0 {
+    l.free();
+    ret .Err("could not create the lens's sampler");
+  }
+  let state = c.host_buffer(16, VK_BUFFER_USAGE_STORAGE_BUFFER_BIT);
+  if state.is_err() {
+    l.free();
+    ret .Err(state.unwrap_err());
+  }
+  l.state = state.unwrap();
+  memset(l.state.mapped, 0, 16);
+  PipelineDesc down = PipelineDesc{
+    vert = &POST_VERT_SPV[0],
+    vert_words = POST_VERT_SPV_WORDS,
+    frag = &BLOOM_DOWN_FRAG_SPV[0],
+    frag_words = BLOOM_DOWN_FRAG_SPV_WORDS,
+    push_size = sizeof(BloomPush) as u32,
+    set_layout = texture_layout,
+    color_format = HDR_FORMAT,
+  };
+  let down_pipe = gpu_pipeline_build(c, &down);
+  if down_pipe.is_err() {
+    l.free();
+    ret .Err(down_pipe.unwrap_err());
+  }
+  l.down_pipe = down_pipe.unwrap();
+  PipelineDesc up = down;
+  up.frag = &BLOOM_UP_FRAG_SPV[0];
+  up.frag_words = BLOOM_UP_FRAG_SPV_WORDS;
+  up.additive = true;
+  let up_pipe = gpu_pipeline_build(c, &up);
+  if up_pipe.is_err() {
+    l.free();
+    ret .Err(up_pipe.unwrap_err());
+  }
+  l.up_pipe = up_pipe.unwrap();
+  u64 measure_layout = l.exposure_layout;
+  let exposure_pipe = gpu_compute_new(
+    c,
+    &EXPOSURE_COMP_SPV[0],
+    EXPOSURE_COMP_SPV_WORDS,
+    sizeof(ExposurePush) as u32,
+    &measure_layout,
+    1
+  );
+  if exposure_pipe.is_err() {
+    l.free();
+    ret .Err(exposure_pipe.unwrap_err());
+  }
+  l.exposure_pipe = exposure_pipe.unwrap();
+  PipelineDesc tone = PipelineDesc{
+    vert = &POST_VERT_SPV[0],
+    vert_words = POST_VERT_SPV_WORDS,
+    frag = &TONEMAP_FRAG_SPV[0],
+    frag_words = TONEMAP_FRAG_SPV_WORDS,
+    push_size = sizeof(TonePush) as u32,
+    set_layout = l.tone_layout,
+  };
+  let tone_pipe = gpu_pipeline_build(c, &tone);
+  if tone_pipe.is_err() {
+    l.free();
+    ret .Err(tone_pipe.unwrap_err());
+  }
+  l.tone_pipe = tone_pipe.unwrap();
+  ret .Ok(l);
+}
+
+impl Lens {
+  // Records, in the pass drawing into the level being made, a step of the
+  // bloom chain with its level read already bound: down from a level
+  // `width` by `height`, `first` when that's the frame itself, or else up
+  // from the smaller level below.
+  pub record_step(flag down, u32 width, u32 height, flag first) {
+    VkContext* c = self.ctx;
+    GpuPipeline* pipe = down ? &self.down_pipe : &self.up_pipe;
+    BloomPush push = BloomPush{
+      texel = [1 / (width as f32), 1 / (height as f32)],
+      first = first ? 1 : 0,
+      pad = 0,
+    };
+    pipe.push(c, &push);
+    c.vk.CmdDraw(c.cmd(), 3, 1, 0, 0);
+  }
+
+  // Records, in the compute pass being recorded, the measuring of the
+  // frame's brightness from bloom level `level` and the exposure moving
+  // toward it, `dt` seconds after the last frame.
+  pub record_exposure(u64 level, f32 dt) {
+    VkContext* c = self.ctx;
+    u64 set = self.exposure_sets[c.slot()];
+    VkDescriptorImageInfo image = VkDescriptorImageInfo{
+      sampler = self.sampler,
+      imageView = level,
+      imageLayout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL,
+    };
+    VkDescriptorBufferInfo kept = VkDescriptorBufferInfo{
+      buffer = self.state.buffer,
+      offset = 0,
+      range = 16
+    };
+    VkWriteDescriptorSet[2] writes = [
+      VkWriteDescriptorSet{
+        sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET,
+        dstSet = set,
+        dstBinding = 0,
+        descriptorCount = 1,
+        descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER,
+        pImageInfo = &image,
+      },
+      VkWriteDescriptorSet{
+        sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET,
+        dstSet = set,
+        dstBinding = 1,
+        descriptorCount = 1,
+        descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER,
+        pBufferInfo = &kept,
+      }
+    ];
+    c.vk.UpdateDescriptorSets(c.device, 2, &writes[0], 0, nil);
+    ExposurePush push = ExposurePush{
+      dt = dt,
+      key = EXPOSURE_KEY,
+      adapt = EXPOSURE_ADAPT,
+      speed = EXPOSURE_SPEED,
+      lowest = EXPOSURE_LOWEST,
+      highest = EXPOSURE_HIGHEST,
+    };
+    self.exposure_pipe.bind(c);
+    self.exposure_pipe.bind_set(c, set);
+    self.exposure_pipe.push(c, &push);
+    c.vk.CmdDispatch(c.cmd(), 1, 1, 1);
+  }
+
+  // Records, in the pass drawing into what the window shows, the frame
+  // `scene` with bloom `bloom` mixed in, exposed and tone mapped.
+  pub record_tone(u64 scene, u64 bloom) {
+    VkContext* c = self.ctx;
+    u64 set = self.tone_sets[c.slot()];
+    VkDescriptorImageInfo[2] images = [
+      VkDescriptorImageInfo{
+        sampler = self.sampler,
+        imageView = scene,
+        imageLayout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL,
+      },
+      VkDescriptorImageInfo{
+        sampler = self.sampler,
+        imageView = bloom,
+        imageLayout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL,
+      }
+    ];
+    VkDescriptorBufferInfo kept = VkDescriptorBufferInfo{
+      buffer = self.state.buffer,
+      offset = 0,
+      range = 16
+    };
+    VkWriteDescriptorSet[3] writes = [
+      VkWriteDescriptorSet{
+        sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET,
+        dstSet = set,
+        dstBinding = 0,
+        descriptorCount = 1,
+        descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER,
+        pImageInfo = &images[0],
+      },
+      VkWriteDescriptorSet{
+        sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET,
+        dstSet = set,
+        dstBinding = 1,
+        descriptorCount = 1,
+        descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER,
+        pImageInfo = &images[1],
+      },
+      VkWriteDescriptorSet{
+        sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET,
+        dstSet = set,
+        dstBinding = 2,
+        descriptorCount = 1,
+        descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER,
+        pBufferInfo = &kept,
+      }
+    ];
+    c.vk.UpdateDescriptorSets(c.device, 3, &writes[0], 0, nil);
+    TonePush push = TonePush{strength = BLOOM_STRENGTH};
+    self.tone_pipe.bind(c);
+    self.tone_pipe.bind_set(c, set);
+    self.tone_pipe.push(c, &push);
+    c.vk.CmdDraw(c.cmd(), 3, 1, 0, 0);
+  }
+
+  // The exposure applied and the average luminance it was measured from,
+  // as of the last frame the GPU finished.
+  pub exposure() f32 {
+    ret (self.state.mapped as f32*)[0];
+  }
+
+  pub average() f32 {
+    ret (self.state.mapped as f32*)[1];
+  }
+
+  // Frees everything, once the GPU is done with it.
+  pub free() {
+    VkContext* c = self.ctx;
+    c.drain();
+    for pipe : [self.down_pipe, self.up_pipe, self.exposure_pipe, self.tone_pipe] {
+      if pipe.pipeline != 0 {
+        pipe.free(c);
+      }
+    }
+    if self.state.buffer != 0 {
+      c.free_buffer(&self.state);
+    }
+    if self.sampler != 0 {
+      c.vk.DestroySampler(c.device, self.sampler, nil);
+    }
+    if self.pool != 0 {
+      c.vk.DestroyDescriptorPool(c.device, self.pool, nil);
+    }
+    if self.exposure_layout != 0 {
+      c.vk.DestroyDescriptorSetLayout(c.device, self.exposure_layout, nil);
+    }
+    if self.tone_layout != 0 {
+      c.vk.DestroyDescriptorSetLayout(c.device, self.tone_layout, nil);
+    }
+    free(self);
+  }
+}

@@ -62,8 +62,9 @@ pub compound PipelineDesc {
   u64 set_layout;
   u64[4] set_layouts;
   num set_count;
-  // Mixes by source alpha.
+  // Mixes by source alpha; or, with `additive`, adds onto what's there.
   flag blend;
+  flag additive;
   // Tests and writes depth in a `VK_FORMAT_D32_SFLOAT` attachment.
   flag depth;
   // Skips triangles facing away, wound counter-clockwise as front.
@@ -229,9 +230,9 @@ pub fun gpu_pipeline_build(VkContext* c, PipelineDesc* d) Result<GpuPipeline, st
     rasterizationSamples = VK_SAMPLE_COUNT_1_BIT,
   };
   VkPipelineColorBlendAttachmentState attachment = VkPipelineColorBlendAttachmentState{
-    blendEnable = blend ? VK_TRUE : 0,
-    srcColorBlendFactor = VK_BLEND_FACTOR_SRC_ALPHA,
-    dstColorBlendFactor = VK_BLEND_FACTOR_ONE_MINUS_SRC_ALPHA,
+    blendEnable = blend || d.additive ? VK_TRUE : 0,
+    srcColorBlendFactor = d.additive ? VK_BLEND_FACTOR_ONE : VK_BLEND_FACTOR_SRC_ALPHA,
+    dstColorBlendFactor = d.additive ? VK_BLEND_FACTOR_ONE : VK_BLEND_FACTOR_ONE_MINUS_SRC_ALPHA,
     colorBlendOp = VK_BLEND_OP_ADD,
     srcAlphaBlendFactor = VK_BLEND_FACTOR_ONE,
     dstAlphaBlendFactor = VK_BLEND_FACTOR_ONE_MINUS_SRC_ALPHA,
