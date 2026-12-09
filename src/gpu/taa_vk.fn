@@ -48,10 +48,15 @@ pub fun taa_new(VkContext* c) Result<Taa*, str> {
   Taa* t = malloc(sizeof(Taa));
   memset(t, 0, sizeof(Taa));
   t.ctx = c;
-  VkDescriptorSetLayoutBinding[3] bindings = [image_binding(0), image_binding(1), image_binding(2)];
+  VkDescriptorSetLayoutBinding[4] bindings = [
+    image_binding(0),
+    image_binding(1),
+    image_binding(2),
+    image_binding(3)
+  ];
   VkDescriptorSetLayoutCreateInfo layout_info = VkDescriptorSetLayoutCreateInfo{
     sType = VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO,
-    bindingCount = 3,
+    bindingCount = 4,
     pBindings = &bindings[0],
   };
   if c.vk.CreateDescriptorSetLayout(c.device, &layout_info, nil, &t.set_layout) != 0 {
@@ -60,7 +65,7 @@ pub fun taa_new(VkContext* c) Result<Taa*, str> {
   }
   VkDescriptorPoolSize size = VkDescriptorPoolSize{
     kind = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER,
-    descriptorCount = (3 * FRAMES_IN_FLIGHT) as u32,
+    descriptorCount = (4 * FRAMES_IN_FLIGHT) as u32,
   };
   VkDescriptorPoolCreateInfo pool_info = VkDescriptorPoolCreateInfo{
     sType = VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO,
@@ -121,6 +126,7 @@ pub fun taa_new(VkContext* c) Result<Taa*, str> {
 impl Taa {
   // Records, in the pass drawing into the new history, the blend of this
   // frame's `current` color with the `history` before it, found through
+  // `motion` where something moved on its own, and elsewhere through
   // `depth` and `reproject`, this frame's clip space to the last's.
   // Without `has_history`, the frame is taken as it is. `jitter` is how
   // far, in clip space, the camera was nudged this frame, and `upscaled`
@@ -129,6 +135,7 @@ impl Taa {
     u64 current,
     u64 depth,
     u64 history,
+    u64 motion,
     Mat4 reproject,
     flag has_history,
     Vector2 jitter,
@@ -136,7 +143,7 @@ impl Taa {
   ) {
     VkContext* c = self.ctx;
     u64 set = self.sets[c.slot()];
-    VkDescriptorImageInfo[3] infos = [
+    VkDescriptorImageInfo[4] infos = [
       VkDescriptorImageInfo{
         sampler = self.sampler,
         imageView = current,
@@ -151,9 +158,14 @@ impl Taa {
         sampler = self.sampler,
         imageView = history,
         imageLayout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL,
+      },
+      VkDescriptorImageInfo{
+        sampler = self.sampler,
+        imageView = motion,
+        imageLayout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL,
       }
     ];
-    VkWriteDescriptorSet[3] writes = [
+    VkWriteDescriptorSet[4] writes = [
       VkWriteDescriptorSet{
         sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET,
         dstSet = set,
@@ -177,9 +189,17 @@ impl Taa {
         descriptorCount = 1,
         descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER,
         pImageInfo = &infos[2],
+      },
+      VkWriteDescriptorSet{
+        sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET,
+        dstSet = set,
+        dstBinding = 3,
+        descriptorCount = 1,
+        descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER,
+        pImageInfo = &infos[3],
       }
     ];
-    c.vk.UpdateDescriptorSets(c.device, 3, &writes[0], 0, nil);
+    c.vk.UpdateDescriptorSets(c.device, 4, &writes[0], 0, nil);
     TaaPush push;
     reproject.store(&push.reproject[0]);
     push.params = [has_history ? 1 : 0, TAA_BLEND, jitter.x, jitter.y];

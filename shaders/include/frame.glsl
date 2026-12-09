@@ -31,4 +31,7 @@ layout(set = 0, binding = 0) uniform Frame {
   // world; and how far apart they are, in x.
   ivec4 gi_grid;
   vec4 gi_params;
+  // Last frame's camera, unnudged, to find where something that moved
+  // since was then.
+  mat4 prev_view_proj;
 } frame;

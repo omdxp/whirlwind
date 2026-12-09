@@ -278,16 +278,33 @@ impl GpuSkinning {
   }
 
   // This frame's bent vertices.
+  // The buffer the frame before this one wrote its bent vertices to, for
+  // where skinned copies were then.
+  pub previous_bent_buffer() GpuBuffer {
+    ret self.bent[(self.ctx.slot() + 1) % FRAMES_IN_FLIGHT];
+  }
+
   pub bent_buffer() GpuBuffer {
     ret self.bent[self.ctx.slot()];
   }
 
   // Records this frame's bending into the compute pass being recorded.
   pub record() {
+    VkContext* c = self.ctx;
+    // Last frame's bent vertices are read as where skinned copies were,
+    // outside what the render graph tracks: done being written before
+    // this frame draws from them, and done being read before the frame
+    // after writes over them.
+    c.memory_barrier(
+      c.cmd(),
+      VK_ACCESS_SHADER_WRITE_BIT | VK_ACCESS_VERTEX_ATTRIBUTE_READ_BIT,
+      VK_ACCESS_SHADER_WRITE_BIT | VK_ACCESS_VERTEX_ATTRIBUTE_READ_BIT,
+      VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT | VK_PIPELINE_STAGE_VERTEX_INPUT_BIT,
+      VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT | VK_PIPELINE_STAGE_VERTEX_INPUT_BIT
+    );
     if self.jobs.len() == 0 {
       ret;
     }
-    VkContext* c = self.ctx;
     self.pipe.bind(c);
     self.pipe.bind_set(c, self.sets[c.slot()]);
     for job : self.jobs {

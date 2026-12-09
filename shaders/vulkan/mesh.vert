@@ -16,6 +16,9 @@ layout(location = 2) out vec2 v_uv;
 layout(location = 3) flat out vec4 v_base;
 layout(location = 4) flat out vec4 v_emissive;
 layout(location = 5) flat out vec4 v_params;
+// Placed exactly as `motion.vert` places a moving copy again, depth for
+// depth.
+invariant gl_Position;
 
 void main() {
   Instance inst = instances[gl_InstanceIndex];
