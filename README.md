@@ -96,6 +96,32 @@ one, which is how CI runs it.
   drawn with an indirect draw whose count the GPU writes itself, so the CPU
   never touches them after the first frame. Vulkan only; `-count N` and
   `-uncapped` work as in `swarm`.
+- `ww dense`: a field of 40 by 40 boulders, each a copy of one virtual mesh
+  of about 147,000 triangles, the GPU picking each part's detail by distance
+  and leaving out what's hidden. `-side N` sets the field, `-rings N` the
+  boulder's detail, `-no-occlusion` draws hidden parts too, `-no-aa` turns
+  anti-aliasing off, `-scale S` draws the world at that share of the
+  window's size, `-budget MB` caps the triangles kept loaded and `-cooked
+  FILE` streams the boulder from a cooked file. `-profile` prints each
+  render pass's average time on the GPU, as it does in `openworld` and
+  `gi`.
+- `ww openworld`: rolling ground 4 km across in 256 m cells, each with its
+  own boulders, streamed in and out around a camera flying corner to
+  corner, faded into the horizon by height fog. `-walk` has a character
+  walk it on each cell's ground in the physics world; `-speed M` and
+  `-radius M` set how fast it goes and how far cells load.
+- `ww gi`: a room lit through a gap in its roof, red wall and green wall,
+  the sun's light bounced about by light probes 1.5 m apart (`-spacing M`
+  sets it; `-no-gi` lights it by the sky alone). `-fog` fills it with fog
+  and lays rafters across the gap, so the sun comes through in shafts.
+- `ww netwalk`: players walking a level together through a server, over a
+  simulated connection with latency and loss. Without `-window`, bots walk
+  and it checks every client agrees with the server on where the crates
+  end up; with it, you steer the first player.
+- `ww host`, `ww join` and `ww directory`: the same walk across machines.
+  `host` serves it and plays in a window, `join -address HOST:PORT` plays
+  a hosted walk, and `directory` lists hosted games for `join -directory`
+  to find by name.
 
 ## What's in the engine
 
@@ -184,7 +210,20 @@ shading reads only its own cluster's list. Skinned meshes are bent by
 vertices to a buffer of the frame's own, which every later pass draws as
 it would any mesh. `particles_vk` adds a
 compute pass ahead of the scene that moves GPU particles and writes the
-draw for the ones on screen. The
+draw for the ones on screen. `vgeometry_vk` draws virtual meshes: a
+compute pass picks each copy's clusters at the detail their distance
+needs and leaves out what's hidden behind nearer ones, and their triangles
+are streamed in a page at a time within a budget. Where 64-bit atomics
+allow, they're drawn into a visibility buffer and shaded once a pixel,
+with clusters only a few dozen pixels across rasterized by a compute
+shader. `taa_vk` anti-aliases the world over time, finding where each
+pixel was last frame from its depth, or from a motion pass for what moved
+on its own. Light probes round the camera, a few captured each frame,
+light surfaces with what the sun's light bounces off. `fog_vk` draws fog
+through a grid of froxels along the view, lit by the sun through its
+shadow maps, so light through a gap shows as shafts; and `lens_vk` adds
+bloom, an exposure that follows how bright the frame is, and tone
+mapping. The
 Vulkan backend draws every frame through it: the scene into an image of
 its own, then a last pass through `shaders/post.frag`, where effects on
 the whole frame go. `src/vulkan/` holds the Vulkan bindings, loaded at run time,

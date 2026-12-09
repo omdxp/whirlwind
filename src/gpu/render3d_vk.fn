@@ -14,6 +14,7 @@ use vkpipeline;
 use shaders;
 use skin_vk;
 use vgeometry_vk;
+use fog_vk;
 use ..vulkan.vk;
 use ..whirlwind.vmath;
 use ..whirlwind.mesh;
@@ -263,6 +264,9 @@ pub compound Render3D {
   GpuBuffer cluster_counts;
   GpuBuffer cluster_lists;
   GpuPipeline cluster_pipe;
+  // Fog drawn through a volume, or nil where it couldn't be set up and
+  // the fog is drawn over each surface instead.
+  FogVolume* fog_volume;
   // Light probes: what each holds, the uniform buffer and set each face
   // captured this frame draws with (frame slot by face), the grid saying
   // where they are, the ones picked to capture this frame, and the
@@ -361,16 +365,18 @@ fun frame_descriptors(VkContext* c, Render3D* r) flag {
     VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER,
   ];
   u32 lit = VK_SHADER_STAGE_FRAGMENT_BIT | VK_SHADER_STAGE_COMPUTE_BIT;
+  // The shadow maps and probes are read by the fog volume's compute pass
+  // too.
   u32[8] stages = [
     VK_SHADER_STAGE_VERTEX_BIT | lit,
-    VK_SHADER_STAGE_FRAGMENT_BIT,
+    lit,
     // Instances are read when shading from the visibility buffer too.
     VK_SHADER_STAGE_VERTEX_BIT | lit,
     lit,
     lit,
     lit,
-    VK_SHADER_STAGE_FRAGMENT_BIT,
-    VK_SHADER_STAGE_FRAGMENT_BIT,
+    lit,
+    lit,
   ];
   VkDescriptorSetLayoutBinding[8] bindings;
   u32 b = 0;
@@ -977,6 +983,8 @@ pub fun render3d_new(VkContext* c) Result<Render3D*, str> {
     ret .Err(cluster_pipe.unwrap_err());
   }
   r.cluster_pipe = cluster_pipe.unwrap();
+  let fog_volume = fog_volume_new(c, r.frame_layout);
+  r.fog_volume = fog_volume.is_ok() ? fog_volume.unwrap() : nil;
   if !gi_descriptors(c, r) {
     r.free();
     ret .Err("could not set up the light probes");
@@ -1484,13 +1492,14 @@ impl Render3D {
     }
     push.info = [PROBE_FACE as i32, count as i32, 0, 0];
     push.dims = [PROBES_X as i32, PROBES_Y as i32, PROBES_Z as i32, 0];
-    // The volumes are read by the last frame's shading and written here:
-    // its reads first, then these writes before this frame's.
+    // The volumes are read by the last frame's shading and fog and
+    // written here: its reads first, then these writes before this
+    // frame's.
     c.memory_barrier(
       c.cmd(),
       VK_ACCESS_SHADER_READ_BIT,
       VK_ACCESS_SHADER_WRITE_BIT,
-      VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT,
+      VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT | VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,
       VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT
     );
     self.gi_pipe.bind(c);
@@ -1502,7 +1511,7 @@ impl Render3D {
       VK_ACCESS_SHADER_WRITE_BIT,
       VK_ACCESS_SHADER_READ_BIT,
       VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,
-      VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT
+      VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT | VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT
     );
   }
 
@@ -1656,6 +1665,36 @@ impl Render3D {
 
   // Records, in the compute pass being recorded, the listing of each
   // cluster's point lights.
+  // Whether there's fog to draw through the volume this frame, and its
+  // froxels for the render graph to order the passes by.
+  pub fog_volume_on() flag {
+    ret self.block.fog[2] > 0.5;
+  }
+
+  pub fog_buffer() u64 {
+    ret self.fog_volume != nil ? self.fog_volume.buffer() : 0;
+  }
+
+  // Points the fog's passes at the world's depth in image view `depth`,
+  // before either is recorded.
+  pub prepare_fog(u64 depth) {
+    self.fog_volume.prepare(depth);
+  }
+
+  // Records, in a compute pass after the shadow maps are drawn, the fog
+  // volume lit and gathered.
+  pub record_fog_light() {
+    VkContext* c = self.ctx;
+    self.fog_volume.record_light(self.frame_sets[c.slot()], self.block.screen[3]);
+  }
+
+  // Records, in a pass drawing into the world after it's shaded, the fog
+  // volume laid over it.
+  pub record_fog() {
+    VkContext* c = self.ctx;
+    self.fog_volume.record_apply(self.frame_sets[c.slot()], self.block.screen[3]);
+  }
+
   pub record_clusters() {
     VkContext* c = self.ctx;
     self.upload_frame();
@@ -2179,6 +2218,9 @@ impl Render3D {
     if self.cluster_pipe.pipeline != 0 {
       self.cluster_pipe.free(c);
     }
+    if self.fog_volume != nil {
+      self.fog_volume.free();
+    }
     c.free_buffer(&self.cluster_counts);
     c.free_buffer(&self.cluster_lists);
     c.free_buffer(&self.probe_buffer);
@@ -2308,7 +2350,8 @@ impl Render3D as Scene3D {
   }
 
   pub fog(f32 density, f32 falloff) {
-    self.block.fog = [max(density, 0), max(falloff, 0), 0, 0];
+    flag volume = self.fog_volume != nil && density > 0;
+    self.block.fog = [max(density, 0), max(falloff, 0), volume ? 1 : 0, 0];
   }
 
   pub global_illumination(f32 spacing) {

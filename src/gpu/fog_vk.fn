@@ -1,0 +1,274 @@
+// Fog drawn through a volume: a grid of froxels along the camera's
+// frustum, lit and gathered front to back by `fog.comp` with the sun
+// reaching each through its shadow maps, so light coming through a gap
+// shows as shafts, then laid over the world by `fog.frag` at each pixel's
+// depth. Both read the frame's set, for the camera, the sun, the sky and
+// the probes; the froxels sit in a storage buffer the render graph orders
+// between them.
+
+use vkcontext;
+use vkpipeline;
+use shaders;
+use ..vulkan.vk;
+use std.result;
+use std.c.mem;
+
+// The grid: froxels across, down and deep. Across and down follow a 16:9
+// frame at a froxel every 8 pixels of 1280x720.
+pub const num FOG_X = 160;
+pub const num FOG_Y = 90;
+pub const num FOG_Z = 64;
+// Metres along the view the first slice covers; slices further out grow
+// with their distance.
+const f32 FOG_START = 1;
+// How much the fog scatters light forward rather than back, -1 to 1:
+// toward the sun it glows.
+const f32 FOG_FORWARD = 0.2;
+// Bytes a froxel takes: four half floats.
+const num FROXEL_BYTES = 8;
+
+compound FogPush {
+  u32[4] grid;
+  f32[4] params;
+}
+
+pub compound FogVolume {
+  VkContext* ctx;
+  // Set 1 of both passes: the froxels and, for laying them over the
+  // world, its depth, one set per frame slot.
+  u64 layout;
+  u64 pool;
+  u64[2] sets;
+  GpuPipeline light_pipe;
+  GpuPipeline apply_pipe;
+  GpuBuffer froxels;
+  u64 sampler;
+}
+
+fun fog_binding(u32 binding, u32 kind, u32 stages) VkDescriptorSetLayoutBinding {
+  ret VkDescriptorSetLayoutBinding{
+    binding = binding,
+    descriptorType = kind,
+    descriptorCount = 1,
+    stageFlags = stages,
+  };
+}
+
+fun fog_descriptors(VkContext* c, FogVolume* f) flag {
+  VkDescriptorSetLayoutBinding[2] bindings = [
+    fog_binding(
+      0,
+      VK_DESCRIPTOR_TYPE_STORAGE_BUFFER,
+      VK_SHADER_STAGE_COMPUTE_BIT | VK_SHADER_STAGE_FRAGMENT_BIT
+    ),
+    fog_binding(1, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, VK_SHADER_STAGE_FRAGMENT_BIT)
+  ];
+  VkDescriptorSetLayoutCreateInfo info = VkDescriptorSetLayoutCreateInfo{
+    sType = VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO,
+    bindingCount = 2,
+    pBindings = &bindings[0],
+  };
+  if c.vk.CreateDescriptorSetLayout(c.device, &info, nil, &f.layout) != 0 {
+    ret false;
+  }
+  VkDescriptorPoolSize[2] sizes = [
+    VkDescriptorPoolSize{
+      kind = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER,
+      descriptorCount = FRAMES_IN_FLIGHT as u32,
+    },
+    VkDescriptorPoolSize{
+      kind = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER,
+      descriptorCount = FRAMES_IN_FLIGHT as u32,
+    }
+  ];
+  VkDescriptorPoolCreateInfo pool_info = VkDescriptorPoolCreateInfo{
+    sType = VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO,
+    maxSets = FRAMES_IN_FLIGHT as u32,
+    poolSizeCount = 2,
+    pPoolSizes = &sizes[0],
+  };
+  if c.vk.CreateDescriptorPool(c.device, &pool_info, nil, &f.pool) != 0 {
+    ret false;
+  }
+  num s = 0;
+  for s < FRAMES_IN_FLIGHT {
+    VkDescriptorSetAllocateInfo alloc = VkDescriptorSetAllocateInfo{
+      sType = VK_STRUCTURE_TYPE_DESCRIPTOR_SET_ALLOCATE_INFO,
+      descriptorPool = f.pool,
+      descriptorSetCount = 1,
+      pSetLayouts = &f.layout,
+    };
+    if c.vk.AllocateDescriptorSets(c.device, &alloc, &f.sets[s]) != 0 {
+      ret false;
+    }
+    s += 1;
+  }
+  ret true;
+}
+
+// Sets up the fog volume on `c`, its passes reading the frame's set laid
+// out by `frame_layout` as set 0.
+pub fun fog_volume_new(VkContext* c, u64 frame_layout) Result<FogVolume*, str> {
+  FogVolume* f = malloc(sizeof(FogVolume));
+  memset(f, 0, sizeof(FogVolume));
+  f.ctx = c;
+  if !fog_descriptors(c, f) {
+    f.free();
+    ret .Err("could not set up the fog volume's descriptors");
+  }
+  let froxels = c.device_buffer(
+    (FOG_X * FOG_Y * FOG_Z * FROXEL_BYTES) as u64,
+    VK_BUFFER_USAGE_STORAGE_BUFFER_BIT
+  );
+  if froxels.is_err() {
+    f.free();
+    ret .Err(froxels.unwrap_err());
+  }
+  f.froxels = froxels.unwrap();
+  VkSamplerCreateInfo sampler = VkSamplerCreateInfo{
+    sType = VK_STRUCTURE_TYPE_SAMPLER_CREATE_INFO,
+    magFilter = VK_FILTER_NEAREST,
+    minFilter = VK_FILTER_NEAREST,
+    mipmapMode = VK_SAMPLER_MIPMAP_MODE_NEAREST,
+    addressModeU = VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_EDGE,
+    addressModeV = VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_EDGE,
+    addressModeW = VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_EDGE,
+    maxAnisotropy = 1,
+  };
+  if c.vk.CreateSampler(c.device, &sampler, nil, &f.sampler) != 0 {
+    f.free();
+    ret .Err("could not create the fog volume's sampler");
+  }
+  u64[2] layouts = [frame_layout, f.layout];
+  let light_pipe = gpu_compute_new(
+    c,
+    &FOG_COMP_SPV[0],
+    FOG_COMP_SPV_WORDS,
+    sizeof(FogPush) as u32,
+    &layouts[0],
+    2
+  );
+  if light_pipe.is_err() {
+    f.free();
+    ret .Err(light_pipe.unwrap_err());
+  }
+  f.light_pipe = light_pipe.unwrap();
+  PipelineDesc apply = PipelineDesc{
+    vert = &POST_VERT_SPV[0],
+    vert_words = POST_VERT_SPV_WORDS,
+    frag = &FOG_FRAG_SPV[0],
+    frag_words = FOG_FRAG_SPV_WORDS,
+    push_size = sizeof(FogPush) as u32,
+    set_layouts = [frame_layout, f.layout, 0, 0],
+    set_count = 2,
+    transmit = true,
+    color_format = HDR_FORMAT,
+  };
+  let apply_pipe = gpu_pipeline_build(c, &apply);
+  if apply_pipe.is_err() {
+    f.free();
+    ret .Err(apply_pipe.unwrap_err());
+  }
+  f.apply_pipe = apply_pipe.unwrap();
+  ret .Ok(f);
+}
+
+impl FogVolume {
+  // The froxels, for the render graph to order the passes by.
+  pub buffer() u64 {
+    ret self.froxels.buffer;
+  }
+
+  // What both passes push, for a view reaching `far` metres.
+  push_for(f32 far) FogPush {
+    ret FogPush{
+      grid = [FOG_X as u32, FOG_Y as u32, FOG_Z as u32, 0],
+      params = [FOG_START, max(far, FOG_START * 2), FOG_FORWARD, 0],
+    };
+  }
+
+  // Points this frame slot's set at the froxels and the world's depth in
+  // image view `depth`, before either pass is recorded.
+  pub prepare(u64 depth) {
+    VkContext* c = self.ctx;
+    u64 set = self.sets[c.slot()];
+    VkDescriptorBufferInfo froxels = VkDescriptorBufferInfo{
+      buffer = self.froxels.buffer,
+      offset = 0,
+      range = VK_WHOLE_SIZE
+    };
+    VkDescriptorImageInfo image = VkDescriptorImageInfo{
+      sampler = self.sampler,
+      imageView = depth,
+      imageLayout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL,
+    };
+    VkWriteDescriptorSet[2] writes = [
+      VkWriteDescriptorSet{
+        sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET,
+        dstSet = set,
+        dstBinding = 0,
+        descriptorCount = 1,
+        descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER,
+        pBufferInfo = &froxels,
+      },
+      VkWriteDescriptorSet{
+        sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET,
+        dstSet = set,
+        dstBinding = 1,
+        descriptorCount = 1,
+        descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER,
+        pImageInfo = &image,
+      }
+    ];
+    c.vk.UpdateDescriptorSets(c.device, 2, &writes[0], 0, nil);
+  }
+
+  // Records, in the compute pass being recorded, the lighting and
+  // gathering of the volume, with the frame's set `frame_set` and a view
+  // reaching `far` metres.
+  pub record_light(u64 frame_set, f32 far) {
+    VkContext* c = self.ctx;
+    FogPush push = self.push_for(far);
+    self.light_pipe.bind(c);
+    self.light_pipe.bind_set_at(c, 0, frame_set);
+    self.light_pipe.bind_set_at(c, 1, self.sets[c.slot()]);
+    self.light_pipe.push(c, &push);
+    c.vk.CmdDispatch(c.cmd(), ((FOG_X + 7) / 8) as u32, ((FOG_Y + 7) / 8) as u32, 1);
+  }
+
+  // Records, in the pass drawing into the world, the volume laid over it
+  // at the depths `prepare` named, with the same frame set and view.
+  pub record_apply(u64 frame_set, f32 far) {
+    VkContext* c = self.ctx;
+    FogPush push = self.push_for(far);
+    self.apply_pipe.bind(c);
+    self.apply_pipe.bind_set_at(c, 0, frame_set);
+    self.apply_pipe.bind_set_at(c, 1, self.sets[c.slot()]);
+    self.apply_pipe.push(c, &push);
+    c.vk.CmdDraw(c.cmd(), 3, 1, 0, 0);
+  }
+
+  // Frees everything, once the GPU is done with it.
+  pub free() {
+    VkContext* c = self.ctx;
+    c.drain();
+    for pipe : [self.light_pipe, self.apply_pipe] {
+      if pipe.pipeline != 0 {
+        pipe.free(c);
+      }
+    }
+    if self.froxels.buffer != 0 {
+      c.free_buffer(&self.froxels);
+    }
+    if self.sampler != 0 {
+      c.vk.DestroySampler(c.device, self.sampler, nil);
+    }
+    if self.pool != 0 {
+      c.vk.DestroyDescriptorPool(c.device, self.pool, nil);
+    }
+    if self.layout != 0 {
+      c.vk.DestroyDescriptorSetLayout(c.device, self.layout, nil);
+    }
+    free(self);
+  }
+}

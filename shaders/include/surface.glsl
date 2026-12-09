@@ -3,26 +3,19 @@
 // from the sun; from the sky, its irradiance for diffuse and, for
 // specular, the sky along the reflection blurred toward that irradiance as
 // roughness grows, weighted by an analytic fit of the split-sum
-// environment BRDF; emission; then fog, in linear light. Normal maps are
-// applied in a frame made from how position and texture coordinates change
-// across the screen, so meshes need no tangents. The sun's light is
-// shadowed by three cascaded shadow maps side by side in one atlas, each
-// filtered over nine texels: one for what moves, drawn every frame, and
-// one kept for what doesn't. Point lights add their own light,
-// unshadowed, read from the cluster the point falls in.
+// environment BRDF; emission; then fog, in linear light, unless a fog
+// volume draws it afterwards. Normal maps are applied in a frame made from
+// how position and texture coordinates change across the screen, so
+// meshes need no tangents. The sun's light is shadowed by three cascaded
+// shadow maps, each filtered over nine texels. Point lights add their own
+// light, unshadowed, read from the cluster the point falls in.
 //
 // Include after frame.glsl, sky.glsl, fog.glsl, gi.glsl and lights.glsl.
 // Textures are read with the gradients the surface carries; define
 // SURFACE_IMPLICIT_LOD first to let a fragment shader's own derivatives
 // pick their level instead.
 
-// Depths as the sun sees them; compared here rather than by the sampler,
-// which not every Vulkan implementation allows.
-layout(set = 0, binding = 1) uniform sampler2D shadow_map;
-// The same for what's kept from frame to frame, laid out the same way:
-// the shadows of things that don't move, drawn again only when they or a
-// cascade do.
-layout(set = 0, binding = 6) uniform sampler2D shadow_cache;
+#include "sun_shadow.glsl"
 
 layout(set = 1, binding = 0) uniform sampler2D base_tex;
 layout(set = 1, binding = 1) uniform sampler2D metal_rough_tex;
@@ -65,43 +58,6 @@ vec3 mapped_normal(Surface s, vec3 n) {
   vec3 m = SURFACE_SAMPLE(normal_tex, s).xyz * 2.0 - 1.0;
   m.xy *= s.params.z;
   return normalize(mat3(t * scale, b * scale, n) * m);
-}
-
-// How much of the sun reaches `world`, with surface normal `n` and facing
-// the sun by `nl`, 0 to 1.
-float sunlight(vec3 world, vec3 n, float nl) {
-  float d = dot(world - frame.eye.xyz, frame.view_dir.xyz);
-  if (d > frame.cascade_ends.z) {
-    return 1.0;
-  }
-  int c = d < frame.cascade_ends.x ? 0 : (d < frame.cascade_ends.y ? 1 : 2);
-  // Looked up a little off the surface, along its normal, more so where
-  // the sun grazes it, so a surface doesn't shadow itself. The offset is
-  // a texel and a half of this cascade, whose size its scale gives.
-  mat4 lvp = frame.light_vp[c];
-  float texel_world = 2.0 / (float(textureSize(shadow_map, 0).y) * length(vec3(lvp[0][0], lvp[1][0], lvp[2][0])));
-  vec3 lifted = world + n * texel_world * 1.5 * (1.0 - nl * 0.5);
-  vec4 lp = lvp * vec4(lifted, 1.0);
-  vec3 ndc = lp.xyz / lp.w;
-  vec2 uv = vec2(ndc.x * 0.5 + 0.5, 0.5 - ndc.y * 0.5);
-  float depth = ndc.z * 0.5 + 0.5;
-  if (uv.x < 0.0 || uv.x > 1.0 || uv.y < 0.0 || uv.y > 1.0 || depth > 1.0) {
-    return 1.0;
-  }
-  vec2 size = vec2(textureSize(shadow_map, 0));
-  vec2 texel = 1.0 / size;
-  // Kept a texel inside this cascade's third of the atlas.
-  uv.x = clamp((uv.x + float(c)) / 3.0, (float(c) + 0.0) / 3.0 + texel.x, (float(c) + 1.0) / 3.0 - texel.x);
-  // Lit only where neither map has anything nearer the sun.
-  float lit = 0.0;
-  for (int y = -1; y <= 1; y++) {
-    for (int x = -1; x <= 1; x++) {
-      vec2 at = uv + vec2(x, y) * texel;
-      float nearest = min(texture(shadow_map, at).r, texture(shadow_cache, at).r);
-      lit += depth <= nearest ? 1.0 : 0.0;
-    }
-  }
-  return lit / 9.0;
 }
 
 float ggx(float nh, float a) {
@@ -185,5 +141,7 @@ vec4 shade_surface(Surface s) {
     direct += point_light(lights[cluster_lights[cluster * CLUSTER_LIGHTS + i]], s.world, n, v, base.rgb, metallic, rough, f0);
   }
   vec3 emitted = SURFACE_SAMPLE(emissive_tex, s).rgb * s.emissive.rgb;
-  return vec4(fogged(direct + ambient + emitted, s.world), base.a);
+  vec3 light = direct + ambient + emitted;
+  // Fog drawn through a volume afterwards is left to that.
+  return vec4(frame.fog.z > 0.5 ? light : fogged(light, s.world), base.a);
 }
