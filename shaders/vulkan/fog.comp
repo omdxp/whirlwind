@@ -1,0 +1,96 @@
+#version 450
+#extension GL_GOOGLE_include_directive : require
+// Lights and gathers the fog volume, a column of froxels an invocation,
+// front to back: in each, the fog's thickness, by the same height falloff
+// as the flat fog, scatters the sun's light toward the eye where the
+// sun's shadow maps say it reaches, by a Henyey-Greenstein phase, on top
+// of the light from all round the probes gather where they're on. Without
+// them the fog takes the sky's colour behind it, as the flat fog does, so
+// fog over the sky leaves it as it is and the ground fades into the
+// horizon; that colour already holds the sun's light in the air, which
+// shadow takes away. Each froxel keeps the sum from the eye to its far
+// side.
+layout(local_size_x = 8, local_size_y = 8) in;
+
+#include "frame.glsl"
+#include "sky.glsl"
+#include "gi.glsl"
+#include "sun_shadow.glsl"
+
+layout(std430, set = 1, binding = 0) writeonly buffer Froxels {
+  uvec2 fog_froxels[];
+};
+
+layout(push_constant) uniform Push {
+  // The grid's size, in froxels.
+  uvec4 grid;
+  // Where the slices start spreading out and where the last ends, in
+  // metres along the view, and how much the fog scatters forward, -1 to
+  // 1.
+  vec4 params;
+} pc;
+
+#include "fog_volume.glsl"
+
+const float PI = 3.14159265;
+
+// The share of light scattered at angle `cos_theta` from the way it was
+// going, per steradian.
+float henyey_greenstein(float cos_theta, float g) {
+  float d = 1.0 + g * g - 2.0 * g * cos_theta;
+  return (1.0 - g * g) / (4.0 * PI * d * sqrt(d));
+}
+
+// The light the fog at `p` scatters toward the eye, with `sun` the
+// sun's share where it reaches.
+vec3 light_at(vec3 p, vec3 sun, vec3 behind, vec3 up_sky, vec3 down_sky) {
+  float reaches = sun_reaches(p);
+  if (frame.gi_grid.w == 0) {
+    return max(behind + sun * (reaches - 1.0), vec3(0.0));
+  }
+  // The probes' light, the same every way it leaves: halfway between
+  // what a surface facing up and one facing down would gather.
+  vec3 around = 0.5 * (probes_light(p, vec3(0.0, 1.0, 0.0), up_sky) + probes_light(p, vec3(0.0, -1.0, 0.0), down_sky));
+  return around + sun * reaches;
+}
+
+void main() {
+  uvec2 xy = gl_GlobalInvocationID.xy;
+  if (xy.x >= pc.grid.x || xy.y >= pc.grid.y) {
+    return;
+  }
+  float slices = float(pc.grid.z);
+  float start = pc.params.x;
+  float far = pc.params.y;
+  // Row 0 is the top of the frame, where clip space's y is 1.
+  vec2 ndc = vec2((float(xy.x) + 0.5) / float(pc.grid.x) * 2.0 - 1.0, 1.0 - (float(xy.y) + 0.5) / float(pc.grid.y) * 2.0);
+  vec4 far_point = frame.inv_view_proj * vec4(ndc, 1.0, 1.0);
+  vec3 d = normalize(far_point.xyz / far_point.w - frame.eye.xyz);
+  // Metres along this column's ray for each metre along the view.
+  float stretch = 1.0 / max(dot(d, frame.view_dir.xyz), 1e-3);
+  vec3 to_sun = normalize(-frame.light_dir.xyz);
+  vec3 sun = frame.light_color.rgb * henyey_greenstein(dot(d, to_sun), pc.params.z);
+  vec3 up_sky = sky_irradiance(vec3(0.0, 1.0, 0.0));
+  vec3 down_sky = sky_irradiance(vec3(0.0, -1.0, 0.0));
+  // The sky this column looks toward, or the horizon below it.
+  vec3 behind = sky_color(normalize(vec3(d.x, max(d.y, 0.0), d.z) + vec3(0.0, 1e-4, 0.0)));
+  float density = frame.fog.x;
+  float falloff = max(frame.fog.y, 0.0);
+  vec3 gathered = vec3(0.0);
+  float through = 1.0;
+  for (uint z = 0u; z < pc.grid.z; z++) {
+    float t0 = fog_slice_depth(float(z), slices, start, far);
+    float t1 = fog_slice_depth(float(z + 1u), slices, start, far);
+    vec3 p = frame.eye.xyz + d * (0.5 * (t0 + t1) * stretch);
+    float thickness = density * exp(-p.y * falloff);
+    if (thickness > 0.0) {
+      vec3 light = light_at(p, sun, behind, up_sky, down_sky);
+      // All of what the fog stops it scatters, so a slice of uniform fog
+      // lit evenly adds its light times the share it stops.
+      float kept = exp(-thickness * (t1 - t0) * stretch);
+      gathered += through * light * (1.0 - kept);
+      through *= kept;
+    }
+    fog_froxels[fog_index(uvec3(xy, z), pc.grid.xyz)] = fog_pack(vec4(gathered, through));
+  }
+}

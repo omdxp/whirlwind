@@ -62,9 +62,12 @@ pub compound PipelineDesc {
   u64 set_layout;
   u64[4] set_layouts;
   num set_count;
-  // Mixes by source alpha; or, with `additive`, adds onto what's there.
+  // Mixes by source alpha; or, with `additive`, adds onto what's there;
+  // or, with `transmit`, adds onto what's there scaled by source alpha, the
+  // share of it that gets through, keeping its alpha.
   flag blend;
   flag additive;
+  flag transmit;
   // Tests and writes depth in a `VK_FORMAT_D32_SFLOAT` attachment.
   flag depth;
   // Skips triangles facing away, wound counter-clockwise as front.
@@ -230,12 +233,12 @@ pub fun gpu_pipeline_build(VkContext* c, PipelineDesc* d) Result<GpuPipeline, st
     rasterizationSamples = VK_SAMPLE_COUNT_1_BIT,
   };
   VkPipelineColorBlendAttachmentState attachment = VkPipelineColorBlendAttachmentState{
-    blendEnable = blend || d.additive ? VK_TRUE : 0,
-    srcColorBlendFactor = d.additive ? VK_BLEND_FACTOR_ONE : VK_BLEND_FACTOR_SRC_ALPHA,
-    dstColorBlendFactor = d.additive ? VK_BLEND_FACTOR_ONE : VK_BLEND_FACTOR_ONE_MINUS_SRC_ALPHA,
+    blendEnable = blend || d.additive || d.transmit ? VK_TRUE : 0,
+    srcColorBlendFactor = d.additive || d.transmit ? VK_BLEND_FACTOR_ONE : VK_BLEND_FACTOR_SRC_ALPHA,
+    dstColorBlendFactor = d.additive ? VK_BLEND_FACTOR_ONE : (d.transmit ? VK_BLEND_FACTOR_SRC_ALPHA : VK_BLEND_FACTOR_ONE_MINUS_SRC_ALPHA),
     colorBlendOp = VK_BLEND_OP_ADD,
-    srcAlphaBlendFactor = VK_BLEND_FACTOR_ONE,
-    dstAlphaBlendFactor = VK_BLEND_FACTOR_ONE_MINUS_SRC_ALPHA,
+    srcAlphaBlendFactor = d.transmit ? VK_BLEND_FACTOR_ZERO : VK_BLEND_FACTOR_ONE,
+    dstAlphaBlendFactor = d.transmit ? VK_BLEND_FACTOR_ONE : VK_BLEND_FACTOR_ONE_MINUS_SRC_ALPHA,
     alphaBlendOp = VK_BLEND_OP_ADD,
     colorWriteMask = d.no_color_writes ? 0 : VK_COLOR_COMPONENT_RGBA,
   };

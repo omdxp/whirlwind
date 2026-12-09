@@ -1,0 +1,37 @@
+// The fog volume: a grid of froxels along the camera's frustum, each
+// holding the light the fog scatters toward the eye between the eye and
+// the froxel's far side, and the share of what's behind that gets through.
+// Slices are spaced evenly up to `start` metres from the eye, then
+// further apart going out to `far`, so each is about as deep on screen.
+// Each froxel takes two words, four half floats: the light, then the
+// share.
+
+// The depth along the view of slice boundary `k`, from 0 at the eye to
+// `slices` at `far`.
+float fog_slice_depth(float k, float slices, float start, float far) {
+  if (k <= 1.0) {
+    return start * k;
+  }
+  return start * pow(far / start, (k - 1.0) / (slices - 1.0));
+}
+
+// The slice boundary at depth `t` along the view, the inverse of
+// `fog_slice_depth`.
+float fog_slice_at(float t, float slices, float start, float far) {
+  if (t <= start) {
+    return t / start;
+  }
+  return 1.0 + (slices - 1.0) * log(t / start) / log(far / start);
+}
+
+uint fog_index(uvec3 at, uvec3 grid) {
+  return (at.z * grid.y + at.y) * grid.x + at.x;
+}
+
+vec4 fog_unpack(uvec2 w) {
+  return vec4(unpackHalf2x16(w.x), unpackHalf2x16(w.y));
+}
+
+uvec2 fog_pack(vec4 v) {
+  return uvec2(packHalf2x16(v.xy), packHalf2x16(v.zw));
+}

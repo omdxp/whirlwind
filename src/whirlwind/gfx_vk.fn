@@ -497,6 +497,26 @@ impl VkGfx {
           self.graph.writes(shade_pass, hdr, false, 0, 0, 0, 0);
           self.graph.writes_depth(shade_pass, depth, false);
         }
+        // Fog drawn through a volume: lit through the shadow maps, then
+        // laid over the world at its depth.
+        if self.world.fog_volume_on() {
+          num froxels = self.graph.buffer("fog froxels", self.world.fog_buffer());
+          self.world.prepare_fog(depth_view);
+          let light_fog = fun() {
+            me.world.record_fog_light();
+          };
+          num fog_light_pass = self.graph.pass("fog light", light_fog);
+          self.graph.compute_reads(fog_light_pass, shadow);
+          self.graph.compute_reads(fog_light_pass, kept);
+          self.graph.computes(fog_light_pass, froxels);
+          let draw_fog = fun() {
+            me.world.record_fog();
+          };
+          num fog_pass = self.graph.pass("fog", draw_fog);
+          self.graph.draws_from(fog_pass, froxels);
+          self.graph.reads(fog_pass, depth);
+          self.graph.writes(fog_pass, hdr, false, 0, 0, 0, 0);
+        }
         // Blended into the frames before it, when anti-aliasing is on,
         // then tone mapped into the scene for the sprites to go over.
         num shown = hdr;

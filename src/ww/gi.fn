@@ -2,7 +2,8 @@
 // red and its right wall green, the sun falling on a white floor. With
 // light probes on, the floor's light bounces onto the walls, the walls'
 // colours onto the floor and the white blocks between them; with them
-// off, only the sky lights what the sun doesn't.
+// off, only the sky lights what the sun doesn't. With fog, the sunlight
+// through the gap shows as shafts in the air.
 
 use ..whirlwind.gfx;
 use ..whirlwind.gfx_host;
@@ -28,6 +29,14 @@ pub compound GiStats {
   str error;
 }
 
+// How thick the fog `-fog` fills the room with, per metre: thin enough
+// to see the far wall through.
+const f32 GI_FOG = 0.03;
+// How bright the sky is in fog, against the clear sky's.
+const f32 GI_FOG_SKY = 0.2;
+// Rafters across the gap in fog, 2 m apart.
+const num GI_RAFTERS = 6;
+
 // A box in the room: its middle, full size, and sRGB colour.
 compound RoomBox {
   Vec3 at;
@@ -39,7 +48,8 @@ compound RoomBox {
 // `frames` is 0, lit by light probes `spacing` metres apart, or by the
 // sky alone when `spacing` is 0. WASD and the arrows fly the camera.
 // `profile` prints each render pass's average time on the GPU at the end.
-pub fun run_gi(num frames, flag uncapped, str shot, f32 spacing, flag profile) GiStats {
+// `fog` fills the room with a thin, even fog.
+pub fun run_gi(num frames, flag uncapped, str shot, f32 spacing, flag profile, flag fog) GiStats {
   GiStats stats = GiStats{frames = 0, seconds = 0, error = ""};
   GfxHost* host = malloc(sizeof(GfxHost));
   defer free(host);
@@ -68,6 +78,9 @@ pub fun run_gi(num frames, flag uncapped, str shot, f32 spacing, flag profile) G
   }
   MeshId cube = made.unwrap();
   r.global_illumination(spacing);
+  if fog {
+    r.fog(GI_FOG, 0);
+  }
   if profile {
     str not_profiling = host.start_profiling();
     if len(not_profiling) > 0 {
@@ -75,10 +88,13 @@ pub fun run_gi(num frames, flag uncapped, str shot, f32 spacing, flag profile) G
     }
   }
   r.light(vec3(-0.35, -1, -0.25).normalize(), vec3(3.2, 3.0, 2.7));
+  // In fog the sky is dimmer, as under haze, so the sun's light in the
+  // air stands out against the rest the way shafts do indoors.
+  f32 sky_scale = fog ? GI_FOG_SKY : 1;
   r.sky(
-    vec3(0.25, 0.35, 0.55),
-    vec3(0.45, 0.5, 0.6),
-    vec3(0.15, 0.13, 0.12)
+    vec3(0.25, 0.35, 0.55).scale(sky_scale),
+    vec3(0.45, 0.5, 0.6).scale(sky_scale),
+    vec3(0.15, 0.13, 0.12).scale(sky_scale)
   );
 
   // The room: 12 m square inside, 5 m high, walls half a metre thick,
@@ -153,10 +169,28 @@ pub fun run_gi(num frames, flag uncapped, str shot, f32 spacing, flag profile) G
     for b : room {
       r.draw(cube, mat4_trs(b.at, quat_identity(), b.size), b.color);
     }
+    // In fog, rafters across the gap break the sunlight into shafts.
+    if fog {
+      num i = 0;
+      for i < GI_RAFTERS {
+        f32 x = ((i as f32) - ((GI_RAFTERS - 1) as f32) * 0.5) * 2;
+        r.draw(
+          cube,
+          mat4_trs(vec3(x, 5.25, 0), quat_identity(), vec3(0.6, 0.5, 3.2)),
+          vec3(0.85, 0.85, 0.85)
+        );
+        i += 1;
+      }
+    }
     str line1 = format("{num} fps on {str}", gfx.fps(), gfx.name());
     defer free(line1);
-    str line2 = spacing > 0 ? format("lit by light probes {f32} m apart", spacing) : format(
-      "lit by the sky alone"
+    str line2 = spacing > 0 ? format(
+      "lit by light probes {f32} m apart{str}",
+      spacing,
+      fog ? ", in fog" : ""
+    ) : format(
+      "lit by the sky alone{str}",
+      fog ? ", in fog" : ""
     );
     defer free(line2);
     hud(gfx, line1, [line2], 1);
