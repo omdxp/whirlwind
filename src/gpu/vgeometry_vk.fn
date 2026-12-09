@@ -21,7 +21,9 @@
 // Where 64-bit atomics allow, picked clusters are drawn into a visibility
 // buffer instead: each pixel keeps only the nearest triangle's depth and
 // number, and a pass afterwards shades each pixel once from that, however
-// many triangles were drawn over it.
+// many triangles were drawn over it. The camera's clusters a few dozen
+// pixels across are rasterized into it by a compute shader rather than
+// the hardware, which spends much of its time on triangles that small.
 //
 // Shadow cascades pick their own clusters too, before the shadow map is
 // drawn, by the detail their own texels can show, leaving out what faces
@@ -140,7 +142,7 @@ compound CullPush {
   f32 texels_per_unit;
   u32 frame;
   u32 chunk_base;
-  f32 pad;
+  f32 software_pixels;
   f32[16] light_vp;
 }
 
@@ -148,6 +150,16 @@ compound CullPush {
 // last is the visibility buffer, bound only when there is one.
 const num BINDINGS = 16;
 const u32 VIS_BINDING = 15;
+
+// The compute rasterizer's push constants.
+compound RasterPush {
+  u32 phase;
+  u32 max_picked;
+}
+
+// The radius in pixels under which the camera's clusters go to the compute
+// rasterizer.
+const f32 SOFTWARE_PIXELS = 16;
 
 // The expansion shader's push constants.
 compound ExpandPush {
@@ -309,6 +321,10 @@ pub compound GpuVirtualGeometry {
   GpuPipeline vis_pipe;
   GpuPipeline vis_plain_pipe;
   GpuPipeline shade_pipe;
+  // Whether the camera's smallest clusters are rasterized by a compute
+  // shader, and the pipeline doing it.
+  flag software;
+  GpuPipeline raster_pipe;
   // Where each page is loaded, as the shaders read it; and the frames
   // the shaders last wanted and used each page, read back.
   GpuBuffer page_table;
@@ -434,7 +450,9 @@ fun geometry_buffers(VkContext* c, GpuVirtualGeometry* g) flag {
   let corners = c.device_buffer((MAX_VIRTUAL_CORNERS * 4) as u64, pooled);
   let vertices = c.device_buffer((MAX_VIRTUAL_VERTICES* VERTEX_BYTES) as u64, pooled);
   let picked = c.device_buffer(
-    (2 * PHASES * MAX_PICKED * 8) as u64,
+    // Each phase's picked clusters, each's left-over ones, and the
+    // camera's two phases' lists for the compute rasterizer.
+    ((2 * PHASES + 2) * MAX_PICKED * 8) as u64,
     VK_BUFFER_USAGE_STORAGE_BUFFER_BIT
   );
   let seen = c.device_buffer((MAX_SEEN / 8) as u64, pooled);
@@ -488,7 +506,8 @@ fun geometry_buffers(VkContext* c, GpuVirtualGeometry* g) flag {
     VK_BUFFER_USAGE_STORAGE_BUFFER_BIT | VK_BUFFER_USAGE_INDEX_BUFFER_BIT
   );
   let indexed_draws = c.device_buffer((PHASES * 20) as u64, indirect);
-  let dispatch_args = c.device_buffer((PHASES * 12) as u64, indirect);
+  // Each phase's expansion, then each phase's compute rasterizer.
+  let dispatch_args = c.device_buffer((2 * PHASES * 12) as u64, indirect);
   if expansion.is_err() || indices.is_err() || indexed_draws.is_err() || dispatch_args.is_err() {
     ret false;
   }
@@ -675,6 +694,27 @@ pub fun gpu_virtual_geometry_new(
     if len(failed) > 0 {
       g.free();
       ret .Err(failed);
+    }
+  }
+  g.software = c.caps.path(.ComputeRaster).fast;
+  if g.software {
+    let raster = gpu_compute_new(
+      c,
+      &VRASTER_COMP_SPV[0],
+      VRASTER_COMP_SPV_WORDS,
+      sizeof(RasterPush) as u32,
+      &layouts[0],
+      4
+    );
+    if raster.is_err() {
+      g.free();
+      ret .Err(raster.unwrap_err());
+    }
+    g.raster_pipe = raster.unwrap();
+    str pyramid_failed = g.pyramid.use_visibility(g.layout);
+    if len(pyramid_failed) > 0 {
+      g.free();
+      ret .Err(pyramid_failed);
     }
   }
   ret .Ok(g);
@@ -1010,7 +1050,8 @@ impl GpuVirtualGeometry {
     u32* state = self.counts[self.ctx.slot()].mapped as u32*;
     num phase = 0;
     for phase < PHASES {
-      self.last_counts[phase] = state[4 + phase * 4 + 2];
+      // Both rasterizers' clusters, the third and fourth words.
+      self.last_counts[phase] = state[4 + phase * 4 + 2] + state[4 + phase * 4 + 3];
       phase += 1;
     }
     self.frame += 1;
@@ -1319,6 +1360,14 @@ impl GpuVirtualGeometry {
     // Nothing is in the visibility buffer until the phases draw.
     if self.visibility && self.vis.buffer != 0 {
       self.ctx.vk.CmdFillBuffer(self.ctx.cmd(), self.vis.buffer, 0, VK_WHOLE_SIZE, 0xFFFFFFFF);
+      // Cleared before the compute rasterizer writes it.
+      self.ctx.memory_barrier(
+        self.ctx.cmd(),
+        VK_ACCESS_TRANSFER_WRITE_BIT,
+        VK_ACCESS_SHADER_READ_BIT | VK_ACCESS_SHADER_WRITE_BIT,
+        VK_PIPELINE_STAGE_TRANSFER_BIT,
+        VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT
+      );
     }
     self.dispatch(frame_set, pixels_per_unit, 0, 0, mat4_identity());
   }
@@ -1336,7 +1385,9 @@ impl GpuVirtualGeometry {
     if self.copies.len() == 0 {
       ret;
     }
-    self.pyramid.record_build(depth_view, width, height);
+    // What the compute rasterizer drew is in the visibility buffer alone.
+    u64 vis_set = self.software ? self.sets[self.ctx.slot()] : 0;
+    self.pyramid.record_build(depth_view, width, height, vis_set);
     self.dispatch(frame_set, pixels_per_unit, 0, 1, mat4_identity());
     // What the frame wanted and used, for the CPU once it's done.
     raw* cmd = self.ctx.cmd();
@@ -1387,12 +1438,40 @@ impl GpuVirtualGeometry {
       texels_per_unit = texels_per_unit,
       frame = self.frame as u32,
       chunk_base = (table * MAX_CHUNKS) as u32,
-      pad = 0,
+      software_pixels = self.software && phase < 2 ? SOFTWARE_PIXELS : 0,
     };
     light_vp.store(&push.light_vp[0]);
     self.cull_pipe.push(c, &push);
     c.vk.CmdDispatch(c.cmd(), min(runs, 65535) as u32, ((runs + 65534) / 65535) as u32, 1);
     self.expand(phase);
+    if self.software && phase < 2 {
+      self.rasterize(frame_set, phase);
+    }
+  }
+
+  // Records the compute rasterizer's pass over camera phase `phase`'s
+  // clusters listed for it, after the expansion that counted them, with
+  // frame descriptor set `frame_set`.
+  rasterize(u64 frame_set, u32 phase) {
+    VkContext* c = self.ctx;
+    raw* cmd = c.cmd();
+    c.memory_barrier(
+      cmd,
+      VK_ACCESS_SHADER_WRITE_BIT,
+      VK_ACCESS_SHADER_READ_BIT | VK_ACCESS_SHADER_WRITE_BIT | VK_ACCESS_INDIRECT_COMMAND_READ_BIT,
+      VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,
+      VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT | VK_PIPELINE_STAGE_DRAW_INDIRECT_BIT
+    );
+    self.raster_pipe.bind(c);
+    self.raster_pipe.bind_set_at(c, 0, frame_set);
+    self.raster_pipe.bind_set_at(c, 2, self.sets[c.slot()]);
+    RasterPush push = RasterPush{phase = phase, max_picked = MAX_PICKED as u32};
+    self.raster_pipe.push(c, &push);
+    c.vk.CmdDispatchIndirect(
+      cmd,
+      self.dispatch_args.buffer,
+      ((PHASES + phase as num) * 12) as u64
+    );
   }
 
   // Records the expansion of phase `phase`'s picked clusters into
@@ -1595,7 +1674,8 @@ impl GpuVirtualGeometry {
       self.indexed_shadow_pipe,
       self.vis_pipe,
       self.vis_plain_pipe,
-      self.shade_pipe
+      self.shade_pipe,
+      self.raster_pipe
     ] {
       if pipe.pipeline != 0 {
         pipe.free(c);

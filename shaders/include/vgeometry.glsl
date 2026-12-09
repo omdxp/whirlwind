@@ -95,22 +95,28 @@ layout(std430, set = 2, binding = 10) readonly buffer Chunks {
   uvec2 chunks[];
 };
 
+// The lists clusters are picked into: the camera's two phases, then one a
+// shadow cascade.
+const uint PHASE_COUNT = 5u;
+
 // Expanding picked clusters into one index list a phase, drawn with one
 // indexed draw so vertices shared by triangles are shaded once: how many
 // indices are written so far, and each phase's first index, clusters
-// left to the plain draw for want of room, and clusters picked.
+// left to the plain draw for want of room, clusters picked, and clusters
+// picked for the compute rasterizer instead, listed in `picked` from
+// `software_list(phase)`.
 struct ExpandPhase {
   uint start;
   uint fallback;
   uint picked;
-  uint pad;
+  uint software;
 };
 layout(std430, set = 2, binding = 11) PICKED_ACCESS buffer Expansion {
   uint index_total;
   uint expand_pad0;
   uint expand_pad1;
   uint expand_pad2;
-  ExpandPhase phases[5];
+  ExpandPhase phases[PHASE_COUNT];
 };
 layout(std430, set = 2, binding = 12) PICKED_ACCESS buffer Indices {
   uint indices[];
@@ -123,7 +129,7 @@ struct IndexedDraw {
   uint first_instance;
 };
 layout(std430, set = 2, binding = 13) PICKED_ACCESS buffer IndexedDraws {
-  IndexedDraw indexed[5];
+  IndexedDraw indexed[PHASE_COUNT];
 };
 layout(std430, set = 2, binding = 14) PICKED_ACCESS buffer DispatchArgs {
   uint dispatch_args[];
@@ -147,6 +153,12 @@ layout(std430, set = 2, binding = 15) readonly buffer Visibility {
   uvec2 vis[];
 };
 #endif
+
+// Where phase `phase`'s list of clusters for the compute rasterizer starts
+// in `picked`, past every phase's picked and left-over clusters.
+uint software_list(uint phase, uint max_picked) {
+  return (2u * PHASE_COUNT + phase) * max_picked;
+}
 
 // How many triangles cluster `c` has.
 uint triangle_count(VCluster c) {

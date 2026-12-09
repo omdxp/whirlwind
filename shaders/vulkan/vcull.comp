@@ -54,7 +54,9 @@ layout(push_constant) uniform Push {
   uint frame;
   // Where this phase's table starts in `chunks`.
   uint chunk_base;
-  float pad2;
+  // The radius in pixels under which a cluster the camera picks is listed
+  // for the compute rasterizer; 0 when it isn't used.
+  float software_pixels;
   // A shadow cascade's view from the light.
   mat4 light_vp;
 } pc;
@@ -163,6 +165,26 @@ void pick(uint phase, uint instance, uint index) {
   }
 }
 
+// Picks cluster `index` of the copy at `instance` for camera phase
+// `phase`, listing it for the compute rasterizer when its sphere at
+// `center` of `radius` is wholly in front of the near plane and spans
+// fewer than `software_pixels` pixels; or for the hardware when that list
+// is full.
+void pick_camera(uint phase, uint instance, uint index, vec3 center, float radius) {
+  if (pc.software_pixels > 0.0) {
+    float ahead = -(frame.view * vec4(center, 1.0)).z;
+    if (ahead - radius > frame.screen.z && radius * pc.pixels_per_unit / ahead < pc.software_pixels) {
+      uint at = atomicAdd(phases[phase].software, 1u);
+      if (at < pc.max_picked) {
+        picked[software_list(phase, pc.max_picked) + at] = uvec2(instance, index);
+        return;
+      }
+      atomicAdd(phases[phase].software, 0xFFFFFFFFu);
+    }
+  }
+  pick(phase, instance, index);
+}
+
 void main() {
   // One workgroup a run, laid out over two dimensions for room.
   uint chunk = gl_WorkGroupID.y * 65535u + gl_WorkGroupID.x;
@@ -231,7 +253,7 @@ void main() {
   bool was_seen = bit != NO_BITS && (seen[bit >> 5] & (1u << (bit & 31u))) != 0u;
   if (pc.phase == 0u) {
     if (was_seen) {
-      pick(0u, cp.instance, index);
+      pick_camera(0u, cp.instance, index, center, radius);
       used[c.meta.z] = pc.frame;
     }
     return;
@@ -253,6 +275,6 @@ void main() {
     wanted[c.meta.w] = pc.frame;
   }
   if (seen_now && !was_seen) {
-    pick(1u, cp.instance, index);
+    pick_camera(1u, cp.instance, index, center, radius);
   }
 }

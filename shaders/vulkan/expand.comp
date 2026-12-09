@@ -5,8 +5,9 @@
 // several triangles is shaded once. An index is the picked cluster's
 // slot, then the vertex's number within its page. In three steps:
 // preparing (counting the clusters into an indirect dispatch), expanding
-// (a workgroup a cluster) and finishing (the indexed draw, and the plain
-// draw of any cluster left out for want of room).
+// (a workgroup a cluster) and finishing (the indexed draw, the plain draw
+// of any cluster left out for want of room, and the compute rasterizer's
+// dispatch over the clusters listed for it).
 layout(local_size_x = 64) in;
 
 #define CULLING
@@ -51,6 +52,12 @@ void main() {
       // The plain draw is left with the clusters that didn't fit.
       draws[p].instance_count = phases[p].fallback;
       draws[p].first_instance = pc.fallback_base + p * pc.max_picked;
+      // And the compute rasterizer is dispatched a workgroup a cluster it
+      // was given, over two dimensions for room.
+      uint software = phases[p].software;
+      dispatch_args[(PHASE_COUNT + p) * 3u] = min(software, 65535u);
+      dispatch_args[(PHASE_COUNT + p) * 3u + 1u] = (software + 65534u) / 65535u;
+      dispatch_args[(PHASE_COUNT + p) * 3u + 2u] = 1u;
     }
     return;
   }
