@@ -1,0 +1,41 @@
+#version 450
+// The depth pyramid's first level where virtual meshes are drawn into a
+// visibility buffer: as `pyramid.comp` makes it from the depth image, but
+// each pixel's depth the nearer of the image's and the visibility
+// buffer's, since what the compute rasterizer drew is only in the latter.
+layout(local_size_x = 8, local_size_y = 8) in;
+
+layout(set = 0, binding = 0) uniform sampler2D src;
+layout(set = 0, binding = 1, r32f) uniform writeonly image2D dst;
+// The visibility buffer, as `vgeometry.glsl` lays it out in its own set:
+// a pixel's depth bits in the high word, all ones where nothing is.
+layout(std430, set = 1, binding = 15) readonly buffer Visibility {
+  uvec2 vis[];
+};
+
+layout(push_constant) uniform Push {
+  uvec2 src_size;
+  uvec2 dst_size;
+} pc;
+
+void main() {
+  uvec2 p = gl_GlobalInvocationID.xy;
+  if (p.x >= pc.dst_size.x || p.y >= pc.dst_size.y) {
+    return;
+  }
+  uvec2 lo = p * pc.src_size / pc.dst_size;
+  uvec2 hi = ((p + 1u) * pc.src_size + pc.dst_size - 1u) / pc.dst_size;
+  hi = min(max(hi, lo + 1u), pc.src_size);
+  float far = 0.0;
+  for (uint y = lo.y; y < hi.y; y++) {
+    for (uint x = lo.x; x < hi.x; x++) {
+      float depth = texelFetch(src, ivec2(x, y), 0).r;
+      uint drawn = vis[y * pc.src_size.x + x].y;
+      if (drawn != 0xFFFFFFFFu) {
+        depth = min(depth, uintBitsToFloat(drawn));
+      }
+      far = max(far, depth);
+    }
+  }
+  imageStore(dst, ivec2(p), vec4(far));
+}

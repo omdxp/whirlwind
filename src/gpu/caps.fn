@@ -29,19 +29,22 @@ pub compound GpuCaps {
 pub enum GpuFeature {
   DrawCount,
   VisibilityBuffer,
+  ComputeRaster,
   RayQuery,
   MeshShaders,
 }
 
-pub const num GPU_FEATURE_COUNT = 4;
+pub const num GPU_FEATURE_COUNT = 5;
 
 // The `i`th feature, in the order `ww caps` lists them.
 pub fun gpu_feature(num i) GpuFeature {
   if i == 1 {
     ret .VisibilityBuffer;
   } elif i == 2 {
-    ret .RayQuery;
+    ret .ComputeRaster;
   } elif i == 3 {
+    ret .RayQuery;
+  } elif i == 4 {
     ret .MeshShaders;
   }
   ret .DrawCount;
@@ -74,6 +77,14 @@ pub fun gpu_feature_info(GpuFeature f) FeatureInfo {
         fallback = "clusters shaded as they are drawn"
       };
     }
+    .ComputeRaster -> {
+      info = FeatureInfo{
+        name = "compute-raster",
+        needs = "the visibility buffer",
+        fast = "clusters a few dozen pixels across rasterized by a compute shader",
+        fallback = "every cluster rasterized by the hardware"
+      };
+    }
     .RayQuery -> {
       info = FeatureInfo{
         name = "ray-query",
@@ -100,6 +111,7 @@ fun gpu_feature_built(GpuFeature f) flag {
   fit f {
     .DrawCount -> { built = false; }
     .VisibilityBuffer -> { built = true; }
+    .ComputeRaster -> { built = true; }
     .RayQuery -> { built = false; }
     .MeshShaders -> { built = false; }
   }
@@ -114,7 +126,7 @@ pub enum PathChoice {
 }
 
 // The path forced for each feature, read only once `paths_set` is.
-PathChoice[4] forced_paths;
+PathChoice[5] forced_paths;
 flag paths_set;
 
 fun feature_index(GpuFeature f) num {
@@ -122,8 +134,9 @@ fun feature_index(GpuFeature f) num {
   fit f {
     .DrawCount -> { i = 0; }
     .VisibilityBuffer -> { i = 1; }
-    .RayQuery -> { i = 2; }
-    .MeshShaders -> { i = 3; }
+    .ComputeRaster -> { i = 2; }
+    .RayQuery -> { i = 3; }
+    .MeshShaders -> { i = 4; }
   }
   ret i;
 }
@@ -186,7 +199,7 @@ fun force_one(str entry) str {
     i += 1;
   }
   ret format(
-    "unknown feature '{str}' (draw-count, visibility-buffer, ray-query or mesh-shaders)",
+    "unknown feature '{str}' (draw-count, visibility-buffer, compute-raster, ray-query or mesh-shaders)",
     name
   );
 }
@@ -207,6 +220,9 @@ impl GpuCaps {
     fit f {
       .DrawCount -> { yes = self.draw_count; }
       .VisibilityBuffer -> { yes = self.atomics64; }
+      // It rasterizes into the visibility buffer, so only where that's
+      // taken.
+      .ComputeRaster -> { yes = self.path(.VisibilityBuffer).fast; }
       .RayQuery -> { yes = self.ray_query; }
       .MeshShaders -> { yes = self.mesh_shader; }
     }
@@ -339,6 +355,10 @@ test "paths follow what the GPU offers until forced" {
   assert !caps.path(.VisibilityBuffer).fast, "expected the fallback without 64-bit atomics";
   caps.atomics64 = true;
   assert caps.path(.VisibilityBuffer).fast, "expected the visibility buffer with 64-bit atomics";
+  assert caps.path(.ComputeRaster).fast, "expected the compute rasterizer with the visibility buffer";
+  assert len(gpu_paths_force("visibility-buffer=fallback")) == 0, "expected the force to apply";
+  assert !caps.path(.ComputeRaster).fast, "expected no compute rasterizer without the visibility buffer";
+  assert len(gpu_paths_force("visibility-buffer=auto")) == 0, "expected the reset to apply";
   assert !caps.offers(.MeshShaders), "expected no mesh shaders offered";
   assert len(gpu_paths_force("mesh-shaders=fast")) == 0, "expected the force to apply";
   assert caps.path(.MeshShaders).refused, "expected a forced fast path refused where not offered";

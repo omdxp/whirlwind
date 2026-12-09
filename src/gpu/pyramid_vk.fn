@@ -38,6 +38,9 @@ pub compound DepthPyramid {
   u64 build_pool;
   u64[32] build_sets;
   GpuPipeline build_pipe;
+  // Making the first level from the depth image and a visibility buffer
+  // together, once `use_visibility` has set it up.
+  GpuPipeline vis_pipe;
   // Reading: a set per frame slot with the whole pyramid, for tests.
   u64 read_layout;
   u64[2] read_sets;
@@ -360,10 +363,32 @@ impl DepthPyramid {
     }
   }
 
+  // Sets up making the first level from a visibility buffer too, bound as
+  // binding 15 of a set laid out by `vis_layout`. Returns what went wrong,
+  // or "".
+  pub use_visibility(u64 vis_layout) str {
+    u64[2] layouts = [self.build_layout, vis_layout];
+    let pipe = gpu_compute_new(
+      self.ctx,
+      &PYRAMID_VIS_COMP_SPV[0],
+      PYRAMID_VIS_COMP_SPV_WORDS,
+      sizeof(PyramidPush) as u32,
+      &layouts[0],
+      2
+    );
+    if pipe.is_err() {
+      ret pipe.unwrap_err();
+    }
+    self.vis_pipe = pipe.unwrap();
+    ret "";
+  }
+
   // Records, in the compute pass being recorded, the building of the
   // pyramid from depth image `depth_view`, `width` by `height`, which the
-  // pass reads; `prepare` sized it for that earlier in the frame.
-  pub record_build(u64 depth_view, u32 width, u32 height) {
+  // pass reads; `prepare` sized it for that earlier in the frame. When
+  // `vis_set` isn't 0, the first level takes each pixel's nearer depth of
+  // the image and the visibility buffer that set binds, the same size.
+  pub record_build(u64 depth_view, u32 width, u32 height, u64 vis_set) {
     VkContext* c = self.ctx;
     num slot = c.slot();
     u32 w = self.image.width;
@@ -395,9 +420,20 @@ impl DepthPyramid {
     u32 dst_h = h;
     num level = 0;
     for level < self.image.levels as num {
-      self.build_pipe.bind_set(c, self.build_sets[slot * PYRAMID_MAX_LEVELS + level]);
+      u64 set = self.build_sets[slot * PYRAMID_MAX_LEVELS + level];
       PyramidPush push = PyramidPush{src_size = [src_w, src_h], dst_size = [dst_w, dst_h]};
-      self.build_pipe.push(c, &push);
+      if level == 0 && vis_set != 0 && self.vis_pipe.pipeline != 0 {
+        self.vis_pipe.bind(c);
+        self.vis_pipe.bind_set_at(c, 0, set);
+        self.vis_pipe.bind_set_at(c, 1, vis_set);
+        self.vis_pipe.push(c, &push);
+      } else {
+        if level == 1 && vis_set != 0 {
+          self.build_pipe.bind(c);
+        }
+        self.build_pipe.bind_set(c, set);
+        self.build_pipe.push(c, &push);
+      }
       c.vk.CmdDispatch(cmd, (dst_w + 7) / 8, (dst_h + 7) / 8, 1);
       // Each level is read only once written: by the next level, or by
       // the tests that follow.
@@ -428,6 +464,9 @@ impl DepthPyramid {
     c.drain();
     if self.build_pipe.pipeline != 0 {
       self.build_pipe.free(c);
+    }
+    if self.vis_pipe.pipeline != 0 {
+      self.vis_pipe.free(c);
     }
     num i = 0;
     for i < self.image.levels as num {

@@ -1,0 +1,85 @@
+#version 450
+#extension GL_GOOGLE_include_directive : require
+#extension GL_EXT_shader_explicit_arithmetic_types_int64 : require
+#extension GL_EXT_shader_atomic_int64 : require
+// Rasterizes the clusters the culling shader listed for it, ones a few
+// dozen pixels across, straight into the visibility buffer: a workgroup a
+// cluster, a triangle an invocation. Each triangle's corners are placed as
+// the hardware places them, snapped to a 256th of a pixel, and every pixel
+// center its edges enclose, edges included, keeps the triangle there if it
+// is the nearest yet. A pixel on an edge two triangles share is offered
+// both, which the visibility buffer settles by depth, so none is missed.
+// Triangles facing away are left out as the hardware leaves them out, and
+// the clusters were picked wholly in front of the near plane, so no corner
+// needs clipping.
+layout(local_size_x = 64) in;
+
+#include "frame.glsl"
+#include "instances.glsl"
+#define VISIBILITY_WRITE
+#include "vgeometry.glsl"
+
+layout(push_constant) uniform Push {
+  uint phase;
+  uint max_picked;
+} pc;
+
+// Twice the signed area of the triangle `a`, `b`, `p`, in 256ths of a
+// pixel squared.
+int64_t edge(i64vec2 a, i64vec2 b, i64vec2 p) {
+  return (b.x - a.x) * (p.y - a.y) - (b.y - a.y) * (p.x - a.x);
+}
+
+void main() {
+  uint gid = gl_WorkGroupID.y * 65535u + gl_WorkGroupID.x;
+  if (gid >= phases[pc.phase].software) {
+    return;
+  }
+  uint slot = software_list(pc.phase, pc.max_picked) + gid;
+  uvec2 pick = picked[slot];
+  VCluster c = clusters[pick.y];
+  mat4 to_clip = frame.view_proj * instances[pick.x].model;
+  ivec2 size = ivec2(frame.screen.xy);
+  uint count = triangle_count(c);
+  for (uint t = gl_LocalInvocationID.x; t < count; t += 64u) {
+    i64vec2 v[3];
+    vec3 z;
+    for (int k = 0; k < 3; k++) {
+      uint at = corner_vertex(c, t * 3u + uint(k)) * 8u;
+      vec4 p = to_clip * vec4(vertices[at], vertices[at + 1u], vertices[at + 2u], 1.0);
+      vec3 ndc = p.xyz / p.w;
+      // Framebuffer rows run down from the top, as the flipped viewport
+      // puts them.
+      vec2 fb = vec2((ndc.x + 1.0) * 0.5 * float(size.x), (1.0 - ndc.y) * 0.5 * float(size.y));
+      v[k] = i64vec2(round(fb * 256.0));
+      z[k] = ndc.z;
+    }
+    int64_t area = edge(v[0], v[1], v[2]);
+    // Facing the camera, counter-clockwise as Vulkan reckons it, the area
+    // is negative here; anything else is facing away or has none.
+    if (area >= 0) {
+      continue;
+    }
+    ivec2 lo = max(ivec2(min(min(v[0], v[1]), v[2]) >> 8), ivec2(0));
+    ivec2 hi = min(ivec2(max(max(v[0], v[1]), v[2]) >> 8), size - 1);
+    uint triangle = PLAIN_TRIANGLE | (slot << 7) | t;
+    float inv_area = 1.0 / float(-area);
+    for (int y = lo.y; y <= hi.y; y++) {
+      for (int x = lo.x; x <= hi.x; x++) {
+        i64vec2 center = i64vec2(int64_t(x) * 256 + 128, int64_t(y) * 256 + 128);
+        int64_t w0 = -edge(v[1], v[2], center);
+        int64_t w1 = -edge(v[2], v[0], center);
+        int64_t w2 = -edge(v[0], v[1], center);
+        if (w0 < 0 || w1 < 0 || w2 < 0) {
+          continue;
+        }
+        float depth = (float(w0) * z[0] + float(w1) * z[1] + float(w2) * z[2]) * inv_area;
+        if (depth < 0.0 || depth > 1.0) {
+          continue;
+        }
+        uint pixel = uint(y) * uint(size.x) + uint(x);
+        atomicMin(vis[pixel], (uint64_t(floatBitsToUint(depth)) << 32) | uint64_t(triangle));
+      }
+    }
+  }
+}

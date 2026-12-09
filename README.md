@@ -64,7 +64,8 @@ one, which is how CI runs it.
   shaders) and the path each feature takes on it, fast or fallback. Every
   Vulkan scene prints the paths in one line as it starts. Any command takes
   `-paths draw-count=fallback,ray-query=fast` to force paths for comparison,
-  for `draw-count`, `visibility-buffer`, `ray-query` and `mesh-shaders`; a
+  for `draw-count`, `visibility-buffer`, `compute-raster`, `ray-query` and
+  `mesh-shaders`; a
   fast path the GPU can't take is refused with the reason.
 - Any scene takes `-size 2560x1440` to open its window at that size in
   place of its own, to measure at the resolution a game would run at.
