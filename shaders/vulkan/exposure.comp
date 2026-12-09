@@ -1,0 +1,57 @@
+#version 450
+// How bright the frame is, and the exposure that brings it toward middle
+// grey: the average of the logarithm of each pixel's luminance in a coarse
+// level of the bloom chain, so a few bright pixels don't darken everything.
+// The exposure goes only part of the way there, as eyes do, so a dim scene
+// is brighter but still reads as dim; the exposure kept moves toward that a
+// little each frame, within a range so a black or blinding frame doesn't
+// swing it wildly.
+layout(local_size_x = 256) in;
+
+layout(set = 0, binding = 0) uniform sampler2D level;
+layout(std430, set = 0, binding = 1) buffer Exposure {
+  // The exposure applied, 0 until the first frame sets it; and the
+  // average luminance measured last.
+  float exposure;
+  float average;
+} state;
+
+layout(push_constant) uniform Push {
+  // Seconds since the last frame, the luminance middle grey is meant to
+  // be, how far toward it the exposure goes in logarithmic terms, from 0
+  // to 1, how fast it follows a change, per second, and the smallest and
+  // largest exposure.
+  float dt;
+  float key;
+  float adapt;
+  float speed;
+  float lowest;
+  float highest;
+} pc;
+
+shared float sums[256];
+
+void main() {
+  ivec2 size = textureSize(level, 0);
+  uint count = uint(size.x * size.y);
+  float sum = 0.0;
+  for (uint i = gl_LocalInvocationID.x; i < count; i += 256u) {
+    vec3 c = texelFetch(level, ivec2(int(i) % size.x, int(i) / size.x), 0).rgb;
+    sum += log(max(dot(c, vec3(0.2126, 0.7152, 0.0722)), 1e-4));
+  }
+  sums[gl_LocalInvocationID.x] = sum;
+  barrier();
+  for (uint step = 128u; step > 0u; step >>= 1) {
+    if (gl_LocalInvocationID.x < step) {
+      sums[gl_LocalInvocationID.x] += sums[gl_LocalInvocationID.x + step];
+    }
+    barrier();
+  }
+  if (gl_LocalInvocationID.x == 0u) {
+    float average = exp(sums[0] / float(max(count, 1u)));
+    float target = clamp(pow(pc.key / average, pc.adapt), pc.lowest, pc.highest);
+    float kept = state.exposure;
+    state.exposure = kept <= 0.0 ? target : kept + (target - kept) * (1.0 - exp(-pc.dt * pc.speed));
+    state.average = average;
+  }
+}

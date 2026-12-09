@@ -26,6 +26,7 @@ use ..gpu.rendergraph_vk;
 use ..gpu.particles_vk;
 use ..gpu.render3d_vk;
 use ..gpu.taa_vk;
+use ..gpu.lens_vk;
 use shadow;
 use ..gpu.shaders;
 use std.result;
@@ -41,9 +42,9 @@ pub compound VkGfx {
   VkRenderGraph graph;
   // Draws a sampled image over the whole frame.
   GpuPipeline post;
-  // Draws a sampled image of linear light over the whole frame, tone
-  // mapped.
-  GpuPipeline tonemap;
+  // Bloom, exposure and tone mapping, from the world's linear light to
+  // what the window shows.
+  Lens* lens;
   // Blends the world into the frames before it, once 3D is on; which of
   // two history images it writes this frame, and whether the other holds
   // a history of this size to blend with.
@@ -128,28 +129,16 @@ pub fun vk_gfx_open(i32 width, i32 height, str title, flag vsync, VkGfx* out) st
     ret post.unwrap_err();
   }
   out.post = post.unwrap();
-  let tonemap = gpu_pipeline_new(
-    &out.ctx,
-    &POST_VERT_SPV[0],
-    POST_VERT_SPV_WORDS,
-    &TONEMAP_FRAG_SPV[0],
-    TONEMAP_FRAG_SPV_WORDS,
-    0,
-    nil,
-    0,
-    0,
-    out.quads.set_layout,
-    false
-  );
-  if tonemap.is_err() {
+  let lens = lens_new(&out.ctx, out.quads.set_layout);
+  if lens.is_err() {
     out.post.free(&out.ctx);
     out.graph.free();
     out.batch.free();
     out.ctx.close();
     out.window.close();
-    ret tonemap.unwrap_err();
+    ret lens.unwrap_err();
   }
-  out.tonemap = tonemap.unwrap();
+  out.lens = lens.unwrap();
   out.taa = nil;
   out.taa_flip = 0;
   out.taa_history = false;
@@ -219,7 +208,7 @@ pub fun vk_gfx_close(VkGfx* g) {
   if g.taa != nil {
     g.taa.free();
   }
-  g.tonemap.free(&g.ctx);
+  g.lens.free();
   g.post.free(&g.ctx);
   g.batch.free();
   g.ctx.close();
@@ -516,15 +505,15 @@ impl VkGfx {
         } else {
           self.taa_history = false;
         }
-        u32 shown_texture = self.graph.texture(shown).id;
-        let map_tones = fun() {
-          me.tonemap.bind(&me.ctx);
-          me.quads.bind_post_texture(me.tonemap.layout, shown_texture);
-          me.ctx.vk.CmdDraw(me.ctx.cmd(), 3, 1, 0, 0);
-        };
-        num tone_pass = self.graph.pass("tone mapping", map_tones);
-        self.graph.reads(tone_pass, shown);
-        self.graph.writes(tone_pass, scene, false, 0, 0, 0, 0);
+        // What the anti-aliasing wrote is the window's size; otherwise
+        // the world is the size it was drawn.
+        u32 shown_w = render_w;
+        u32 shown_h = render_h;
+        if self.world.temporal() {
+          shown_w = self.ctx.extent.width;
+          shown_h = self.ctx.extent.height;
+        }
+        self.record_lens(shown, shown_w, shown_h, scene);
         sprites_clear = false;
       }
     }
@@ -565,6 +554,76 @@ impl VkGfx {
 }
 
 impl VkGfx {
+  // Adds the passes from the world's linear light in `shown`, `width` by
+  // `height`, to what the window shows in `scene`: the bloom chain down,
+  // the exposure measured from it, the chain back up, and tone mapping.
+  record_lens(num shown, u32 width, u32 height, num scene) {
+    str[6] names = ["bloom 0", "bloom 1", "bloom 2", "bloom 3", "bloom 4", "bloom 5"];
+    num[6] levels;
+    u32[6] widths;
+    u32[6] heights;
+    num src = shown;
+    u32 src_w = width;
+    u32 src_h = height;
+    num i = 0;
+    for i < BLOOM_LEVELS {
+      widths[i] = max(src_w / 2, 1);
+      heights[i] = max(src_h / 2, 1);
+      let made = self.graph.color_target_sized(names[i], HDR_FORMAT, widths[i], heights[i]);
+      if made.is_err() {
+        ret;
+      }
+      levels[i] = made.unwrap();
+      self.bloom_pass(true, src, src_w, src_h, levels[i], i == 0);
+      src = levels[i];
+      src_w = widths[i];
+      src_h = heights[i];
+      i += 1;
+    }
+    num exposure = self.graph.buffer("exposure", self.lens.state.buffer);
+    Lens* lens = self.lens;
+    u64 measured = self.graph.vk_view(levels[EXPOSURE_LEVEL]);
+    f32 dt = self.last_frame > 0.1 ? 0.1 : self.last_frame;
+    let measure = fun() {
+      lens.record_exposure(measured, dt);
+    };
+    num measure_pass = self.graph.pass("exposure", measure);
+    self.graph.compute_reads(measure_pass, levels[EXPOSURE_LEVEL]);
+    self.graph.computes(measure_pass, exposure);
+    i = BLOOM_LEVELS - 2;
+    for i >= 0 {
+      self.bloom_pass(false, levels[i + 1], widths[i + 1], heights[i + 1], levels[i], false);
+      i -= 1;
+    }
+    u64 shown_view = self.graph.vk_view(shown);
+    u64 bloom_view = self.graph.vk_view(levels[0]);
+    let map_tones = fun() {
+      lens.record_tone(shown_view, bloom_view);
+    };
+    num tone_pass = self.graph.pass("tone mapping", map_tones);
+    self.graph.reads(tone_pass, shown);
+    self.graph.reads(tone_pass, levels[0]);
+    self.graph.draws_from(tone_pass, exposure);
+    self.graph.writes(tone_pass, scene, false, 0, 0, 0, 0);
+  }
+
+  // Adds a step of the bloom chain into level `dst`, reading `src`,
+  // `width` by `height`: down, `first` when that's the frame itself, or up,
+  // added onto what `dst` holds.
+  bloom_pass(flag down, num src, u32 width, u32 height, num dst, flag first) {
+    VkGfx* me = self;
+    u32 texture = self.graph.texture(src).id;
+    let step = fun() {
+      GpuPipeline* pipe = down ? &me.lens.down_pipe : &me.lens.up_pipe;
+      pipe.bind(&me.ctx);
+      me.quads.bind_post_texture(pipe.layout, texture);
+      me.lens.record_step(down, width, height, first);
+    };
+    num pass = self.graph.pass(down ? "bloom down" : "bloom up", step);
+    self.graph.reads(pass, src);
+    self.graph.writes(pass, dst, down, 0, 0, 0, 0);
+  }
+
   // Adds the pass drawing where what moved on its own was last frame, and
   // the pass blending the world drawn in `hdr`, found through `depth` and
   // that, into its history; returns the history image it writes.
