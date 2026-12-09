@@ -565,8 +565,9 @@ impl VkGfx {
 }
 
 impl VkGfx {
-  // Adds the pass blending the world drawn in `hdr`, found through
-  // `depth`, into its history; returns the history image it writes.
+  // Adds the pass drawing where what moved on its own was last frame, and
+  // the pass blending the world drawn in `hdr`, found through `depth` and
+  // that, into its history; returns the history image it writes.
   record_taa(num hdr, num depth) num {
     let a = self.graph.color_target("history a", HDR_FORMAT);
     let b = self.graph.color_target("history b", HDR_FORMAT);
@@ -588,22 +589,50 @@ impl VkGfx {
       self.taa_render_w = render_w;
     }
     flag upscaled = render_w != c.extent.width || render_h != c.extent.height;
+    let motion_made = self.graph.color_target_sized("motion", HDR_FORMAT, render_w, render_h);
+    if motion_made.is_err() {
+      self.taa_history = false;
+      ret hdr;
+    }
+    num motion = motion_made.unwrap();
+    Render3D* world = self.world;
+    let draw_motion = fun() {
+      _ = world.record_motion();
+    };
+    num motion_pass = self.graph.pass("motion", draw_motion);
+    self.graph.writes(motion_pass, motion, true, 0, 0, 0, 0);
+    self.graph.writes_depth(motion_pass, depth, false);
+    self.graph.draws_from(
+      motion_pass,
+      self.graph.buffer("bent vertices", self.world.bent_vertices())
+    );
     Vector2 jitter = self.world.nudge();
     num write = self.taa_flip == 0 ? a.unwrap() : b.unwrap();
     num read = self.taa_flip == 0 ? b.unwrap() : a.unwrap();
     u64 hdr_view = self.graph.vk_view(hdr);
     u64 depth_view = self.graph.vk_view(depth);
     u64 read_view = self.graph.vk_view(read);
+    u64 motion_view = self.graph.vk_view(motion);
     Mat4 reproject = self.world.reprojection();
     flag has_history = self.taa_history;
     Taa* taa = self.taa;
     let resolve = fun() {
-      taa.record(hdr_view, depth_view, read_view, reproject, has_history, jitter, upscaled);
+      taa.record(
+        hdr_view,
+        depth_view,
+        read_view,
+        motion_view,
+        reproject,
+        has_history,
+        jitter,
+        upscaled
+      );
     };
     num pass = self.graph.pass("anti-aliasing", resolve);
     self.graph.reads(pass, hdr);
     self.graph.reads(pass, depth);
     self.graph.reads(pass, read);
+    self.graph.reads(pass, motion);
     self.graph.writes(pass, write, false, 0, 0, 0, 0);
     self.taa_flip = 1 - self.taa_flip;
     self.taa_history = true;

@@ -2,13 +2,16 @@
 // Temporal anti-aliasing: this frame, drawn from a camera nudged a
 // fraction of a pixel differently each frame, blended into the history
 // of frames before it, found where each pixel was last frame from its
-// depth. The history is kept within the colours around the pixel now,
+// depth, or from its motion where it moved on its own. The history is kept within the colours around the pixel now,
 // so what moved or came into view doesn't smear.
 layout(location = 0) in vec2 v_uv;
 
 layout(set = 0, binding = 0) uniform sampler2D current;
 layout(set = 0, binding = 1) uniform sampler2D depth;
 layout(set = 0, binding = 2) uniform sampler2D history;
+// Where what moved on its own was on screen last frame, marked by its
+// alpha; elsewhere the camera's movement alone says.
+layout(set = 0, binding = 3) uniform sampler2D motion;
 
 layout(push_constant) uniform Push {
   // From this frame's clip space to last frame's.
@@ -91,15 +94,20 @@ void main() {
       hi = max(hi, c);
     }
   }
-  // Where this pixel was last frame: back to the world through its depth,
+  // Where this pixel was last frame: as its motion says, for something
+  // that moved on its own; otherwise back to the world through its depth,
   // and on through last frame's camera.
   if (!upscaled) {
     uv = (vec2(p) + 0.5) / vec2(size);
   }
-  float d = texelFetch(depth, p, 0).r;
-  vec4 then = pc.reproject * vec4(uv.x * 2.0 - 1.0, 1.0 - uv.y * 2.0, d, 1.0);
-  vec2 was = then.xy / then.w;
-  vec2 was_uv = vec2(was.x * 0.5 + 0.5, 0.5 - was.y * 0.5);
+  vec4 moved = texelFetch(motion, p, 0);
+  vec2 was_uv = moved.xy;
+  if (moved.a < 0.5) {
+    float d = texelFetch(depth, p, 0).r;
+    vec4 then = pc.reproject * vec4(uv.x * 2.0 - 1.0, 1.0 - uv.y * 2.0, d, 1.0);
+    vec2 was = then.xy / then.w;
+    was_uv = vec2(was.x * 0.5 + 0.5, 0.5 - was.y * 0.5);
+  }
   if (any(lessThan(was_uv, vec2(0.0))) || any(greaterThan(was_uv, vec2(1.0)))) {
     frag = vec4(now, 1.0);
     return;

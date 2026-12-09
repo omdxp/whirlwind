@@ -48,8 +48,11 @@ pub compound PipelineDesc {
   num vert_words;
   u32* frag;
   num frag_words;
-  // Vertices `stride` bytes apart, laid out by `attrs`.
+  // Vertices `stride` bytes apart, laid out by `attrs`; and, when
+  // `second_stride` isn't 0, a second buffer's at binding 1, that many
+  // bytes apart, for attributes `attrs` places there.
   u32 stride;
+  u32 second_stride;
   VkVertexInputAttributeDescription* attrs;
   num attr_count;
   // Bytes of push constants both stages see.
@@ -182,15 +185,23 @@ pub fun gpu_pipeline_build(VkContext* c, PipelineDesc* d) Result<GpuPipeline, st
       pName = "main",
     }
   ];
-  VkVertexInputBindingDescription binding = VkVertexInputBindingDescription{
-    binding = 0,
-    stride = stride,
-    inputRate = VK_VERTEX_INPUT_RATE_VERTEX,
-  };
+  VkVertexInputBindingDescription[2] bindings = [
+    VkVertexInputBindingDescription{
+      binding = 0,
+      stride = stride,
+      inputRate = VK_VERTEX_INPUT_RATE_VERTEX,
+    },
+    VkVertexInputBindingDescription{
+      binding = 1,
+      stride = d.second_stride,
+      inputRate = VK_VERTEX_INPUT_RATE_VERTEX,
+    }
+  ];
+  u32 binding_count = attr_count > 0 ? (d.second_stride > 0 ? 2 : 1) : 0;
   VkPipelineVertexInputStateCreateInfo input = VkPipelineVertexInputStateCreateInfo{
     sType = VK_STRUCTURE_TYPE_PIPELINE_VERTEX_INPUT_STATE_CREATE_INFO,
-    vertexBindingDescriptionCount = attr_count > 0 ? 1 : 0,
-    pVertexBindingDescriptions = &binding,
+    vertexBindingDescriptionCount = binding_count,
+    pVertexBindingDescriptions = &bindings[0],
     vertexAttributeDescriptionCount = attr_count as u32,
     pVertexAttributeDescriptions = attrs,
   };

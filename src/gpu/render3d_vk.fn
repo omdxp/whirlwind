@@ -83,6 +83,7 @@ compound FrameBlock {
   f32[4] fog;
   i32[4] gi_grid;
   f32[4] gi_params;
+  f32[16] prev_view_proj;
 }
 
 // What one drawn copy of a mesh has of its own, as the shaders read it
@@ -109,6 +110,79 @@ pub compound GpuMesh {
   // For a skinned mesh, where its rest vertices start in the skinning's
   // shared buffers; -1 for a rigid one.
   num skin_first;
+  // Where each copy of it drawn last frame was, for motion vectors;
+  // shared with the bent copies of a skinned mesh made from it.
+  MotionHistory* motion;
+}
+
+// Where one copy of a mesh was drawn in a frame: its model matrix and, for
+// a skinned one, where its bent vertices were in that frame's buffer, or
+// -1.
+compound MotionEntry {
+  f32[16] model;
+  num bent;
+}
+
+// A mesh's copies as drawn last frame and so far this frame, in the order
+// they were drawn: a copy is taken to be the one drawn in the same place
+// in that order last frame. Scenes draw their objects in a steady order,
+// so it holds; a copy added or taken out mid-order moves the rest one
+// place for a frame, which anti-aliasing's colour clamp contains.
+compound MotionHistory {
+  num frame;
+  Vec<MotionEntry> last;
+  Vec<MotionEntry> now;
+}
+
+fun motion_history_new() MotionHistory* {
+  MotionHistory* h = malloc(sizeof(MotionHistory));
+  h.frame = -1;
+  h.last.init(4);
+  h.now.init(4);
+  ret h;
+}
+
+fun motion_history_free(MotionHistory* h) {
+  h.last.free();
+  h.now.free();
+  free(h);
+}
+
+impl MotionHistory {
+  // Notes a copy drawn in frame `frame` with `model` and, if skinned, its
+  // bent vertices at `bent`; returns where it was last frame, itself when
+  // it wasn't drawn then.
+  note(num frame, f32* model, num bent) MotionEntry {
+    if self.frame != frame {
+      Vec<MotionEntry> old = self.last;
+      self.last = self.now;
+      self.now = old;
+      self.now.clear();
+      // Last frame's copies count only if it was the frame just before.
+      if self.frame != frame - 1 {
+        self.last.clear();
+      }
+      self.frame = frame;
+    }
+    MotionEntry e;
+    memcpy(&e.model[0], model, 64);
+    e.bent = bent;
+    num at = self.now.len();
+    self.now.push(e);
+    if at < self.last.len() {
+      ret self.last.get(at);
+    }
+    MotionEntry same = e;
+    same.bent = -1;
+    ret same;
+  }
+}
+
+// The motion pipeline's push constants: a copy's model matrix this frame
+// and last.
+compound MotionPush {
+  f32[16] model;
+  f32[16] prev_model;
 }
 
 // Skinned draws a frame may bend.
@@ -147,6 +221,12 @@ compound MeshDraw {
   InstanceData data;
   Vec3 center;
   f32 radius;
+  // Whether it moved since last frame, and where it was then: its model
+  // matrix and, for a skinned copy, its bent vertices in last frame's
+  // buffer, or -1.
+  flag moved;
+  f32[16] prev_model;
+  num prev_bent;
 }
 
 // Copies of one mesh, with one material, written to the instance buffer
@@ -161,6 +241,10 @@ compound DrawRun {
 pub compound Render3D {
   VkContext* ctx;
   GpuPipeline pipe;
+  // Drawing where copies that moved were last frame, and the frame's
+  // number for their histories.
+  GpuPipeline motion_pipe;
+  num motion_frame;
   // `pipe` drawing both sides, for light probes to tell when they're
   // inside something.
   GpuPipeline probe_pipe;
@@ -806,6 +890,36 @@ pub fun render3d_new(VkContext* c) Result<Render3D*, str> {
     ret .Err(pipe.unwrap_err());
   }
   r.pipe = pipe.unwrap();
+  // Where moving copies were: this frame's positions from the first
+  // buffer, last frame's from the second, tested against the depth drawn.
+  VkVertexInputAttributeDescription[2] moving = [
+    vertex_attr(0, VK_FORMAT_R32G32B32_SFLOAT, 0),
+    vertex_attr(1, VK_FORMAT_R32G32B32_SFLOAT, 0)
+  ];
+  moving[1].binding = 1;
+  PipelineDesc md = PipelineDesc{
+    vert = &MOTION_VERT_SPV[0],
+    vert_words = MOTION_VERT_SPV_WORDS,
+    frag = &MOTION_FRAG_SPV[0],
+    frag_words = MOTION_FRAG_SPV_WORDS,
+    stride = (MESH_FLOATS * 4) as u32,
+    second_stride = (MESH_FLOATS * 4) as u32,
+    attrs = &moving[0],
+    attr_count = 2,
+    push_size = sizeof(MotionPush) as u32,
+    set_layouts = [r.frame_layout, 0, 0, 0],
+    set_count = 1,
+    depth = true,
+    depth_behind = true,
+    cull_back = true,
+    color_format = HDR_FORMAT,
+  };
+  let motion_pipe = gpu_pipeline_build(c, &md);
+  if motion_pipe.is_err() {
+    r.free();
+    ret .Err(motion_pipe.unwrap_err());
+  }
+  r.motion_pipe = motion_pipe.unwrap();
   PipelineDesc both = d;
   both.cull_back = false;
   let probe_pipe = gpu_pipeline_build(c, &both);
@@ -966,6 +1080,7 @@ impl Render3D {
         vertex_offset = 0,
         vertex_count = n as u32,
         skin_first = m.skinned() ? self.skinning.add(m) : -1,
+        motion = motion_history_new(),
       }
     );
   }
@@ -981,6 +1096,7 @@ impl Render3D {
       }
       c.free_buffer(&gone.vertices);
       c.free_buffer(&gone.indices);
+      motion_history_free(gone.motion);
     });
   }
 
@@ -1150,7 +1266,9 @@ impl Render3D {
       drawn = mat4_translation(vec3(jx, jy, 0)) * view_proj;
     }
     Mat4 back = drawn.inverse();
-    self.reproject = (self.has_prev ? self.prev_view_proj : view_proj) * back;
+    Mat4 before = self.has_prev ? self.prev_view_proj : view_proj;
+    self.reproject = before * back;
+    before.store(&self.block.prev_view_proj[0]);
     self.prev_view_proj = view_proj;
     self.has_prev = self.taa;
     drawn.store(&self.block.view_proj[0]);
@@ -1484,6 +1602,7 @@ impl Render3D {
 
   // Drops the last frame's draws, instances and point lights.
   pub begin_frame() {
+    self.motion_frame += 1;
     self.skinning.begin_frame();
     self.bent_count = 0;
     self.draws.clear();
@@ -1551,6 +1670,13 @@ impl Render3D {
     MeshDraw q = d;
     q.mesh = mesh;
     model.store(&q.data.model[0]);
+    // A bent copy's vertices change with its pose, whatever its matrix.
+    flag bent = mesh.skin_first >= 0 && mesh.vertices.buffer == self.skinning.bent_buffer().buffer;
+    num bent_at = bent ? mesh.vertex_offset as num : -1;
+    MotionEntry was = mesh.motion.note(self.motion_frame, &q.data.model[0], bent_at);
+    memcpy(&q.prev_model[0], &was.model[0], 64);
+    q.prev_bent = was.bent;
+    q.moved = was.bent >= 0 || memcmp(&q.prev_model[0], &q.data.model[0], 64) != 0;
     q.center = model.transform_point(
       vec3(mesh.bounds[0], mesh.bounds[1], mesh.bounds[2])
     );
@@ -1943,6 +2069,41 @@ impl Render3D {
     ret self.virtual_geometry.visibility_buffer(w, h);
   }
 
+  // Records into the pass being recorded, its depth what the world drew,
+  // where each copy that moved since last frame was then, drawn where it
+  // is now and seen: a rigid copy through its last model matrix, a bent
+  // one from its last pose too. Returns how many it drew.
+  pub record_motion() num {
+    VkContext* c = self.ctx;
+    raw* cmd = c.cmd();
+    num slot = c.slot();
+    Frustum view = frustum_of(self.view_proj);
+    u64 previous_bent = self.skinning.previous_bent_buffer().buffer;
+    self.motion_pipe.bind(c);
+    self.motion_pipe.bind_set_at(c, 0, self.frame_sets[slot]);
+    num drawn = 0;
+    for d : self.draws {
+      if !d.moved || !view.sees_sphere(d.center, d.radius) {
+        continue;
+      }
+      u64[2] buffers = [d.mesh.vertices.buffer, d.mesh.vertices.buffer];
+      u64[2] offsets = [d.mesh.vertex_offset, d.mesh.vertex_offset];
+      if d.prev_bent >= 0 {
+        buffers[1] = previous_bent;
+        offsets[1] = d.prev_bent as u64;
+      }
+      c.vk.CmdBindVertexBuffers(cmd, 0, 2, &buffers[0], &offsets[0]);
+      c.vk.CmdBindIndexBuffer(cmd, d.mesh.indices.buffer, 0, VK_INDEX_TYPE_UINT32);
+      MotionPush push;
+      memcpy(&push.model[0], &d.data.model[0], 64);
+      memcpy(&push.prev_model[0], &d.prev_model[0], 64);
+      self.motion_pipe.push(c, &push);
+      c.vk.CmdDrawIndexed(cmd, d.mesh.index_count, 1, 0, 0, 0);
+      drawn += 1;
+    }
+    ret drawn;
+  }
+
   // Records into the pass being recorded, after `record_late`, the
   // shading of what the visibility buffer holds, then the sky.
   pub record_shading() {
@@ -1990,6 +2151,9 @@ impl Render3D {
     }
     if self.skinning != nil {
       self.skinning.free();
+    }
+    if self.motion_pipe.pipeline != 0 {
+      self.motion_pipe.free(c);
     }
     if self.pipe.pipeline != 0 {
       self.pipe.free(c);
