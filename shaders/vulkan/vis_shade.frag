@@ -1,5 +1,9 @@
-#version 450
+#version 460
 #extension GL_GOOGLE_include_directive : require
+#ifdef RAY_QUERY
+#extension GL_EXT_ray_query : require
+#endif
+// variant: RAY_QUERY
 // Shades the triangle the visibility buffer holds at this pixel, once a
 // pixel however many triangles were drawn there: its three vertices are
 // found again by its number, placed as when drawn, and the point under the

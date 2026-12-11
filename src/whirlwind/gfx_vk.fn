@@ -216,6 +216,27 @@ pub fun vk_gfx_close(VkGfx* g) {
 }
 
 impl VkGfx {
+  // Pass `pass` lights by the sun: through the scene's acceleration
+  // structure `structure` where rays are traced, otherwise through the
+  // shadow maps `shadow` and `kept`, read by fragment shaders or, with
+  // `compute`, a compute shader.
+  lit_by_sun(num pass, num shadow, num kept, num structure, flag compute) {
+    if structure >= 0 {
+      self.graph.traces(pass, structure);
+      ret;
+    }
+    if shadow < 0 {
+      ret;
+    }
+    if compute {
+      self.graph.compute_reads(pass, shadow);
+      self.graph.compute_reads(pass, kept);
+    } else {
+      self.graph.reads(pass, shadow);
+      self.graph.reads(pass, kept);
+    }
+  }
+
   // Turns on `count` particles living on the GPU. Returns why it failed,
   // or "".
   pub particles_on(num count) str {
@@ -275,18 +296,31 @@ impl VkGfx {
       self.world.render_size(&render_w, &render_h);
       let hdr_made = self.graph.color_target_sized("world", HDR_FORMAT, render_w, render_h);
       let depth_made = self.graph.depth_target_sized("depth", render_w, render_h);
-      let shadow_made = self.graph.depth_target_sized(
-        "shadow",
-        (SHADOW_SIZE* CASCADES) as u32,
-        SHADOW_SIZE as u32
-      );
-      // The shadows of what doesn't move, kept from frame to frame.
-      let kept_made = self.graph.depth_target_sized(
-        "kept shadow",
-        (SHADOW_SIZE* CASCADES) as u32,
-        SHADOW_SIZE as u32
-      );
-      if hdr_made.is_ok() && depth_made.is_ok() && shadow_made.is_ok() && kept_made.is_ok() {
+      // Shadows traced through the scene's acceleration structures where
+      // the GPU can, drawn into shadow maps where it can't.
+      flag traced = self.world.traces();
+      flag maps_ready = true;
+      num shadow = -1;
+      num kept = -1;
+      if !traced {
+        let shadow_made = self.graph.depth_target_sized(
+          "shadow",
+          (SHADOW_SIZE* CASCADES) as u32,
+          SHADOW_SIZE as u32
+        );
+        // The shadows of what doesn't move, kept from frame to frame.
+        let kept_made = self.graph.depth_target_sized(
+          "kept shadow",
+          (SHADOW_SIZE* CASCADES) as u32,
+          SHADOW_SIZE as u32
+        );
+        maps_ready = shadow_made.is_ok() && kept_made.is_ok();
+        if maps_ready {
+          shadow = shadow_made.unwrap();
+          kept = kept_made.unwrap();
+        }
+      }
+      if hdr_made.is_ok() && depth_made.is_ok() && maps_ready {
         num hdr = hdr_made.unwrap();
         // Skinned meshes bent first, for both passes drawing them.
         num bent = self.graph.buffer("bent vertices", self.world.bent_vertices());
@@ -295,6 +329,22 @@ impl VkGfx {
         };
         num skin_pass = self.graph.pass("skinning", bend_meshes);
         self.graph.computes(skin_pass, bent);
+        self.world.queue_virtual_copies();
+        // Then the scene's acceleration structures, over every copy queued
+        // this frame, skinned ones as bent.
+        num scene_structure = -1;
+        if traced {
+          u64 top = self.world.prepare_tracing();
+          if top != 0 {
+            scene_structure = self.graph.buffer("scene structure", top);
+            let build_structures = fun() {
+              me.world.record_tracing();
+            };
+            num build_pass = self.graph.pass("acceleration structures", build_structures);
+            self.graph.builds_from(build_pass, bent);
+            self.graph.builds(build_pass, scene_structure);
+          }
+        }
         // The clusters of virtual meshes each shadow cascade draws,
         // picked first.
         u64 picked_buffer = 0;
@@ -326,32 +376,37 @@ impl VkGfx {
             println_fmt("ww: virtual geometry: {str}", failed);
           }
         };
-        num shadow_cull_pass = self.graph.pass("virtual shadow culling", pick_shadow_clusters);
+        // Where shadows are traced, this pass only sets up the frame's
+        // virtual geometry, with no cascade to cull for.
+        num shadow_cull_pass = self.graph.pass(
+          traced ? "virtual geometry" : "virtual shadow culling",
+          pick_shadow_clusters
+        );
         self.graph.computes(shadow_cull_pass, picked);
         self.graph.computes(shadow_cull_pass, picked_draw);
         self.graph.computes(shadow_cull_pass, expanded);
         self.graph.computes(shadow_cull_pass, expanded_draws);
-        // The sun's shadow map next, then the world sampling it.
-        num shadow = shadow_made.unwrap();
-        let draw_shadows = fun() {
-          me.world.record_shadows();
-        };
-        num shadow_pass = self.graph.pass("shadows", draw_shadows);
-        self.graph.writes_depth(shadow_pass, shadow, true);
-        self.graph.draws_from(shadow_pass, bent);
-        // The kept map, loaded as it was: only the cascades that changed
-        // are cleared and drawn again.
-        num kept = kept_made.unwrap();
-        let draw_kept = fun() {
-          me.world.record_kept_shadows();
-        };
-        num kept_pass = self.graph.pass("kept shadows", draw_kept);
-        self.graph.writes_depth(kept_pass, kept, false);
-        self.graph.draws_from(kept_pass, picked);
-        self.graph.draws_from(kept_pass, picked_draw);
-        self.graph.draws_from(kept_pass, expanded);
-        self.graph.draws_from(kept_pass, expanded_draws);
-        self.world.use_shadow_maps(self.graph.vk_view(shadow), self.graph.vk_view(kept));
+        if !traced {
+          // The sun's shadow map next, then the world sampling it.
+          let draw_shadows = fun() {
+            me.world.record_shadows();
+          };
+          num shadow_pass = self.graph.pass("shadows", draw_shadows);
+          self.graph.writes_depth(shadow_pass, shadow, true);
+          self.graph.draws_from(shadow_pass, bent);
+          // The kept map, loaded as it was: only the cascades that changed
+          // are cleared and drawn again.
+          let draw_kept = fun() {
+            me.world.record_kept_shadows();
+          };
+          num kept_pass = self.graph.pass("kept shadows", draw_kept);
+          self.graph.writes_depth(kept_pass, kept, false);
+          self.graph.draws_from(kept_pass, picked);
+          self.graph.draws_from(kept_pass, picked_draw);
+          self.graph.draws_from(kept_pass, expanded);
+          self.graph.draws_from(kept_pass, expanded_draws);
+          self.world.use_shadow_maps(self.graph.vk_view(shadow), self.graph.vk_view(kept));
+        }
         // Then each cluster's point lights, listed by a compute pass.
         u64 counts_buffer = 0;
         u64 lists_buffer = 0;
@@ -402,8 +457,7 @@ impl VkGfx {
             num capture_pass = self.graph.pass("probe capture", capture);
             self.graph.writes(capture_pass, faces, true, 0, 0, 0, 1);
             self.graph.writes_depth(capture_pass, face_depth_made.unwrap(), true);
-            self.graph.reads(capture_pass, shadow);
-            self.graph.reads(capture_pass, kept);
+            self.lit_by_sun(capture_pass, shadow, kept, scene_structure, false);
             self.graph.draws_from(capture_pass, bent);
             self.graph.draws_from(capture_pass, counts);
             self.graph.draws_from(capture_pass, lists);
@@ -425,8 +479,7 @@ impl VkGfx {
         self.graph.draws_from(world_pass, picked_draw);
         self.graph.draws_from(world_pass, expanded);
         self.graph.draws_from(world_pass, expanded_draws);
-        self.graph.reads(world_pass, shadow);
-        self.graph.reads(world_pass, kept);
+        self.lit_by_sun(world_pass, shadow, kept, scene_structure, false);
         self.graph.draws_from(world_pass, counts);
         self.graph.draws_from(world_pass, bent);
         self.graph.draws_from(world_pass, lists);
@@ -471,8 +524,7 @@ impl VkGfx {
         self.graph.draws_from(late_pass, picked_draw);
         self.graph.draws_from(late_pass, expanded);
         self.graph.draws_from(late_pass, expanded_draws);
-        self.graph.reads(late_pass, shadow);
-        self.graph.reads(late_pass, kept);
+        self.lit_by_sun(late_pass, shadow, kept, scene_structure, false);
         self.graph.draws_from(late_pass, counts);
         self.graph.draws_from(late_pass, lists);
         self.graph.draws_from(late_pass, probe_store);
@@ -489,8 +541,7 @@ impl VkGfx {
           self.graph.draws_from(shade_pass, vis);
           self.graph.draws_from(shade_pass, picked);
           self.graph.draws_from(shade_pass, expanded);
-          self.graph.reads(shade_pass, shadow);
-          self.graph.reads(shade_pass, kept);
+          self.lit_by_sun(shade_pass, shadow, kept, scene_structure, false);
           self.graph.draws_from(shade_pass, counts);
           self.graph.draws_from(shade_pass, lists);
           self.graph.draws_from(shade_pass, probe_store);
@@ -506,8 +557,7 @@ impl VkGfx {
             me.world.record_fog_light();
           };
           num fog_light_pass = self.graph.pass("fog light", light_fog);
-          self.graph.compute_reads(fog_light_pass, shadow);
-          self.graph.compute_reads(fog_light_pass, kept);
+          self.lit_by_sun(fog_light_pass, shadow, kept, scene_structure, true);
           self.graph.computes(fog_light_pass, froxels);
           let draw_fog = fun() {
             me.world.record_fog();

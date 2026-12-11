@@ -196,6 +196,9 @@ pub compound GpuVirtualMesh {
   // reaches, which can be past `radius`, as merged spheres are.
   VirtualPages* source;
   f32 reach;
+  // Its bottom level at full detail in the scene's acceleration
+  // structures, -1 where rays aren't traced.
+  num blas;
 }
 
 // How many of `mesh`'s clusters can be passed over when none placed by
@@ -745,8 +748,8 @@ fun visibility_pipelines(VkContext* c, GpuVirtualGeometry* g, PipelineDesc* lit)
   PipelineDesc shade = *lit;
   shade.vert = &VIS_SHADE_VERT_SPV[0];
   shade.vert_words = VIS_SHADE_VERT_SPV_WORDS;
-  shade.frag = &VIS_SHADE_FRAG_SPV[0];
-  shade.frag_words = VIS_SHADE_FRAG_SPV_WORDS;
+  shade.frag = c.traces() ? &VIS_SHADE_FRAG_RQ_SPV[0] : &VIS_SHADE_FRAG_SPV[0];
+  shade.frag_words = c.traces() ? VIS_SHADE_FRAG_RQ_SPV_WORDS : VIS_SHADE_FRAG_SPV_WORDS;
   shade.cull_back = false;
   shade.depth_or_equal = true;
   let shading = gpu_pipeline_build(c, &shade);
@@ -765,6 +768,7 @@ impl GpuVirtualGeometry {
     num cluster_count = source.clusters.len();
     num page_count = source.page_count();
     GpuVirtualMesh out;
+    out.blas = -1;
     out.cluster_count = cluster_count;
     out.page_count = page_count;
     out.center = source.center;

@@ -15,6 +15,7 @@
 // SURFACE_IMPLICIT_LOD first to let a fragment shader's own derivatives
 // pick their level instead.
 
+#define SUN_SHADOW_SURFACES
 #include "sun_shadow.glsl"
 
 layout(set = 1, binding = 0) uniform sampler2D base_tex;

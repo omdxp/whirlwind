@@ -1,8 +1,8 @@
 // Fog drawn through a volume: a grid of froxels along the camera's
 // frustum, lit and gathered front to back by `fog.comp` with the sun
-// reaching each through its shadow maps, so light coming through a gap
-// shows as shafts, then laid over the world by `fog.frag` at each pixel's
-// depth. Both read the frame's set, for the camera, the sun, the sky and
+// reaching each where a ray to it, or its shadow maps, say it does, so
+// light coming through a gap shows as shafts, then laid over the world by
+// `fog.frag` at each pixel's depth. Both read the frame's set, for the camera, the sun, the sky and
 // the probes; the froxels sit in a storage buffer the render graph orders
 // between them.
 
@@ -140,10 +140,12 @@ pub fun fog_volume_new(VkContext* c, u64 frame_layout) Result<FogVolume*, str> {
     ret .Err("could not create the fog volume's sampler");
   }
   u64[2] layouts = [frame_layout, f.layout];
+  // The sun reaching each froxel traced where the GPU can, read from the
+  // shadow maps where it can't.
   let light_pipe = gpu_compute_new(
     c,
-    &FOG_COMP_SPV[0],
-    FOG_COMP_SPV_WORDS,
+    c.traces() ? &FOG_COMP_RQ_SPV[0] : &FOG_COMP_SPV[0],
+    c.traces() ? FOG_COMP_RQ_SPV_WORDS : FOG_COMP_SPV_WORDS,
     sizeof(FogPush) as u32,
     &layouts[0],
     2

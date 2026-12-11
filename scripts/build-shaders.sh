@@ -43,6 +43,19 @@ trap 'rm -rf "$TMP"' EXIT
     echo "// $base for Vulkan, as SPIR-V words."
     printf 'pub const num %s_SPV_WORDS = %s;\n' "$name" "$count"
     printf 'pub u32[%s] %s_SPV = [%s];\n' "$count" "$name" "$(echo "$words" | sed 's/ /, /g')"
+    # A shader with a `// variant: RAY_QUERY` line is built a second time
+    # tracing rays where it reads shadow maps, as NAME_RQ, for GPUs with ray
+    # queries; the first build never mentions them.
+    if grep -q '^// variant: RAY_QUERY$' "$src"; then
+      rq="$TMP/$base.rq.spv"
+      glslangValidator -V --target-env vulkan1.2 -DRAY_QUERY -Ishaders/include "$src" -o "$rq" >/dev/null
+      words="$(od -An -v -tu4 "$rq" | tr -s ' \n' ' ' | sed 's/^ //; s/ $//')"
+      count="$(echo "$words" | wc -w | tr -d ' ')"
+      echo ""
+      echo "// $base for Vulkan with ray queries, as SPIR-V words."
+      printf 'pub const num %s_RQ_SPV_WORDS = %s;\n' "$name" "$count"
+      printf 'pub u32[%s] %s_RQ_SPV = [%s];\n' "$count" "$name" "$(echo "$words" | sed 's/ /, /g')"
+    fi
   done
 } > "$OUT"
 fun -fmt "$OUT" >/dev/null
