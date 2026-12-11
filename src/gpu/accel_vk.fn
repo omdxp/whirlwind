@@ -36,6 +36,35 @@ pub compound BlasInput {
   u32 triangle_count;
 }
 
+// What a ray meeting a copy sees of its surface: its diffuse colour with,
+// in the fourth, how metallic it is, and what it glows with, both linear.
+pub compound TraceSurface {
+  f32[4] color;
+  f32[4] emissive;
+}
+
+// A copy's surface and where its triangles are, as rays read it from the
+// buffer kept in step with the top level's instances: its vertices' and
+// indices' device addresses, each split into its low and high halves.
+compound TraceInstance {
+  f32[4] color;
+  f32[4] emissive;
+  u32[4] geometry;
+}
+
+fun trace_instance(TraceSurface surface, BlasInput input) TraceInstance {
+  ret TraceInstance{
+    color = surface.color,
+    emissive = surface.emissive,
+    geometry = [
+      (input.vertices & 0xFFFFFFFF) as u32,
+      (input.vertices >> 32) as u32,
+      (input.indices & 0xFFFFFFFF) as u32,
+      (input.indices >> 32) as u32
+    ],
+  };
+}
+
 // An acceleration structure and the buffer holding it.
 compound Accel {
   u64 handle;
@@ -56,7 +85,8 @@ enum BlasState {
 compound StaticBlas {
   Accel accel;
   BlasInput input;
-  // Buffers made only for it to be built from, freed once it's built.
+  // Buffers made only for it, which rays read its triangles from too,
+  // freed with it.
   GpuBuffer owned_vertices;
   GpuBuffer owned_indices;
   u64 scratch_size;
@@ -108,6 +138,12 @@ pub compound SceneAccel {
   GpuBuffer[2] instance_buffers;
   num instance_capacity;
   Vec<VkAccelerationStructureInstanceKHR> instances;
+  // Each instance's surface and triangles, in the same order, for each
+  // frame slot.
+  GpuBuffer[2] surface_buffers;
+  Vec<TraceInstance> surfaces;
+  // How many instances this frame's top level is built over.
+  num frame_count;
   // Scratch memory for every build a pass records, grown as needed.
   GpuBuffer scratch;
 }
@@ -264,6 +300,8 @@ pub fun scene_accel_new(VkContext* c) Result<SceneAccel*, str> {
   s.waiting.init(16);
   s.jobs.init(8);
   s.instances.init(256);
+  s.surfaces.init(256);
+  s.frame_count = 0;
   s.top = Accel{handle = 0, storage = GpuBuffer{buffer = 0}, address = 0};
   s.top_capacity = 0;
   s.top_scratch = 0;
@@ -281,6 +319,7 @@ pub fun scene_accel_new(VkContext* c) Result<SceneAccel*, str> {
   num f = 0;
   for f < FRAMES_IN_FLIGHT {
     s.instance_buffers[f] = GpuBuffer{buffer = 0};
+    s.surface_buffers[f] = GpuBuffer{buffer = 0};
     s.queries[f].ids.init(16);
     VkQueryPoolCreateInfo info = VkQueryPoolCreateInfo{
       sType = VK_STRUCTURE_TYPE_QUERY_POOL_CREATE_INFO,
@@ -297,8 +336,8 @@ pub fun scene_accel_new(VkContext* c) Result<SceneAccel*, str> {
 
 impl SceneAccel {
   // Adds a bottom level over `input`'s triangles, built by the next pass.
-  // `owned_vertices` and `owned_indices`, when not empty, were made only to
-  // build it from and are freed once it's built. Returns its id, or -1 when
+  // `owned_vertices` and `owned_indices`, when not empty, were made only for
+  // it and are freed with it. Returns its id, or -1 when
   // there's no memory for it.
   pub add(BlasInput input, GpuBuffer owned_vertices, GpuBuffer owned_indices) num {
     VkContext* c = self.ctx;
@@ -362,10 +401,10 @@ impl SceneAccel {
     free(b);
   }
 
-  // Adds a copy of bottom level `id` placed by column-major `model`, with
-  // `custom` (24 bits) handed to whatever its rays hit. Both faces of its
-  // triangles block rays.
-  pub instance(num id, f32* model, u32 custom) {
+  // Adds a copy of bottom level `id` placed by column-major `model`, whose
+  // surface rays meeting it see as `surface`. Both faces of its triangles
+  // block rays.
+  pub instance(num id, f32* model, TraceSurface surface) {
     if id < 0 || id >= self.statics.len() || self.statics.get(id) == nil {
       ret;
     }
@@ -381,24 +420,27 @@ impl SceneAccel {
         ret;
       }
     }
-    self.push_instance(b.accel.address, model, custom);
+    self.push_instance(b.accel.address, model, trace_instance(surface, b.input));
   }
 
-  push_instance(u64 address, f32* model, u32 custom) {
+  push_instance(u64 address, f32* model, TraceInstance surface) {
     VkAccelerationStructureInstanceKHR inst;
     instance_transform(model, &inst.transform[0]);
-    inst.custom_index_mask = (custom & 0xFFFFFF) | ((0xFF as u32) << 24);
+    // Rays find what they meet by the instance's place in the list, so its
+    // custom index is unused.
+    inst.custom_index_mask = (0xFF as u32) << 24;
     u32 flags = VK_GEOMETRY_INSTANCE_TRIANGLE_FACING_CULL_DISABLE_BIT_KHR | VK_GEOMETRY_INSTANCE_FORCE_OPAQUE_BIT_KHR;
     inst.offset_flags = flags << 24;
     inst.accelerationStructureReference = address;
     self.instances.push(inst);
+    self.surfaces.push(surface);
   }
 
   // Adds a skinned copy in skinned slot `slot`, bent this frame into
   // `input`'s vertices from the mesh whose rest vertices start at
   // `source`, placed by `model`. Refitted when the slot held a copy of the
   // same mesh last frame, built afresh otherwise.
-  pub instance_skinned(num slot, num source, BlasInput input, f32* model, u32 custom) {
+  pub instance_skinned(num slot, num source, BlasInput input, f32* model, TraceSurface surface) {
     if slot < 0 || slot >= MAX_TRACED_BENT {
       ret;
     }
@@ -446,7 +488,7 @@ impl SceneAccel {
     self.jobs.push(SkinnedJob{slot = slot, source = fits ? source : -1 - source, input = input});
     s.vertex_count = input.vertex_count;
     s.triangle_count = input.triangle_count;
-    self.push_instance(s.accel.address, model, custom);
+    self.push_instance(s.accel.address, model, trace_instance(surface, input));
   }
 
   // How many copies this frame's top level holds so far.
@@ -490,7 +532,66 @@ impl SceneAccel {
       self.top_capacity = room;
       self.top_scratch = sizes.buildScratchSize;
     }
+    if !self.fill_instances() {
+      ret 0;
+    }
     ret self.top.handle;
+  }
+
+  // Writes this frame's instances, and each one's surface and triangles, to
+  // this frame slot's buffers, made larger first when they need to be.
+  fill_instances() flag {
+    VkContext* c = self.ctx;
+    num slot = c.slot();
+    num count = min(self.instances.len(), self.top_capacity);
+    self.frame_count = count;
+    if self.instance_buffers[slot].buffer == 0 || self.instance_capacity < count {
+      // Each frame slot's buffers are replaced as it comes round.
+      if self.instance_capacity < count {
+        num f = 0;
+        for f < FRAMES_IN_FLIGHT {
+          free_buffer_later(c, self.instance_buffers[f]);
+          free_buffer_later(c, self.surface_buffers[f]);
+          self.instance_buffers[f] = GpuBuffer{buffer = 0};
+          self.surface_buffers[f] = GpuBuffer{buffer = 0};
+          f += 1;
+        }
+        self.instance_capacity = max(count + count / 2, 256);
+      }
+      let made = c.host_buffer(
+        (self.instance_capacity * sizeof(VkAccelerationStructureInstanceKHR)) as u64,
+        c.build_input_usage(0)
+      );
+      let surfaces = c.host_buffer(
+        (self.instance_capacity * sizeof(TraceInstance)) as u64,
+        VK_BUFFER_USAGE_STORAGE_BUFFER_BIT
+      );
+      if made.is_err() || surfaces.is_err() {
+        self.frame_count = 0;
+        ret false;
+      }
+      self.instance_buffers[slot] = made.unwrap();
+      self.surface_buffers[slot] = surfaces.unwrap();
+    }
+    if count > 0 {
+      memcpy(
+        self.instance_buffers[slot].mapped,
+        self.instances.data as raw*,
+        count * sizeof(VkAccelerationStructureInstanceKHR)
+      );
+      memcpy(
+        self.surface_buffers[slot].mapped,
+        self.surfaces.data as raw*,
+        count * sizeof(TraceInstance)
+      );
+    }
+    ret true;
+  }
+
+  // This frame slot's surfaces and triangles of every instance of the top
+  // level, in its order, for rays to read what they meet from.
+  pub surface_buffer() u64 {
+    ret self.surface_buffers[self.ctx.slot()].buffer;
   }
 
   // The buffer holding the top level, for the render graph to order its
@@ -697,10 +798,6 @@ impl SceneAccel {
           StaticBlas* b = self.statics.get(id);
           b.state = .Built;
           q.ids.push(id);
-          free_buffer_later(c, b.owned_vertices);
-          free_buffer_later(c, b.owned_indices);
-          b.owned_vertices = GpuBuffer{buffer = 0};
-          b.owned_indices = GpuBuffer{buffer = 0};
           k += 1;
         }
         num left = 0;
@@ -712,40 +809,10 @@ impl SceneAccel {
     }
     self.jobs.clear();
 
-    // The top level over this frame's copies.
-    num count = min(self.instances.len(), self.top_capacity);
-    if self.top.handle != 0 {
-      num slot = c.slot();
-      if self.instance_buffers[slot].buffer == 0 || self.instance_capacity < count {
-        num room = max(count + count / 2, 256);
-        // Each frame slot's buffer is replaced as it comes round.
-        num f = 0;
-        for f < FRAMES_IN_FLIGHT {
-          free_buffer_later(c, self.instance_buffers[f]);
-          self.instance_buffers[f] = GpuBuffer{buffer = 0};
-          f += 1;
-        }
-        self.instance_capacity = room;
-      }
-      if self.instance_buffers[slot].buffer == 0 {
-        let made = c.host_buffer(
-          (self.instance_capacity * sizeof(VkAccelerationStructureInstanceKHR)) as u64,
-          c.build_input_usage(0)
-        );
-        if made.is_err() {
-          self.instances.clear();
-          ret;
-        }
-        self.instance_buffers[slot] = made.unwrap();
-      }
-      GpuBuffer* ib = &self.instance_buffers[slot];
-      if count > 0 {
-        memcpy(
-          ib.mapped,
-          self.instances.data as raw*,
-          count * sizeof(VkAccelerationStructureInstanceKHR)
-        );
-      }
+    // The top level over this frame's copies, written out by `prepare`.
+    num count = self.frame_count;
+    if self.top.handle != 0 && self.instance_buffers[c.slot()].buffer != 0 {
+      GpuBuffer* ib = &self.instance_buffers[c.slot()];
       u64 base = self.scratch_address(self.top_scratch);
       if base != 0 {
         VkAccelerationStructureGeometryKHR g = instance_geometry(c.address(ib));
@@ -769,6 +836,7 @@ impl SceneAccel {
       }
     }
     self.instances.clear();
+    self.surfaces.clear();
   }
 
   pub free() {
@@ -790,6 +858,7 @@ impl SceneAccel {
     num f = 0;
     for f < FRAMES_IN_FLIGHT {
       free_buffer_later(c, self.instance_buffers[f]);
+      free_buffer_later(c, self.surface_buffers[f]);
       u64 pool = self.queries[f].pool;
       c.later(fun() {
         c.vk.DestroyQueryPool(c.device, pool, nil);
@@ -801,6 +870,7 @@ impl SceneAccel {
     self.waiting.free();
     self.jobs.free();
     self.instances.free();
+    self.surfaces.free();
     free(self);
   }
 }
@@ -816,4 +886,24 @@ test "an instance's transform is its model matrix's first three rows" {
     assert out[i] == want[i], "expected the row-major 3 by 4 rows";
     i += 1;
   }
+}
+
+test "what rays read of an instance is laid out as the shaders declare it, its addresses split in two" {
+  // std430: two vec4s and a uvec4.
+  assert sizeof(TraceInstance) == 48, "expected 48 bytes an instance";
+  TraceSurface s = TraceSurface{
+    color = [0.5, 0.25, 0.125, 1],
+    emissive = [1, 2, 3, 0]
+  };
+  BlasInput input = BlasInput{
+    vertices = 0x0000000123456780,
+    stride = 32,
+    vertex_count = 3,
+    indices = 0xABCDEF0011223340,
+    triangle_count = 1,
+  };
+  TraceInstance t = trace_instance(s, input);
+  assert t.geometry[0] == 0x23456780 && t.geometry[1] == 0x00000001, "expected the vertices' address low half first";
+  assert t.geometry[2] == 0x11223340 && t.geometry[3] == 0xABCDEF00, "expected the indices' address low half first";
+  assert t.color[3] == 1 && t.emissive[2] == 3, "expected the surface carried over";
 }

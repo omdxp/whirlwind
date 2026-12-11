@@ -23,7 +23,13 @@ trap 'rm -rf "$TMP"' EXIT
     base="$(basename "$src")"
     name="$(echo "${base%.*}_${base##*.}" | tr '[:lower:]' '[:upper:]')"
     spv="$TMP/$base.spv"
-    glslangValidator -V -Ishaders/include "$src" -o "$spv" >/dev/null
+    # A shader that always traces rays says so with `// target: vulkan1.2`,
+    # the first SPIR-V ray queries can be in.
+    target=()
+    if grep -q '^// target: vulkan1.2$' "$src"; then
+      target=(--target-env vulkan1.2)
+    fi
+    glslangValidator -V ${target[@]+"${target[@]}"} -Ishaders/include "$src" -o "$spv" >/dev/null
     if [[ "$src" != shaders/vulkan/* ]]; then
       glsl="$(spirv-cross "$spv" --version 330 --no-es --no-420pack-extension)"
       echo ""

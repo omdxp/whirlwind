@@ -225,8 +225,15 @@ allow, they're drawn into a visibility buffer and shaded once a pixel,
 with clusters only a few dozen pixels across rasterized by a compute
 shader. `taa_vk` anti-aliases the world over time, finding where each
 pixel was last frame from its depth, or from a motion pass for what moved
-on its own. Light probes round the camera, a few captured each frame,
-light surfaces with what the sun's light bounces off. `fog_vk` draws fog
+on its own. Light probes round the camera light surfaces with what the
+sun's light bounces off. Where rays are traced, 128 of them a frame each
+gather light along 256 rays spread over the sphere and turned a new way
+every frame: a ray meeting a surface sees its colour lit by the sun, where
+a second ray says the sun reaches it, and by what the probes gathered
+there last time, so light bounces on and on; one meeting a surface from
+behind marks its probe as inside something, which then gives no light, so
+none leaks through walls. Elsewhere a few a frame are captured as six
+small cube faces. `fog_vk` draws fog
 through a grid of froxels along the view, lit by the sun where its rays or
 shadow maps say it reaches, so light through a gap shows as shafts; and `lens_vk` adds
 bloom, an exposure that follows how bright the frame is, and tone

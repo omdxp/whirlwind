@@ -1,0 +1,36 @@
+#version 450
+#extension GL_GOOGLE_include_directive : require
+// The light `gi_trace.comp` gathered at each picked probe, folded into what
+// it holds and written to the volumes shading reads: an invocation a probe.
+layout(local_size_x = 64) in;
+
+#include "gi_fold.glsl"
+
+struct Gathered {
+  vec4 sh[4];
+};
+
+layout(std430, set = 0, binding = 0) readonly buffer In {
+  Gathered gathered[];
+};
+
+layout(std430, set = 0, binding = 3) readonly buffer Picked {
+  ivec4 picked[];
+};
+
+layout(push_constant) uniform Push {
+  // How many probes were gathered; the grid's size along x, y and z; and
+  // how much of what a probe held for the same place stays.
+  ivec4 info;
+  ivec4 dims;
+  vec4 keep;
+} pc;
+
+void main() {
+  uint i = gl_GlobalInvocationID.x;
+  if (i >= uint(pc.info.x)) {
+    return;
+  }
+  Gathered g = gathered[i];
+  fold_probe(picked[i], pc.dims.xyz, g.sh[0].rgb, g.sh[1].rgb, g.sh[2].rgb, g.sh[3].rgb, g.sh[1].w, pc.keep.x);
+}

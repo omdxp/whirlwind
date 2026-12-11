@@ -1,4 +1,5 @@
 #version 450
+#extension GL_GOOGLE_include_directive : require
 // A light probe's six captured faces folded into first-order spherical
 // harmonics: one workgroup a probe, each thread summing some of its
 // texels weighted by the solid angle each covers, then blended into what
@@ -8,16 +9,7 @@ layout(local_size_x = 64) in;
 
 layout(set = 0, binding = 0) uniform sampler2D faces;
 
-struct Probe {
-  vec4 sh[4];
-  ivec4 at;
-};
-
-layout(set = 0, binding = 1) buffer Probes {
-  Probe probes[];
-};
-
-layout(set = 0, binding = 2, rgba16f) uniform writeonly image3D volumes[4];
+#include "gi_fold.glsl"
 
 layout(push_constant) uniform Push {
   // Each probe captured: its grid position, and in w where it's kept.
@@ -101,29 +93,14 @@ void main() {
   }
   // The weights add up to the whole sphere.
   float norm = 4.0 * 3.14159265 / max(sum0[0].w, 1e-6);
-  ivec4 at = pc.at[probe];
-  uint slot = uint(at.w);
-  ivec3 texel = ((at.xyz % pc.dims.xyz) + pc.dims.xyz) % pc.dims.xyz;
-  // Seeing much from behind, the probe is inside something: its light
-  // would leak through, so it gives none.
-  if (sum1[0].w / max(sum0[0].w, 1e-6) > 0.25) {
-    probes[slot].at = ivec4(at.xyz, 2);
-    imageStore(volumes[0], texel, vec4(0.0));
-    imageStore(volumes[1], texel, vec4(0.0, 0.0, 0.0, 1.0));
-    imageStore(volumes[2], texel, vec4(0.0));
-    imageStore(volumes[3], texel, vec4(0.0));
-    return;
-  }
-  Probe before = probes[slot];
-  bool same = before.at.w == 1 && before.at.xyz == at.xyz;
-  float keep = same ? 0.6 : 0.0;
-  probes[slot].sh[0] = vec4(mix(sum0[0].rgb * norm, before.sh[0].rgb, keep), 0.0);
-  probes[slot].sh[1] = vec4(mix(sum1[0].rgb * norm, before.sh[1].rgb, keep), 0.0);
-  probes[slot].sh[2] = vec4(mix(sum2[0].rgb * norm, before.sh[2].rgb, keep), 0.0);
-  probes[slot].sh[3] = vec4(mix(sum3[0].rgb * norm, before.sh[3].rgb, keep), 0.0);
-  probes[slot].at = ivec4(at.xyz, 1);
-  imageStore(volumes[0], texel, vec4(probes[slot].sh[0].rgb, 1.0));
-  imageStore(volumes[1], texel, vec4(probes[slot].sh[1].rgb, 1.0));
-  imageStore(volumes[2], texel, vec4(probes[slot].sh[2].rgb, 0.0));
-  imageStore(volumes[3], texel, vec4(probes[slot].sh[3].rgb, 0.0));
+  fold_probe(
+    pc.at[probe],
+    pc.dims.xyz,
+    sum0[0].rgb * norm,
+    sum1[0].rgb * norm,
+    sum2[0].rgb * norm,
+    sum3[0].rgb * norm,
+    sum1[0].w / max(sum0[0].w, 1e-6),
+    0.6
+  );
 }

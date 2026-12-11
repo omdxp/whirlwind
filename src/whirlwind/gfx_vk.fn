@@ -436,7 +436,16 @@ impl VkGfx {
         // Light probes, when on: a few captured, then folded into what
         // they hold, before the world draws with them.
         num probe_store = self.graph.buffer("light probes", self.world.probe_storage());
-        if self.world.probes_on() {
+        if self.world.probes_on() && scene_structure >= 0 {
+          // Where rays are traced, the probes picked gather light by them,
+          // through the scene's acceleration structure.
+          let gather = fun() {
+            me.world.record_probe_rays();
+          };
+          num rays_pass = self.graph.pass("probe rays", gather);
+          self.graph.traces(rays_pass, scene_structure);
+          self.graph.computes(rays_pass, probe_store);
+        } elif self.world.probes_on() {
           u32 strip = (PROBE_FACE * 24) as u32;
           let faces_made = self.graph.color_target_sized(
             "probe faces",

@@ -1,0 +1,199 @@
+#version 460
+#extension GL_GOOGLE_include_directive : require
+#extension GL_EXT_ray_query : require
+#extension GL_EXT_buffer_reference : require
+#extension GL_EXT_buffer_reference_uvec2 : require
+// target: vulkan1.2
+// The light arriving at each picked light probe, gathered by rays traced
+// through the scene's acceleration structure: one workgroup a probe, its
+// rays spread evenly over the sphere in a spherical Fibonacci pattern
+// turned a different random way each frame and each probe. A ray that
+// meets nothing sees the sky. One that meets a surface's front sees the
+// light it gives back: its diffuse colour over pi times the sun, where a
+// ray from there to the sun reaches it, plus what the probes round there
+// gathered last time, which carries light bounce after bounce, plus what
+// it glows with. A surface met from behind gives nothing and counts the
+// probe as inside something. Each probe's sums of light times the first
+// four spherical harmonics go to a buffer, folded in by `gi_store.comp`:
+// this pass samples the probes' volumes, so it can't write them.
+layout(local_size_x = 64) in;
+
+#define RAY_QUERY
+
+#include "frame.glsl"
+#include "sky.glsl"
+#include "gi.glsl"
+#include "sun_shadow.glsl"
+
+// What a ray needs of each instance of the top level, in its order: its
+// diffuse colour with, in w, how metallic it is; what it glows with; and
+// where its vertices (eight floats each, position first) and 32-bit
+// indices are, as device addresses split in two.
+struct TraceInstance {
+  vec4 color;
+  vec4 emissive;
+  uvec4 geometry;
+};
+
+layout(std430, set = 1, binding = 0) readonly buffer Picked {
+  // Each picked probe's grid position, and in w where it's kept.
+  ivec4 picked[];
+};
+
+layout(std430, set = 1, binding = 1) readonly buffer Instances {
+  TraceInstance instances[];
+};
+
+// Each probe's light times the four harmonics, scaled to the whole sphere,
+// with the share of its rays that met something from behind in sh[1].w.
+struct Gathered {
+  vec4 sh[4];
+};
+
+layout(std430, set = 1, binding = 2) writeonly buffer Out {
+  Gathered gathered[];
+};
+
+layout(buffer_reference, std430, buffer_reference_align = 4) readonly buffer Floats {
+  float v[];
+};
+
+layout(buffer_reference, std430, buffer_reference_align = 4) readonly buffer Indices {
+  uint i[];
+};
+
+layout(push_constant) uniform Push {
+  // How many probes, how many rays each, and the frame's number.
+  uvec4 info;
+} pc;
+
+const float PI = 3.14159265;
+
+shared vec4 sum0[64];
+shared vec4 sum1[64];
+shared vec4 sum2[64];
+shared vec4 sum3[64];
+
+// The `i`th of `n` directions spread evenly over the sphere, along a
+// spiral turning by the golden angle.
+vec3 fibonacci(uint i, uint n) {
+  float y = 1.0 - (float(i) + 0.5) * 2.0 / float(n);
+  float r = sqrt(max(0.0, 1.0 - y * y));
+  float phi = float(i) * 2.39996323;
+  return vec3(cos(phi) * r, y, sin(phi) * r);
+}
+
+uint hash(uint x) {
+  x ^= x >> 16;
+  x *= 0x7feb352du;
+  x ^= x >> 15;
+  x *= 0x846ca68bu;
+  x ^= x >> 16;
+  return x;
+}
+
+float unit(uint h) {
+  return float(h >> 8) / 16777216.0;
+}
+
+// A rotation picked uniformly at random by `seed`, from three uniform
+// numbers by Shoemake's method.
+mat3 random_rotation(uint seed) {
+  float u1 = unit(hash(seed));
+  float u2 = unit(hash(seed ^ 0x9e3779b9u));
+  float u3 = unit(hash(seed ^ 0x85ebca6bu));
+  float a = sqrt(1.0 - u1);
+  float b = sqrt(u1);
+  float x = a * sin(2.0 * PI * u2);
+  float y = a * cos(2.0 * PI * u2);
+  float z = b * sin(2.0 * PI * u3);
+  float w = b * cos(2.0 * PI * u3);
+  return mat3(
+    1.0 - 2.0 * (y * y + z * z), 2.0 * (x * y + w * z), 2.0 * (x * z - w * y),
+    2.0 * (x * y - w * z), 1.0 - 2.0 * (x * x + z * z), 2.0 * (y * z + w * x),
+    2.0 * (x * z + w * y), 2.0 * (y * z - w * x), 1.0 - 2.0 * (x * x + y * y)
+  );
+}
+
+vec3 vertex_at(Floats vertices, uint v) {
+  return vec3(vertices.v[v * 8u], vertices.v[v * 8u + 1u], vertices.v[v * 8u + 2u]);
+}
+
+void main() {
+  uint probe = gl_WorkGroupID.x;
+  uint t = gl_LocalInvocationID.x;
+  ivec4 at = picked[probe];
+  vec3 origin = vec3(at.xyz) * frame.gi_params.x;
+  mat3 turn = random_rotation(uint(at.w) * 9781u + pc.info.z * 6271u);
+  uint n = pc.info.y;
+  vec3 a0 = vec3(0.0);
+  vec3 a1 = vec3(0.0);
+  vec3 a2 = vec3(0.0);
+  vec3 a3 = vec3(0.0);
+  float behind = 0.0;
+  for (uint k = t; k < n; k += 64u) {
+    vec3 dir = turn * fibonacci(k, n);
+    rayQueryEXT q;
+    rayQueryInitializeEXT(q, scene, gl_RayFlagsOpaqueEXT, 0xFF, origin, 0.0, dir, 1e6);
+    while (rayQueryProceedEXT(q)) {
+    }
+    vec3 light = vec3(0.0);
+    if (rayQueryGetIntersectionTypeEXT(q, true) == gl_RayQueryCommittedIntersectionNoneEXT) {
+      light = sky_color(dir);
+    } else if (!rayQueryGetIntersectionFrontFaceEXT(q, true)) {
+      behind += 1.0;
+    } else {
+      float dist = rayQueryGetIntersectionTEXT(q, true);
+      TraceInstance inst = instances[rayQueryGetIntersectionInstanceIdEXT(q, true)];
+      uint prim = rayQueryGetIntersectionPrimitiveIndexEXT(q, true);
+      Indices indices = Indices(inst.geometry.zw);
+      Floats vertices = Floats(inst.geometry.xy);
+      vec3 pa = vertex_at(vertices, indices.i[prim * 3u]);
+      vec3 pb = vertex_at(vertices, indices.i[prim * 3u + 1u]);
+      vec3 pc_ = vertex_at(vertices, indices.i[prim * 3u + 2u]);
+      // The triangle's own normal, taken to the world by the inverse
+      // transpose of its instance's transform, facing back up the ray.
+      mat4x3 to_object = rayQueryGetIntersectionWorldToObjectEXT(q, true);
+      vec3 nrm = normalize(cross(pb - pa, pc_ - pa) * mat3(to_object));
+      if (dot(nrm, dir) > 0.0) {
+        nrm = -nrm;
+      }
+      vec3 p = origin + dir * dist;
+      vec3 diffuse = inst.color.rgb * (1.0 - inst.color.a);
+      vec3 sun = toward_sun();
+      float nl = max(dot(nrm, sun), 0.0);
+      // Off the surface by a little more the further away it is, as a
+      // float's precision there falls.
+      float reaches = nl > 0.0 ? sky_visible(p + nrm * max(1e-3, dist * 1e-4), sun, 0.0) : 0.0;
+      vec3 around = probes_light(p, nrm, sky_irradiance(nrm));
+      light = diffuse / PI * frame.light_color.rgb * nl * reaches + diffuse * around + inst.emissive.rgb;
+    }
+    a0 += light * 0.282095;
+    a1 += light * (0.488603 * dir.y);
+    a2 += light * (0.488603 * dir.z);
+    a3 += light * (0.488603 * dir.x);
+  }
+  sum0[t] = vec4(a0, 0.0);
+  sum1[t] = vec4(a1, behind);
+  sum2[t] = vec4(a2, 0.0);
+  sum3[t] = vec4(a3, 0.0);
+  barrier();
+  for (uint step = 32u; step > 0u; step >>= 1u) {
+    if (t < step) {
+      sum0[t] += sum0[t + step];
+      sum1[t] += sum1[t + step];
+      sum2[t] += sum2[t + step];
+      sum3[t] += sum3[t + step];
+    }
+    barrier();
+  }
+  if (t != 0u) {
+    return;
+  }
+  // Every ray stands for an equal share of the sphere.
+  float norm = 4.0 * PI / float(n);
+  gathered[probe].sh[0] = vec4(sum0[0].rgb * norm, 0.0);
+  gathered[probe].sh[1] = vec4(sum1[0].rgb * norm, sum1[0].w / float(n));
+  gathered[probe].sh[2] = vec4(sum2[0].rgb * norm, 0.0);
+  gathered[probe].sh[3] = vec4(sum3[0].rgb * norm, 0.0);
+}
