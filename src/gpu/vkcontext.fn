@@ -272,7 +272,9 @@ fun query_caps(VkContext* c) {
     v12.features[VK12_FEATURE_SHADER_BUFFER_INT64_ATOMICS] == VK_TRUE &&
     features.features[VK_FEATURE_FRAGMENT_STORES_AND_ATOMICS] == VK_TRUE;
   c.caps.barycentrics = has_bary && bary.fragmentShaderBarycentric == VK_TRUE;
-  c.caps.ray_query = has_ray && ray.rayQuery == VK_TRUE && accel.accelerationStructure == VK_TRUE;
+  // Builds read their vertices, indices and instances by device address.
+  c.caps.ray_query = has_ray && ray.rayQuery == VK_TRUE && accel.accelerationStructure == VK_TRUE &&
+    v12.features[VK12_FEATURE_BUFFER_DEVICE_ADDRESS] == VK_TRUE;
   c.caps.mesh_shader = has_mesh && mesh.meshShader == VK_TRUE && mesh.taskShader == VK_TRUE;
 }
 
@@ -282,13 +284,20 @@ fun create_device(VkContext* c) Result<flag, str> {
   VkExtensionProperties* avail = malloc((ext_count as num) * sizeof(VkExtensionProperties));
   defer free(avail);
   _ = c.vk.EnumerateDeviceExtensionProperties(c.physical, nil, &ext_count, avail);
-  str[2] exts = ["VK_KHR_swapchain", ""];
+  str[5] exts = ["VK_KHR_swapchain", "", "", "", ""];
   u32 n = 1;
   // A layered driver such as MoltenVK must be told the program knows it
   // isn't a full Vulkan implementation.
   if has_extension(avail, ext_count, "VK_KHR_portability_subset") {
-    exts[1] = "VK_KHR_portability_subset";
-    n = 2;
+    exts[n] = "VK_KHR_portability_subset";
+    n += 1;
+  }
+  flag ray = c.caps.path(.RayQuery).fast;
+  if ray {
+    for name : ["VK_KHR_acceleration_structure", "VK_KHR_ray_query", "VK_KHR_deferred_host_operations"] {
+      exts[n] = name;
+      n += 1;
+    }
   }
   f32 priority = 1;
   VkDeviceQueueCreateInfo queue = VkDeviceQueueCreateInfo{
@@ -316,6 +325,20 @@ fun create_device(VkContext* c) Result<flag, str> {
     features.features[VK_FEATURE_FRAGMENT_STORES_AND_ATOMICS] = VK_TRUE;
     v12.features[VK12_FEATURE_SHADER_BUFFER_INT64_ATOMICS] = VK_TRUE;
   }
+  VkPhysicalDeviceRayQueryFeaturesKHR ray_query = VkPhysicalDeviceRayQueryFeaturesKHR{
+    sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_RAY_QUERY_FEATURES_KHR,
+    rayQuery = VK_TRUE,
+  };
+  VkPhysicalDeviceAccelerationStructureFeaturesKHR accel = VkPhysicalDeviceAccelerationStructureFeaturesKHR{
+    sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_ACCELERATION_STRUCTURE_FEATURES_KHR,
+    accelerationStructure = VK_TRUE,
+  };
+  if ray {
+    v12.features[VK12_FEATURE_BUFFER_DEVICE_ADDRESS] = VK_TRUE;
+    ray_query.pNext = v12.pNext;
+    accel.pNext = &ray_query;
+    v12.pNext = &accel;
+  }
   VkDeviceCreateInfo info = VkDeviceCreateInfo{
     sType = VK_STRUCTURE_TYPE_DEVICE_CREATE_INFO,
     pNext = &features,
@@ -329,6 +352,9 @@ fun create_device(VkContext* c) Result<flag, str> {
   }
   if c.vk.load_device(c.device) > 0 {
     ret .Err("the Vulkan device lacks functions Whirlwind calls");
+  }
+  if ray && c.vk.load_ray(c.device) > 0 {
+    ret .Err("the Vulkan device offers ray queries but lacks functions they need");
   }
   c.vk.GetDeviceQueue(c.device, c.queue_family, 0, &c.queue);
   c.vk.GetPhysicalDeviceMemoryProperties(c.physical, &c.memory);
@@ -961,6 +987,14 @@ impl VkContext {
       allocationSize = req.size,
       memoryTypeIndex = kind as u32,
     };
+    // A buffer read by its device address needs memory that has one.
+    VkMemoryAllocateFlagsInfo addressed = VkMemoryAllocateFlagsInfo{
+      sType = VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_FLAGS_INFO,
+      flags = VK_MEMORY_ALLOCATE_DEVICE_ADDRESS_BIT,
+    };
+    if (usage & VK_BUFFER_USAGE_SHADER_DEVICE_ADDRESS_BIT) != 0 {
+      ainfo.pNext = &addressed;
+    }
     if self.vk.AllocateMemory(self.device, &ainfo, nil, &b.memory) != 0 {
       self.vk.DestroyBuffer(self.device, b.buffer, nil);
       ret .Err("out of memory for a buffer");
@@ -985,6 +1019,32 @@ impl VkContext {
   // A buffer only the GPU reads and writes, in its own memory.
   pub device_buffer(u64 size, u32 usage) Result<GpuBuffer, str> {
     ret self.make_buffer(size, usage, VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT, false);
+  }
+
+  // Whether the device was made with ray queries, so acceleration
+  // structures can be built and traced.
+  pub traces() flag {
+    ret self.caps.path(.RayQuery).fast;
+  }
+
+  // The usage a buffer needs, on top of `usage`, to be read by a build of
+  // an acceleration structure: none on a device that doesn't trace.
+  pub build_input_usage(u32 usage) u32 {
+    if !self.traces() {
+      ret usage;
+    }
+    ret usage | VK_BUFFER_USAGE_SHADER_DEVICE_ADDRESS_BIT |
+      VK_BUFFER_USAGE_ACCELERATION_STRUCTURE_BUILD_INPUT_READ_ONLY_BIT_KHR;
+  }
+
+  // Where `b` is on the device, for a buffer made with
+  // `VK_BUFFER_USAGE_SHADER_DEVICE_ADDRESS_BIT`.
+  pub address(GpuBuffer* b) u64 {
+    VkBufferDeviceAddressInfo info = VkBufferDeviceAddressInfo{
+      sType = VK_STRUCTURE_TYPE_BUFFER_DEVICE_ADDRESS_INFO,
+      buffer = b.buffer,
+    };
+    ret self.vk.GetBufferDeviceAddress(self.device, &info);
   }
 
   // An image in GPU memory, `width` by `height` in `format` with `levels`

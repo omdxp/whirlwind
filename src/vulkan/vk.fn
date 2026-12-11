@@ -48,6 +48,7 @@ pub const u32 VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO = 33;
 pub const u32 VK_STRUCTURE_TYPE_QUERY_POOL_CREATE_INFO = 11;
 pub const u32 VK_QUERY_TYPE_TIMESTAMP = 2;
 pub const u32 VK_QUERY_RESULT_64_BIT = 0x00000001;
+pub const u32 VK_QUERY_RESULT_WAIT_BIT = 0x00000002;
 // Where `timestampPeriod`, the nanoseconds a timestamp counts, sits in
 // `VkPhysicalDeviceProperties`, inside its limits.
 pub const num VK_TIMESTAMP_PERIOD_OFFSET = 720;
@@ -979,10 +980,178 @@ pub compound VkWriteDescriptorSet {
   raw* pTexelBufferView;
 }
 
+// Ray queries and the acceleration structures they trace, from
+// VK_KHR_acceleration_structure and VK_KHR_ray_query, and the buffer device
+// addresses their builds read from.
+pub const num VK12_FEATURE_BUFFER_DEVICE_ADDRESS = 38;
+pub const u32 VK_STRUCTURE_TYPE_ACCELERATION_STRUCTURE_BUILD_GEOMETRY_INFO_KHR = 1000150000;
+pub const u32 VK_STRUCTURE_TYPE_ACCELERATION_STRUCTURE_DEVICE_ADDRESS_INFO_KHR = 1000150002;
+pub const u32 VK_STRUCTURE_TYPE_ACCELERATION_STRUCTURE_GEOMETRY_INSTANCES_DATA_KHR = 1000150004;
+pub const u32 VK_STRUCTURE_TYPE_ACCELERATION_STRUCTURE_GEOMETRY_TRIANGLES_DATA_KHR = 1000150005;
+pub const u32 VK_STRUCTURE_TYPE_ACCELERATION_STRUCTURE_GEOMETRY_KHR = 1000150006;
+pub const u32 VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET_ACCELERATION_STRUCTURE_KHR = 1000150007;
+pub const u32 VK_STRUCTURE_TYPE_COPY_ACCELERATION_STRUCTURE_INFO_KHR = 1000150010;
+pub const u32 VK_STRUCTURE_TYPE_ACCELERATION_STRUCTURE_CREATE_INFO_KHR = 1000150017;
+pub const u32 VK_STRUCTURE_TYPE_ACCELERATION_STRUCTURE_BUILD_SIZES_INFO_KHR = 1000150020;
+pub const u32 VK_STRUCTURE_TYPE_BUFFER_DEVICE_ADDRESS_INFO = 1000244001;
+pub const u32 VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_FLAGS_INFO = 1000060000;
+pub const u32 VK_ACCELERATION_STRUCTURE_TYPE_TOP_LEVEL_KHR = 0;
+pub const u32 VK_ACCELERATION_STRUCTURE_TYPE_BOTTOM_LEVEL_KHR = 1;
+pub const u32 VK_ACCELERATION_STRUCTURE_BUILD_TYPE_DEVICE_KHR = 1;
+pub const u32 VK_GEOMETRY_TYPE_TRIANGLES_KHR = 0;
+pub const u32 VK_GEOMETRY_TYPE_INSTANCES_KHR = 2;
+pub const u32 VK_GEOMETRY_OPAQUE_BIT_KHR = 0x00000001;
+pub const u32 VK_BUILD_ACCELERATION_STRUCTURE_ALLOW_UPDATE_BIT_KHR = 0x00000001;
+pub const u32 VK_BUILD_ACCELERATION_STRUCTURE_ALLOW_COMPACTION_BIT_KHR = 0x00000002;
+pub const u32 VK_BUILD_ACCELERATION_STRUCTURE_PREFER_FAST_TRACE_BIT_KHR = 0x00000004;
+pub const u32 VK_BUILD_ACCELERATION_STRUCTURE_PREFER_FAST_BUILD_BIT_KHR = 0x00000008;
+pub const u32 VK_BUILD_ACCELERATION_STRUCTURE_MODE_BUILD_KHR = 0;
+pub const u32 VK_BUILD_ACCELERATION_STRUCTURE_MODE_UPDATE_KHR = 1;
+pub const u32 VK_COPY_ACCELERATION_STRUCTURE_MODE_COMPACT_KHR = 1;
+pub const u32 VK_QUERY_TYPE_ACCELERATION_STRUCTURE_COMPACTED_SIZE_KHR = 1000150000;
+pub const u32 VK_GEOMETRY_INSTANCE_TRIANGLE_FACING_CULL_DISABLE_BIT_KHR = 0x00000001;
+pub const u32 VK_GEOMETRY_INSTANCE_FORCE_OPAQUE_BIT_KHR = 0x00000004;
+pub const u32 VK_BUFFER_USAGE_SHADER_DEVICE_ADDRESS_BIT = 0x00020000;
+pub const u32 VK_BUFFER_USAGE_ACCELERATION_STRUCTURE_BUILD_INPUT_READ_ONLY_BIT_KHR = 0x00080000;
+pub const u32 VK_BUFFER_USAGE_ACCELERATION_STRUCTURE_STORAGE_BIT_KHR = 0x00100000;
+pub const u32 VK_MEMORY_ALLOCATE_DEVICE_ADDRESS_BIT = 0x00000002;
+pub const u32 VK_DESCRIPTOR_TYPE_ACCELERATION_STRUCTURE_KHR = 1000150000;
+pub const u32 VK_ACCESS_ACCELERATION_STRUCTURE_READ_BIT_KHR = 0x00200000;
+pub const u32 VK_ACCESS_ACCELERATION_STRUCTURE_WRITE_BIT_KHR = 0x00400000;
+pub const u32 VK_PIPELINE_STAGE_ACCELERATION_STRUCTURE_BUILD_BIT_KHR = 0x02000000;
+// Every scratch address a build is given is aligned to this, the most any
+// device may ask for.
+pub const u64 VK_ACCELERATION_STRUCTURE_SCRATCH_ALIGNMENT = 256;
+
+pub compound VkMemoryAllocateFlagsInfo {
+  u32 sType;
+  raw* pNext;
+  u32 flags;
+  u32 deviceMask;
+}
+
+pub compound VkBufferDeviceAddressInfo {
+  u32 sType;
+  raw* pNext;
+  u64 buffer;
+}
+
+// A triangle geometry's vertices and indices, by device address.
+pub compound VkAccelerationStructureGeometryTrianglesDataKHR {
+  u32 sType;
+  raw* pNext;
+  u32 vertexFormat;
+  u64 vertexData;
+  u64 vertexStride;
+  u32 maxVertex;
+  u32 indexType;
+  u64 indexData;
+  u64 transformData;
+}
+
+// A top level's instances, by device address. It shares its place in
+// `VkAccelerationStructureGeometryKHR` with the triangles' data, which
+// Vulkan declares as a union; this is its first 32 bytes.
+pub compound VkAccelerationStructureGeometryInstancesDataKHR {
+  u32 sType;
+  raw* pNext;
+  u32 arrayOfPointers;
+  u64 data;
+}
+
+pub compound VkAccelerationStructureGeometryKHR {
+  u32 sType;
+  raw* pNext;
+  u32 geometryType;
+  VkAccelerationStructureGeometryTrianglesDataKHR geometry;
+  u32 flags;
+}
+
+pub compound VkAccelerationStructureBuildGeometryInfoKHR {
+  u32 sType;
+  raw* pNext;
+  u32 type;
+  u32 flags;
+  u32 mode;
+  u64 srcAccelerationStructure;
+  u64 dstAccelerationStructure;
+  u32 geometryCount;
+  VkAccelerationStructureGeometryKHR* pGeometries;
+  raw* ppGeometries;
+  u64 scratchData;
+}
+
+pub compound VkAccelerationStructureBuildRangeInfoKHR {
+  u32 primitiveCount;
+  u32 primitiveOffset;
+  u32 firstVertex;
+  u32 transformOffset;
+}
+
+pub compound VkAccelerationStructureBuildSizesInfoKHR {
+  u32 sType;
+  raw* pNext;
+  u64 accelerationStructureSize;
+  u64 updateScratchSize;
+  u64 buildScratchSize;
+}
+
+pub compound VkAccelerationStructureCreateInfoKHR {
+  u32 sType;
+  raw* pNext;
+  u32 createFlags;
+  u64 buffer;
+  u64 offset;
+  u64 size;
+  u32 type;
+  u64 deviceAddress;
+}
+
+pub compound VkAccelerationStructureDeviceAddressInfoKHR {
+  u32 sType;
+  raw* pNext;
+  u64 accelerationStructure;
+}
+
+pub compound VkCopyAccelerationStructureInfoKHR {
+  u32 sType;
+  raw* pNext;
+  u64 src;
+  u64 dst;
+  u32 mode;
+}
+
+pub compound VkWriteDescriptorSetAccelerationStructureKHR {
+  u32 sType;
+  raw* pNext;
+  u32 accelerationStructureCount;
+  u64* pAccelerationStructures;
+}
+
+// One instance of a top level, as the GPU reads it: a row-major 3 by 4
+// transform, then the custom index in the low 24 bits with the mask in the
+// high 8, the hit group offset in the low 24 with the flags in the high 8,
+// and the bottom level's device address.
+pub compound VkAccelerationStructureInstanceKHR {
+  f32[12] transform;
+  u32 custom_index_mask;
+  u32 offset_flags;
+  u64 accelerationStructureReference;
+}
+
 // The loader library and every Vulkan function Whirlwind calls, named as
 // Vulkan names them without the `vk`.
 pub compound Vk {
   Library lib;
+  // Loaded only when the device was made with ray queries; see `load_ray`.
+  fun(raw*, VkBufferDeviceAddressInfo*) u64 GetBufferDeviceAddress;
+  fun(raw*, VkAccelerationStructureCreateInfoKHR*, raw*, u64*) i32 CreateAccelerationStructureKHR;
+  fun(raw*, u64, raw*) void DestroyAccelerationStructureKHR;
+  fun(raw*, u32, VkAccelerationStructureBuildGeometryInfoKHR*, u32*, VkAccelerationStructureBuildSizesInfoKHR*) void GetAccelerationStructureBuildSizesKHR;
+  fun(raw*, u32, VkAccelerationStructureBuildGeometryInfoKHR*, VkAccelerationStructureBuildRangeInfoKHR**) void CmdBuildAccelerationStructuresKHR;
+  fun(raw*, VkAccelerationStructureDeviceAddressInfoKHR*) u64 GetAccelerationStructureDeviceAddressKHR;
+  fun(raw*, u32, u64*, u32, u64, u32) void CmdWriteAccelerationStructuresPropertiesKHR;
+  fun(raw*, VkCopyAccelerationStructureInfoKHR*) void CmdCopyAccelerationStructureKHR;
   fun(raw*, str) raw* GetInstanceProcAddr;
   // Global functions, which need no instance.
   fun(u32*) i32 EnumerateInstanceVersion;
@@ -1307,6 +1476,59 @@ impl Vk {
     self.FreeCommandBuffers = self.device_proc(dev, "vkFreeCommandBuffers", &m) as fun(raw*, u64, u32, raw**) void;
     ret m;
   }
+
+  // Looks up the functions building and tracing acceleration structures,
+  // for a device made with ray queries. Returns how many were missing.
+  pub load_ray(raw* dev) num {
+    num m = 0;
+    self.GetBufferDeviceAddress = self.device_proc(dev, "vkGetBufferDeviceAddress", &m) as fun(raw*, VkBufferDeviceAddressInfo*) u64;
+    self.CreateAccelerationStructureKHR = self.device_proc(
+      dev,
+      "vkCreateAccelerationStructureKHR",
+      &m
+    ) as fun(raw*, VkAccelerationStructureCreateInfoKHR*, raw*, u64*) i32;
+    self.DestroyAccelerationStructureKHR = self.device_proc(
+      dev,
+      "vkDestroyAccelerationStructureKHR",
+      &m
+    ) as fun(raw*, u64, raw*) void;
+    self.GetAccelerationStructureBuildSizesKHR = self.device_proc(
+      dev,
+      "vkGetAccelerationStructureBuildSizesKHR",
+      &m
+    ) as fun(raw*, u32, VkAccelerationStructureBuildGeometryInfoKHR*, u32*, VkAccelerationStructureBuildSizesInfoKHR*) void;
+    self.CmdBuildAccelerationStructuresKHR = self.device_proc(
+      dev,
+      "vkCmdBuildAccelerationStructuresKHR",
+      &m
+    ) as fun(raw*, u32, VkAccelerationStructureBuildGeometryInfoKHR*, VkAccelerationStructureBuildRangeInfoKHR**) void;
+    self.GetAccelerationStructureDeviceAddressKHR = self.device_proc(
+      dev,
+      "vkGetAccelerationStructureDeviceAddressKHR",
+      &m
+    ) as fun(raw*, VkAccelerationStructureDeviceAddressInfoKHR*) u64;
+    self.CmdWriteAccelerationStructuresPropertiesKHR = self.device_proc(
+      dev,
+      "vkCmdWriteAccelerationStructuresPropertiesKHR",
+      &m
+    ) as fun(raw*, u32, u64*, u32, u64, u32) void;
+    self.CmdCopyAccelerationStructureKHR = self.device_proc(
+      dev,
+      "vkCmdCopyAccelerationStructureKHR",
+      &m
+    ) as fun(raw*, VkCopyAccelerationStructureInfoKHR*) void;
+    ret m;
+  }
+}
+
+test "acceleration structure structs are laid out as Vulkan declares them" {
+  assert sizeof(VkAccelerationStructureGeometryTrianglesDataKHR) == 64, "expected the triangles' data in 64 bytes";
+  assert sizeof(VkAccelerationStructureGeometryInstancesDataKHR) == 32, "expected the instances' data in 32 bytes";
+  assert sizeof(VkAccelerationStructureGeometryKHR) == 96, "expected a geometry in 96 bytes";
+  assert sizeof(VkAccelerationStructureBuildGeometryInfoKHR) == 80, "expected a build's info in 80 bytes";
+  assert sizeof(VkAccelerationStructureCreateInfoKHR) == 64, "expected a create info in 64 bytes";
+  assert sizeof(VkAccelerationStructureInstanceKHR) == 64, "expected an instance in 64 bytes";
+  assert sizeof(VkAccelerationStructureBuildRangeInfoKHR) == 16, "expected a build range in 16 bytes";
 }
 
 test "Vulkan versions pack and unpack" {
