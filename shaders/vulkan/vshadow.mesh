@@ -1,0 +1,45 @@
+#version 460
+#extension GL_GOOGLE_include_directive : require
+#extension GL_EXT_mesh_shader : require
+// target: vulkan1.2
+// A cluster a shadow cascade picked, drawn whole by one workgroup as
+// `vmesh.mesh` draws one, as the cascade sees it from the light; only its
+// depth is kept. The cascade's view and its phase are pushed.
+layout(local_size_x = 128) in;
+layout(triangles, max_vertices = 128, max_primitives = 124) out;
+
+#include "frame.glsl"
+#include "instances.glsl"
+#include "vgeometry.glsl"
+
+layout(push_constant) uniform Push {
+  mat4 light_vp;
+  uint phase;
+  uint max_picked;
+} pc;
+
+void main() {
+  uint gid = gl_WorkGroupID.y * 65535u + gl_WorkGroupID.x;
+  if (gid >= phases[pc.phase].picked) {
+    SetMeshOutputsEXT(0u, 0u);
+    return;
+  }
+  uvec2 pick = picked[pc.phase * pc.max_picked + gid];
+  VCluster c = clusters[pick.y];
+  mat4 model = instances[pick.x].model;
+  uint vertex_count = cluster_vertex_count(c);
+  uint count = triangle_count(c);
+  SetMeshOutputsEXT(vertex_count, count);
+  uint base = pages[c.meta.z].y;
+  for (uint v = gl_LocalInvocationIndex; v < vertex_count; v += 128u) {
+    uint at = (base + cluster_page_vertex(c, v)) * 8u;
+    vec4 p = pc.light_vp * model * vec4(vertices[at], vertices[at + 1u], vertices[at + 2u], 1.0);
+    // Depth halved toward the middle, as `vshadow.vert` keeps it, so a
+    // caster between the light and the cascade's near plane still casts.
+    p.z = 0.5 * (p.z + p.w);
+    gl_MeshVerticesEXT[v].gl_Position = p;
+  }
+  for (uint t = gl_LocalInvocationIndex; t < count; t += 128u) {
+    gl_PrimitiveTriangleIndicesEXT[t] = cluster_triangle(c, t);
+  }
+}

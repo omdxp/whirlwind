@@ -220,7 +220,10 @@ compute pass ahead of the scene that moves GPU particles and writes the
 draw for the ones on screen. `vgeometry_vk` draws virtual meshes: a
 compute pass picks each copy's clusters at the detail their distance
 needs and leaves out what's hidden behind nearer ones, and their triangles
-are streamed in a page at a time within a budget. Where 64-bit atomics
+are streamed in a page at a time within a budget. Where the GPU has mesh
+shaders, a workgroup draws each picked cluster whole, every vertex placed
+once; elsewhere the clusters' triangles are expanded into one index list
+and drawn by a single indexed draw. Where 64-bit atomics
 allow, they're drawn into a visibility buffer and shaded once a pixel,
 with clusters only a few dozen pixels across rasterized by a compute
 shader. `taa_vk` anti-aliases the world over time, finding where each
