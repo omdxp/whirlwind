@@ -1019,6 +1019,10 @@ pub const u32 VK_DESCRIPTOR_TYPE_ACCELERATION_STRUCTURE_KHR = 1000150000;
 pub const u32 VK_ACCESS_ACCELERATION_STRUCTURE_READ_BIT_KHR = 0x00200000;
 pub const u32 VK_ACCESS_ACCELERATION_STRUCTURE_WRITE_BIT_KHR = 0x00400000;
 pub const u32 VK_PIPELINE_STAGE_ACCELERATION_STRUCTURE_BUILD_BIT_KHR = 0x02000000;
+// Mesh shaders, from VK_EXT_mesh_shader.
+pub const u32 VK_SHADER_STAGE_MESH_BIT_EXT = 0x00000080;
+pub const u32 VK_PIPELINE_STAGE_MESH_SHADER_BIT_EXT = 0x00100000;
+
 // Every scratch address a build is given is aligned to this, the most any
 // device may ask for.
 pub const u64 VK_ACCELERATION_STRUCTURE_SCRATCH_ALIGNMENT = 256;
@@ -1152,6 +1156,9 @@ pub compound Vk {
   fun(raw*, VkAccelerationStructureDeviceAddressInfoKHR*) u64 GetAccelerationStructureDeviceAddressKHR;
   fun(raw*, u32, u64*, u32, u64, u32) void CmdWriteAccelerationStructuresPropertiesKHR;
   fun(raw*, VkCopyAccelerationStructureInfoKHR*) void CmdCopyAccelerationStructureKHR;
+  // Loaded only when the device was made with mesh shaders; see
+  // `load_mesh`.
+  fun(raw*, u64, u64, u32, u32) void CmdDrawMeshTasksIndirectEXT;
   fun(raw*, str) raw* GetInstanceProcAddr;
   // Global functions, which need no instance.
   fun(u32*) i32 EnumerateInstanceVersion;
@@ -1474,6 +1481,18 @@ impl Vk {
     self.CmdBindDescriptorSets = self.device_proc(dev, "vkCmdBindDescriptorSets", &m) as fun(raw*, u32, u64, u32, u32, u64*, u32, u32*) void;
     self.QueueWaitIdle = self.device_proc(dev, "vkQueueWaitIdle", &m) as fun(raw*) i32;
     self.FreeCommandBuffers = self.device_proc(dev, "vkFreeCommandBuffers", &m) as fun(raw*, u64, u32, raw**) void;
+    ret m;
+  }
+
+  // Looks up the function drawing with mesh shaders, for a device made
+  // with them. Returns how many were missing.
+  pub load_mesh(raw* dev) num {
+    num m = 0;
+    self.CmdDrawMeshTasksIndirectEXT = self.device_proc(
+      dev,
+      "vkCmdDrawMeshTasksIndirectEXT",
+      &m
+    ) as fun(raw*, u64, u64, u32, u32) void;
     ret m;
   }
 

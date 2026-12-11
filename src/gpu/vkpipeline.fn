@@ -43,7 +43,9 @@ fun shader_module(VkContext* c, u32* words, num count, u64* out) flag {
 // vertex input, no push constants, no descriptor set, no blending, no
 // depth, both faces drawn.
 pub compound PipelineDesc {
-  // The shaders, as SPIR-V words.
+  // The shaders, as SPIR-V words; with `mesh`, `vert` is a mesh shader,
+  // which makes its own vertices and triangles, and no vertices are read.
+  flag mesh;
   u32* vert;
   num vert_words;
   u32* frag;
@@ -141,12 +143,13 @@ pub fun gpu_pipeline_build(VkContext* c, PipelineDesc* d) Result<GpuPipeline, st
     layout_count = 1;
   }
   flag blend = d.blend;
+  u32 first_stage = d.mesh ? VK_SHADER_STAGE_MESH_BIT_EXT : VK_SHADER_STAGE_VERTEX_BIT;
   GpuPipeline p = GpuPipeline{
     pipeline = 0,
     layout = 0,
     push_size = push_size,
     bind_point = VK_PIPELINE_BIND_POINT_GRAPHICS,
-    push_stages = VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT,
+    push_stages = first_stage | VK_SHADER_STAGE_FRAGMENT_BIT,
   };
   u64 vmod = 0;
   u64 fmod = 0;
@@ -161,7 +164,7 @@ pub fun gpu_pipeline_build(VkContext* c, PipelineDesc* d) Result<GpuPipeline, st
     }
   }
   VkPushConstantRange range = VkPushConstantRange{
-    stageFlags = VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT,
+    stageFlags = first_stage | VK_SHADER_STAGE_FRAGMENT_BIT,
     offset = 0,
     size = push_size,
   };
@@ -178,7 +181,7 @@ pub fun gpu_pipeline_build(VkContext* c, PipelineDesc* d) Result<GpuPipeline, st
   VkPipelineShaderStageCreateInfo[2] stages = [
     VkPipelineShaderStageCreateInfo{
       sType = VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO,
-      stage = VK_SHADER_STAGE_VERTEX_BIT,
+      stage = first_stage,
       module = vmod,
       pName = "main",
     },
@@ -272,8 +275,8 @@ pub fun gpu_pipeline_build(VkContext* c, PipelineDesc* d) Result<GpuPipeline, st
     pNext = &rendering,
     stageCount = frag != nil ? 2 : 1,
     pStages = &stages[0],
-    pVertexInputState = &input,
-    pInputAssemblyState = &assembly,
+    pVertexInputState = d.mesh ? nil : &input,
+    pInputAssemblyState = d.mesh ? nil : &assembly,
     pViewportState = &viewport,
     pRasterizationState = &raster,
     pMultisampleState = &multisample,
