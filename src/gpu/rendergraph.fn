@@ -27,11 +27,17 @@ pub enum RgAccess {
   DrawWrite,
   // Tested and written as the depth attachment.
   DepthWrite,
+  // Read as vertices by a build of an acceleration structure.
+  BuildInput,
+  // Built, or updated, as an acceleration structure.
+  Build,
+  // Traced by ray queries from fragment or compute shaders.
+  Traced,
 }
 
 // Whether `a` writes the resource.
 pub fun rg_is_write(RgAccess a) flag {
-  ret a == .ColorWrite || a == .ComputeWrite || a == .DepthWrite || a == .DrawWrite;
+  ret a == .ColorWrite || a == .ComputeWrite || a == .DepthWrite || a == .DrawWrite || a == .Build;
 }
 
 // One resource a pass uses.
@@ -165,6 +171,26 @@ impl RenderGraph {
   pub draws_into(num pass, num buffer) {
     RgPass* p = self.passes.get_ptr(pass);
     p.uses.push(RgUse{image = buffer, access = .DrawWrite});
+  }
+
+  // Pass `pass` builds acceleration structures reading buffer `buffer`'s
+  // vertices.
+  pub builds_from(num pass, num buffer) {
+    RgPass* p = self.passes.get_ptr(pass);
+    p.uses.push(RgUse{image = buffer, access = .BuildInput});
+  }
+
+  // Pass `pass` builds the acceleration structure in buffer `buffer`.
+  pub builds(num pass, num buffer) {
+    RgPass* p = self.passes.get_ptr(pass);
+    p.uses.push(RgUse{image = buffer, access = .Build});
+  }
+
+  // Pass `pass` traces rays through the acceleration structure in buffer
+  // `buffer`.
+  pub traces(num pass, num buffer) {
+    RgPass* p = self.passes.get_ptr(pass);
+    p.uses.push(RgUse{image = buffer, access = .Traced});
   }
 
   // Works out `order` and `transitions` for this frame's passes.
@@ -349,4 +375,64 @@ test "a compute pass reading the depth drawn before it sits between two draws" {
     }
   }
   assert reads == 1 && writes_after == 1, "expected the depth read between its two writes";
+}
+
+test "a structure built from bent vertices is traced after its build, and built again after those traces" {
+  RenderGraph g = render_graph_new();
+  defer g.free();
+  num back = g.image("backbuffer", true);
+  num bent = g.buffer("bent vertices");
+  num scene = g.buffer("scene structure");
+  num skin = g.pass("skinning");
+  g.computes(skin, bent);
+  num build = g.pass("acceleration structures");
+  g.builds_from(build, bent);
+  g.builds(build, scene);
+  num world = g.pass("world");
+  g.traces(world, scene);
+  g.writes(world, back, true, 0, 0, 0, 1);
+  g.plan();
+  assert g.order.len() == 3, "expected skinning, the build and the world";
+  // bent: Fresh -> ComputeWrite -> BuildInput; scene: Fresh -> Build ->
+  // Traced; backbuffer: Fresh -> ColorWrite.
+  flag read_after_skinning = false;
+  flag traced_after_build = false;
+  for t : g.transitions {
+    if t.image == bent && t.from == .ComputeWrite && t.to == .BuildInput {
+      read_after_skinning = true;
+    }
+    if t.image == scene && t.from == .Build && t.to == .Traced {
+      traced_after_build = true;
+    }
+  }
+  assert read_after_skinning, "expected the build to wait for the bent vertices";
+  assert traced_after_build, "expected the traces to wait for the build";
+  // The next frame's build waits for this frame's traces.
+  g.next_frame();
+  build = g.pass("acceleration structures");
+  g.builds(build, scene);
+  world = g.pass("world");
+  g.traces(world, scene);
+  g.writes(world, back, true, 0, 0, 0, 1);
+  g.plan();
+  flag rebuilt_after_traces = false;
+  for t : g.transitions {
+    if t.image == scene && t.from == .Traced && t.to == .Build {
+      rebuilt_after_traces = true;
+    }
+  }
+  assert rebuilt_after_traces, "expected the next build to wait for the last frame's traces";
+}
+
+test "a structure nothing traces is not built" {
+  RenderGraph g = render_graph_new();
+  defer g.free();
+  num back = g.image("backbuffer", true);
+  num scene = g.buffer("scene structure");
+  num build = g.pass("acceleration structures");
+  g.builds(build, scene);
+  num world = g.pass("world");
+  g.writes(world, back, true, 0, 0, 0, 1);
+  g.plan();
+  assert g.order.len() == 1 && g.order.get(0) == world, "expected only the world drawn";
 }

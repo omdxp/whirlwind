@@ -1,5 +1,9 @@
-#version 450
+#version 460
 #extension GL_GOOGLE_include_directive : require
+#ifdef RAY_QUERY
+#extension GL_EXT_ray_query : require
+#endif
+// variant: RAY_QUERY
 // A mesh's fragment, shaded as `surface.glsl` describes from what its
 // vertices pass on, with the fragment's own derivatives.
 layout(location = 0) in vec3 v_world;

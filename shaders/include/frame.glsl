@@ -35,4 +35,7 @@ layout(set = 0, binding = 0) uniform Frame {
   // Last frame's camera, unnudged, to find where something that moved
   // since was then.
   mat4 prev_view_proj;
+  // Ray-traced shadows: the sun's angular radius, in radians, and the
+  // frame's number, which moves where on the sun each pixel's ray goes.
+  vec4 trace;
 } frame;

@@ -4,10 +4,12 @@
 // metallic-roughness, normal and emissive) are set 1; each draw pushes its
 // model matrix and the material's factors. Draws are queued during the
 // frame and recorded in the render graph pass that owns the depth image.
-// The sun casts shadows through three cascades side by side in one shadow
-// map, drawn by a pass of their own ahead of the scene; virtual meshes,
-// which don't move, cast into a second map kept from frame to frame, a
-// cascade drawn again only when it or they change.
+// Where the GPU has ray queries, the sun's shadows are traced through the
+// scene's acceleration structures (see `accel_vk`). Elsewhere the sun casts
+// shadows through three cascades side by side in one shadow map, drawn by a
+// pass of their own ahead of the scene; virtual meshes, which don't move,
+// cast into a second map kept from frame to frame, a cascade drawn again
+// only when it or they change.
 
 use vkcontext;
 use vkpipeline;
@@ -15,6 +17,7 @@ use shaders;
 use skin_vk;
 use vgeometry_vk;
 use fog_vk;
+use accel_vk;
 use ..vulkan.vk;
 use ..whirlwind.vmath;
 use ..whirlwind.mesh;
@@ -36,6 +39,11 @@ const num MAX_MATERIALS = 256;
 
 // Instances a frame can draw, across the shadow cascades and the camera.
 pub const num MAX_INSTANCES = 65536;
+
+// The sun's angular radius, in radians, as seen from the ground: the size
+// of the disc ray-traced shadows take their rays toward, which sets how
+// their penumbrae widen with distance from what casts them.
+pub const f32 SUN_ANGULAR_RADIUS = 0.004654;
 
 // Point lights a frame can have.
 pub const num MAX_LIGHTS = 1024;
@@ -85,6 +93,8 @@ compound FrameBlock {
   i32[4] gi_grid;
   f32[4] gi_params;
   f32[16] prev_view_proj;
+  // Ray-traced shadows: the sun's angular radius and the frame's number.
+  f32[4] trace;
 }
 
 // What one drawn copy of a mesh has of its own, as the shaders read it
@@ -114,6 +124,9 @@ pub compound GpuMesh {
   // Where each copy of it drawn last frame was, for motion vectors;
   // shared with the bent copies of a skinned mesh made from it.
   MotionHistory* motion;
+  // Its bottom level in the scene's acceleration structures, -1 where
+  // rays aren't traced.
+  num blas;
 }
 
 // Where one copy of a mesh was drawn in a frame: its model matrix and, for
@@ -241,6 +254,9 @@ compound DrawRun {
 
 pub compound Render3D {
   VkContext* ctx;
+  // The acceleration structures shadows are traced through, nil where the
+  // GPU takes the shadow maps.
+  SceneAccel* accel;
   GpuPipeline pipe;
   // Drawing where copies that moved were last frame, and the frame's
   // number for their histories.
@@ -352,9 +368,10 @@ pub compound Render3D {
 
 fun frame_descriptors(VkContext* c, Render3D* r) flag {
   // The frame's block, the shadow map, the instances, the point
-  // lights, each cluster's light count and list, the kept shadow map, and
-  // the light probes.
-  u32[8] kinds = [
+  // lights, each cluster's light count and list, the kept shadow map, the
+  // light probes, and, where rays are traced, the scene's acceleration
+  // structure in place of both shadow maps.
+  u32[9] kinds = [
     VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER,
     VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER,
     VK_DESCRIPTOR_TYPE_STORAGE_BUFFER,
@@ -363,11 +380,13 @@ fun frame_descriptors(VkContext* c, Render3D* r) flag {
     VK_DESCRIPTOR_TYPE_STORAGE_BUFFER,
     VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER,
     VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER,
+    VK_DESCRIPTOR_TYPE_ACCELERATION_STRUCTURE_KHR,
   ];
+  u32 binding_count = c.traces() ? 9 : 8;
   u32 lit = VK_SHADER_STAGE_FRAGMENT_BIT | VK_SHADER_STAGE_COMPUTE_BIT;
   // The shadow maps and probes are read by the fog volume's compute pass
   // too.
-  u32[8] stages = [
+  u32[9] stages = [
     VK_SHADER_STAGE_VERTEX_BIT | lit,
     lit,
     // Instances are read when shading from the visibility buffer too.
@@ -377,10 +396,11 @@ fun frame_descriptors(VkContext* c, Render3D* r) flag {
     lit,
     lit,
     lit,
+    lit,
   ];
-  VkDescriptorSetLayoutBinding[8] bindings;
+  VkDescriptorSetLayoutBinding[9] bindings;
   u32 b = 0;
-  for b < 8 {
+  for b < binding_count {
     bindings[b] = VkDescriptorSetLayoutBinding{
       binding = b,
       descriptorType = kinds[b],
@@ -391,7 +411,7 @@ fun frame_descriptors(VkContext* c, Render3D* r) flag {
   }
   VkDescriptorSetLayoutCreateInfo layout_info = VkDescriptorSetLayoutCreateInfo{
     sType = VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO,
-    bindingCount = 8,
+    bindingCount = binding_count,
     pBindings = &bindings[0],
   };
   if c.vk.CreateDescriptorSetLayout(c.device, &layout_info, nil, &r.frame_layout) != 0 {
@@ -399,7 +419,7 @@ fun frame_descriptors(VkContext* c, Render3D* r) flag {
   }
   // The camera's set and each probe face's, every frame slot.
   num sets = FRAMES_IN_FLIGHT * (1 + PROBE_FACES);
-  VkDescriptorPoolSize[3] sizes = [
+  VkDescriptorPoolSize[4] sizes = [
     VkDescriptorPoolSize{
       kind = VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER,
       descriptorCount = sets as u32,
@@ -411,12 +431,16 @@ fun frame_descriptors(VkContext* c, Render3D* r) flag {
     VkDescriptorPoolSize{
       kind = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER,
       descriptorCount = (sets * 4) as u32,
+    },
+    VkDescriptorPoolSize{
+      kind = VK_DESCRIPTOR_TYPE_ACCELERATION_STRUCTURE_KHR,
+      descriptorCount = sets as u32,
     }
   ];
   VkDescriptorPoolCreateInfo pool_info = VkDescriptorPoolCreateInfo{
     sType = VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO,
     maxSets = sets as u32,
-    poolSizeCount = 3,
+    poolSizeCount = c.traces() ? 4 : 3,
     pPoolSizes = &sizes[0],
   };
   if c.vk.CreateDescriptorPool(c.device, &pool_info, nil, &r.frame_pool) != 0 {
@@ -850,6 +874,14 @@ pub fun render3d_new(VkContext* c) Result<Render3D*, str> {
     ret .Err(geometry.unwrap_err());
   }
   r.virtual_geometry = geometry.unwrap();
+  if c.traces() {
+    let accel = scene_accel_new(c);
+    if accel.is_err() {
+      r.free();
+      ret .Err(accel.unwrap_err());
+    }
+    r.accel = accel.unwrap();
+  }
   u8[4] white = [255, 255, 255, 255];
   u8[4] flat = [128, 128, 255, 255];
   let w = c.upload_image(&white[0], 1, 1, VK_FORMAT_R8G8B8A8_UNORM, false);
@@ -875,11 +907,13 @@ pub fun render3d_new(VkContext* c) Result<Render3D*, str> {
     vertex_attr(1, VK_FORMAT_R32G32B32_SFLOAT, 12),
     vertex_attr(2, VK_FORMAT_R32G32_SFLOAT, 24)
   ];
+  // Tracing rays to the sun where the GPU can, reading the shadow maps
+  // where it can't.
   PipelineDesc d = PipelineDesc{
     vert = &MESH_VERT_SPV[0],
     vert_words = MESH_VERT_SPV_WORDS,
-    frag = &MESH_FRAG_SPV[0],
-    frag_words = MESH_FRAG_SPV_WORDS,
+    frag = r.accel != nil ? &MESH_FRAG_RQ_SPV[0] : &MESH_FRAG_SPV[0],
+    frag_words = r.accel != nil ? MESH_FRAG_RQ_SPV_WORDS : MESH_FRAG_SPV_WORDS,
     stride = (MESH_FLOATS * 4) as u32,
     attrs = &attrs[0],
     attr_count = 3,
@@ -1060,7 +1094,7 @@ impl Render3D {
     let v = c.upload_buffer(
       m.vertices.data as raw*,
       (m.vertices.len() * 4) as u64,
-      VK_BUFFER_USAGE_VERTEX_BUFFER_BIT
+      c.build_input_usage(VK_BUFFER_USAGE_VERTEX_BUFFER_BIT)
     );
     if v.is_err() {
       ret .Err(v.unwrap_err());
@@ -1068,7 +1102,7 @@ impl Render3D {
     let i = c.upload_buffer(
       m.indices.data as raw*,
       (m.indices.len() * 4) as u64,
-      VK_BUFFER_USAGE_INDEX_BUFFER_BIT
+      c.build_input_usage(VK_BUFFER_USAGE_INDEX_BUFFER_BIT)
     );
     if i.is_err() {
       GpuBuffer gone = v.unwrap();
@@ -1079,23 +1113,41 @@ impl Render3D {
     Vec3 center;
     f32 radius = 0;
     m.bounding_sphere(&center, &radius);
-    ret .Ok(
-      GpuMesh{
-        vertices = v.unwrap(),
-        indices = i.unwrap(),
-        index_count = m.indices.len() as u32,
-        bounds = [center.x(), center.y(), center.z(), radius],
-        vertex_offset = 0,
-        vertex_count = n as u32,
-        skin_first = m.skinned() ? self.skinning.add(m) : -1,
-        motion = motion_history_new(),
-      }
-    );
+    GpuMesh g = GpuMesh{
+      vertices = v.unwrap(),
+      indices = i.unwrap(),
+      index_count = m.indices.len() as u32,
+      bounds = [center.x(), center.y(), center.z(), radius],
+      vertex_offset = 0,
+      vertex_count = n as u32,
+      skin_first = m.skinned() ? self.skinning.add(m) : -1,
+      motion = motion_history_new(),
+      blas = -1,
+    };
+    // Its full-detail triangles, for rays to meet; a skinned mesh's as
+    // bound, for a copy drawn without bending.
+    if self.accel != nil && n > 0 && m.indices.len() >= 3 {
+      g.blas = self.accel.add(
+        BlasInput{
+          vertices = c.address(&g.vertices),
+          stride = (MESH_FLOATS * 4) as u64,
+          vertex_count = n as u32,
+          indices = c.address(&g.indices),
+          triangle_count = (m.indices.len() / 3) as u32,
+        },
+        GpuBuffer{buffer = 0},
+        GpuBuffer{buffer = 0}
+      );
+    }
+    ret .Ok(g);
   }
 
   // Frees `m` once the GPU is done with the frames drawing it.
   unload_gpu(GpuMesh m) {
     VkContext* c = self.ctx;
+    if self.accel != nil && m.blas >= 0 {
+      self.accel.remove(m.blas);
+    }
     GpuSkinning* skinning = self.skinning;
     c.later(fun() {
       GpuMesh gone = m;
@@ -1612,6 +1664,7 @@ impl Render3D {
   // Drops the last frame's draws, instances and point lights.
   pub begin_frame() {
     self.motion_frame += 1;
+    self.block.trace = [SUN_ANGULAR_RADIUS, self.motion_frame as f32, self.accel != nil ? 1 : 0, 0];
     self.skinning.begin_frame();
     self.bent_count = 0;
     self.draws.clear();
@@ -1783,9 +1836,12 @@ impl Render3D {
   // cascade draws picked. A copy out of the camera's view still casts its
   // shadow into it, so none are left out here; the GPU tests every
   // cluster. Returns what went wrong, or "".
-  pub record_virtual_shadow_culling() str {
+  // Hands this frame's queued copies of virtual meshes to their pool,
+  // each with its instance written first in this frame slot's buffer, for
+  // every pass after to pick their clusters from. Called once the frame's
+  // draws are queued, before any of its passes is recorded.
+  pub queue_virtual_copies() {
     VkContext* c = self.ctx;
-    self.upload_frame();
     InstanceData* slots = self.instance_buffers[c.slot()].mapped as InstanceData*;
     for d : self.virtual_draws {
       if self.instance_count >= MAX_INSTANCES {
@@ -1795,7 +1851,20 @@ impl Render3D {
       self.virtual_geometry.queue(d.mesh, self.instance_count as u32, d.center, d.radius, d.scale);
       self.instance_count += 1;
     }
-    self.decide_redraw(self.kept_views[c.slot()]);
+  }
+
+  // Records the frame's first virtual geometry pass: the pages it streams
+  // in, the clusters each copy may draw, and, with shadow maps, those each
+  // cascade drawn again this frame picks. Where shadows are traced no
+  // cascade is drawn, and the pass is only that setup.
+  pub record_virtual_shadow_culling() str {
+    VkContext* c = self.ctx;
+    self.upload_frame();
+    num redraw = 0;
+    if self.accel == nil {
+      self.decide_redraw(self.kept_views[c.slot()]);
+      redraw = self.redraw;
+    }
     u32 w = 0;
     u32 h = 0;
     self.render_size(&w, &h);
@@ -1809,7 +1878,7 @@ impl Render3D {
       &self.cascades.view_proj[0],
       CASCADES,
       SHADOW_SIZE,
-      self.redraw
+      redraw
     );
   }
 
@@ -1898,6 +1967,136 @@ impl Render3D {
   // Records this frame's skinning into the compute pass being recorded.
   pub record_skinning() {
     self.skinning.record();
+  }
+
+  // A bottom level over the full detail of the virtual mesh cut into
+  // `pages`, whatever of it is streamed in: every triangle drawn at any
+  // detail lies on or near it. Its vertices and indices are uploaded only
+  // to be built from, and freed once it's built. -1 when it can't be.
+  virtual_blas(VirtualPages* pages) num {
+    VkContext* c = self.ctx;
+    MeshData full = mesh_new();
+    defer full.free();
+    if !pages.full_detail(&full) || full.indices.len() < 3 {
+      ret -1;
+    }
+    let v = c.upload_buffer(
+      full.vertices.data as raw*,
+      (full.vertices.len() * 4) as u64,
+      c.build_input_usage(0)
+    );
+    if v.is_err() {
+      ret -1;
+    }
+    GpuBuffer vertices = v.unwrap();
+    let i = c.upload_buffer(
+      full.indices.data as raw*,
+      (full.indices.len() * 4) as u64,
+      c.build_input_usage(0)
+    );
+    if i.is_err() {
+      c.free_buffer(&vertices);
+      ret -1;
+    }
+    GpuBuffer indices = i.unwrap();
+    ret self.accel.add(
+      BlasInput{
+        vertices = c.address(&vertices),
+        stride = (MESH_FLOATS * 4) as u64,
+        vertex_count = full.vertex_count() as u32,
+        indices = c.address(&indices),
+        triangle_count = (full.indices.len() / 3) as u32,
+      },
+      vertices,
+      indices
+    );
+  }
+
+  // Whether shadows are traced through the scene's acceleration structures
+  // rather than drawn into shadow maps.
+  pub traces() flag {
+    ret self.accel != nil;
+  }
+
+  // This frame's queued copies made the top level's instances: rigid ones
+  // through their mesh's bottom level, bent ones through one refitted to
+  // their pose, virtual ones through their mesh's at full detail. The top
+  // level is then given room for them and bound in this frame slot's sets.
+  // Called once the frame's draws are queued, before any of its passes is
+  // recorded. Returns the buffer holding the top level, for the render
+  // graph to order its build and traces by, or 0 when rays aren't traced.
+  pub prepare_tracing() u64 {
+    if self.accel == nil {
+      ret 0;
+    }
+    VkContext* c = self.ctx;
+    u64 bent_buffer = self.skinning.bent_buffer().buffer;
+    // Bent copies are queued once each, in the order they were bent, so
+    // their order here is their slot.
+    num bent_slot = 0;
+    for d : self.draws {
+      GpuMesh* m = d.mesh;
+      if m.skin_first >= 0 && m.vertices.buffer == bent_buffer {
+        GpuBuffer bent = m.vertices;
+        self.accel.instance_skinned(
+          bent_slot,
+          m.skin_first,
+          BlasInput{
+            vertices = c.address(&bent) + m.vertex_offset,
+            stride = (MESH_FLOATS * 4) as u64,
+            vertex_count = m.vertex_count,
+            indices = c.address(&m.indices),
+            triangle_count = m.index_count / 3,
+          },
+          &d.data.model[0],
+          0
+        );
+        bent_slot += 1;
+      } else {
+        self.accel.instance(m.blas, &d.data.model[0], 0);
+      }
+    }
+    for v : self.virtual_draws {
+      self.accel.instance(v.mesh.blas, &v.data.model[0], 0);
+    }
+    u64 top = self.accel.prepare();
+    if top == 0 {
+      ret 0;
+    }
+    num slot = c.slot();
+    u64* sets = malloc((1 + PROBE_FACES) * 8);
+    defer free(sets);
+    sets[0] = self.frame_sets[slot];
+    num k = 0;
+    for k < PROBE_FACES {
+      sets[1 + k] = self.probe_sets[slot * PROBE_FACES + k];
+      k += 1;
+    }
+    VkWriteDescriptorSetAccelerationStructureKHR traced = VkWriteDescriptorSetAccelerationStructureKHR{
+      sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET_ACCELERATION_STRUCTURE_KHR,
+      accelerationStructureCount = 1,
+      pAccelerationStructures = &top,
+    };
+    k = 0;
+    for k < 1 + PROBE_FACES {
+      VkWriteDescriptorSet w = VkWriteDescriptorSet{
+        sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET,
+        pNext = &traced,
+        dstSet = sets[k],
+        dstBinding = 8,
+        descriptorCount = 1,
+        descriptorType = VK_DESCRIPTOR_TYPE_ACCELERATION_STRUCTURE_KHR,
+      };
+      c.vk.UpdateDescriptorSets(c.device, 1, &w, 0, nil);
+      k += 1;
+    }
+    ret self.accel.top_buffer();
+  }
+
+  // Records this frame's acceleration structure builds into the pass being
+  // recorded.
+  pub record_tracing() {
+    self.accel.record();
   }
 
   // The buffer this frame's bent vertices are written to.
@@ -2267,6 +2466,10 @@ impl Render3D {
         c.vk.DestroyDescriptorSetLayout(c.device, layout, nil);
       }
     }
+    // After every mesh above, which takes its bottom level with it.
+    if self.accel != nil {
+      self.accel.free();
+    }
     self.draws.free();
     self.virtual_draws.free();
     self.virtual_meshes.free();
@@ -2325,6 +2528,9 @@ impl Render3D as Scene3D {
     }
     GpuVirtualMesh* kept = malloc(sizeof(GpuVirtualMesh));
     *kept = up.unwrap();
+    if self.accel != nil {
+      kept.blas = self.virtual_blas(pages);
+    }
     self.virtual_meshes.push(kept);
     ret .Ok(VirtualId{id = (self.virtual_meshes.len() - 1) as u32});
   }
@@ -2335,6 +2541,9 @@ impl Render3D as Scene3D {
       ret;
     }
     self.virtual_meshes.set(mesh.id as num, nil);
+    if self.accel != nil && gone.blas >= 0 {
+      self.accel.remove(gone.blas);
+    }
     self.virtual_geometry.unload(gone);
     self.ctx.later(fun() {
       free(gone);

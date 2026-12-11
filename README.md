@@ -196,14 +196,21 @@ them; `rendergraph_vk` runs that plan with the image and buffer barriers
 it implies, in images it sizes to the window. `render3d_vk` draws meshes with
 glTF's metallic-roughness materials (base color, metallic-roughness,
 normal and emissive textures, mipmapped) and depth in a world pass ahead
-of the sprites, shadowed by the sun through three cascaded shadow maps
-(`shadow` fits them) drawn in a pass of their own, and lit by a sky drawn
+of the sprites, shadowed by the sun, and lit by a sky drawn
 behind the world: its colors light surfaces from every side, and shiny
 ones reflect it, blurred as they roughen. Draws are culled against the
 camera's view and each cascade's (`frustum` tests a bounding sphere
 against a view's six planes), and the copies of a mesh left are drawn in
 one instanced call, each reading where it is and its material from an
-instance buffer. Point lights are clustered: a compute pass cuts the view
+instance buffer. Where the GPU has ray queries, the sun's shadows are
+traced: `accel_vk` keeps a bottom-level acceleration structure for every
+mesh, streamed terrain cell and virtual mesh at full detail, built once
+and compacted, one for each skinned copy refitted to its pose every frame,
+and a top level over everything drawn, rebuilt every frame; each pixel
+sends one ray toward a point on the sun's disc, a different one each
+frame, which anti-aliasing turns into the penumbra the sun's size casts.
+Every other GPU draws three cascaded shadow maps (`shadow` fits them) in
+a pass of their own. Point lights are clustered: a compute pass cuts the view
 into tiles by slices of depth and lists the lights reaching each, and
 shading reads only its own cluster's list. Skinned meshes are bent by
 `skin_vk`, a compute pass ahead of the shadows writing each one's posed
@@ -220,8 +227,8 @@ shader. `taa_vk` anti-aliases the world over time, finding where each
 pixel was last frame from its depth, or from a motion pass for what moved
 on its own. Light probes round the camera, a few captured each frame,
 light surfaces with what the sun's light bounces off. `fog_vk` draws fog
-through a grid of froxels along the view, lit by the sun through its
-shadow maps, so light through a gap shows as shafts; and `lens_vk` adds
+through a grid of froxels along the view, lit by the sun where its rays or
+shadow maps say it reaches, so light through a gap shows as shafts; and `lens_vk` adds
 bloom, an exposure that follows how bright the frame is, and tone
 mapping. The
 Vulkan backend draws every frame through it: the scene into an image of

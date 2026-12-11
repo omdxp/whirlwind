@@ -1,7 +1,107 @@
-// The sun's shadow: three cascaded shadow maps side by side in one atlas,
-// one for what moves, drawn every frame, and one kept for what doesn't.
+// The sun's shadow. Built with RAY_QUERY, rays are traced to the sun through
+// the scene's acceleration structure; otherwise three cascaded shadow maps
+// sit side by side in one atlas, one for what moves, drawn every frame, and
+// one kept for what doesn't.
 //
-// Include after frame.glsl.
+// Include after frame.glsl. A shader shading surfaces defines
+// SUN_SHADOW_SURFACES first for `sunlight`; `sun_reaches` is always there.
+
+#ifdef RAY_QUERY
+
+// Everything drawn this frame, whether the camera sees it or not.
+layout(set = 0, binding = 8) uniform accelerationStructureEXT scene;
+
+// Whether a ray from `origin` along `toward` reaches the sky, 0 or 1. Every
+// instance is opaque, so the first hit settles it.
+float sky_visible(vec3 origin, vec3 toward, float tmin) {
+  rayQueryEXT q;
+  rayQueryInitializeEXT(
+    q,
+    scene,
+    gl_RayFlagsTerminateOnFirstHitEXT | gl_RayFlagsOpaqueEXT,
+    0xFF,
+    origin,
+    tmin,
+    toward,
+    1e6
+  );
+  while (rayQueryProceedEXT(q)) {
+  }
+  return rayQueryGetIntersectionTypeEXT(q, true) == gl_RayQueryCommittedIntersectionNoneEXT ? 1.0 : 0.0;
+}
+
+// The way to the middle of the sun.
+vec3 toward_sun() {
+  return -normalize(frame.light_dir.xyz);
+}
+
+// Whether the sun reaches the point `world` in the air, 0 or 1, toward its
+// middle.
+float sun_reaches(vec3 world) {
+  return sky_visible(world, toward_sun(), 0.0);
+}
+
+#ifdef SUN_SHADOW_SURFACES
+
+// `p` moved off a surface with normal `n` by a few units in the last place
+// of its own coordinates, so a ray leaving it can't meet the surface it
+// leaves however far from the origin it is, with a fixed step near the
+// origin where floats are dense. From Wächter and Binder, "A Fast and
+// Robust Method for Avoiding Self-Intersection", Ray Tracing Gems ch. 6.
+vec3 off_surface(vec3 p, vec3 n) {
+  const float near_origin = 1.0 / 32.0;
+  const float float_step = 1.0 / 65536.0;
+  const float int_step = 256.0;
+  ivec3 by = ivec3(int_step * n);
+  vec3 stepped = vec3(
+    intBitsToFloat(floatBitsToInt(p.x) + (p.x < 0.0 ? -by.x : by.x)),
+    intBitsToFloat(floatBitsToInt(p.y) + (p.y < 0.0 ? -by.y : by.y)),
+    intBitsToFloat(floatBitsToInt(p.z) + (p.z < 0.0 ? -by.z : by.z))
+  );
+  return vec3(
+    abs(p.x) < near_origin ? p.x + float_step * n.x : stepped.x,
+    abs(p.y) < near_origin ? p.y + float_step * n.y : stepped.y,
+    abs(p.z) < near_origin ? p.z + float_step * n.z : stepped.z
+  );
+}
+
+// Interleaved gradient noise at `pixel`, moved on every frame, 0 to 1; its
+// neighbours differ as much as they can, which anti-aliasing's blend of
+// frames evens out fastest. From Jimenez, "Next Generation Post Processing
+// in Call of Duty: Advanced Warfare".
+float pixel_noise(vec2 pixel, float frame_index) {
+  pixel += 5.588238 * mod(frame_index, 64.0);
+  return fract(52.9829189 * fract(dot(pixel, vec2(0.06711056, 0.00583715))));
+}
+
+// How much of the sun reaches `world`, with geometric normal `n` and facing
+// the sun by `nl`, 0 or 1 this frame: one ray toward a point on the sun's
+// disc, a different one each frame and pixel, which anti-aliasing's blend
+// of frames turns into the penumbra the sun's size casts. The ray starts
+// off the surface by about a pixel's width there, as far as a virtual
+// mesh's detail drawn may be from the full detail traced.
+float sunlight(vec3 world, vec3 n, float nl) {
+  vec3 sun = toward_sun();
+  vec2 pixel = gl_FragCoord.xy;
+  float u = pixel_noise(pixel, frame.trace.y);
+  float v = pixel_noise(pixel + vec2(47.0, 17.0), frame.trace.y);
+  // A point uniformly on the sun's disc, its angular radius in trace.x.
+  float r = frame.trace.x * sqrt(u);
+  float a = 6.28318531 * v;
+  vec3 side = normalize(abs(sun.y) < 0.99 ? cross(sun, vec3(0.0, 1.0, 0.0)) : cross(sun, vec3(1.0, 0.0, 0.0)));
+  vec3 up = cross(side, sun);
+  vec3 toward = normalize(sun + side * (r * cos(a)) + up * (r * sin(a)));
+  // A pixel's width at this distance: the projection's vertical scale
+  // over the frame's height in pixels.
+  float pixel_size = length(world - frame.eye.xyz) * 2.0 * frame.inv_proj[1][1] / frame.screen.y;
+  vec3 facing = dot(n, toward) >= 0.0 ? n : -n;
+  vec3 origin = off_surface(world + facing * pixel_size, facing);
+  return sky_visible(origin, toward, pixel_size);
+}
+
+#endif
+
+#else
 
 // Depths as the sun sees them; compared here rather than by the sampler,
 // which not every Vulkan implementation allows.
@@ -42,6 +142,8 @@ float sun_lit_at(vec2 uv, float depth) {
   return depth <= nearest ? 1.0 : 0.0;
 }
 
+#ifdef SUN_SHADOW_SURFACES
+
 // How much of the sun reaches `world`, with surface normal `n` and facing
 // the sun by `nl`, 0 to 1, filtered over nine texels. Looked up a little
 // off the surface, along its normal, more so where the sun grazes it, so
@@ -62,6 +164,8 @@ float sunlight(vec3 world, vec3 n, float nl) {
   return lit / 9.0;
 }
 
+#endif
+
 // Whether the sun reaches the point `world` in the air, 0 or 1, from one
 // texel.
 float sun_reaches(vec3 world) {
@@ -72,3 +176,5 @@ float sun_reaches(vec3 world) {
   }
   return sun_lit_at(uv, depth);
 }
+
+#endif
