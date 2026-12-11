@@ -8,7 +8,7 @@
 // copy seen from far enough that parents up to some error are fine
 // enough draws none of those, and they all come first.
 //
-// Saved to a `.wwv` file, a cooked virtual mesh: "WWV3" and how long the
+// Saved to a `.wwv` file, a cooked virtual mesh: "WWV4" and how long the
 // header is, then the header (the clusters and the page table), then the
 // pages one after another. Opened, only the header is read; each page is
 // read from the file when it's wanted.
@@ -25,8 +25,8 @@ use std.error;
 use std.result;
 use std.c.mem;
 
-// "WWV3", the first four bytes of a cooked virtual mesh.
-const num WWV_MAGIC = 0x33565757;
+// "WWV4", the first four bytes of a cooked virtual mesh.
+const num WWV_MAGIC = 0x34565757;
 // The magic, then the header's length.
 const num WWV_PREFIX = 12;
 
@@ -39,8 +39,19 @@ pub compound PageInfo {
   num offset;
 }
 
+// The page's number of the vertex at corner `k` of the cluster whose words
+// start at `start` among a page's corner words, `vertex_count` of them its
+// own vertices as the page numbers them, then a word a triangle holding
+// three numbers into those, a byte each.
+pub fun page_corner(u32* corners, num start, num vertex_count, num k) num {
+  u32 triangle = corners[start + vertex_count + k / 3];
+  num local = ((triangle >>(((k % 3) * 8) as u32)) & 0xFF) as num;
+  ret corners[start + local] as num;
+}
+
 impl PageInfo {
-  // Bytes of its data: its corners, then its vertices.
+  // Bytes of its data: its clusters' corner words (see `page_corner`), then
+  // its vertices.
   pub bytes() num {
     ret self.corner_count * 4 + self.vertex_count * MESH_FLOATS * 4;
   }
@@ -121,19 +132,26 @@ pub fun virtual_pages(VirtualMesh* vm, MeshData* m) VirtualPages {
     for i < vm.set.clusters.len() {
       Cluster* c = vm.set.clusters.get_ptr(i);
       if c.page == p {
+        // Its own vertices as the page numbers them, then its triangles
+        // as three numbers into those, a byte each, in a word.
         out.page_corners.set(place.get(i), corners.len());
+        num cv = 0;
+        for cv < c.vertex_count {
+          num v = vm.set.vertices.get(c.first_vertex + cv) as num;
+          if local.get(v) < 0 {
+            local.set(v, used.len());
+            used.push(v);
+          }
+          corners.push(local.get(v) as u32);
+          cv += 1;
+        }
         num t = 0;
         for t < c.triangle_count {
-          num k = 0;
-          for k < 3 {
-            num v = vm.set.corner(c, t, k) as num;
-            if local.get(v) < 0 {
-              local.set(v, used.len());
-              used.push(v);
-            }
-            corners.push(local.get(v) as u32);
-            k += 1;
-          }
+          num at = (c.first_triangle + t) * 3;
+          corners.push(
+            (vm.set.triangles.get(at) as u32) | ((vm.set.triangles.get(at + 1) as u32) << 8) |
+              ((vm.set.triangles.get(at + 2) as u32) << 16)
+          );
           t += 1;
         }
       }
@@ -235,7 +253,7 @@ impl VirtualPages {
           num first = self.page_corners.get(ci);
           num k = 0;
           for k < c.triangle_count * 3 {
-            out.indices.push(base + corners[first + k]);
+            out.indices.push(base + page_corner(corners, first, c.vertex_count, k) as u32);
             k += 1;
           }
         }
@@ -304,6 +322,7 @@ pub fun virtual_pages_save(VirtualPages* pages, str path) Result<flag, Error> {
     h.put_f32(c.parent_radius);
     h.put_u32(c.level);
     h.put_u32(c.triangle_count);
+    h.put_u32(c.vertex_count);
     put_page(&h, c.page);
     put_page(&h, c.child_page);
     h.put_u32(pages.page_corners.get(i));
@@ -379,6 +398,7 @@ pub fun virtual_pages_open(str path) Result<VirtualPages, Error> {
     c.parent_radius = r.get_f32();
     c.level = r.get_u32();
     c.triangle_count = r.get_u32();
+    c.vertex_count = r.get_u32();
     c.page = get_page(&r);
     c.child_page = get_page(&r);
     out.clusters.push(c);
@@ -438,7 +458,7 @@ test "a mesh is cut into pages holding their own vertices, and saved and loaded 
     for t < c.triangle_count {
       num k = 0;
       for k < 3 {
-        num local = corners[pages.page_corners.get(i) + t * 3 + k] as num;
+        num local = page_corner(corners, pages.page_corners.get(i), c.vertex_count, t * 3 + k);
         Vec3 here = vec3(
           vertices[local * MESH_FLOATS],
           vertices[local * MESH_FLOATS + 1],
