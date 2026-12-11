@@ -13,10 +13,13 @@
 // second. Whether each cluster of each copy was seen is kept for the next
 // frame, a bit each.
 //
-// Each phase's picked clusters are expanded into one list of triangle
-// indices and drawn with a single indexed draw, so a vertex several
-// triangles share is shaded once; any that don't fit are drawn the plain
-// way, a cluster an instance.
+// Where the GPU has mesh shaders, one indirect draw gives each picked
+// cluster a workgroup that places its vertices once and emits its
+// triangles straight from the page's byte indices. Elsewhere each phase's
+// picked clusters are expanded into one list of triangle indices and
+// drawn with a single indexed draw, so a vertex several triangles share
+// is shaded once; any that don't fit are drawn the plain way, a cluster
+// an instance.
 //
 // Where 64-bit atomics allow, picked clusters are drawn into a visibility
 // buffer instead: each pixel keeps only the nearest triangle's depth and
@@ -162,6 +165,20 @@ compound RasterPush {
 const f32 SOFTWARE_PIXELS = 16;
 
 // The expansion shader's push constants.
+// What a mesh shader drawing picked clusters is pushed: their phase, and
+// how many each phase's list holds; with the light's view first for a
+// shadow cascade.
+compound MeshDrawPush {
+  u32 phase;
+  u32 max_picked;
+}
+
+compound MeshShadowPush {
+  f32[16] light_vp;
+  u32 phase;
+  u32 max_picked;
+}
+
 compound ExpandPush {
   u32 phase;
   u32 step;
@@ -285,6 +302,13 @@ pub compound GpuVirtualGeometry {
   GpuPipeline expand_pipe;
   GpuPipeline indexed_pipe;
   GpuPipeline indexed_shadow_pipe;
+  // Where the GPU has mesh shaders, each picked cluster is drawn whole by a
+  // workgroup of one instead, its own vertices placed once, with no
+  // expansion: lit, into the visibility buffer, and into a shadow cascade.
+  flag meshes;
+  GpuPipeline mesh_pipe;
+  GpuPipeline mesh_vis_pipe;
+  GpuPipeline mesh_shadow_pipe;
   // Each frame slot's copy of the draws as the frame before it left
   // them, read once the slot's frame is done; and the counts read from
   // it, a phase each.
@@ -358,7 +382,7 @@ pub compound GpuVirtualGeometry {
 }
 
 fun geometry_descriptors(VkContext* c, GpuVirtualGeometry* g) flag {
-  u32 stages = VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT | VK_SHADER_STAGE_COMPUTE_BIT;
+  u32 stages = c.vertex_stages() | VK_SHADER_STAGE_FRAGMENT_BIT | VK_SHADER_STAGE_COMPUTE_BIT;
   VkDescriptorSetLayoutBinding[16] bindings;
   u32 b = 0;
   for b < BINDINGS as u32 {
@@ -504,8 +528,11 @@ fun geometry_buffers(VkContext* c, GpuVirtualGeometry* g) flag {
     EXPANSION_BYTES as u64,
     VK_BUFFER_USAGE_STORAGE_BUFFER_BIT | VK_BUFFER_USAGE_TRANSFER_DST_BIT | VK_BUFFER_USAGE_TRANSFER_SRC_BIT
   );
+  // Clusters drawn by mesh shaders are never expanded, so the list only
+  // needs to exist for the set binding it.
+  num index_bytes = c.draws_meshes() ? 16 : MAX_INDICES * 4;
   let indices = c.device_buffer(
-    (MAX_INDICES * 4) as u64,
+    index_bytes as u64,
     VK_BUFFER_USAGE_STORAGE_BUFFER_BIT | VK_BUFFER_USAGE_INDEX_BUFFER_BIT
   );
   let indexed_draws = c.device_buffer((PHASES * 20) as u64, indirect);
@@ -701,6 +728,14 @@ pub fun gpu_virtual_geometry_new(
       ret .Err(failed);
     }
   }
+  g.meshes = c.draws_meshes();
+  if g.meshes {
+    str failed = mesh_pipelines(c, g, &d, &sd);
+    if len(failed) > 0 {
+      g.free();
+      ret .Err(failed);
+    }
+  }
   g.software = c.caps.path(.ComputeRaster).fast;
   if g.software {
     let raster = gpu_compute_new(
@@ -723,6 +758,65 @@ pub fun gpu_virtual_geometry_new(
     }
   }
   ret .Ok(g);
+}
+
+// A mesh shader workgroup's width on a GPU preferring `preferred`
+// invocations: a cluster's vertices and triangles are each made by the
+// workgroup in turn, so more than a cluster has vertices would idle. A
+// GPU saying nothing gets a warp's worth.
+fun mesh_threads_for(u32 preferred) u32 {
+  if preferred == 0 {
+    ret 32;
+  }
+  ret min(preferred, CLUSTER_VERTICES as u32);
+}
+
+// Builds the pipelines drawing picked clusters by mesh shaders, alike to
+// `lit` and `shadow` but for their shaders, and the visibility buffer's
+// when there is one. Returns what went wrong, or "".
+fun mesh_pipelines(VkContext* c, GpuVirtualGeometry* g, PipelineDesc* lit, PipelineDesc* shadow) str {
+  u32 threads = mesh_threads_for(c.mesh_preferred_threads);
+  PipelineDesc m = *lit;
+  m.mesh = true;
+  m.mesh_threads = threads;
+  m.vert = &VMESH_MESH_SPV[0];
+  m.vert_words = VMESH_MESH_SPV_WORDS;
+  m.frag = c.traces() ? &MESH_FRAG_MESH_RQ_SPV[0] : &MESH_FRAG_MESH_SPV[0];
+  m.frag_words = c.traces() ? MESH_FRAG_MESH_RQ_SPV_WORDS : MESH_FRAG_MESH_SPV_WORDS;
+  m.push_size = sizeof(MeshDrawPush) as u32;
+  let drawn = gpu_pipeline_build(c, &m);
+  if drawn.is_err() {
+    ret drawn.unwrap_err();
+  }
+  g.mesh_pipe = drawn.unwrap();
+  PipelineDesc ms = *shadow;
+  ms.mesh = true;
+  ms.mesh_threads = threads;
+  ms.vert = &VSHADOW_MESH_SPV[0];
+  ms.vert_words = VSHADOW_MESH_SPV_WORDS;
+  ms.push_size = sizeof(MeshShadowPush) as u32;
+  let cast = gpu_pipeline_build(c, &ms);
+  if cast.is_err() {
+    ret cast.unwrap_err();
+  }
+  g.mesh_shadow_pipe = cast.unwrap();
+  if g.visibility {
+    PipelineDesc mv = *lit;
+    mv.mesh = true;
+    mv.mesh_threads = threads;
+    mv.vert = &VIS_MESH_SPV[0];
+    mv.vert_words = VIS_MESH_SPV_WORDS;
+    mv.frag = &VIS_FRAG_MESH_SPV[0];
+    mv.frag_words = VIS_FRAG_MESH_SPV_WORDS;
+    mv.no_color_writes = true;
+    mv.push_size = sizeof(MeshDrawPush) as u32;
+    let seen = gpu_pipeline_build(c, &mv);
+    if seen.is_err() {
+      ret seen.unwrap_err();
+    }
+    g.mesh_vis_pipe = seen.unwrap();
+  }
+  ret "";
 }
 
 // Builds the pipelines drawing picked clusters into the visibility buffer
@@ -806,9 +900,10 @@ impl GpuVirtualGeometry {
         child = (out.first_page + c.child_page) as u32;
       }
       Vec3 pc = c.parent_center;
-      // A page with too many vertices to number in an expanded index is
+      // Its triangles in the low byte and its own vertices in the next. A
+      // page with too many vertices to number in an expanded index is
       // always drawn the plain way.
-      u32 triangles = c.triangle_count as u32;
+      u32 triangles = (c.triangle_count as u32) | ((c.vertex_count as u32) << 8);
       if source.pages.get(c.page).vertex_count >(1 << PAGE_VERTEX_BITS) {
         triangles = triangles | NO_EXPAND;
       }
@@ -1506,9 +1601,13 @@ impl GpuVirtualGeometry {
       compute,
       compute | VK_PIPELINE_STAGE_DRAW_INDIRECT_BIT
     );
-    push.step = 1;
-    self.expand_pipe.push(c, &push);
-    c.vk.CmdDispatchIndirect(cmd, self.dispatch_args.buffer, (phase * 12) as u64);
+    // Drawn by mesh shaders, the clusters are never expanded: the phase's
+    // dispatch over them is the mesh draw's too.
+    if !self.meshes {
+      push.step = 1;
+      self.expand_pipe.push(c, &push);
+      c.vk.CmdDispatchIndirect(cmd, self.dispatch_args.buffer, (phase * 12) as u64);
+    }
     c.memory_barrier(cmd, rw, rw, compute, compute);
     push.step = 2;
     self.expand_pipe.push(c, &push);
@@ -1584,6 +1683,21 @@ impl GpuVirtualGeometry {
   // 0, as the first instance.
   record_visible(u64 frame_set, num phase) {
     VkContext* c = self.ctx;
+    if self.meshes {
+      MeshDrawPush push = MeshDrawPush{phase = phase as u32, max_picked = MAX_PICKED as u32};
+      self.mesh_vis_pipe.bind(c);
+      self.mesh_vis_pipe.bind_set_at(c, 0, frame_set);
+      self.mesh_vis_pipe.bind_set_at(c, 2, self.sets[c.slot()]);
+      self.mesh_vis_pipe.push(c, &push);
+      c.vk.CmdDrawMeshTasksIndirectEXT(
+        c.cmd(),
+        self.dispatch_args.buffer,
+        (phase * 12) as u64,
+        1,
+        12
+      );
+      ret;
+    }
     self.vis_pipe.bind(c);
     self.vis_pipe.bind_set_at(c, 0, frame_set);
     self.vis_pipe.bind_set_at(c, 2, self.sets[c.slot()]);
@@ -1612,6 +1726,22 @@ impl GpuVirtualGeometry {
       ret;
     }
     VkContext* c = self.ctx;
+    if self.meshes {
+      MeshDrawPush push = MeshDrawPush{phase = phase as u32, max_picked = MAX_PICKED as u32};
+      self.mesh_pipe.bind(c);
+      self.mesh_pipe.bind_set_at(c, 0, frame_set);
+      self.mesh_pipe.bind_set_at(c, 1, material_set);
+      self.mesh_pipe.bind_set_at(c, 2, self.sets[c.slot()]);
+      self.mesh_pipe.push(c, &push);
+      c.vk.CmdDrawMeshTasksIndirectEXT(
+        c.cmd(),
+        self.dispatch_args.buffer,
+        (phase * 12) as u64,
+        1,
+        12
+      );
+      ret;
+    }
     self.indexed_pipe.bind(c);
     self.indexed_pipe.bind_set_at(c, 0, frame_set);
     self.indexed_pipe.bind_set_at(c, 1, material_set);
@@ -1642,6 +1772,25 @@ impl GpuVirtualGeometry {
     VkContext* c = self.ctx;
     f32[16] light_cols;
     light_vp.store(&light_cols[0]);
+    if self.meshes {
+      MeshShadowPush push = MeshShadowPush{
+        phase = (2 + cascade) as u32,
+        max_picked = MAX_PICKED as u32,
+      };
+      memcpy(&push.light_vp[0], &light_cols[0], 64);
+      self.mesh_shadow_pipe.bind(c);
+      self.mesh_shadow_pipe.bind_set_at(c, 0, frame_set);
+      self.mesh_shadow_pipe.bind_set_at(c, 2, self.sets[c.slot()]);
+      self.mesh_shadow_pipe.push(c, &push);
+      c.vk.CmdDrawMeshTasksIndirectEXT(
+        c.cmd(),
+        self.dispatch_args.buffer,
+        ((2 + cascade) * 12) as u64,
+        1,
+        12
+      );
+      ret;
+    }
     self.indexed_shadow_pipe.bind(c);
     self.indexed_shadow_pipe.bind_set_at(c, 0, frame_set);
     self.indexed_shadow_pipe.bind_set_at(c, 2, self.sets[c.slot()]);
@@ -1675,6 +1824,9 @@ impl GpuVirtualGeometry {
       self.shadow_pipe.free(c);
     }
     for pipe : [
+      self.mesh_pipe,
+      self.mesh_vis_pipe,
+      self.mesh_shadow_pipe,
       self.expand_pipe,
       self.indexed_pipe,
       self.indexed_shadow_pipe,
@@ -1754,4 +1906,10 @@ impl GpuVirtualGeometry {
     self.copies.free();
     free(self);
   }
+}
+
+test "a mesh shader workgroup is as wide as the GPU prefers, up to a cluster's vertices" {
+  assert mesh_threads_for(32) == 32, "expected a warp kept";
+  assert mesh_threads_for(256) == CLUSTER_VERTICES as u32, "expected no more threads than vertices";
+  assert mesh_threads_for(0) == 32, "expected a warp when the GPU says nothing";
 }

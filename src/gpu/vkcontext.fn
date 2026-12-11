@@ -38,6 +38,9 @@ pub compound VkContext {
   f32 timestamp_ns;
   // What the GPU offers beyond the baseline, and so which paths it takes.
   GpuCaps caps;
+  // How many invocations the GPU prefers a mesh shader's workgroup to
+  // have, 0 when it doesn't say.
+  u32 mesh_preferred_threads;
   VkPhysicalDeviceMemoryProperties memory;
   raw* window;
   flag vsync;
@@ -275,7 +278,19 @@ fun query_caps(VkContext* c) {
   // Builds read their vertices, indices and instances by device address.
   c.caps.ray_query = has_ray && ray.rayQuery == VK_TRUE && accel.accelerationStructure == VK_TRUE &&
     v12.features[VK12_FEATURE_BUFFER_DEVICE_ADDRESS] == VK_TRUE;
-  c.caps.mesh_shader = has_mesh && mesh.meshShader == VK_TRUE && mesh.taskShader == VK_TRUE;
+  // Clusters are drawn by mesh shaders alone, with no task shader.
+  c.caps.mesh_shader = has_mesh && mesh.meshShader == VK_TRUE;
+  if c.caps.mesh_shader {
+    VkPhysicalDeviceMeshShaderPropertiesEXT limits = VkPhysicalDeviceMeshShaderPropertiesEXT{
+      sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_MESH_SHADER_PROPERTIES_EXT,
+    };
+    VkPhysicalDeviceProperties2 props = VkPhysicalDeviceProperties2{
+      sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_PROPERTIES_2,
+      pNext = &limits,
+    };
+    c.vk.GetPhysicalDeviceProperties2(c.physical, &props);
+    c.mesh_preferred_threads = limits.maxPreferredMeshWorkGroupInvocations;
+  }
 }
 
 fun create_device(VkContext* c) Result<flag, str> {
@@ -284,7 +299,7 @@ fun create_device(VkContext* c) Result<flag, str> {
   VkExtensionProperties* avail = malloc((ext_count as num) * sizeof(VkExtensionProperties));
   defer free(avail);
   _ = c.vk.EnumerateDeviceExtensionProperties(c.physical, nil, &ext_count, avail);
-  str[5] exts = ["VK_KHR_swapchain", "", "", "", ""];
+  str[6] exts = ["VK_KHR_swapchain", "", "", "", "", ""];
   u32 n = 1;
   // A layered driver such as MoltenVK must be told the program knows it
   // isn't a full Vulkan implementation.
@@ -293,6 +308,11 @@ fun create_device(VkContext* c) Result<flag, str> {
     n += 1;
   }
   flag ray = c.caps.path(.RayQuery).fast;
+  flag meshes = c.caps.path(.MeshShaders).fast;
+  if meshes {
+    exts[n] = "VK_EXT_mesh_shader";
+    n += 1;
+  }
   if ray {
     for name : ["VK_KHR_acceleration_structure", "VK_KHR_ray_query", "VK_KHR_deferred_host_operations"] {
       exts[n] = name;
@@ -333,6 +353,14 @@ fun create_device(VkContext* c) Result<flag, str> {
     sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_ACCELERATION_STRUCTURE_FEATURES_KHR,
     accelerationStructure = VK_TRUE,
   };
+  VkPhysicalDeviceMeshShaderFeaturesEXT mesh = VkPhysicalDeviceMeshShaderFeaturesEXT{
+    sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_MESH_SHADER_FEATURES_EXT,
+    meshShader = VK_TRUE,
+  };
+  if meshes {
+    mesh.pNext = v12.pNext;
+    v12.pNext = &mesh;
+  }
   if ray {
     v12.features[VK12_FEATURE_BUFFER_DEVICE_ADDRESS] = VK_TRUE;
     ray_query.pNext = v12.pNext;
@@ -352,6 +380,9 @@ fun create_device(VkContext* c) Result<flag, str> {
   }
   if c.vk.load_device(c.device) > 0 {
     ret .Err("the Vulkan device lacks functions Whirlwind calls");
+  }
+  if meshes && c.vk.load_mesh(c.device) > 0 {
+    ret .Err("the Vulkan device offers mesh shaders but lacks the function drawing with them");
   }
   if ray && c.vk.load_ray(c.device) > 0 {
     ret .Err("the Vulkan device offers ray queries but lacks functions they need");
@@ -1019,6 +1050,19 @@ impl VkContext {
   // A buffer only the GPU reads and writes, in its own memory.
   pub device_buffer(u64 size, u32 usage) Result<GpuBuffer, str> {
     ret self.make_buffer(size, usage, VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT, false);
+  }
+
+  // Whether the device was made with mesh shaders, so clusters are drawn by
+  // them.
+  pub draws_meshes() flag {
+    ret self.caps.path(.MeshShaders).fast;
+  }
+
+  // The stages that place vertices, which descriptor sets read while
+  // placing them must name: vertex shaders, and mesh shaders on a device
+  // drawing with them.
+  pub vertex_stages() u32 {
+    ret self.draws_meshes() ? VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_MESH_BIT_EXT : VK_SHADER_STAGE_VERTEX_BIT;
   }
 
   // Whether the device was made with ray queries, so acceleration

@@ -160,13 +160,40 @@ uint software_list(uint phase, uint max_picked) {
   return (2u * PHASE_COUNT + phase) * max_picked;
 }
 
-// How many triangles cluster `c` has.
+// How many triangles cluster `c` has, and how many vertices of its own.
 uint triangle_count(VCluster c) {
-  return c.meta.y & 0xFFFFu;
+  return c.meta.y & 0xFFu;
+}
+
+uint cluster_vertex_count(VCluster c) {
+  return (c.meta.y >> 8u) & 0xFFu;
+}
+
+// Where cluster `c`'s words start in the pool's corners, which must be
+// loaded: its own vertices as its page numbers them, then a word a
+// triangle holding three numbers into those, a byte each.
+uint cluster_words(VCluster c) {
+  return pages[c.meta.z].x + c.meta.x;
+}
+
+// The page's number of cluster `c`'s own vertex `v`.
+uint cluster_page_vertex(VCluster c, uint v) {
+  return corners[cluster_words(c) + v];
+}
+
+// The cluster's own numbers of triangle `t`'s three corners.
+uvec3 cluster_triangle(VCluster c, uint t) {
+  uint packed = corners[cluster_words(c) + cluster_vertex_count(c) + t];
+  return uvec3(packed & 0xFFu, (packed >> 8u) & 0xFFu, (packed >> 16u) & 0xFFu);
+}
+
+// The page's number of the vertex at corner `k` of cluster `c`.
+uint corner_page_vertex(VCluster c, uint k) {
+  uint packed = corners[cluster_words(c) + cluster_vertex_count(c) + k / 3u];
+  return cluster_page_vertex(c, (packed >> (8u * (k % 3u))) & 0xFFu);
 }
 
 // The pool vertex at corner `k` of cluster `c`, which must be loaded.
 uint corner_vertex(VCluster c, uint k) {
-  uvec2 at = pages[c.meta.z];
-  return at.y + corners[at.x + c.meta.x + k];
+  return pages[c.meta.z].y + corner_page_vertex(c, k);
 }

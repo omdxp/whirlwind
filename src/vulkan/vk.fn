@@ -69,6 +69,8 @@ pub const u32 VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FRAGMENT_SHADER_BARYCENTRIC_FEAT
 pub const u32 VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_RAY_QUERY_FEATURES_KHR = 1000348013;
 pub const u32 VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_ACCELERATION_STRUCTURE_FEATURES_KHR = 1000150013;
 pub const u32 VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_MESH_SHADER_FEATURES_EXT = 1000328000;
+pub const u32 VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_MESH_SHADER_PROPERTIES_EXT = 1000328001;
+pub const u32 VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_PROPERTIES_2 = 1000059001;
 
 // Where features Whirlwind reads sit among the flags of
 // `VkPhysicalDeviceFeatures` and `VkPhysicalDeviceVulkan12Features`.
@@ -411,6 +413,45 @@ pub compound VkPhysicalDeviceMeshShaderFeaturesEXT {
   u32 meshShaderQueries;
 }
 
+pub compound VkPhysicalDeviceProperties2 {
+  u32 sType;
+  raw* pNext;
+  VkPhysicalDeviceProperties properties;
+}
+
+pub compound VkPhysicalDeviceMeshShaderPropertiesEXT {
+  u32 sType;
+  raw* pNext;
+  u32 maxTaskWorkGroupTotalCount;
+  u32[3] maxTaskWorkGroupCount;
+  u32 maxTaskWorkGroupInvocations;
+  u32[3] maxTaskWorkGroupSize;
+  u32 maxTaskPayloadSize;
+  u32 maxTaskSharedMemorySize;
+  u32 maxTaskPayloadAndSharedMemorySize;
+  u32 maxMeshWorkGroupTotalCount;
+  u32[3] maxMeshWorkGroupCount;
+  u32 maxMeshWorkGroupInvocations;
+  u32[3] maxMeshWorkGroupSize;
+  u32 maxMeshSharedMemorySize;
+  u32 maxMeshPayloadAndSharedMemorySize;
+  u32 maxMeshOutputMemorySize;
+  u32 maxMeshPayloadAndOutputMemorySize;
+  u32 maxMeshOutputComponents;
+  u32 maxMeshOutputVertices;
+  u32 maxMeshOutputPrimitives;
+  u32 maxMeshOutputLayers;
+  u32 maxMeshMultiviewViewCount;
+  u32 meshOutputPerVertexGranularity;
+  u32 meshOutputPerPrimitiveGranularity;
+  u32 maxPreferredTaskWorkGroupInvocations;
+  u32 maxPreferredMeshWorkGroupInvocations;
+  u32 prefersLocalInvocationVertexOutput;
+  u32 prefersLocalInvocationPrimitiveOutput;
+  u32 prefersCompactVertexOutput;
+  u32 prefersCompactPrimitiveOutput;
+}
+
 pub compound VkSurfaceCapabilitiesKHR {
   u32 minImageCount;
   u32 maxImageCount;
@@ -683,6 +724,19 @@ pub compound VkPipelineShaderStageCreateInfo {
   u64 module;
   str pName;
   raw* pSpecializationInfo;
+}
+
+pub compound VkSpecializationMapEntry {
+  u32 constantID;
+  u32 offset;
+  u64 size;
+}
+
+pub compound VkSpecializationInfo {
+  u32 mapEntryCount;
+  VkSpecializationMapEntry* pMapEntries;
+  u64 dataSize;
+  raw* pData;
 }
 
 pub compound VkComputePipelineCreateInfo {
@@ -1019,6 +1073,10 @@ pub const u32 VK_DESCRIPTOR_TYPE_ACCELERATION_STRUCTURE_KHR = 1000150000;
 pub const u32 VK_ACCESS_ACCELERATION_STRUCTURE_READ_BIT_KHR = 0x00200000;
 pub const u32 VK_ACCESS_ACCELERATION_STRUCTURE_WRITE_BIT_KHR = 0x00400000;
 pub const u32 VK_PIPELINE_STAGE_ACCELERATION_STRUCTURE_BUILD_BIT_KHR = 0x02000000;
+// Mesh shaders, from VK_EXT_mesh_shader.
+pub const u32 VK_SHADER_STAGE_MESH_BIT_EXT = 0x00000080;
+pub const u32 VK_PIPELINE_STAGE_MESH_SHADER_BIT_EXT = 0x00100000;
+
 // Every scratch address a build is given is aligned to this, the most any
 // device may ask for.
 pub const u64 VK_ACCELERATION_STRUCTURE_SCRATCH_ALIGNMENT = 256;
@@ -1152,6 +1210,9 @@ pub compound Vk {
   fun(raw*, VkAccelerationStructureDeviceAddressInfoKHR*) u64 GetAccelerationStructureDeviceAddressKHR;
   fun(raw*, u32, u64*, u32, u64, u32) void CmdWriteAccelerationStructuresPropertiesKHR;
   fun(raw*, VkCopyAccelerationStructureInfoKHR*) void CmdCopyAccelerationStructureKHR;
+  // Loaded only when the device was made with mesh shaders; see
+  // `load_mesh`.
+  fun(raw*, u64, u64, u32, u32) void CmdDrawMeshTasksIndirectEXT;
   fun(raw*, str) raw* GetInstanceProcAddr;
   // Global functions, which need no instance.
   fun(u32*) i32 EnumerateInstanceVersion;
@@ -1172,6 +1233,7 @@ pub compound Vk {
   fun(raw*, u64, u32*, VkSurfaceFormatKHR*) i32 GetPhysicalDeviceSurfaceFormatsKHR;
   fun(raw*, u64, u32*, u32*) i32 GetPhysicalDeviceSurfacePresentModesKHR;
   fun(raw*, VkPhysicalDeviceFeatures2*) void GetPhysicalDeviceFeatures2;
+  fun(raw*, VkPhysicalDeviceProperties2*) void GetPhysicalDeviceProperties2;
   // Device functions.
   fun(raw*, raw*) void DestroyDevice;
   fun(raw*, u32, u32, raw**) void GetDeviceQueue;
@@ -1373,6 +1435,11 @@ impl Vk {
       "vkGetPhysicalDeviceFeatures2",
       &m
     ) as fun(raw*, VkPhysicalDeviceFeatures2*) void;
+    self.GetPhysicalDeviceProperties2 = self.instance_proc(
+      inst,
+      "vkGetPhysicalDeviceProperties2",
+      &m
+    ) as fun(raw*, VkPhysicalDeviceProperties2*) void;
     ret m;
   }
 
@@ -1477,6 +1544,18 @@ impl Vk {
     ret m;
   }
 
+  // Looks up the function drawing with mesh shaders, for a device made
+  // with them. Returns how many were missing.
+  pub load_mesh(raw* dev) num {
+    num m = 0;
+    self.CmdDrawMeshTasksIndirectEXT = self.device_proc(
+      dev,
+      "vkCmdDrawMeshTasksIndirectEXT",
+      &m
+    ) as fun(raw*, u64, u64, u32, u32) void;
+    ret m;
+  }
+
   // Looks up the functions building and tracing acceleration structures,
   // for a device made with ray queries. Returns how many were missing.
   pub load_ray(raw* dev) num {
@@ -1529,6 +1608,15 @@ test "acceleration structure structs are laid out as Vulkan declares them" {
   assert sizeof(VkAccelerationStructureCreateInfoKHR) == 64, "expected a create info in 64 bytes";
   assert sizeof(VkAccelerationStructureInstanceKHR) == 64, "expected an instance in 64 bytes";
   assert sizeof(VkAccelerationStructureBuildRangeInfoKHR) == 16, "expected a build range in 16 bytes";
+}
+
+test "mesh shader properties and specialization structs are laid out as Vulkan declares them" {
+  assert sizeof(VkPhysicalDeviceMeshShaderPropertiesEXT) == 160, "expected mesh shader properties in 160 bytes";
+  VkPhysicalDeviceMeshShaderPropertiesEXT p = VkPhysicalDeviceMeshShaderPropertiesEXT{};
+  u64 at = (&p.maxPreferredMeshWorkGroupInvocations as u64) - (&p as u64);
+  assert at == 140, "expected the preferred mesh workgroup size at byte 140";
+  assert sizeof(VkSpecializationMapEntry) == 16, "expected a map entry in 16 bytes";
+  assert sizeof(VkSpecializationInfo) == 32, "expected a specialization in 32 bytes";
 }
 
 test "Vulkan versions pack and unpack" {
