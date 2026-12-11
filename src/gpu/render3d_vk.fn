@@ -53,6 +53,14 @@ const num PROBES_X = 16;
 const num PROBES_Y = 8;
 const num PROBES_Z = 16;
 const num PROBES_PER_FRAME = 4;
+// Where rays are traced: probes gathered a frame, so the whole grid is
+// gathered again every 16 frames and its light follows what moves; and
+// rays each probe gathers by.
+const num PROBES_TRACED_PER_FRAME = 128;
+const num PROBE_RAYS = 256;
+// How much of what a traced probe held for the same place stays when it's
+// gathered again: its rays are fewer than a capture's texels, so more.
+const f32 TRACED_PROBE_KEEP = 0.7;
 pub const num PROBE_FACE = 16;
 const num PROBE_FACES = 24;
 
@@ -301,6 +309,18 @@ pub compound Render3D {
   u64 gi_layout;
   u64 gi_pool;
   u64[2] gi_sets;
+  // Where rays are traced, probes gathered by them instead: the gathering
+  // pass's own set and the folding pass's, each frame slot's, the probes
+  // picked, and what each gathered.
+  GpuPipeline trace_probe_pipe;
+  GpuPipeline store_probe_pipe;
+  u64 trace_probe_layout;
+  u64 store_probe_layout;
+  u64 trace_probe_pool;
+  u64[2] trace_probe_sets;
+  u64[2] store_probe_sets;
+  GpuBuffer[2] picked_buffers;
+  GpuBuffer gathered;
   // Instances and draw calls the camera's pass drew last frame.
   num drawn;
   num calls;
@@ -668,6 +688,151 @@ compound GiPush {
   i32[4] dims;
 }
 
+// What gathering probes by rays takes: how many probes, how many rays
+// each, and the frame's number, which turns their rays.
+compound TraceProbePush {
+  u32[4] info;
+}
+
+// What folding traced probes in takes: how many, the grid's size, and how
+// much of what a probe held stays.
+compound StoreProbePush {
+  i32[4] info;
+  i32[4] dims;
+  f32[4] keep;
+}
+
+// A compute set layout of `count` bindings from 0 of the kinds in `kinds`,
+// `counts` descriptors each.
+fun compute_set_layout(VkContext* c, u32* kinds, u32* counts, num count, u64* out) flag {
+  VkDescriptorSetLayoutBinding[4] bindings;
+  num b = 0;
+  for b < count {
+    bindings[b] = VkDescriptorSetLayoutBinding{
+      binding = b as u32,
+      descriptorType = kinds[b],
+      descriptorCount = counts[b],
+      stageFlags = VK_SHADER_STAGE_COMPUTE_BIT,
+    };
+    b += 1;
+  }
+  VkDescriptorSetLayoutCreateInfo info = VkDescriptorSetLayoutCreateInfo{
+    sType = VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO,
+    bindingCount = count as u32,
+    pBindings = &bindings[0],
+  };
+  ret c.vk.CreateDescriptorSetLayout(c.device, &info, nil, out) == 0;
+}
+
+// The sets, buffers and pipelines that gather light probes by rays: the
+// gathering pass reads the frame's set and its own (the probes picked, the
+// instances' surfaces and what it gathers), and the folding pass its own
+// (what was gathered, the probes, their volumes and the probes picked).
+fun trace_probe_descriptors(VkContext* c, Render3D* r) flag {
+  u32[3] trace_kinds = [
+    VK_DESCRIPTOR_TYPE_STORAGE_BUFFER,
+    VK_DESCRIPTOR_TYPE_STORAGE_BUFFER,
+    VK_DESCRIPTOR_TYPE_STORAGE_BUFFER,
+  ];
+  u32[3] trace_counts = [1, 1, 1];
+  u32[4] store_kinds = [
+    VK_DESCRIPTOR_TYPE_STORAGE_BUFFER,
+    VK_DESCRIPTOR_TYPE_STORAGE_BUFFER,
+    VK_DESCRIPTOR_TYPE_STORAGE_IMAGE,
+    VK_DESCRIPTOR_TYPE_STORAGE_BUFFER,
+  ];
+  u32[4] store_counts = [1, 1, 4, 1];
+  if !compute_set_layout(c, &trace_kinds[0], &trace_counts[0], 3, &r.trace_probe_layout) ||
+    !compute_set_layout(c, &store_kinds[0], &store_counts[0], 4, &r.store_probe_layout) {
+    ret false;
+  }
+  num sets = 2 * FRAMES_IN_FLIGHT;
+  VkDescriptorPoolSize[2] sizes = [
+    VkDescriptorPoolSize{
+      kind = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER,
+      descriptorCount = (6 * FRAMES_IN_FLIGHT) as u32,
+    },
+    VkDescriptorPoolSize{
+      kind = VK_DESCRIPTOR_TYPE_STORAGE_IMAGE,
+      descriptorCount = (4 * FRAMES_IN_FLIGHT) as u32,
+    }
+  ];
+  VkDescriptorPoolCreateInfo pool_info = VkDescriptorPoolCreateInfo{
+    sType = VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO,
+    maxSets = sets as u32,
+    poolSizeCount = 2,
+    pPoolSizes = &sizes[0],
+  };
+  if c.vk.CreateDescriptorPool(c.device, &pool_info, nil, &r.trace_probe_pool) != 0 {
+    ret false;
+  }
+  // Four ints a probe picked; four vec4s of light a probe gathered.
+  let gathered = c.device_buffer(
+    (PROBES_TRACED_PER_FRAME * 64) as u64,
+    VK_BUFFER_USAGE_STORAGE_BUFFER_BIT
+  );
+  if gathered.is_err() {
+    ret false;
+  }
+  r.gathered = gathered.unwrap();
+  num f = 0;
+  for f < FRAMES_IN_FLIGHT {
+    let picked = c.host_buffer(
+      (PROBES_TRACED_PER_FRAME * 16) as u64,
+      VK_BUFFER_USAGE_STORAGE_BUFFER_BIT
+    );
+    if picked.is_err() {
+      ret false;
+    }
+    r.picked_buffers[f] = picked.unwrap();
+    for pair : [0, 1] {
+      VkDescriptorSetAllocateInfo alloc = VkDescriptorSetAllocateInfo{
+        sType = VK_STRUCTURE_TYPE_DESCRIPTOR_SET_ALLOCATE_INFO,
+        descriptorPool = r.trace_probe_pool,
+        descriptorSetCount = 1,
+        pSetLayouts = pair == 0 ? &r.trace_probe_layout : &r.store_probe_layout,
+      };
+      u64* set = pair == 0 ? &r.trace_probe_sets[f] : &r.store_probe_sets[f];
+      if c.vk.AllocateDescriptorSets(c.device, &alloc, set) != 0 {
+        ret false;
+      }
+    }
+    f += 1;
+  }
+  u64[2] trace_layouts = [r.frame_layout, r.trace_probe_layout];
+  let trace = gpu_compute_new(
+    c,
+    &GI_TRACE_COMP_SPV[0],
+    GI_TRACE_COMP_SPV_WORDS,
+    sizeof(TraceProbePush) as u32,
+    &trace_layouts[0],
+    2
+  );
+  let store = gpu_compute_new(
+    c,
+    &GI_STORE_COMP_SPV[0],
+    GI_STORE_COMP_SPV_WORDS,
+    sizeof(StoreProbePush) as u32,
+    &r.store_probe_layout,
+    1
+  );
+  if trace.is_err() || store.is_err() {
+    ret false;
+  }
+  r.trace_probe_pipe = trace.unwrap();
+  r.store_probe_pipe = store.unwrap();
+  ret true;
+}
+
+// What a ray meeting a copy drawn with `data` sees of its surface: its
+// colour and metallic factor, and what it glows with.
+fun trace_surface(InstanceData* data) TraceSurface {
+  ret TraceSurface{
+    color = [data.base[0], data.base[1], data.base[2], data.params[0]],
+    emissive = [data.emissive[0], data.emissive[1], data.emissive[2], 0],
+  };
+}
+
 // The probe projection's set layout, sets and pipeline.
 fun gi_descriptors(VkContext* c, Render3D* r) flag {
   VkDescriptorSetLayoutBinding[3] bindings = [
@@ -1019,7 +1184,7 @@ pub fun render3d_new(VkContext* c) Result<Render3D*, str> {
   r.cluster_pipe = cluster_pipe.unwrap();
   let fog_volume = fog_volume_new(c, r.frame_layout);
   r.fog_volume = fog_volume.is_ok() ? fog_volume.unwrap() : nil;
-  if !gi_descriptors(c, r) {
+  if !gi_descriptors(c, r) || (r.accel != nil && !trace_probe_descriptors(c, r)) {
     r.free();
     ret .Err("could not set up the light probes");
   }
@@ -1400,7 +1565,11 @@ impl Render3D {
     // The light probes round `eye` to capture this frame.
     if self.gi {
       self.probe_grid.follow(eye);
-      self.probe_grid.pick(eye, PROBES_PER_FRAME, &self.picked);
+      self.probe_grid.pick(
+        eye,
+        self.accel != nil ? PROBES_TRACED_PER_FRAME : PROBES_PER_FRAME,
+        &self.picked
+      );
       self.block.gi_grid = [PROBES_X as i32, PROBES_Y as i32, PROBES_Z as i32, 1];
       self.block.gi_params = [self.probe_grid.spacing, 0, 0, 0];
     } else {
@@ -1565,6 +1734,163 @@ impl Render3D {
       VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,
       VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT | VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT
     );
+  }
+
+  // Records, in the compute pass gathering light probes by rays, this
+  // frame's picked probes gathered through the scene's acceleration
+  // structure, then folded into what each holds and written to the
+  // volumes.
+  pub record_probe_rays() {
+    VkContext* c = self.ctx;
+    num slot = c.slot();
+    num count = min(self.picked.len() / 3, PROBES_TRACED_PER_FRAME);
+    if count == 0 {
+      ret;
+    }
+    self.upload_frame();
+    i32* picked = self.picked_buffers[slot].mapped as i32*;
+    num i = 0;
+    for i < count {
+      num gx = self.picked.get(i * 3);
+      num gy = self.picked.get(i * 3 + 1);
+      num gz = self.picked.get(i * 3 + 2);
+      picked[i * 4] = gx as i32;
+      picked[i * 4 + 1] = gy as i32;
+      picked[i * 4 + 2] = gz as i32;
+      picked[i * 4 + 3] = self.probe_grid.slot(gx, gy, gz) as i32;
+      i += 1;
+    }
+    VkDescriptorBufferInfo[5] buffers = [
+      VkDescriptorBufferInfo{
+        buffer = self.picked_buffers[slot].buffer,
+        offset = 0,
+        range = VK_WHOLE_SIZE
+      },
+      VkDescriptorBufferInfo{
+        buffer = self.accel.surface_buffer(),
+        offset = 0,
+        range = VK_WHOLE_SIZE
+      },
+      VkDescriptorBufferInfo{buffer = self.gathered.buffer, offset = 0, range = VK_WHOLE_SIZE},
+      VkDescriptorBufferInfo{buffer = self.probe_buffer.buffer, offset = 0, range = VK_WHOLE_SIZE},
+      VkDescriptorBufferInfo{
+        buffer = self.picked_buffers[slot].buffer,
+        offset = 0,
+        range = VK_WHOLE_SIZE
+      }
+    ];
+    VkDescriptorImageInfo[4] volumes;
+    num v = 0;
+    for v < 4 {
+      volumes[v] = VkDescriptorImageInfo{
+        sampler = 0,
+        imageView = self.probe_volumes[v].view,
+        imageLayout = VK_IMAGE_LAYOUT_GENERAL,
+      };
+      v += 1;
+    }
+    u64 trace_set = self.trace_probe_sets[slot];
+    u64 store_set = self.store_probe_sets[slot];
+    VkWriteDescriptorSet[7] writes;
+    num w = 0;
+    for w < 3 {
+      writes[w] = VkWriteDescriptorSet{
+        sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET,
+        dstSet = trace_set,
+        dstBinding = w as u32,
+        descriptorCount = 1,
+        descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER,
+        pBufferInfo = &buffers[w],
+      };
+      w += 1;
+    }
+    // Folding reads what was gathered and the probes picked, and keeps the
+    // probes and their volumes.
+    writes[3] = VkWriteDescriptorSet{
+      sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET,
+      dstSet = store_set,
+      dstBinding = 0,
+      descriptorCount = 1,
+      descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER,
+      pBufferInfo = &buffers[2],
+    };
+    writes[4] = VkWriteDescriptorSet{
+      sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET,
+      dstSet = store_set,
+      dstBinding = 1,
+      descriptorCount = 1,
+      descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER,
+      pBufferInfo = &buffers[3],
+    };
+    writes[5] = VkWriteDescriptorSet{
+      sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET,
+      dstSet = store_set,
+      dstBinding = 2,
+      descriptorCount = 4,
+      descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_IMAGE,
+      pImageInfo = &volumes[0],
+    };
+    writes[6] = VkWriteDescriptorSet{
+      sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET,
+      dstSet = store_set,
+      dstBinding = 3,
+      descriptorCount = 1,
+      descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER,
+      pBufferInfo = &buffers[4],
+    };
+    c.vk.UpdateDescriptorSets(c.device, 7, &writes[0], 0, nil);
+    raw* cmd = c.cmd();
+    // What was gathered last frame is read by its fold before this frame's
+    // rays write it again.
+    c.memory_barrier(
+      cmd,
+      VK_ACCESS_SHADER_READ_BIT,
+      VK_ACCESS_SHADER_WRITE_BIT,
+      VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,
+      VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT
+    );
+    TraceProbePush trace_push = TraceProbePush{
+      info = [count as u32, PROBE_RAYS as u32, self.motion_frame as u32, 0],
+    };
+    self.trace_probe_pipe.bind(c);
+    self.trace_probe_pipe.bind_set_at(c, 0, self.frame_sets[slot]);
+    self.trace_probe_pipe.bind_set_at(c, 1, trace_set);
+    self.trace_probe_pipe.push(c, &trace_push);
+    c.vk.CmdDispatch(cmd, count as u32, 1, 1);
+    // The light gathered, and the volumes' reads by this pass and by last
+    // frame's shading and fog, before the fold writes them.
+    c.memory_barrier(
+      cmd,
+      VK_ACCESS_SHADER_READ_BIT | VK_ACCESS_SHADER_WRITE_BIT,
+      VK_ACCESS_SHADER_READ_BIT | VK_ACCESS_SHADER_WRITE_BIT,
+      VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT | VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,
+      VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT
+    );
+    StoreProbePush store_push = StoreProbePush{
+      info = [count as i32, 0, 0, 0],
+      dims = [PROBES_X as i32, PROBES_Y as i32, PROBES_Z as i32, 0],
+      keep = [TRACED_PROBE_KEEP, 0, 0, 0],
+    };
+    self.store_probe_pipe.bind(c);
+    self.store_probe_pipe.bind_set(c, store_set);
+    self.store_probe_pipe.push(c, &store_push);
+    c.vk.CmdDispatch(cmd, ((count + 63) / 64) as u32, 1, 1);
+    c.memory_barrier(
+      cmd,
+      VK_ACCESS_SHADER_WRITE_BIT,
+      VK_ACCESS_SHADER_READ_BIT,
+      VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,
+      VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT | VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT
+    );
+    i = 0;
+    for i < count {
+      self.probe_grid.captured_at(
+        self.picked.get(i * 3),
+        self.picked.get(i * 3 + 1),
+        self.picked.get(i * 3 + 2)
+      );
+      i += 1;
+    }
   }
 
   // Samples `moving` as the shadow map drawn every frame, and `kept` as
@@ -2049,15 +2375,15 @@ impl Render3D {
             triangle_count = m.index_count / 3,
           },
           &d.data.model[0],
-          0
+          trace_surface(&d.data)
         );
         bent_slot += 1;
       } else {
-        self.accel.instance(m.blas, &d.data.model[0], 0);
+        self.accel.instance(m.blas, &d.data.model[0], trace_surface(&d.data));
       }
     }
     for v : self.virtual_draws {
-      self.accel.instance(v.mesh.blas, &v.data.model[0], 0);
+      self.accel.instance(v.mesh.blas, &v.data.model[0], trace_surface(&v.data));
     }
     u64 top = self.accel.prepare();
     if top == 0 {
@@ -2436,6 +2762,26 @@ impl Render3D {
       c.free_buffer(&self.probe_frames[f]);
       f += 1;
     }
+    if self.trace_probe_pipe.pipeline != 0 {
+      self.trace_probe_pipe.free(c);
+    }
+    if self.store_probe_pipe.pipeline != 0 {
+      self.store_probe_pipe.free(c);
+    }
+    if self.trace_probe_pool != 0 {
+      c.vk.DestroyDescriptorPool(c.device, self.trace_probe_pool, nil);
+    }
+    for layout : [self.trace_probe_layout, self.store_probe_layout] {
+      if layout != 0 {
+        c.vk.DestroyDescriptorSetLayout(c.device, layout, nil);
+      }
+    }
+    num pf = 0;
+    for pf < FRAMES_IN_FLIGHT {
+      c.free_buffer(&self.picked_buffers[pf]);
+      pf += 1;
+    }
+    c.free_buffer(&self.gathered);
     if self.gi_pipe.pipeline != 0 {
       self.gi_pipe.free(c);
     }
