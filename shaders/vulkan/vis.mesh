@@ -7,7 +7,8 @@
 // draw and the compute rasterizer number theirs: the picked cluster's slot
 // and the triangle in it, marked plain. `vis.frag` built with MESH reads it
 // per triangle.
-layout(local_size_x = 128) in;
+// As wide as the GPU prefers, its width given when the pipeline is made.
+layout(local_size_x_id = 0) in;
 layout(triangles, max_vertices = 128, max_primitives = 124) out;
 
 #include "frame.glsl"
@@ -35,11 +36,11 @@ void main() {
   uint count = triangle_count(c);
   SetMeshOutputsEXT(vertex_count, count);
   uint base = pages[c.meta.z].y;
-  for (uint v = gl_LocalInvocationIndex; v < vertex_count; v += 128u) {
+  for (uint v = gl_LocalInvocationIndex; v < vertex_count; v += gl_WorkGroupSize.x) {
     uint at = (base + cluster_page_vertex(c, v)) * 8u;
     gl_MeshVerticesEXT[v].gl_Position = frame.view_proj * model * vec4(vertices[at], vertices[at + 1u], vertices[at + 2u], 1.0);
   }
-  for (uint t = gl_LocalInvocationIndex; t < count; t += 128u) {
+  for (uint t = gl_LocalInvocationIndex; t < count; t += gl_WorkGroupSize.x) {
     gl_PrimitiveTriangleIndicesEXT[t] = cluster_triangle(c, t);
     v_triangle[t] = PLAIN_TRIANGLE | (slot << 7) | t;
   }

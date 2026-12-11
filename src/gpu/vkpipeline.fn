@@ -44,8 +44,10 @@ fun shader_module(VkContext* c, u32* words, num count, u64* out) flag {
 // depth, both faces drawn.
 pub compound PipelineDesc {
   // The shaders, as SPIR-V words; with `mesh`, `vert` is a mesh shader,
-  // which makes its own vertices and triangles, and no vertices are read.
+  // which makes its own vertices and triangles, and no vertices are read,
+  // its workgroup `mesh_threads` wide, as its specialization constant 0.
   flag mesh;
+  u32 mesh_threads;
   u32* vert;
   num vert_words;
   u32* frag;
@@ -178,12 +180,20 @@ pub fun gpu_pipeline_build(VkContext* c, PipelineDesc* d) Result<GpuPipeline, st
   if c.vk.CreatePipelineLayout(c.device, &layout_info, nil, &p.layout) != 0 {
     ret .Err("could not create a pipeline layout");
   }
+  VkSpecializationMapEntry width = VkSpecializationMapEntry{constantID = 0, offset = 0, size = 4};
+  VkSpecializationInfo threads = VkSpecializationInfo{
+    mapEntryCount = 1,
+    pMapEntries = &width,
+    dataSize = 4,
+    pData = &d.mesh_threads,
+  };
   VkPipelineShaderStageCreateInfo[2] stages = [
     VkPipelineShaderStageCreateInfo{
       sType = VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO,
       stage = first_stage,
       module = vmod,
       pName = "main",
+      pSpecializationInfo = d.mesh ? &threads : nil,
     },
     VkPipelineShaderStageCreateInfo{
       sType = VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO,

@@ -3,11 +3,12 @@
 #extension GL_EXT_mesh_shader : require
 // target: vulkan1.2
 // A picked cluster drawn whole by one workgroup, straight from the virtual
-// geometry pool: its own vertices, each placed and lit once however many
-// of its triangles share it, then its triangles over them. A workgroup
-// past the phase's picked clusters draws nothing. Lit by the same
-// fragment shader as any other mesh.
-layout(local_size_x = 128) in;
+// geometry pool: its own vertices, each placed once however many of its
+// triangles share it, then its triangles over them, each passing on its
+// instance for the fragment shader to read the material from. A workgroup
+// past the phase's picked clusters draws nothing.
+// As wide as the GPU prefers, its width given when the pipeline is made.
+layout(local_size_x_id = 0) in;
 layout(triangles, max_vertices = 128, max_primitives = 124) out;
 
 #include "frame.glsl"
@@ -22,9 +23,7 @@ layout(push_constant) uniform Push {
 layout(location = 0) out vec3 v_world[];
 layout(location = 1) out vec3 v_normal[];
 layout(location = 2) out vec2 v_uv[];
-layout(location = 3) flat out vec4 v_base[];
-layout(location = 4) flat out vec4 v_emissive[];
-layout(location = 5) flat out vec4 v_params[];
+layout(location = 3) perprimitiveEXT flat out uint v_instance[];
 
 void main() {
   uint gid = gl_WorkGroupID.y * 65535u + gl_WorkGroupID.x;
@@ -34,23 +33,21 @@ void main() {
   }
   uvec2 pick = picked[pc.phase * pc.max_picked + gid];
   VCluster c = clusters[pick.y];
-  Instance inst = instances[pick.x];
+  mat4 model = instances[pick.x].model;
   uint vertex_count = cluster_vertex_count(c);
   uint count = triangle_count(c);
   SetMeshOutputsEXT(vertex_count, count);
   uint base = pages[c.meta.z].y;
-  for (uint v = gl_LocalInvocationIndex; v < vertex_count; v += 128u) {
+  for (uint v = gl_LocalInvocationIndex; v < vertex_count; v += gl_WorkGroupSize.x) {
     uint at = (base + cluster_page_vertex(c, v)) * 8u;
-    vec4 world = inst.model * vec4(vertices[at], vertices[at + 1u], vertices[at + 2u], 1.0);
+    vec4 world = model * vec4(vertices[at], vertices[at + 1u], vertices[at + 2u], 1.0);
     v_world[v] = world.xyz;
-    v_normal[v] = mat3(inst.model) * vec3(vertices[at + 3u], vertices[at + 4u], vertices[at + 5u]);
+    v_normal[v] = mat3(model) * vec3(vertices[at + 3u], vertices[at + 4u], vertices[at + 5u]);
     v_uv[v] = vec2(vertices[at + 6u], vertices[at + 7u]);
-    v_base[v] = inst.base;
-    v_emissive[v] = inst.emissive;
-    v_params[v] = inst.params;
     gl_MeshVerticesEXT[v].gl_Position = frame.view_proj * world;
   }
-  for (uint t = gl_LocalInvocationIndex; t < count; t += 128u) {
+  for (uint t = gl_LocalInvocationIndex; t < count; t += gl_WorkGroupSize.x) {
     gl_PrimitiveTriangleIndicesEXT[t] = cluster_triangle(c, t);
+    v_instance[t] = pick.x;
   }
 }

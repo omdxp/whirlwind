@@ -528,8 +528,11 @@ fun geometry_buffers(VkContext* c, GpuVirtualGeometry* g) flag {
     EXPANSION_BYTES as u64,
     VK_BUFFER_USAGE_STORAGE_BUFFER_BIT | VK_BUFFER_USAGE_TRANSFER_DST_BIT | VK_BUFFER_USAGE_TRANSFER_SRC_BIT
   );
+  // Clusters drawn by mesh shaders are never expanded, so the list only
+  // needs to exist for the set binding it.
+  num index_bytes = c.draws_meshes() ? 16 : MAX_INDICES * 4;
   let indices = c.device_buffer(
-    (MAX_INDICES * 4) as u64,
+    index_bytes as u64,
     VK_BUFFER_USAGE_STORAGE_BUFFER_BIT | VK_BUFFER_USAGE_INDEX_BUFFER_BIT
   );
   let indexed_draws = c.device_buffer((PHASES * 20) as u64, indirect);
@@ -757,14 +760,29 @@ pub fun gpu_virtual_geometry_new(
   ret .Ok(g);
 }
 
+// A mesh shader workgroup's width on a GPU preferring `preferred`
+// invocations: a cluster's vertices and triangles are each made by the
+// workgroup in turn, so more than a cluster has vertices would idle. A
+// GPU saying nothing gets a warp's worth.
+fun mesh_threads_for(u32 preferred) u32 {
+  if preferred == 0 {
+    ret 32;
+  }
+  ret min(preferred, CLUSTER_VERTICES as u32);
+}
+
 // Builds the pipelines drawing picked clusters by mesh shaders, alike to
 // `lit` and `shadow` but for their shaders, and the visibility buffer's
 // when there is one. Returns what went wrong, or "".
 fun mesh_pipelines(VkContext* c, GpuVirtualGeometry* g, PipelineDesc* lit, PipelineDesc* shadow) str {
+  u32 threads = mesh_threads_for(c.mesh_preferred_threads);
   PipelineDesc m = *lit;
   m.mesh = true;
+  m.mesh_threads = threads;
   m.vert = &VMESH_MESH_SPV[0];
   m.vert_words = VMESH_MESH_SPV_WORDS;
+  m.frag = c.traces() ? &MESH_FRAG_MESH_RQ_SPV[0] : &MESH_FRAG_MESH_SPV[0];
+  m.frag_words = c.traces() ? MESH_FRAG_MESH_RQ_SPV_WORDS : MESH_FRAG_MESH_SPV_WORDS;
   m.push_size = sizeof(MeshDrawPush) as u32;
   let drawn = gpu_pipeline_build(c, &m);
   if drawn.is_err() {
@@ -773,6 +791,7 @@ fun mesh_pipelines(VkContext* c, GpuVirtualGeometry* g, PipelineDesc* lit, Pipel
   g.mesh_pipe = drawn.unwrap();
   PipelineDesc ms = *shadow;
   ms.mesh = true;
+  ms.mesh_threads = threads;
   ms.vert = &VSHADOW_MESH_SPV[0];
   ms.vert_words = VSHADOW_MESH_SPV_WORDS;
   ms.push_size = sizeof(MeshShadowPush) as u32;
@@ -784,6 +803,7 @@ fun mesh_pipelines(VkContext* c, GpuVirtualGeometry* g, PipelineDesc* lit, Pipel
   if g.visibility {
     PipelineDesc mv = *lit;
     mv.mesh = true;
+    mv.mesh_threads = threads;
     mv.vert = &VIS_MESH_SPV[0];
     mv.vert_words = VIS_MESH_SPV_WORDS;
     mv.frag = &VIS_FRAG_MESH_SPV[0];
@@ -1886,4 +1906,10 @@ impl GpuVirtualGeometry {
     self.copies.free();
     free(self);
   }
+}
+
+test "a mesh shader workgroup is as wide as the GPU prefers, up to a cluster's vertices" {
+  assert mesh_threads_for(32) == 32, "expected a warp kept";
+  assert mesh_threads_for(256) == CLUSTER_VERTICES as u32, "expected no more threads than vertices";
+  assert mesh_threads_for(0) == 32, "expected a warp when the GPU says nothing";
 }

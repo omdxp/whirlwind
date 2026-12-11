@@ -3,17 +3,29 @@
 #ifdef RAY_QUERY
 #extension GL_EXT_ray_query : require
 #endif
+#ifdef MESH
+#extension GL_EXT_mesh_shader : require
+#endif
 // variant: RAY_QUERY
+// variant: MESH
+// variant: MESH RAY_QUERY
 // A mesh's fragment, shaded as `surface.glsl` describes from what its
 // vertices pass on, with the fragment's own derivatives.
 layout(location = 0) in vec3 v_world;
 layout(location = 1) in vec3 v_normal;
 layout(location = 2) in vec2 v_uv;
+#ifdef MESH
+// Mesh shaders pass on only the triangle's instance, whose material is
+// read here, keeping each vertex they place small.
+layout(location = 3) perprimitiveEXT flat in uint v_instance;
+#include "instances.glsl"
+#else
 // The instance's material: base color, emission, and metallic,
 // roughness, normal scale and 1 when there is a normal texture.
 layout(location = 3) flat in vec4 v_base;
 layout(location = 4) flat in vec4 v_emissive;
 layout(location = 5) flat in vec4 v_params;
+#endif
 
 #include "frame.glsl"
 #include "sky.glsl"
@@ -34,9 +46,15 @@ void main() {
   s.world_dy = dFdy(v_world);
   s.uv_dx = dFdx(v_uv);
   s.uv_dy = dFdy(v_uv);
+#ifdef MESH
+  s.base = instances[v_instance].base;
+  s.emissive = instances[v_instance].emissive;
+  s.params = instances[v_instance].params;
+#else
   s.base = v_base;
   s.emissive = v_emissive;
   s.params = v_params;
+#endif
   s.pixel = gl_FragCoord.xy;
   vec4 shaded = shade_surface(s);
   // A light probe's capture marks what it sees from behind, as from

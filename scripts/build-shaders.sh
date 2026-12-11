@@ -49,25 +49,31 @@ trap 'rm -rf "$TMP"' EXIT
     echo "// $base for Vulkan, as SPIR-V words."
     printf 'pub const num %s_SPV_WORDS = %s;\n' "$name" "$count"
     printf 'pub u32[%s] %s_SPV = [%s];\n' "$count" "$name" "$(echo "$words" | sed 's/ /, /g')"
-    # A shader with a `// variant: X` line is built a second time with X
-    # defined, for GPUs offering what X needs, which the first build never
+    # A shader with a `// variant: X` line is built again with X defined,
+    # for GPUs offering what X needs, which the first build never
     # mentions: RAY_QUERY, tracing rays where it reads shadow maps, as
-    # NAME_RQ; MESH, reading what mesh shaders give it, as NAME_MESH.
-    for variant in $(sed -n 's|^// variant: \([A-Z_]*\)$|\1|p' "$src"); do
-      case "$variant" in
-        RAY_QUERY) suffix=RQ; what="with ray queries" ;;
-        MESH) suffix=MESH; what="after mesh shaders" ;;
-        *) echo "unknown variant $variant in $src" >&2; exit 1 ;;
-      esac
+    # NAME_RQ; MESH, reading what mesh shaders give it, as NAME_MESH. A
+    # line naming several defines them all, as NAME_MESH_RQ.
+    while IFS= read -r line; do
+      suffix=""; what=""; defines=()
+      for variant in $line; do
+        case "$variant" in
+          MESH) suffix="${suffix}_MESH"; what="$what after mesh shaders" ;;
+          RAY_QUERY) suffix="${suffix}_RQ"; what="$what with ray queries" ;;
+          *) echo "unknown variant $variant in $src" >&2; exit 1 ;;
+        esac
+        defines+=("-D$variant")
+      done
+      suffix="${suffix#_}"
       out="$TMP/$base.$suffix.spv"
-      glslangValidator -V --target-env vulkan1.2 "-D$variant" -Ishaders/include "$src" -o "$out" >/dev/null
+      glslangValidator -V --target-env vulkan1.2 "${defines[@]}" -Ishaders/include "$src" -o "$out" >/dev/null
       words="$(od -An -v -tu4 "$out" | tr -s ' \n' ' ' | sed 's/^ //; s/ $//')"
       count="$(echo "$words" | wc -w | tr -d ' ')"
       echo ""
-      echo "// $base for Vulkan $what, as SPIR-V words."
+      echo "// $base for Vulkan$what, as SPIR-V words."
       printf 'pub const num %s_%s_SPV_WORDS = %s;\n' "$name" "$suffix" "$count"
       printf 'pub u32[%s] %s_%s_SPV = [%s];\n' "$count" "$name" "$suffix" "$(echo "$words" | sed 's/ /, /g')"
-    done
+    done < <(sed -n 's|^// variant: \([A-Z_ ]*\)$|\1|p' "$src")
   done
 } > "$OUT"
 fun -fmt "$OUT" >/dev/null

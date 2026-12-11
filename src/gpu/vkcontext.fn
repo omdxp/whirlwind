@@ -38,6 +38,9 @@ pub compound VkContext {
   f32 timestamp_ns;
   // What the GPU offers beyond the baseline, and so which paths it takes.
   GpuCaps caps;
+  // How many invocations the GPU prefers a mesh shader's workgroup to
+  // have, 0 when it doesn't say.
+  u32 mesh_preferred_threads;
   VkPhysicalDeviceMemoryProperties memory;
   raw* window;
   flag vsync;
@@ -277,6 +280,17 @@ fun query_caps(VkContext* c) {
     v12.features[VK12_FEATURE_BUFFER_DEVICE_ADDRESS] == VK_TRUE;
   // Clusters are drawn by mesh shaders alone, with no task shader.
   c.caps.mesh_shader = has_mesh && mesh.meshShader == VK_TRUE;
+  if c.caps.mesh_shader {
+    VkPhysicalDeviceMeshShaderPropertiesEXT limits = VkPhysicalDeviceMeshShaderPropertiesEXT{
+      sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_MESH_SHADER_PROPERTIES_EXT,
+    };
+    VkPhysicalDeviceProperties2 props = VkPhysicalDeviceProperties2{
+      sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_PROPERTIES_2,
+      pNext = &limits,
+    };
+    c.vk.GetPhysicalDeviceProperties2(c.physical, &props);
+    c.mesh_preferred_threads = limits.maxPreferredMeshWorkGroupInvocations;
+  }
 }
 
 fun create_device(VkContext* c) Result<flag, str> {
