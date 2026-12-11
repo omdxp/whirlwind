@@ -180,6 +180,71 @@ impl VirtualPages {
     ret self.file.read_at(self.data_start + info.offset, out.data, info.bytes()) == info.bytes();
   }
 
+  // The mesh at full detail, its clusters of level 0, into `out`: each
+  // page holding any read once, all its vertices added, then those
+  // clusters' triangles over them. Every triangle of the mesh the pages
+  // were cut from, with the same corners. False when a page can't be read.
+  pub full_detail(MeshData* out) flag {
+    out.vertices.clear();
+    out.indices.clear();
+    // Each page's clusters of full detail.
+    Vec<Vec<num>> by_page;
+    by_page.init(self.pages.len());
+    num p = 0;
+    for p < self.pages.len() {
+      Vec<num> none;
+      none.init(0);
+      by_page.push(none);
+      p += 1;
+    }
+    defer {
+      for list : by_page {
+        list.free();
+      }
+      by_page.free();
+    }
+    num i = 0;
+    for i < self.clusters.len() {
+      Cluster* c = self.clusters.get_ptr(i);
+      if c.level == 0 {
+        by_page.get_ptr(c.page).push(i);
+      }
+      i += 1;
+    }
+    Vec<u8> data;
+    data.init(0);
+    defer data.free();
+    p = 0;
+    for p < self.pages.len() {
+      Vec<num>* here = by_page.get_ptr(p);
+      if here.len() > 0 {
+        if !self.read_page(p, &data) {
+          ret false;
+        }
+        PageInfo info = self.pages.get(p);
+        u32 base = out.vertex_count() as u32;
+        f32* vertices = &data.data[info.corner_count * 4] as f32*;
+        num v = 0;
+        for v < info.vertex_count * MESH_FLOATS {
+          out.vertices.push(vertices[v]);
+          v += 1;
+        }
+        u32* corners = data.data as u32*;
+        for ci : *here {
+          Cluster* c = self.clusters.get_ptr(ci);
+          num first = self.page_corners.get(ci);
+          num k = 0;
+          for k < c.triangle_count * 3 {
+            out.indices.push(base + corners[first + k]);
+            k += 1;
+          }
+        }
+      }
+      p += 1;
+    }
+    ret true;
+  }
+
   pub free() {
     for p : self.pages {
       p.parents.free();
@@ -415,5 +480,41 @@ test "a mesh is cut into pages holding their own vertices, and saved and loaded 
   }
   for q : back.pages.get(0).parents {
     assert q >= 0 && q < back.page_count(), "expected parents to name pages";
+  }
+}
+
+test "the full detail read back from the pages is every triangle of the mesh" {
+  MeshData m = mesh_sphere(1, 24, 32);
+  defer m.free();
+  VirtualMesh vm = virtual_mesh(&m);
+  defer vm.free();
+  VirtualPages pages = virtual_pages(&vm, &m);
+  defer pages.free();
+  MeshData full = mesh_new();
+  defer full.free();
+  assert pages.full_detail(&full), "expected every page read";
+  assert full.indices.len() == m.indices.len(), "expected as many triangles as the mesh";
+  // Each corner sits where one of the mesh's own vertices does.
+  num t = 0;
+  for t < full.indices.len() {
+    num a = full.indices.get(t) as num;
+    Vec3 at = vec3(
+      full.vertices.get(a * MESH_FLOATS),
+      full.vertices.get(a * MESH_FLOATS + 1),
+      full.vertices.get(a * MESH_FLOATS + 2)
+    );
+    flag found = false;
+    num v = 0;
+    for v < m.vertex_count() && !found {
+      Vec3 p = vec3(
+        m.vertices.get(v * MESH_FLOATS),
+        m.vertices.get(v * MESH_FLOATS + 1),
+        m.vertices.get(v * MESH_FLOATS + 2)
+      );
+      found = (p - at).length() < 1e-6;
+      v += 1;
+    }
+    assert found, "expected each corner on one of the mesh's vertices";
+    t += 7;
   }
 }

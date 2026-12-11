@@ -1,0 +1,819 @@
+// Acceleration structures for ray queries. Every mesh, streamed terrain cell
+// and virtual mesh gets a bottom level of its own, built once at full detail
+// in the frame after it's added and then compacted; each skinned copy drawn
+// gets one refitted to its pose every frame; and a top level over every
+// copy drawn this frame is rebuilt every frame, so rays meet the world as
+// it is now, whether or not the camera sees it. All of it is recorded in one
+// pass, which the render graph orders after skinning and before anything
+// traces.
+//
+// A static bottom level is built with room to spare, its compacted size
+// written to a query by the same pass. When the frame slot that built it
+// comes round again that size is known, and it is copied into a structure
+// of exactly that size, the original freed once no frame in flight uses it.
+
+use vkcontext;
+use ..vulkan.vk;
+use std.vec;
+use std.result;
+use std.c.mem;
+use std.math;
+
+// Skinned copies a frame may trace: one for every copy it may bend.
+pub const num MAX_TRACED_BENT = 128;
+// Static bottom levels a frame may build, and so query the compacted sizes
+// of.
+const num MAX_BUILDS_A_FRAME = 256;
+
+// Where a bottom level's triangles are: a vertex every `stride` bytes from
+// `vertices` with its position in three floats at its start, and 32-bit
+// indices from `indices`, three a triangle.
+pub compound BlasInput {
+  u64 vertices;
+  u64 stride;
+  u32 vertex_count;
+  u64 indices;
+  u32 triangle_count;
+}
+
+// An acceleration structure and the buffer holding it.
+compound Accel {
+  u64 handle;
+  GpuBuffer storage;
+  u64 address;
+}
+
+// What a static bottom level has reached.
+enum BlasState {
+  // Made, waiting for the next pass to build it.
+  Waiting,
+  // Built, waiting for the size it compacts to.
+  Built,
+  // Compacted, or built where compacting isn't worth it.
+  Done,
+}
+
+compound StaticBlas {
+  Accel accel;
+  BlasInput input;
+  // Buffers made only for it to be built from, freed once it's built.
+  GpuBuffer owned_vertices;
+  GpuBuffer owned_indices;
+  u64 scratch_size;
+  BlasState state;
+}
+
+// One skinned copy's bottom level, kept from frame to frame in its slot so
+// a copy of the same mesh in the same place in the draw order is refitted
+// rather than built again.
+compound SkinnedBlas {
+  Accel accel;
+  u64 capacity;
+  u64 build_scratch;
+  u64 update_scratch;
+  // Which skinned mesh it was last built from, by where its rest vertices
+  // start, -1 when none; and its size then.
+  num source;
+  u32 vertex_count;
+  u32 triangle_count;
+}
+
+// A skinned copy to build or refit this frame.
+compound SkinnedJob {
+  num slot;
+  num source;
+  BlasInput input;
+}
+
+// A frame slot's queries of the compacted sizes of what it built, and which
+// static bottom levels they're for.
+compound CompactQueries {
+  u64 pool;
+  Vec<num> ids;
+}
+
+pub compound SceneAccel {
+  VkContext* ctx;
+  // What `add` returns indexes, nil once removed.
+  Vec<StaticBlas*> statics;
+  Vec<num> waiting;
+  SkinnedBlas[128] skinned;
+  Vec<SkinnedJob> jobs;
+  CompactQueries[2] queries;
+  // The top level, how many instances it has room for, and each frame
+  // slot's instances, written by the CPU.
+  Accel top;
+  num top_capacity;
+  u64 top_scratch;
+  GpuBuffer[2] instance_buffers;
+  num instance_capacity;
+  Vec<VkAccelerationStructureInstanceKHR> instances;
+  // Scratch memory for every build a pass records, grown as needed.
+  GpuBuffer scratch;
+}
+
+// `x` rounded up to a multiple of `to`.
+fun align_up(u64 x, u64 to) u64 {
+  ret (x + to - 1) / to * to;
+}
+
+// A triangle geometry reading `input`, opaque, so rays never call back to
+// ask whether a hit counts.
+fun triangles(BlasInput input) VkAccelerationStructureGeometryKHR {
+  ret VkAccelerationStructureGeometryKHR{
+    sType = VK_STRUCTURE_TYPE_ACCELERATION_STRUCTURE_GEOMETRY_KHR,
+    geometryType = VK_GEOMETRY_TYPE_TRIANGLES_KHR,
+    geometry = VkAccelerationStructureGeometryTrianglesDataKHR{
+      sType = VK_STRUCTURE_TYPE_ACCELERATION_STRUCTURE_GEOMETRY_TRIANGLES_DATA_KHR,
+      vertexFormat = VK_FORMAT_R32G32B32_SFLOAT,
+      vertexData = input.vertices,
+      vertexStride = input.stride,
+      maxVertex = input.vertex_count - 1,
+      indexType = VK_INDEX_TYPE_UINT32,
+      indexData = input.indices,
+      transformData = 0,
+    },
+    flags = VK_GEOMETRY_OPAQUE_BIT_KHR,
+  };
+}
+
+// A top level's geometry: the instances read from device address
+// `instances`.
+fun instance_geometry(u64 instances) VkAccelerationStructureGeometryKHR {
+  VkAccelerationStructureGeometryKHR g = VkAccelerationStructureGeometryKHR{
+    sType = VK_STRUCTURE_TYPE_ACCELERATION_STRUCTURE_GEOMETRY_KHR,
+    geometryType = VK_GEOMETRY_TYPE_INSTANCES_KHR,
+    flags = VK_GEOMETRY_OPAQUE_BIT_KHR,
+  };
+  VkAccelerationStructureGeometryInstancesDataKHR* data = &g.geometry as VkAccelerationStructureGeometryInstancesDataKHR*;
+  data.sType = VK_STRUCTURE_TYPE_ACCELERATION_STRUCTURE_GEOMETRY_INSTANCES_DATA_KHR;
+  data.pNext = nil;
+  data.arrayOfPointers = 0;
+  data.data = instances;
+  ret g;
+}
+
+fun build_info(
+  u32 kind,
+  u32 flags,
+  u32 mode,
+  VkAccelerationStructureGeometryKHR* geometry,
+  u64 src,
+  u64 dst,
+  u64 scratch
+) VkAccelerationStructureBuildGeometryInfoKHR {
+  ret VkAccelerationStructureBuildGeometryInfoKHR{
+    sType = VK_STRUCTURE_TYPE_ACCELERATION_STRUCTURE_BUILD_GEOMETRY_INFO_KHR,
+    type = kind,
+    flags = flags,
+    mode = mode,
+    srcAccelerationStructure = src,
+    dstAccelerationStructure = dst,
+    geometryCount = 1,
+    pGeometries = geometry,
+    scratchData = scratch,
+  };
+}
+
+// What a build of `info` over `count` primitives needs.
+fun build_sizes(VkContext* c, VkAccelerationStructureBuildGeometryInfoKHR* info, u32 count) VkAccelerationStructureBuildSizesInfoKHR {
+  VkAccelerationStructureBuildSizesInfoKHR sizes = VkAccelerationStructureBuildSizesInfoKHR{
+    sType = VK_STRUCTURE_TYPE_ACCELERATION_STRUCTURE_BUILD_SIZES_INFO_KHR,
+  };
+  u32 primitives = count;
+  c.vk.GetAccelerationStructureBuildSizesKHR(
+    c.device,
+    VK_ACCELERATION_STRUCTURE_BUILD_TYPE_DEVICE_KHR,
+    info,
+    &primitives,
+    &sizes
+  );
+  ret sizes;
+}
+
+// An acceleration structure of `kind` with room for `size` bytes, not yet
+// built.
+fun make_accel(VkContext* c, u32 kind, u64 size) Result<Accel, str> {
+  let storage = c.device_buffer(
+    size,
+    VK_BUFFER_USAGE_ACCELERATION_STRUCTURE_STORAGE_BIT_KHR | VK_BUFFER_USAGE_SHADER_DEVICE_ADDRESS_BIT
+  );
+  if storage.is_err() {
+    ret .Err(storage.unwrap_err());
+  }
+  Accel a = Accel{handle = 0, storage = storage.unwrap(), address = 0};
+  VkAccelerationStructureCreateInfoKHR info = VkAccelerationStructureCreateInfoKHR{
+    sType = VK_STRUCTURE_TYPE_ACCELERATION_STRUCTURE_CREATE_INFO_KHR,
+    buffer = a.storage.buffer,
+    offset = 0,
+    size = size,
+    type = kind,
+  };
+  if c.vk.CreateAccelerationStructureKHR(c.device, &info, nil, &a.handle) != 0 {
+    c.free_buffer(&a.storage);
+    ret .Err("could not create an acceleration structure");
+  }
+  VkAccelerationStructureDeviceAddressInfoKHR at = VkAccelerationStructureDeviceAddressInfoKHR{
+    sType = VK_STRUCTURE_TYPE_ACCELERATION_STRUCTURE_DEVICE_ADDRESS_INFO_KHR,
+    accelerationStructure = a.handle,
+  };
+  a.address = c.vk.GetAccelerationStructureDeviceAddressKHR(c.device, &at);
+  ret .Ok(a);
+}
+
+// Frees `a` once no frame in flight can still read it.
+fun free_accel_later(VkContext* c, Accel a) {
+  if a.handle == 0 {
+    ret;
+  }
+  c.later(fun() {
+    Accel gone = a;
+    c.vk.DestroyAccelerationStructureKHR(c.device, gone.handle, nil);
+    c.free_buffer(&gone.storage);
+  });
+}
+
+fun free_buffer_later(VkContext* c, GpuBuffer b) {
+  if b.buffer == 0 {
+    ret;
+  }
+  c.later(fun() {
+    GpuBuffer gone = b;
+    c.free_buffer(&gone);
+  });
+}
+
+// The row-major 3 by 4 transform an instance takes, from a column-major
+// 4 by 4 model matrix.
+pub fun instance_transform(f32* model, f32* out) {
+  num r = 0;
+  for r < 3 {
+    num k = 0;
+    for k < 4 {
+      out[r * 4 + k] = model[k * 4 + r];
+      k += 1;
+    }
+    r += 1;
+  }
+}
+
+pub fun scene_accel_new(VkContext* c) Result<SceneAccel*, str> {
+  SceneAccel* s = malloc(sizeof(SceneAccel));
+  s.ctx = c;
+  s.statics.init(64);
+  s.waiting.init(16);
+  s.jobs.init(8);
+  s.instances.init(256);
+  s.top = Accel{handle = 0, storage = GpuBuffer{buffer = 0}, address = 0};
+  s.top_capacity = 0;
+  s.top_scratch = 0;
+  s.instance_capacity = 0;
+  s.scratch = GpuBuffer{buffer = 0};
+  num k = 0;
+  for k < MAX_TRACED_BENT {
+    s.skinned[k] = SkinnedBlas{
+      accel = Accel{handle = 0, storage = GpuBuffer{buffer = 0}, address = 0},
+      capacity = 0,
+      source = -1,
+    };
+    k += 1;
+  }
+  num f = 0;
+  for f < FRAMES_IN_FLIGHT {
+    s.instance_buffers[f] = GpuBuffer{buffer = 0};
+    s.queries[f].ids.init(16);
+    VkQueryPoolCreateInfo info = VkQueryPoolCreateInfo{
+      sType = VK_STRUCTURE_TYPE_QUERY_POOL_CREATE_INFO,
+      queryType = VK_QUERY_TYPE_ACCELERATION_STRUCTURE_COMPACTED_SIZE_KHR,
+      queryCount = MAX_BUILDS_A_FRAME as u32,
+    };
+    if c.vk.CreateQueryPool(c.device, &info, nil, &s.queries[f].pool) != 0 {
+      ret .Err("could not create the compacted size queries");
+    }
+    f += 1;
+  }
+  ret .Ok(s);
+}
+
+impl SceneAccel {
+  // Adds a bottom level over `input`'s triangles, built by the next pass.
+  // `owned_vertices` and `owned_indices`, when not empty, were made only to
+  // build it from and are freed once it's built. Returns its id, or -1 when
+  // there's no memory for it.
+  pub add(BlasInput input, GpuBuffer owned_vertices, GpuBuffer owned_indices) num {
+    VkContext* c = self.ctx;
+    VkAccelerationStructureGeometryKHR g = triangles(input);
+    VkAccelerationStructureBuildGeometryInfoKHR info = build_info(
+      VK_ACCELERATION_STRUCTURE_TYPE_BOTTOM_LEVEL_KHR,
+      VK_BUILD_ACCELERATION_STRUCTURE_PREFER_FAST_TRACE_BIT_KHR | VK_BUILD_ACCELERATION_STRUCTURE_ALLOW_COMPACTION_BIT_KHR,
+      VK_BUILD_ACCELERATION_STRUCTURE_MODE_BUILD_KHR,
+      &g,
+      0,
+      0,
+      0
+    );
+    VkAccelerationStructureBuildSizesInfoKHR sizes = build_sizes(c, &info, input.triangle_count);
+    let made = make_accel(
+      c,
+      VK_ACCELERATION_STRUCTURE_TYPE_BOTTOM_LEVEL_KHR,
+      sizes.accelerationStructureSize
+    );
+    if made.is_err() {
+      ret -1;
+    }
+    StaticBlas* b = malloc(sizeof(StaticBlas));
+    *b = StaticBlas{
+      accel = made.unwrap(),
+      input = input,
+      owned_vertices = owned_vertices,
+      owned_indices = owned_indices,
+      scratch_size = sizes.buildScratchSize,
+      state = .Waiting,
+    };
+    num id = self.statics.len();
+    self.statics.push(b);
+    self.waiting.push(id);
+    ret id;
+  }
+
+  // Removes bottom level `id`, freed once no frame in flight reads it.
+  pub remove(num id) {
+    if id < 0 || id >= self.statics.len() {
+      ret;
+    }
+    StaticBlas* b = self.statics.get(id);
+    if b == nil {
+      ret;
+    }
+    self.statics.set(id, nil);
+    // Still waiting, it's dropped from the queue; built and waiting to
+    // compact, the query's answer is passed over.
+    num w = 0;
+    for w < self.waiting.len() {
+      if self.waiting.get(w) == id {
+        self.waiting.remove_at(w);
+      } else {
+        w += 1;
+      }
+    }
+    free_accel_later(self.ctx, b.accel);
+    free_buffer_later(self.ctx, b.owned_vertices);
+    free_buffer_later(self.ctx, b.owned_indices);
+    free(b);
+  }
+
+  // Adds a copy of bottom level `id` placed by column-major `model`, with
+  // `custom` (24 bits) handed to whatever its rays hit. Both faces of its
+  // triangles block rays.
+  pub instance(num id, f32* model, u32 custom) {
+    if id < 0 || id >= self.statics.len() || self.statics.get(id) == nil {
+      ret;
+    }
+    StaticBlas* b = self.statics.get(id);
+    // One still waiting past what this frame's pass builds isn't there to
+    // meet yet; it joins once built.
+    if b.state == .Waiting {
+      num at = 0;
+      for at < self.waiting.len() && self.waiting.get(at) != id {
+        at += 1;
+      }
+      if at >= MAX_BUILDS_A_FRAME {
+        ret;
+      }
+    }
+    self.push_instance(b.accel.address, model, custom);
+  }
+
+  push_instance(u64 address, f32* model, u32 custom) {
+    VkAccelerationStructureInstanceKHR inst;
+    instance_transform(model, &inst.transform[0]);
+    inst.custom_index_mask = (custom & 0xFFFFFF) | ((0xFF as u32) << 24);
+    u32 flags = VK_GEOMETRY_INSTANCE_TRIANGLE_FACING_CULL_DISABLE_BIT_KHR | VK_GEOMETRY_INSTANCE_FORCE_OPAQUE_BIT_KHR;
+    inst.offset_flags = flags << 24;
+    inst.accelerationStructureReference = address;
+    self.instances.push(inst);
+  }
+
+  // Adds a skinned copy in skinned slot `slot`, bent this frame into
+  // `input`'s vertices from the mesh whose rest vertices start at
+  // `source`, placed by `model`. Refitted when the slot held a copy of the
+  // same mesh last frame, built afresh otherwise.
+  pub instance_skinned(num slot, num source, BlasInput input, f32* model, u32 custom) {
+    if slot < 0 || slot >= MAX_TRACED_BENT {
+      ret;
+    }
+    SkinnedBlas* s = &self.skinned[slot];
+    flag fits = s.source == source && s.vertex_count == input.vertex_count &&
+      s.triangle_count == input.triangle_count && s.accel.handle != 0;
+    if !fits {
+      VkContext* c = self.ctx;
+      VkAccelerationStructureGeometryKHR g = triangles(input);
+      VkAccelerationStructureBuildGeometryInfoKHR info = build_info(
+        VK_ACCELERATION_STRUCTURE_TYPE_BOTTOM_LEVEL_KHR,
+        VK_BUILD_ACCELERATION_STRUCTURE_ALLOW_UPDATE_BIT_KHR | VK_BUILD_ACCELERATION_STRUCTURE_PREFER_FAST_BUILD_BIT_KHR,
+        VK_BUILD_ACCELERATION_STRUCTURE_MODE_BUILD_KHR,
+        &g,
+        0,
+        0,
+        0
+      );
+      VkAccelerationStructureBuildSizesInfoKHR sizes = build_sizes(
+        c,
+        &info,
+        input.triangle_count
+      );
+      if sizes.accelerationStructureSize > s.capacity {
+        free_accel_later(c, s.accel);
+        let made = make_accel(
+          c,
+          VK_ACCELERATION_STRUCTURE_TYPE_BOTTOM_LEVEL_KHR,
+          sizes.accelerationStructureSize
+        );
+        if made.is_err() {
+          s.accel = Accel{handle = 0, storage = GpuBuffer{buffer = 0}, address = 0};
+          s.capacity = 0;
+          s.source = -1;
+          ret;
+        }
+        s.accel = made.unwrap();
+        s.capacity = sizes.accelerationStructureSize;
+      }
+      s.build_scratch = sizes.buildScratchSize;
+      s.update_scratch = sizes.updateScratchSize;
+      // Built fresh this frame; the job says so by the source it carries.
+      s.source = -1;
+    }
+    self.jobs.push(SkinnedJob{slot = slot, source = fits ? source : -1 - source, input = input});
+    s.vertex_count = input.vertex_count;
+    s.triangle_count = input.triangle_count;
+    self.push_instance(s.accel.address, model, custom);
+  }
+
+  // How many copies this frame's top level holds so far.
+  pub instance_count() num {
+    ret self.instances.len();
+  }
+
+  // Makes sure the top level has room for this frame's copies, before any
+  // pass of the frame is recorded. Returns its handle, which a new one
+  // replaces when it grows; 0 when there's no memory for it.
+  pub prepare() u64 {
+    VkContext* c = self.ctx;
+    num wanted = max(self.instances.len(), 1);
+    if wanted > self.top_capacity {
+      // Room to grow into, so a scene adding copies doesn't rebuild it
+      // every frame.
+      num room = max(wanted + wanted / 2, 256);
+      VkAccelerationStructureGeometryKHR g = instance_geometry(0);
+      VkAccelerationStructureBuildGeometryInfoKHR info = build_info(
+        VK_ACCELERATION_STRUCTURE_TYPE_TOP_LEVEL_KHR,
+        VK_BUILD_ACCELERATION_STRUCTURE_PREFER_FAST_TRACE_BIT_KHR,
+        VK_BUILD_ACCELERATION_STRUCTURE_MODE_BUILD_KHR,
+        &g,
+        0,
+        0,
+        0
+      );
+      VkAccelerationStructureBuildSizesInfoKHR sizes = build_sizes(c, &info, room as u32);
+      free_accel_later(c, self.top);
+      let made = make_accel(
+        c,
+        VK_ACCELERATION_STRUCTURE_TYPE_TOP_LEVEL_KHR,
+        sizes.accelerationStructureSize
+      );
+      if made.is_err() {
+        self.top = Accel{handle = 0, storage = GpuBuffer{buffer = 0}, address = 0};
+        self.top_capacity = 0;
+        ret 0;
+      }
+      self.top = made.unwrap();
+      self.top_capacity = room;
+      self.top_scratch = sizes.buildScratchSize;
+    }
+    ret self.top.handle;
+  }
+
+  // The buffer holding the top level, for the render graph to order its
+  // build before what traces it.
+  pub top_buffer() u64 {
+    ret self.top.storage.buffer;
+  }
+
+  // Scratch of at least `size` bytes, aligned, for this pass's builds.
+  scratch_address(u64 size) u64 {
+    VkContext* c = self.ctx;
+    u64 wanted = size + VK_ACCELERATION_STRUCTURE_SCRATCH_ALIGNMENT;
+    if self.scratch.buffer == 0 || self.scratch.size < wanted {
+      free_buffer_later(c, self.scratch);
+      let made = c.device_buffer(
+        wanted,
+        VK_BUFFER_USAGE_STORAGE_BUFFER_BIT | VK_BUFFER_USAGE_SHADER_DEVICE_ADDRESS_BIT
+      );
+      if made.is_err() {
+        self.scratch = GpuBuffer{buffer = 0};
+        ret 0;
+      }
+      self.scratch = made.unwrap();
+    }
+    ret align_up(c.address(&self.scratch), VK_ACCELERATION_STRUCTURE_SCRATCH_ALIGNMENT);
+  }
+
+  // Copies what this frame slot built last time round into structures of
+  // the size each compacts to, now that the queries hold it.
+  compact(raw* cmd) {
+    VkContext* c = self.ctx;
+    CompactQueries* q = &self.queries[c.slot()];
+    num n = q.ids.len();
+    if n == 0 {
+      ret;
+    }
+    u64* sizes = malloc(n * 8);
+    defer free(sizes);
+    flag answered = c.vk.GetQueryPoolResults(
+      c.device,
+      q.pool,
+      0,
+      n as u32,
+      (n * 8) as u64,
+      sizes as raw*,
+      8,
+      VK_QUERY_RESULT_64_BIT | VK_QUERY_RESULT_WAIT_BIT
+    ) == 0;
+    num i = 0;
+    for i < n {
+      num id = q.ids.get(i);
+      i += 1;
+      if id >= self.statics.len() {
+        continue;
+      }
+      StaticBlas* b = self.statics.get(id);
+      if b == nil || b.state != .Built {
+        continue;
+      }
+      b.state = .Done;
+      if !answered || sizes[i - 1] == 0 || sizes[i - 1] >= b.accel.storage.size {
+        continue;
+      }
+      let made = make_accel(c, VK_ACCELERATION_STRUCTURE_TYPE_BOTTOM_LEVEL_KHR, sizes[i - 1]);
+      if made.is_err() {
+        continue;
+      }
+      Accel small = made.unwrap();
+      VkCopyAccelerationStructureInfoKHR copy = VkCopyAccelerationStructureInfoKHR{
+        sType = VK_STRUCTURE_TYPE_COPY_ACCELERATION_STRUCTURE_INFO_KHR,
+        src = b.accel.handle,
+        dst = small.handle,
+        mode = VK_COPY_ACCELERATION_STRUCTURE_MODE_COMPACT_KHR,
+      };
+      c.vk.CmdCopyAccelerationStructureKHR(cmd, &copy);
+      free_accel_later(c, b.accel);
+      b.accel = small;
+    }
+    q.ids.clear();
+  }
+
+  // Records this frame's builds: compacting what's ready, every bottom
+  // level waiting and every skinned copy, then the top level over this
+  // frame's copies. Copies added after `prepare` past the room it made are
+  // left out.
+  pub record() {
+    VkContext* c = self.ctx;
+    raw* cmd = c.cmd();
+    u32 build = VK_PIPELINE_STAGE_ACCELERATION_STRUCTURE_BUILD_BIT_KHR;
+    u32 both = VK_ACCESS_ACCELERATION_STRUCTURE_READ_BIT_KHR | VK_ACCESS_ACCELERATION_STRUCTURE_WRITE_BIT_KHR;
+    // Scratch and structures last frame's builds may still be using.
+    c.memory_barrier(cmd, both, both, build, build);
+    self.compact(cmd);
+    // The compacted copies are read by the top level's build.
+    c.memory_barrier(cmd, both, both, build, build);
+    CompactQueries* q = &self.queries[c.slot()];
+    c.vk.CmdResetQueryPool(cmd, q.pool, 0, MAX_BUILDS_A_FRAME as u32);
+
+    // Every bottom level, static and skinned, in one call, each with its
+    // own stretch of scratch.
+    num statics = min(self.waiting.len(), MAX_BUILDS_A_FRAME);
+    num total = statics + self.jobs.len();
+    if total > 0 {
+      VkAccelerationStructureGeometryKHR* geometries = malloc(
+        total * sizeof(VkAccelerationStructureGeometryKHR)
+      );
+      defer free(geometries);
+      VkAccelerationStructureBuildGeometryInfoKHR* infos = malloc(
+        total * sizeof(VkAccelerationStructureBuildGeometryInfoKHR)
+      );
+      defer free(infos);
+      VkAccelerationStructureBuildRangeInfoKHR* ranges = malloc(
+        total * sizeof(VkAccelerationStructureBuildRangeInfoKHR)
+      );
+      defer free(ranges);
+      VkAccelerationStructureBuildRangeInfoKHR** range_ptrs = malloc(total * 8);
+      defer free(range_ptrs);
+      u64 scratch_total = 0;
+      u64* offsets = malloc(total * 8);
+      defer free(offsets);
+      num k = 0;
+      for k < total {
+        u64 need = 0;
+        if k < statics {
+          need = self.statics.get(self.waiting.get(k)).scratch_size;
+        } else {
+          SkinnedJob j = self.jobs.get(k - statics);
+          SkinnedBlas* s = &self.skinned[j.slot];
+          need = j.source >= 0 ? s.update_scratch : s.build_scratch;
+        }
+        offsets[k] = scratch_total;
+        scratch_total = align_up(
+          scratch_total + need,
+          VK_ACCELERATION_STRUCTURE_SCRATCH_ALIGNMENT
+        );
+        k += 1;
+      }
+      u64 base = self.scratch_address(scratch_total);
+      if base != 0 {
+        Vec<u64> queried;
+        queried.init(statics);
+        defer queried.free();
+        k = 0;
+        for k < total {
+          BlasInput input;
+          u32 flags = 0;
+          u32 mode = VK_BUILD_ACCELERATION_STRUCTURE_MODE_BUILD_KHR;
+          u64 src = 0;
+          u64 dst = 0;
+          if k < statics {
+            StaticBlas* b = self.statics.get(self.waiting.get(k));
+            input = b.input;
+            flags = VK_BUILD_ACCELERATION_STRUCTURE_PREFER_FAST_TRACE_BIT_KHR | VK_BUILD_ACCELERATION_STRUCTURE_ALLOW_COMPACTION_BIT_KHR;
+            dst = b.accel.handle;
+            queried.push(dst);
+          } else {
+            SkinnedJob j = self.jobs.get(k - statics);
+            SkinnedBlas* s = &self.skinned[j.slot];
+            input = j.input;
+            flags = VK_BUILD_ACCELERATION_STRUCTURE_ALLOW_UPDATE_BIT_KHR | VK_BUILD_ACCELERATION_STRUCTURE_PREFER_FAST_BUILD_BIT_KHR;
+            dst = s.accel.handle;
+            if j.source >= 0 {
+              mode = VK_BUILD_ACCELERATION_STRUCTURE_MODE_UPDATE_KHR;
+              src = dst;
+            }
+            s.source = j.source >= 0 ? j.source : -1 - j.source;
+          }
+          geometries[k] = triangles(input);
+          infos[k] = build_info(
+            VK_ACCELERATION_STRUCTURE_TYPE_BOTTOM_LEVEL_KHR,
+            flags,
+            mode,
+            &geometries[k],
+            src,
+            dst,
+            base + offsets[k]
+          );
+          ranges[k] = VkAccelerationStructureBuildRangeInfoKHR{
+            primitiveCount = input.triangle_count,
+            primitiveOffset = 0,
+            firstVertex = 0,
+            transformOffset = 0,
+          };
+          range_ptrs[k] = &ranges[k];
+          k += 1;
+        }
+        c.vk.CmdBuildAccelerationStructuresKHR(cmd, total as u32, infos, range_ptrs);
+        c.memory_barrier(cmd, both, both, build, build);
+        // What compacting each static one would leave, read back when this
+        // frame slot comes round again.
+        if statics > 0 {
+          c.vk.CmdWriteAccelerationStructuresPropertiesKHR(
+            cmd,
+            statics as u32,
+            queried.data,
+            VK_QUERY_TYPE_ACCELERATION_STRUCTURE_COMPACTED_SIZE_KHR,
+            q.pool,
+            0
+          );
+        }
+        k = 0;
+        for k < statics {
+          num id = self.waiting.get(k);
+          StaticBlas* b = self.statics.get(id);
+          b.state = .Built;
+          q.ids.push(id);
+          free_buffer_later(c, b.owned_vertices);
+          free_buffer_later(c, b.owned_indices);
+          b.owned_vertices = GpuBuffer{buffer = 0};
+          b.owned_indices = GpuBuffer{buffer = 0};
+          k += 1;
+        }
+        num left = 0;
+        for left < statics {
+          self.waiting.remove_at(0);
+          left += 1;
+        }
+      }
+    }
+    self.jobs.clear();
+
+    // The top level over this frame's copies.
+    num count = min(self.instances.len(), self.top_capacity);
+    if self.top.handle != 0 {
+      num slot = c.slot();
+      if self.instance_buffers[slot].buffer == 0 || self.instance_capacity < count {
+        num room = max(count + count / 2, 256);
+        // Each frame slot's buffer is replaced as it comes round.
+        num f = 0;
+        for f < FRAMES_IN_FLIGHT {
+          free_buffer_later(c, self.instance_buffers[f]);
+          self.instance_buffers[f] = GpuBuffer{buffer = 0};
+          f += 1;
+        }
+        self.instance_capacity = room;
+      }
+      if self.instance_buffers[slot].buffer == 0 {
+        let made = c.host_buffer(
+          (self.instance_capacity * sizeof(VkAccelerationStructureInstanceKHR)) as u64,
+          c.build_input_usage(0)
+        );
+        if made.is_err() {
+          self.instances.clear();
+          ret;
+        }
+        self.instance_buffers[slot] = made.unwrap();
+      }
+      GpuBuffer* ib = &self.instance_buffers[slot];
+      if count > 0 {
+        memcpy(
+          ib.mapped,
+          self.instances.data as raw*,
+          count * sizeof(VkAccelerationStructureInstanceKHR)
+        );
+      }
+      u64 base = self.scratch_address(self.top_scratch);
+      if base != 0 {
+        VkAccelerationStructureGeometryKHR g = instance_geometry(c.address(ib));
+        VkAccelerationStructureBuildGeometryInfoKHR info = build_info(
+          VK_ACCELERATION_STRUCTURE_TYPE_TOP_LEVEL_KHR,
+          VK_BUILD_ACCELERATION_STRUCTURE_PREFER_FAST_TRACE_BIT_KHR,
+          VK_BUILD_ACCELERATION_STRUCTURE_MODE_BUILD_KHR,
+          &g,
+          0,
+          self.top.handle,
+          base
+        );
+        VkAccelerationStructureBuildRangeInfoKHR range = VkAccelerationStructureBuildRangeInfoKHR{
+          primitiveCount = count as u32,
+          primitiveOffset = 0,
+          firstVertex = 0,
+          transformOffset = 0,
+        };
+        VkAccelerationStructureBuildRangeInfoKHR* range_ptr = &range;
+        c.vk.CmdBuildAccelerationStructuresKHR(cmd, 1, &info, &range_ptr);
+      }
+    }
+    self.instances.clear();
+  }
+
+  pub free() {
+    VkContext* c = self.ctx;
+    num i = 0;
+    for i < self.statics.len() {
+      if self.statics.get(i) != nil {
+        self.remove(i);
+      }
+      i += 1;
+    }
+    num k = 0;
+    for k < MAX_TRACED_BENT {
+      free_accel_later(c, self.skinned[k].accel);
+      k += 1;
+    }
+    free_accel_later(c, self.top);
+    free_buffer_later(c, self.scratch);
+    num f = 0;
+    for f < FRAMES_IN_FLIGHT {
+      free_buffer_later(c, self.instance_buffers[f]);
+      u64 pool = self.queries[f].pool;
+      c.later(fun() {
+        c.vk.DestroyQueryPool(c.device, pool, nil);
+      });
+      self.queries[f].ids.free();
+      f += 1;
+    }
+    self.statics.free();
+    self.waiting.free();
+    self.jobs.free();
+    self.instances.free();
+    free(self);
+  }
+}
+
+test "an instance's transform is its model matrix's first three rows" {
+  // Column-major: column k holds elements k*4 .. k*4+3, translation last.
+  f32[16] model = [1, 2, 3, 0, 4, 5, 6, 0, 7, 8, 9, 0, 10, 11, 12, 1];
+  f32[12] out;
+  instance_transform(&model[0], &out[0]);
+  f32[12] want = [1, 4, 7, 10, 2, 5, 8, 11, 3, 6, 9, 12];
+  num i = 0;
+  for i < 12 {
+    assert out[i] == want[i], "expected the row-major 3 by 4 rows";
+    i += 1;
+  }
+}
