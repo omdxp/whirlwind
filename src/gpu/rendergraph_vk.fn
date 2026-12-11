@@ -96,6 +96,12 @@ fun access_of(RgAccess a) u32 {
     .DepthWrite -> {
       ret VK_ACCESS_DEPTH_STENCIL_ATTACHMENT_READ_BIT | VK_ACCESS_DEPTH_STENCIL_ATTACHMENT_WRITE_BIT;
     }
+    .BuildInput -> { ret VK_ACCESS_SHADER_READ_BIT; }
+    // An update reads the structure it rewrites.
+    .Build -> {
+      ret VK_ACCESS_ACCELERATION_STRUCTURE_READ_BIT_KHR | VK_ACCESS_ACCELERATION_STRUCTURE_WRITE_BIT_KHR;
+    }
+    .Traced -> { ret VK_ACCESS_ACCELERATION_STRUCTURE_READ_BIT_KHR; }
   }
   ret 0;
 }
@@ -115,6 +121,9 @@ fun stage_of(RgAccess a) u32 {
     .DepthWrite -> {
       ret VK_PIPELINE_STAGE_EARLY_FRAGMENT_TESTS_BIT | VK_PIPELINE_STAGE_LATE_FRAGMENT_TESTS_BIT;
     }
+    .BuildInput -> { ret VK_PIPELINE_STAGE_ACCELERATION_STRUCTURE_BUILD_BIT_KHR; }
+    .Build -> { ret VK_PIPELINE_STAGE_ACCELERATION_STRUCTURE_BUILD_BIT_KHR; }
+    .Traced -> { ret VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT | VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT; }
   }
   ret VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT;
 }
@@ -269,6 +278,18 @@ impl VkRenderGraph {
 
   pub compute_reads(num pass, num image) {
     self.graph.compute_reads(pass, image);
+  }
+
+  pub builds_from(num pass, num buffer) {
+    self.graph.builds_from(pass, buffer);
+  }
+
+  pub builds(num pass, num buffer) {
+    self.graph.builds(pass, buffer);
+  }
+
+  pub traces(num pass, num buffer) {
+    self.graph.traces(pass, buffer);
   }
 
   // The Vulkan image behind graph image `i`.
