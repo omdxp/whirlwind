@@ -125,9 +125,15 @@ fun write_template(str dir, str name, str root) str {
     `[[exe]]
     `name = "{str}"
     `path = "src/main.fn"
+    `
+    `# The same game served to players with no window, for a machine of its own.
+    `[[exe]]
+    `name = "{str}_server"
+    `path = "src/server.fn"
     ``,
     name,
     root,
+    name,
     name
   );
   defer free(toml);
@@ -149,6 +155,22 @@ fun write_template(str dir, str name, str root) str {
     name
   );
   defer free(main_fn);
+  str server_fn = format(
+    `// {str}'s dedicated server: the same scene, served to players with no
+    `// window. ``ww serve`` builds and runs it; players join with
+    `// ``ww run -join HOST:4040``.
+    `
+    `use deps.whirlwind.src.whirlwind.game;
+    `
+    `fun main(str[] args) num {
+    `  GameDesc game = game_desc("{str}", "scenes/main.toml");
+    `  ret game_serve_main(&game, args);
+    `}
+    ``,
+    name,
+    name
+  );
+  defer free(server_fn);
   str readme = format(
     `# {str}
     `
@@ -157,6 +179,11 @@ fun write_template(str dir, str name, str root) str {
     `- ``ww run`` cooks the models under assets/, builds the game and plays it.
     `  Options after it go to the game: ``ww run -frames 600 -shot last.png``
     `  stops after 600 frames and saves the last.
+    `- ``ww run -host`` plays it and hosts it for others on port 4040;
+    `  ``ww run -join HOST:4040`` joins a host. ``ww serve`` runs the dedicated
+    `  server, the same game with no window, which players join the same way.
+    `  With ``-directory HOST:PORT``, a host or server is listed in a ``ww
+    `  directory`` and players find it there by ``-name``.
     `- ``ww cook`` only cooks the models.
     `- scenes/main.toml is the level and who it's played as. Save it while
     `  the game runs to see the change.
@@ -176,6 +203,8 @@ fun write_template(str dir, str name, str root) str {
   texts.push(toml);
   paths.push("src/main.fn");
   texts.push(main_fn);
+  paths.push("src/server.fn");
+  texts.push(server_fn);
   paths.push("src/play.fn");
   texts.push(PLAY_FN);
   paths.push("scenes/main.toml");
@@ -196,8 +225,8 @@ fun write_template(str dir, str name, str root) str {
 }
 
 // The new game's gameplay.
-const str PLAY_FN = `// What makes this game: the player starts over with R, and the highest
-`// they've climbed shows under the title.
+const str PLAY_FN = `// What makes this game: playing alone, the player starts over with R, and
+`// the highest they've climbed shows under the title.
 `
 `use deps.whirlwind.src.whirlwind.game;
 `use deps.whirlwind.src.whirlwind.keys;
@@ -219,17 +248,18 @@ const str PLAY_FN = `// What makes this game: the player starts over with R, and
 `
 `  step(Game* g, f32 dt) {
 `    _ = dt;
-`    if g.key_down(KEY_R) {
+`    // Played together, the server owns where the player is.
+`    if !g.online() && g.key_down(KEY_R) {
 `      g.player.reset(g.physics, g.scene.spawn, vec3_splat(0));
 `    }
 `    self.highest = max(self.highest, g.player_position().y());
 `  }
 `
 `  draw(Game* g) {
-`    str line = format("highest climb {f32} m; R starts over", self.highest);
+`    str line = format("highest climb {f32} m", self.highest);
 `    defer free(line);
 `    g.note(line);
-`    g.note("WASD walks, the arrows turn, space jumps");
+`    g.note("WASD walks, the arrows turn, space jumps, R starts over alone");
 `  }
 `}
 ``;
@@ -380,9 +410,10 @@ pub fun cook_project() num {
   ret cooked;
 }
 
-// The project's program name: its first [[exe]], else its package's name.
-// "" when there's no fun.toml here, or it names neither.
-pub fun project_program() str {
+// The project's game: its first program whose name doesn't end
+// `_server`, else its package's name; or, with `server`, its first program
+// whose name does. "" when there's no fun.toml here, or it names none.
+pub fun project_program(flag server) str {
   if !exists("fun.toml") {
     ret "";
   }
@@ -392,8 +423,14 @@ pub fun project_program() str {
   defer doc.free();
   Vec<TomlTable> exes = doc.array("exe");
   defer exes.free();
-  if exes.len() > 0 && len(exes.get(0).get_str("name")) > 0 {
-    ret exes.get(0).get_str("name");
+  for t : exes {
+    str name = t.get_str("name");
+    if len(name) > 0 && ends_with(name, "_server") == server {
+      ret name;
+    }
+  }
+  if server {
+    ret "";
   }
   let package = doc.table("package");
   if package.is_some() {
@@ -454,12 +491,19 @@ fun run_through(Vec<str>* argv) num {
   ret code;
 }
 
-// `ww run`: cooks the project's models, builds it with `fun build`, puts
-// the engine's files beside it, and plays it with `args`. Its exit code.
-pub fun run_project(Vec<str>* args) num {
-  str program = project_program();
+// `ww run`, or `ww serve` with `server`: cooks the project's models,
+// builds it with `fun build`, puts the engine's files beside it, and runs
+// the game, or its dedicated server, with `args`. Its exit code.
+pub fun run_project(Vec<str>* args, flag server) num {
+  str program = project_program(server);
   if len(program) == 0 {
-    println("ww: run plays the game in this directory, and there's no fun.toml here naming one");
+    if server {
+      println(
+        "ww: serve runs the game's server, and this game's fun.toml names no program ending _server"
+      );
+    } else {
+      println("ww: run plays the game in this directory, and there's no fun.toml here naming one");
+    }
     ret 1;
   }
   str root = engine_root();
