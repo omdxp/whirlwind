@@ -1,10 +1,12 @@
 #!/usr/bin/env bash
 # Runs one ww scene headless in CI, saving its last frame to the file given
-# after -shot. Linux draws under a virtual display. Hosted macOS runners have
-# no GPU OpenGL can use, so ww exits 3 there and the scene is skipped.
+# after -shot, or `ww run` in a game's directory. Linux draws under a
+# virtual display. Hosted macOS runners have no GPU OpenGL can use, so ww
+# exits 3 there and the scene is skipped.
 set -euo pipefail
 
-ww=./fun-out/bin/ww
+# WW names another ww, as a game's directory needs.
+ww="${WW:-./fun-out/bin/ww}"
 [ -x "$ww.exe" ] && ww="$ww.exe"
 
 status=0

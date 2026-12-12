@@ -1,42 +1,22 @@
 // `ww walk`: a fox walking a level in third person, the level read from a
 // scene file (assets/scenes/walk.toml: stairs up to a platform, a ramp
-// down, crates to shove). It looks about standing still,
-// and walks or runs by how fast it goes. WASD walks, the arrows turn the
-// camera, space jumps. Left alone, it walks itself round the level.
-// Saving the scene file while it runs rebuilds the level in place. How it
-// plays comes from walkplay.fn; with `-hot` that is loaded from the
-// library fun.toml builds from it, and `fun build` swaps it in while the
-// walk runs.
+// down, crates to shove). It looks about standing still, and walks or runs
+// by how fast it goes. WASD walks, the arrows turn the camera, space jumps.
+// Left alone, it walks itself round the level. It plays on the engine's
+// game runtime, so saving the scene file while it runs rebuilds the level
+// in place. How it moves comes from walkplay.fn; with `-hot` that is
+// loaded from the library fun.toml builds from it, and `fun build` swaps it
+// in while the walk runs.
 
-use ..whirlwind.types;
-use ..whirlwind.gfx;
-use ..whirlwind.gfx_host;
-use ..whirlwind.app;
-use ..whirlwind.color;
-use ..whirlwind.hud;
 use ..whirlwind.vmath;
-use ..whirlwind.mesh;
-use ..whirlwind.keys;
-use ..whirlwind.input;
-use ..whirlwind.physics;
-use ..whirlwind.physics_host;
-use ..whirlwind.physics_jolt;
-use ..whirlwind.character;
-use ..whirlwind.scene;
-use ..whirlwind.animation;
-use ..whirlwind.model;
-use ..whirlwind.gltf;
-use ..whirlwind.scene3d;
-use ..whirlwind.scene3d_host;
-use fox;
-use ..whirlwind.watch;
+use ..whirlwind.game;
 use ..whirlwind.hotlib;
+use ..whirlwind.app;
 use walk_rules;
 use walkplay;
 use std.math;
 use std.io;
 use std.string;
-use std.vec;
 use std.c.mem;
 
 pub compound WalkStats {
@@ -48,73 +28,21 @@ pub compound WalkStats {
   str error;
 }
 
-// A box in the level: still, or a crate the walker can shove.
-pub compound Block {
-  BodyId body;
-  Vec3 half;
-  Vec3 color;
-  flag moves;
-}
-
-// Adds every box of `scene` to the world, and to `level` to draw.
-pub fun build_scene(PhysicsEngine* p, Scene* scene, Vec<Block>* level) {
-  for b : scene.boxes {
-    Vec3 half = b.size.scale(0.5);
-    BodyDesc d = body_desc(.Box(half), b.at, b.moves ? .Dynamic : .Static);
-    d.rotation = b.rotation();
-    d.friction = b.friction;
-    d.mass = b.mass;
-    level.push(Block{body = p.add(d), half = half, color = b.color, moves = b.moves});
-  }
-}
-
-// The level's bodies, and room to read where they are each frame.
-compound Poses {
-  BodyId* ids;
-  Vec3* positions;
-  Quat* rotations;
-}
-
-// Sizes `poses` to `level` and takes its bodies.
-fun poses_fill(Poses* poses, Vec<Block>* level) {
-  free(poses.ids);
-  free(poses.positions);
-  free(poses.rotations);
-  num n = max(level.len(), 1);
-  poses.ids = malloc(n * sizeof(BodyId));
-  poses.positions = malloc(n * sizeof(Vec3));
-  poses.rotations = malloc(n * sizeof(Quat));
-  num i = 0;
-  for i < level.len() {
-    poses.ids[i] = level.get_ptr(i).body;
-    i += 1;
-  }
-}
-
-// Swaps the level for the scene saved at `path`, leaving it as it was when
-// the file doesn't read; why it didn't, or "".
-fun reload_scene(
-  PhysicsEngine* p,
-  str path,
-  Scene* scene,
-  Vec<Block>* level,
-  Poses* poses
-) str {
-  let next = scene_load(path);
-  if next.is_err() {
-    ret next.unwrap_err();
-  }
-  num i = 0;
-  for i < level.len() {
-    p.remove(level.get_ptr(i).body);
-    i += 1;
-  }
-  level.clear();
-  scene.free();
-  *scene = next.unwrap();
-  build_scene(p, scene, level);
-  poses_fill(poses, level);
-  ret "";
+// The walk's gameplay: the rules it moves by, and, until someone takes the
+// keys, the tour it walks itself round.
+compound Walk {
+  flag hot;
+  HotLibrary gameplay;
+  WalkRules rules;
+  // Why the loaded gameplay couldn't be read, or "".
+  str play_note;
+  num stop;
+  num reached;
+  flag steered;
+  // Seconds it has wanted to move but barely has: it jumps once stuck.
+  f32 stuck;
+  // The scene reload last seen, to start the tour again after one.
+  num reloads;
 }
 
 // Reads the rules from the loaded gameplay library; why it couldn't, or "".
@@ -131,6 +59,88 @@ fun hot_rules(HotLibrary* gameplay, WalkRules* rules) str {
   let filler = fill.unwrap() as fun(WalkRules*) void;
   filler(rules);
   ret "";
+}
+
+impl Walk as Gameplay {
+  start(Game* g) {
+    // Looking along the level's first stretch.
+    g.yaw = 0.5;
+  }
+
+  step(Game* g, f32 dt) {
+    if self.hot && self.gameplay.reload_if_changed(g.time()) {
+      self.play_note = hot_rules(&self.gameplay, &self.rules);
+    }
+    g.scene.player.walk_speed = self.rules.walk_speed;
+    g.scene.player.jump_speed = self.rules.jump_speed;
+    g.scene.player.grip = self.rules.grip;
+    g.scene.player.turn_speed = self.rules.turn_speed;
+    g.scene.player.camera_distance = self.rules.camera_distance;
+    g.scene.player.camera_height = self.rules.camera_height;
+    if g.reloads != self.reloads {
+      self.reloads = g.reloads;
+      self.stop = 0;
+    }
+    PlayerControl c = g.control;
+    if c.wish.length() > 0 || c.jump || c.turn != 0 {
+      self.steered = true;
+    }
+    if self.steered || g.scene.tour.len() == 0 {
+      ret;
+    }
+    Vec3 at = g.player_position();
+    Vec3 to = g.scene.tour.get(self.stop % g.scene.tour.len()) - at;
+    Vec3 flat = vec3(to.x(), 0, to.z());
+    if flat.length() < 0.6 {
+      self.stop = (self.stop + 1) % g.scene.tour.len();
+      self.reached += 1;
+    }
+    g.control.wish = flat.length() > 0.01 ? flat.normalize() : vec3_splat(0);
+    f32 moving = vec3(g.player.velocity.x(), 0, g.player.velocity.z()).length();
+    self.stuck = moving < 0.5 ? self.stuck + dt : 0;
+    if self.stuck > 0.5 {
+      g.control.jump = true;
+      self.stuck = 0;
+    }
+    // The camera swings round behind the way it walks.
+    if flat.length() > 0.5 && dt > 0 {
+      f32 heading = atan2_f32(flat.x(), 0 - flat.z());
+      f32 turn = heading - g.yaw;
+      for turn > 3.14159 {
+        turn -= 6.28318;
+      }
+      for turn < -3.14159 {
+        turn += 6.28318;
+      }
+      g.control.turn = turn * min(1, 2 * dt) / dt;
+    }
+  }
+
+  draw(Game* g) {
+    str state = format(
+      "{str}, {str}, {str}, {num} stops reached",
+      g.moves != nil ? g.moves.state_name() : "boxed",
+      g.player.grounded(g.physics) ? "on the ground" : "in the air",
+      self.steered ? "you steer" : "walking itself",
+      self.reached
+    );
+    defer free(state);
+    g.note(state);
+    if len(self.gameplay.error) > 0 {
+      g.note(self.gameplay.error);
+    } elif len(self.play_note) > 0 {
+      g.note(self.play_note);
+    } elif self.hot {
+      str build = format(
+        "WASD walks, arrows turn, space jumps; gameplay build {num}",
+        self.gameplay.generation
+      );
+      defer free(build);
+      g.note(build);
+    } else {
+      g.note("WASD walks, arrows turn, space jumps");
+    }
+  }
 }
 
 // Runs the scene: `frames` above zero stops it after that many,
@@ -150,30 +160,22 @@ pub fun run_walk(
     at = vec3_splat(0),
     error = ""
   };
-  PhysicsEngine* p = malloc(sizeof(PhysicsEngine));
-  defer free(p);
-  str failed = physics_open(p, 1024);
-  if len(failed) > 0 {
-    stats.frames = NO_WINDOW;
-    stats.error = failed;
-    ret stats;
-  }
-  defer physics_close(p);
-  WalkRules* rules = malloc(sizeof(WalkRules));
-  defer free(rules);
-  walk_rules_fill(rules);
-  HotLibrary* gameplay = malloc(sizeof(HotLibrary));
-  defer free(gameplay);
-  *gameplay = hot_library("walkplay");
-  defer gameplay.free();
-  // Why the loaded gameplay couldn't be read, or "".
-  str* play_note = malloc(sizeof(str));
-  defer free(play_note);
-  *play_note = "";
+  Walk* walk = malloc(sizeof(Walk));
+  defer free(walk);
+  walk.hot = hot;
+  walk.gameplay = hot_library("walkplay");
+  defer walk.gameplay.free();
+  walk.play_note = "";
+  walk.stop = 0;
+  walk.reached = 0;
+  walk.steered = false;
+  walk.stuck = 0;
+  walk.reloads = 0;
+  walk_rules_fill(&walk.rules);
   if hot {
-    str loaded_play = gameplay.load();
+    str loaded_play = walk.gameplay.load();
     if len(loaded_play) == 0 {
-      loaded_play = hot_rules(gameplay, rules);
+      loaded_play = hot_rules(&walk.gameplay, &walk.rules);
     }
     if len(loaded_play) > 0 {
       stats.frames = NO_WINDOW;
@@ -182,253 +184,12 @@ pub fun run_walk(
       ret stats;
     }
   }
-  GfxHost* host = malloc(sizeof(GfxHost));
-  defer free(host);
-  str opened = gfx_open(host, "vulkan", 1280, 720, "Whirlwind walk", !uncapped);
-  if len(opened) > 0 {
-    stats.frames = NO_WINDOW;
-    stats.error = opened;
-    ret stats;
-  }
-  str why = "";
-  SceneRenderer* r = scene3d_open(host, &why);
-  if r == nil {
-    host.close();
-    stats.frames = NO_WINDOW;
-    stats.error = why;
-    ret stats;
-  }
-  MeshData cube_data = mesh_cube(1);
-  defer cube_data.free();
-  let c = r.upload_mesh(&cube_data);
-  if c.is_err() {
-    host.close();
-    stats.frames = NO_WINDOW;
-    stats.error = "could not upload the meshes";
-    ret stats;
-  }
-  MeshId cube = c.unwrap();
-  Fox* fox = malloc(sizeof(Fox));
-  defer free(fox);
-  str fox_failed = fox_load(r, fox);
-  if len(fox_failed) > 0 {
-    host.close();
-    stats.frames = NO_WINDOW;
-    stats.error = fox_failed;
-    ret stats;
-  }
-  Animator* moves = malloc(sizeof(Animator));
-  defer free(moves);
-  *moves = fox.animator();
-  defer moves.free();
-  Mat4* skin = fox.skin_buffer();
-  defer free(skin);
-
-  let loaded_scene = scene_load(scene_path);
-  if loaded_scene.is_err() {
-    host.close();
-    stats.frames = NO_WINDOW;
-    stats.error = loaded_scene.unwrap_err();
-    ret stats;
-  }
-  Scene* scene = malloc(sizeof(Scene));
-  defer free(scene);
-  *scene = loaded_scene.unwrap();
-  defer scene.free();
-  Vec<Block>* level = malloc(sizeof(Vec<Block>));
-  defer free(level);
-  level.init(64);
-  defer level.free();
-  build_scene(p, scene, level);
-  Walker* walker = malloc(sizeof(Walker));
-  defer free(walker);
-  CharacterDesc fox_body = character_desc(scene.spawn);
-  fox_body.height = 1;
-  fox_body.radius = 0.3;
-  *walker = walker_with(p, fox_body);
-  // The way it last walked, kept while it stands.
-  f32* facing = malloc(sizeof(f32));
-  defer free(facing);
-  *facing = 3.14159;
-  Vec<Vec3>* stops = &scene.tour;
-  // Kept between frames behind pointers: the closures get copies of what
-  // they capture.
-  num* stop = malloc(sizeof(num));
-  defer free(stop);
-  *stop = 0;
-  num* reached = malloc(sizeof(num));
-  defer free(reached);
-  *reached = 0;
-  // The camera's heading round the walker, and whether a person steers.
-  f32* yaw = malloc(sizeof(f32));
-  defer free(yaw);
-  *yaw = 0.5;
-  flag* steered = malloc(sizeof(flag));
-  defer free(steered);
-  *steered = false;
-  // Seconds it has wanted to move but barely has: it jumps once stuck.
-  f32* stuck = malloc(sizeof(f32));
-  defer free(stuck);
-  *stuck = 0;
-  Poses* poses = malloc(sizeof(Poses));
-  defer free(poses);
-  *poses = Poses{ids = nil, positions = nil, rotations = nil};
-  poses_fill(poses, level);
-  defer free(poses.ids);
-  defer free(poses.positions);
-  defer free(poses.rotations);
-  FileWatch* watch = malloc(sizeof(FileWatch));
-  defer free(watch);
-  *watch = file_watch(scene_path);
-  // Why the last save of the scene didn't load, shown until one does.
-  str* note = malloc(sizeof(str));
-  defer free(note);
-  *note = "";
-  Gfx gfx = host.gfx();
-
-  let on_step = fun(f32 dt) {
-    if hot && gameplay.reload_if_changed(gfx.time()) {
-      *play_note = hot_rules(gameplay, rules);
-    }
-    walker.speed = rules.walk_speed;
-    walker.jump_speed = rules.jump_speed;
-    walker.grip = rules.grip;
-    if watch.changed(gfx.time()) {
-      str why_not = reload_scene(p, scene_path, scene, level, poses);
-      if len(*note) > 0 {
-        free(*note);
-      }
-      *note = why_not;
-      *stop = 0;
-    }
-    *yaw += key_axis(gfx, KEY_RIGHT, KEY_LEFT) * rules.turn_speed * dt;
-    f32 ahead = key_axis(gfx, KEY_W, KEY_S);
-    f32 aside = key_axis(gfx, KEY_D, KEY_A);
-    flag jump = gfx.key_down(KEY_SPACE);
-    if ahead != 0 || aside != 0 || jump {
-      *steered = true;
-    }
-    // Walking is relative to where the camera looks.
-    Vec3 forward = vec3(sin(*yaw as f64) as f32, 0, 0 - (cos(*yaw as f64) as f32));
-    Vec3 right = vec3(0 - forward.z(), 0, forward.x());
-    Vec3 wish = forward.scale(ahead) + right.scale(aside);
-    Vec3 at = walker.position(p);
-    if !*steered && stops.len() > 0 {
-      Vec3 to = stops.get(*stop % stops.len()) - at;
-      Vec3 flat = vec3(to.x(), 0, to.z());
-      if flat.length() < 0.6 {
-        *stop = (*stop + 1) % stops.len();
-        *reached += 1;
-      }
-      wish = flat.length() > 0.01 ? flat.normalize() : vec3_splat(0);
-      f32 moving = vec3(walker.velocity.x(), 0, walker.velocity.z()).length();
-      *stuck = moving < 0.5 ? *stuck + dt : 0;
-      if *stuck > 0.5 {
-        jump = true;
-        *stuck = 0;
-      }
-      // The camera swings round behind the way it walks.
-      if flat.length() > 0.5 {
-        f32 heading = atan2_f32(flat.x(), 0 - flat.z());
-        f32 turn = heading - *yaw;
-        for turn > 3.14159 {
-          turn -= 6.28318;
-        }
-        for turn < -3.14159 {
-          turn += 6.28318;
-        }
-        *yaw += turn * min(1, 2 * dt);
-      }
-    }
-    walker.step(p, wish, jump, dt);
-    p.step(dt);
-    moves.set(
-      "speed",
-      vec3(walker.velocity.x(), 0, walker.velocity.z()).length()
-    );
-    moves.update(dt);
-  };
-  let on_draw = fun(f32 alpha) {
-    _ = alpha;
-    Vec3 feet = walker.position(p);
-    Vec3 forward = vec3(sin(*yaw as f64) as f32, 0, 0 - (cos(*yaw as f64) as f32));
-    Vec3 target = feet + vec3(0, 0.8, 0);
-    Vec3 eye = target - forward.scale(rules.camera_distance) +
-      vec3(0, rules.camera_height, 0);
-    r.look(
-      mat4_look_at(eye, target, vec3(0, 1, 0)),
-      0.95,
-      gfx.width() / gfx.height(),
-      0.1,
-      200,
-      eye
-    );
-    p.poses(poses.ids, level.len(), poses.positions, poses.rotations);
-    num i = 0;
-    for i < level.len() {
-      Block* blk = level.get_ptr(i);
-      r.draw(
-        cube,
-        mat4_trs(poses.positions[i], poses.rotations[i], blk.half.scale(2)),
-        blk.color
-      );
-      i += 1;
-    }
-    Vec3 heading = vec3(walker.velocity.x(), 0, walker.velocity.z());
-    if heading.length() > 0.2 {
-      *facing = atan2_f32(heading.x(), heading.z());
-    }
-    fox.draw(r, moves, skin, feet, *facing);
-    Color ink = rgba(240, 240, 240, 255);
-    str line1 = format("{num} fps on {str}", gfx.fps(), gfx.name());
-    defer free(line1);
-    str line2 = format(
-      "{str}, {str}, {str}, {num} stops reached",
-      moves.state_name(),
-      walker.grounded(p) ? "on the ground" : "in the air",
-      *steered ? "you steer" : "walking itself",
-      *reached
-    );
-    defer free(line2);
-    str line3 = "WASD walks, arrows turn, space jumps";
-    str made = "";
-    if len(*note) > 0 {
-      line3 = *note;
-    } elif len(gameplay.error) > 0 {
-      line3 = gameplay.error;
-    } elif len(*play_note) > 0 {
-      line3 = *play_note;
-    } elif hot {
-      made = format("{str}; gameplay build {num}", line3, gameplay.generation);
-      line3 = made;
-    }
-    defer {
-      if len(made) > 0 {
-        free(made);
-      }
-    }
-    hud(gfx, line1, [line2, line3], 2);
-  };
-  f64 started = gfx.time();
-  stats.frames = loop_gfx(
-    gfx,
-    rgba(150, 185, 220, 255),
-    frames,
-    shot,
-    60,
-    on_step,
-    on_draw
-  );
-  stats.seconds = gfx.time() - started;
-  stats.reached = *reached;
-  stats.at = walker.position(p);
-  on_step.free();
-  on_draw.free();
-  if len(*note) > 0 {
-    free(*note);
-  }
-  r.unload_mesh(cube);
-  fox.free(r);
-  host.close();
+  GameDesc d = game_desc("Whirlwind walk", scene_path);
+  GameStats run = game_run(&d, walk, frames, uncapped, shot);
+  stats.frames = run.frames;
+  stats.seconds = run.seconds;
+  stats.at = run.at;
+  stats.error = run.error;
+  stats.reached = walk.reached;
   ret stats;
 }

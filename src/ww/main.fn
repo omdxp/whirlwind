@@ -24,6 +24,8 @@ use std.sys;
 use std.cli;
 use std.vec;
 use std.string;
+use project;
+use std.fs;
 
 const str VERSION = "0.1.0";
 
@@ -110,8 +112,17 @@ fun print_usage() {
     `  caps
     `      what the GPU offers beyond what every machine runs, and the path each
     `      feature takes on it
-    `  cook IN OUT
-    `      cook the glTF or glb model IN into OUT, a file that loads with no parsing
+    `  new NAME [-in DIR]
+    `      make a new game called NAME in DIR/NAME (the current directory by
+    `      default): a level to play, the fox to play it as, and the code that
+    `      plays it, depending on this engine
+    `  run [OPTIONS]
+    `      in a game's directory: cook its models, build it and play it, passing
+    `      OPTIONS to the game (-frames N, -shot FILE, -uncapped, -size WxH)
+    `  cook [IN OUT]
+    `      cook the glTF or glb model IN into OUT, a file that loads with no
+    `      parsing; with neither, in a game's directory, cook every model under
+    `      assets/ that changed into cooked/
     `  version
     `      print the Whirlwind version
     `  help
@@ -125,6 +136,18 @@ fun print_usage() {
 }
 
 fun main(str[] args) num {
+  // A game's options are its own, so `run` passes them on untouched.
+  if args[1] != 0 && equals(args[1], "run") {
+    Vec<str> rest;
+    rest.init(4);
+    defer rest.free();
+    num i = 2;
+    for args[i] != 0 {
+      rest.push(args[i]);
+      i += 1;
+    }
+    ret run_project(&rest);
+  }
   Vec<str> value_flags;
   value_flags.init(1);
   value_flags.push("frames");
@@ -157,6 +180,7 @@ fun main(str[] args) num {
   value_flags.push("seconds");
   value_flags.push("paths");
   value_flags.push("size");
+  value_flags.push("in");
   let cli = cli_parse_flags(args, &value_flags);
   value_flags.free();
   str command = cli.at_positional(0).unwrap_or("help");
@@ -568,9 +592,42 @@ fun main(str[] args) num {
     }
     ret 0;
   }
+  if equals(command, "new") {
+    let name = cli.at_positional(1);
+    if name.is_none() {
+      println("ww: new takes the game's name");
+      ret 1;
+    }
+    str parent = cli.get_or("in", ".");
+    str why = new_project(name.unwrap(), parent);
+    if len(why) > 0 {
+      println_fmt("ww: {str}", why);
+      ret 1;
+    }
+    println_fmt(
+      "made {str} in {str}: `cd` into it and `ww run` to play it",
+      name.unwrap(),
+      parent
+    );
+    ret 0;
+  }
   if equals(command, "cook") {
     let from = cli.at_positional(1);
     let to = cli.at_positional(2);
+    if from.is_none() && to.is_none() {
+      if !exists("assets") {
+        println(
+          "ww: cook takes the model to read and the file to write, or runs in a game's directory"
+        );
+        ret 1;
+      }
+      num cooked = cook_project();
+      if cooked < 0 {
+        ret 1;
+      }
+      println_fmt("{num} models cooked, the rest up to date", cooked);
+      ret 0;
+    }
     if from.is_none() || to.is_none() {
       println("ww: cook takes the model to read and the file to write");
       ret 1;

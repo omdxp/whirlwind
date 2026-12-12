@@ -123,6 +123,31 @@ one, which is how CI runs it.
   a hosted walk, and `directory` lists hosted games for `join -directory`
   to find by name.
 
+## Making a game
+
+A game is a Fun package depending on the engine. `ww new NAME [-in DIR]`
+makes one: a level in `scenes/main.toml` (boxes, crates to shove, and who
+it's played as), the fox to play it as under `assets/`, and two source
+files. `src/main.fn` opens the scene through the engine's game runtime;
+`src/play.fn` is the gameplay, a `Gameplay` the runtime tells when the game
+starts, each fixed step before the player moves, and each frame once the
+world is drawn.
+
+In the game's directory, `ww run` cooks every model under `assets/` that
+changed into `cooked/`, builds the game with `fun build`, puts the engine's
+font and Jolt's library beside it, and plays it; options after `run` go to
+the game, as `ww run -frames 600 -shot last.png`. `ww cook` only cooks.
+Saving the scene while the game runs rebuilds the level in place. The
+game finds its files beside its executable first, then where it runs, so
+the same layout works packaged.
+
+The runtime opens the window and renderer, builds the scene's boxes into
+a physics world, walks the player by WASD relative to the camera (the
+arrows turn it, space jumps), poses their model by speed, and follows them
+with the camera. A gameplay reads and changes `Game`: `g.control` before
+the player moves, `g.scene.player` for how they move, `g.note` for lines
+over the frame.
+
 ## What's in the engine
 
 `src/whirlwind/` holds the engine, one module per system:
@@ -156,8 +181,13 @@ one, which is how CI runs it.
   lights. `render3d_vk` in `src/gpu/` implements it on Vulkan, and
   `scene3d_host` picks the renderer at build time, so scenes call it
   directly and changing renderers is one line.
-- `scene`: a level as data, its boxes, where the player starts and a tour
-  of stops, saved and loaded as TOML a person or a tool can edit.
+- `scene`: a level as data, its boxes, where the player starts, a tour
+  of stops and who it's played as (their model, clips, size and pace),
+  saved and loaded as TOML a person or a tool can edit.
+- `game`: the game runtime above, `level` a scene's boxes as bodies, and
+  `avatar` a player drawn as their model, posed by speed, or as a box.
+- `files`: where a program's shipped files are, beside its executable
+  first, then where it runs, and where a model's cooked form goes.
 - `animation`: skeletal animation: clips sampled into poses, poses
   blended, and an animator whose states play a clip or blend several by a
   parameter, crossfading when a parameter crosses a threshold. A pose ends

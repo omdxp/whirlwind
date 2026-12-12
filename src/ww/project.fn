@@ -1,0 +1,532 @@
+// Game projects: `ww new` makes one, `ww cook` cooks its models and
+// `ww run` builds and plays it. A project is a Fun package depending on
+// this engine, its scenes under scenes/, its source models under assets/
+// and their cooked forms under cooked/.
+
+use ..whirlwind.model;
+use ..whirlwind.gltf;
+use ..whirlwind.files;
+use std.fs;
+use std.path;
+use std.toml;
+use std.process;
+use std.runtime_backend;
+use std.vec;
+use std.string;
+use std.io;
+use std.sys;
+use std.math;
+use std.c.mem;
+
+// The engine's default font and its licence, which every game ships.
+const str FONT = "assets/fonts/atkinson/AtkinsonHyperlegible-Regular.ttf";
+const str FONT_LICENCE = "assets/fonts/atkinson/OFL.txt";
+
+// `path` with `/` between its parts, as TOML strings and Fun paths take it.
+fun forward_slashes(str path) str {
+  ret replace_char(path, '\\', '/');
+}
+
+// Whether `dir` holds this engine's own fun.toml.
+fun is_engine_root(str dir) flag {
+  str toml = path_join(dir, "fun.toml");
+  if !exists(toml) {
+    ret false;
+  }
+  str text = read_to_string(toml);
+  defer free(text);
+  ret contains(text, "name = \"whirlwind\"");
+}
+
+// Where the engine's checkout is: `WW_HOME` when set, else the one this
+// `ww` was built in, whose executable sits two directories down, in
+// fun-out/bin. "" when neither holds the engine.
+pub fun engine_root() str {
+  str home = env_or("WW_HOME", "");
+  if len(home) > 0 && is_engine_root(home) {
+    ret forward_slashes(home);
+  }
+  str dir = exe_dir();
+  num up = 0;
+  for up < 3 && len(dir) > 0 {
+    if is_engine_root(dir) {
+      ret forward_slashes(dir);
+    }
+    dir = dirname(dir);
+    up += 1;
+  }
+  ret "";
+}
+
+// Why `name` can't name a game, or "": it names its package and program,
+// so letters, digits and underscores, starting with a letter.
+fun bad_game_name(str name) str {
+  if len(name) == 0 {
+    ret "a game needs a name";
+  }
+  num i = 0;
+  for i < len(name) {
+    chr c = name[i];
+    flag letter = (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z');
+    flag digit = c >= '0' && c <= '9';
+    if !(letter || (i > 0 && (digit || c == '_'))) {
+      ret format(
+        "{str} isn't a game's name: letters, digits and underscores, starting with a letter",
+        name
+      );
+    }
+    i += 1;
+  }
+  ret "";
+}
+
+// Makes a new game called `name` in a directory of that name under
+// `parent`: a scene to play, the fox to play it as, and the code that
+// plays it. Why it couldn't, or "".
+pub fun new_project(str name, str parent) str {
+  str bad = bad_game_name(name);
+  if len(bad) > 0 {
+    ret bad;
+  }
+  str root = engine_root();
+  if len(root) == 0 {
+    ret "can't find the engine's checkout; set WW_HOME to it";
+  }
+  str dir = path_join(parent, name);
+  if exists(dir) {
+    ret format("{str} already exists", dir);
+  }
+  if make_dir_all(path_join(dir, "src")).is_err() ||
+    make_dir_all(path_join(dir, "scenes")).is_err() {
+    ret format("could not make {str}", dir);
+  }
+  str files_failed = write_template(dir, name, root);
+  if len(files_failed) > 0 {
+    ret files_failed;
+  }
+  let fox = copy_dir(path_join(root, "assets/models/fox"), path_join(dir, "assets/models/fox"));
+  if fox.is_err() {
+    ret format("could not copy the fox: {str}", fox.unwrap_err().message);
+  }
+  ret "";
+}
+
+// Writes the project's own files; why it couldn't, or "".
+fun write_template(str dir, str name, str root) str {
+  str toml = format(
+    `[package]
+    `name = "{str}"
+    `version = "0.1.0"
+    `min_fun_version = "0.109.1"
+    `
+    `[deps]
+    `whirlwind = { path = "{str}" }
+    `
+    `[[exe]]
+    `name = "{str}"
+    `path = "src/main.fn"
+    ``,
+    name,
+    root,
+    name
+  );
+  defer free(toml);
+  str main_fn = format(
+    `// {str}: a scene played in third person. The engine opens it, builds it,
+    `// and walks the player through it; play.fn says what makes it this game.
+    `// ``ww run`` builds and plays it.
+    `
+    `use deps.whirlwind.src.whirlwind.game;
+    `use play;
+    `
+    `fun main(str[] args) num {
+    `  GameDesc game = game_desc("{str}", "scenes/main.toml");
+    `  Play play = Play{highest = 0};
+    `  ret game_main(&game, &play, args);
+    `}
+    ``,
+    name,
+    name
+  );
+  defer free(main_fn);
+  str readme = format(
+    `# {str}
+    `
+    `A game made with Whirlwind.
+    `
+    `- ``ww run`` cooks the models under assets/, builds the game and plays it.
+    `  Options after it go to the game: ``ww run -frames 600 -shot last.png``
+    `  stops after 600 frames and saves the last.
+    `- ``ww cook`` only cooks the models.
+    `- scenes/main.toml is the level and who it's played as. Save it while
+    `  the game runs to see the change.
+    `- src/play.fn is what makes it this game: told when it starts, each step
+    `  before the player moves, and each frame once the world is drawn.
+    ``,
+    name
+  );
+  defer free(readme);
+  Vec<str> paths;
+  paths.init(6);
+  defer paths.free();
+  Vec<str> texts;
+  texts.init(6);
+  defer texts.free();
+  paths.push("fun.toml");
+  texts.push(toml);
+  paths.push("src/main.fn");
+  texts.push(main_fn);
+  paths.push("src/play.fn");
+  texts.push(PLAY_FN);
+  paths.push("scenes/main.toml");
+  texts.push(MAIN_SCENE);
+  paths.push("README.md");
+  texts.push(readme);
+  paths.push(".gitignore");
+  texts.push("fun-out/\ncooked/\ndist/\n");
+  num i = 0;
+  for i < paths.len() {
+    str to = path_join(dir, paths.get(i));
+    if !write_string(to, texts.get(i)) {
+      ret format("could not write {str}", to);
+    }
+    i += 1;
+  }
+  ret "";
+}
+
+// The new game's gameplay.
+const str PLAY_FN = `// What makes this game: the player starts over with R, and the highest
+`// they've climbed shows under the title.
+`
+`use deps.whirlwind.src.whirlwind.game;
+`use deps.whirlwind.src.whirlwind.keys;
+`use deps.whirlwind.src.whirlwind.vmath;
+`use std.io;
+`use std.math;
+`use std.c.mem;
+`
+`pub compound Play {
+`  // Meters above the ground, the most so far.
+`  f32 highest;
+`}
+`
+`impl Play as Gameplay {
+`  start(Game* g) {
+`    _ = g;
+`    self.highest = 0;
+`  }
+`
+`  step(Game* g, f32 dt) {
+`    _ = dt;
+`    if g.key_down(KEY_R) {
+`      g.player.reset(g.physics, g.scene.spawn, vec3_splat(0));
+`    }
+`    self.highest = max(self.highest, g.player_position().y());
+`  }
+`
+`  draw(Game* g) {
+`    str line = format("highest climb {f32} m; R starts over", self.highest);
+`    defer free(line);
+`    g.note(line);
+`    g.note("WASD walks, the arrows turn, space jumps");
+`  }
+`}
+``;
+
+// The new game's level: a field with steps up to a ledge, a ramp down its
+// far side, and crates to shove.
+const str MAIN_SCENE = `# The level: a field with steps up to a ledge, a ramp down its far side,
+`# and crates to shove. Save this file while the game runs to see a change.
+`name = "main"
+`spawn = [0.0, 0.0, 6.0]
+`
+`[[box]]
+`name = "ground"
+`at = [0.0, -0.5, 0.0]
+`size = [60.0, 1.0, 60.0]
+`color = [0.42, 0.5, 0.38]
+`friction = 0.7
+`
+`[[box]]
+`name = "step 1"
+`at = [3.0, 0.2, 0.0]
+`size = [1.0, 0.4, 3.0]
+`color = [0.62, 0.58, 0.52]
+`friction = 0.7
+`
+`[[box]]
+`name = "step 2"
+`at = [4.0, 0.4, 0.0]
+`size = [1.0, 0.8, 3.0]
+`color = [0.65, 0.58, 0.52]
+`friction = 0.7
+`
+`[[box]]
+`name = "step 3"
+`at = [5.0, 0.6, 0.0]
+`size = [1.0, 1.2, 3.0]
+`color = [0.68, 0.58, 0.52]
+`friction = 0.7
+`
+`[[box]]
+`name = "ledge"
+`at = [8.0, 0.6, 0.0]
+`size = [5.0, 1.2, 6.0]
+`color = [0.55, 0.52, 0.6]
+`friction = 0.7
+`
+`[[box]]
+`name = "ramp"
+`at = [13.2, 0.3, 0.0]
+`size = [6.0, 0.3, 3.0]
+`turn = [0.0, 0.0, -11.0]
+`color = [0.5, 0.45, 0.4]
+`friction = 0.7
+`
+`[[box]]
+`name = "crate 1"
+`at = [-4.0, 0.4, -2.0]
+`size = [0.8, 0.8, 0.8]
+`color = [0.8, 0.6, 0.3]
+`moves = true
+`friction = 0.6
+`
+`[[box]]
+`name = "crate 2"
+`at = [-4.0, 1.2, -2.0]
+`size = [0.8, 0.8, 0.8]
+`color = [0.78, 0.58, 0.3]
+`moves = true
+`friction = 0.6
+`
+`[[box]]
+`name = "crate 3"
+`at = [-5.0, 0.4, -2.0]
+`size = [0.8, 0.8, 0.8]
+`color = [0.82, 0.62, 0.32]
+`moves = true
+`friction = 0.6
+`
+`# Played as the fox, looking about standing still and walking, then
+`# running, as it speeds up.
+`[player]
+`model = "assets/models/fox/Fox.gltf"
+`height = 0.9
+`idle = "Survey"
+`gaits = ["Walk", "Run"]
+`gait_speeds = [1.5, 4.5]
+`body_height = 1.0
+`radius = 0.3
+``;
+
+// Cooks the glTF model at `from` to `to`; why it couldn't, or "".
+pub fun cook_model(str from, str to) str {
+  let loaded = gltf_load(from);
+  if loaded.is_err() {
+    ret format("could not load {str}: {str}", from, loaded.unwrap_err().message);
+  }
+  Model m = loaded.unwrap();
+  defer m.free();
+  if make_dir_all(dirname(to)).is_err() {
+    ret format("could not make {str}", dirname(to));
+  }
+  let saved = m.save(to);
+  if saved.is_err() {
+    ret format("could not write {str}: {str}", to, saved.unwrap_err().message);
+  }
+  ret "";
+}
+
+// The newest time any file in `dir` changed: a glTF model's buffers and
+// textures sit beside it, and a change to any of them changes the model.
+fun newest_in(str dir) num {
+  num newest = 0;
+  let names = list_dir(dir);
+  if names.is_err() {
+    ret 0;
+  }
+  Vec<str> listed = names.unwrap();
+  defer listed.free();
+  for name : listed {
+    newest = max(newest, modified_time(path_join(dir, name)).unwrap_or(0));
+  }
+  ret newest;
+}
+
+// Cooks every glTF model under the project's assets/ that changed since it
+// was last cooked. How many it cooked, or -1 when one failed, said why.
+pub fun cook_project() num {
+  num cooked = 0;
+  Vec<str> files = walk_files("assets");
+  defer files.free();
+  for rel : files {
+    if !ends_with(rel, ".gltf") && !ends_with(rel, ".glb") {
+      continue;
+    }
+    str from = format("assets/{str}", rel);
+    str to = cooked_file(from);
+    if exists(to) && modified_time(to).unwrap_or(0) >= newest_in(dirname(from)) {
+      continue;
+    }
+    str why = cook_model(from, to);
+    if len(why) > 0 {
+      println_fmt("ww: {str}", why);
+      ret -1;
+    }
+    println_fmt("cooked {str}", to);
+    cooked += 1;
+  }
+  ret cooked;
+}
+
+// The project's program name: its first [[exe]], else its package's name.
+// "" when there's no fun.toml here, or it names neither.
+pub fun project_program() str {
+  if !exists("fun.toml") {
+    ret "";
+  }
+  str text = read_to_string("fun.toml");
+  defer free(text);
+  TomlDoc doc = parse_document(text);
+  defer doc.free();
+  Vec<TomlTable> exes = doc.array("exe");
+  defer exes.free();
+  if exes.len() > 0 && len(exes.get(0).get_str("name")) > 0 {
+    ret exes.get(0).get_str("name");
+  }
+  let package = doc.table("package");
+  if package.is_some() {
+    ret package.unwrap().get_str("name");
+  }
+  ret "";
+}
+
+// Copies `from` to `to` when `to` is missing or older; why it couldn't,
+// or "".
+fun copy_if_newer(str from, str to) str {
+  if !exists(from) {
+    ret format("there's no {str}", from);
+  }
+  if exists(to) && modified_time(to).unwrap_or(0) >= modified_time(from).unwrap_or(0) {
+    ret "";
+  }
+  if make_dir_all(dirname(to)).is_err() || !copy_file(from, to) {
+    ret format("could not copy {str} to {str}", from, to);
+  }
+  ret "";
+}
+
+// The name this system gives Jolt's shared library.
+fun joltc_name() str {
+  if runtime_backend_is_windows() {
+    ret "joltc.dll";
+  }
+  if exists("/System/Library/CoreServices/SystemVersion.plist") {
+    ret "libjoltc.dylib";
+  }
+  ret "libjoltc.so";
+}
+
+// Puts the files every game needs from the engine at `root` beside a
+// program in `bin`: its font with the font's licence, under the same
+// paths, and Jolt's library. Why it couldn't, or "".
+pub fun stage_engine_files(str root, str bin) str {
+  for rel : [FONT, FONT_LICENCE] {
+    str why = copy_if_newer(path_join(root, rel), path_join(bin, rel));
+    if len(why) > 0 {
+      ret why;
+    }
+  }
+  str lib = format("vendor/joltc/lib/{str}", joltc_name());
+  if !exists(path_join(root, lib)) {
+    ret format("the engine has no {str}; run scripts/fetch-jolt.sh in it", lib);
+  }
+  ret copy_if_newer(path_join(root, lib), path_join(bin, joltc_name()));
+}
+
+// Runs `argv`, its output straight through; its exit code, or -1 when it
+// couldn't start.
+fun run_through(Vec<str>* argv) num {
+  str[] raw_argv = argv_from(argv);
+  num code = spawn_inherited(raw_argv);
+  free_argv(raw_argv);
+  ret code;
+}
+
+// `ww run`: cooks the project's models, builds it with `fun build`, puts
+// the engine's files beside it, and plays it with `args`. Its exit code.
+pub fun run_project(Vec<str>* args) num {
+  str program = project_program();
+  if len(program) == 0 {
+    println("ww: run plays the game in this directory, and there's no fun.toml here naming one");
+    ret 1;
+  }
+  str root = engine_root();
+  if len(root) == 0 {
+    println("ww: can't find the engine's checkout; set WW_HOME to it");
+    ret 1;
+  }
+  if cook_project() < 0 {
+    ret 1;
+  }
+  Vec<str> build;
+  build.init(2);
+  defer build.free();
+  build.push("fun");
+  build.push("build");
+  num built = run_through(&build);
+  if built != 0 {
+    if built < 0 {
+      println("ww: could not run fun; is it on PATH?");
+    }
+    ret 1;
+  }
+  str staged = stage_engine_files(root, "fun-out/bin");
+  if len(staged) > 0 {
+    println_fmt("ww: {str}", staged);
+    ret 1;
+  }
+  str exe = path_join(
+    "fun-out/bin",
+    runtime_backend_is_windows() ? format("{str}.exe", program) : program
+  );
+  Vec<str> play;
+  play.init(args.len() + 1);
+  defer play.free();
+  play.push(exe);
+  for a : *args {
+    play.push(a);
+  }
+  ret run_through(&play);
+}
+
+test "a game's name is letters, digits and underscores, starting with a letter" {
+  assert equals(bad_game_name("hop2_go"), ""), "expected a plain name allowed";
+  assert len(bad_game_name("")) > 0 && len(bad_game_name("2fast")) > 0 &&
+    len(bad_game_name("my-game")) > 0, "expected an empty name, a leading digit and a dash refused";
+}
+
+test "a new game is made with the engine's fox, and not over another" {
+  str root = engine_root();
+  if len(root) == 0 {
+    // Only a `ww` built in the checkout knows where the engine is.
+    ret;
+  }
+  str parent = "fun-out/new_project_test";
+  _ = make_dir_all(parent);
+  str name = format("hop{num}", modified_time("fun.toml").unwrap_or(0) % 1000000);
+  str dir = path_join(parent, name);
+  if exists(dir) {
+    // From an earlier run of the same checkout: only a second try is left.
+    assert len(new_project(name, parent)) > 0, "expected a second game of the same name refused";
+    ret;
+  }
+  assert equals(new_project(name, parent), ""), "expected the game made";
+  str toml = read_to_string(path_join(dir, "fun.toml"));
+  assert contains(toml, format("name = \"{str}\"", name)) && contains(toml, root), "expected the package naming the engine";
+  assert exists(path_join(dir, "assets/models/fox/Fox.gltf")) &&
+    exists(path_join(dir, "assets/models/fox/LICENSE.md")), "expected the fox and its licence";
+  assert exists(path_join(dir, "scenes/main.toml")) && exists(path_join(dir, "src/play.fn")), "expected the scene and gameplay";
+  assert len(new_project(name, parent)) > 0, "expected a second game of the same name refused";
+}

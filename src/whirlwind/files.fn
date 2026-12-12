@@ -1,0 +1,72 @@
+// Finding the files a program ships with: its fonts, models, scenes and
+// shared libraries. A packaged game keeps them beside its executable, and
+// a game run from its project, or the engine from its checkout, keeps them
+// under the directory it runs in, so both places are looked in, in that
+// order, under the same relative path.
+
+use std.process;
+use std.path;
+use std.fs;
+use std.string;
+use std.io;
+
+// The directory the running executable is in, or "" when the system can't
+// say.
+pub fun exe_dir() str {
+  str exe = exe_path();
+  if len(exe) == 0 {
+    ret exe;
+  }
+  ret dirname(exe);
+}
+
+// Where the file at `rel`, a path relative to wherever the program's files
+// are, is: beside the executable if it's there, else `rel` itself, from
+// the working directory.
+pub fun shipped_file(str rel) str {
+  if is_abs(rel) {
+    ret rel;
+  }
+  str dir = exe_dir();
+  if len(dir) > 0 {
+    str beside = path_join(dir, rel);
+    if exists(beside) {
+      ret beside;
+    }
+  }
+  ret rel;
+}
+
+// Where `ww cook` puts the cooked form of the source model at `rel`: the
+// same path under `cooked/` in place of `assets/`, ending `.wwm`.
+pub fun cooked_file(str rel) str {
+  str inner = starts_with(rel, "assets/") ? substr(rel, 7, len(rel) - 7) : rel;
+  ret format("cooked/{str}", change_ext(inner, ".wwm"));
+}
+
+// The model to load for the source model at `rel`: its cooked form when
+// it ships, as a packaged game has only that, else the source itself.
+pub fun model_file(str rel) str {
+  if ends_with(rel, ".wwm") {
+    ret shipped_file(rel);
+  }
+  str cooked = shipped_file(cooked_file(rel));
+  if exists(cooked) {
+    ret cooked;
+  }
+  ret shipped_file(rel);
+}
+
+test "a source model's cooked form is the same path under cooked/" {
+  assert equals(cooked_file("assets/models/fox/Fox.gltf"), "cooked/models/fox/Fox.wwm"), "expected assets/ swapped for cooked/";
+  assert equals(cooked_file("art/ship.glb"), "cooked/art/ship.wwm"), "expected any other path kept under cooked/";
+  assert equals(model_file("assets/no-such.gltf"), "assets/no-such.gltf"), "expected the source when nothing's cooked";
+}
+
+test "a file beside the executable is found there, and any other from the working directory" {
+  str dir = exe_dir();
+  assert len(dir) > 0 && is_abs(dir), "expected the executable's directory";
+  str exe = basename(exe_path());
+  assert equals(shipped_file(exe), path_join(dir, exe)), "expected the executable found beside itself";
+  assert equals(shipped_file("assets/no-such-file"), "assets/no-such-file"), "expected a file found nowhere left relative";
+}
