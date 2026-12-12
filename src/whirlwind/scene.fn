@@ -66,6 +66,31 @@ pub compound SceneTerrain {
   f32 cell_size;
 }
 
+// Who a scene is played as, and how they move. `model` is the glTF or
+// cooked model they're drawn as, stood `height` meters tall, or "" for a
+// plain box; `idle` names the clip it plays standing still, and `gaits`
+// those it blends through as it moves, at the speeds in `gait_speeds`.
+// The body that walks the world is `body_height` tall and `radius` wide.
+pub compound ScenePlayer {
+  str model;
+  f32 height;
+  str idle;
+  Vec<str> gaits;
+  Vec<f32> gait_speeds;
+  f32 body_height;
+  f32 radius;
+  // Meters a second flat out, how fast a jump leaves the ground, and how
+  // quickly it reaches the speed it's asked for: higher is snappier.
+  f32 walk_speed;
+  f32 jump_speed;
+  f32 grip;
+  // Radians a second the camera turns, and how far behind and above the
+  // player it sits.
+  f32 turn_speed;
+  f32 camera_distance;
+  f32 camera_height;
+}
+
 pub compound Scene {
   str name;
   Vec3 spawn;
@@ -73,6 +98,27 @@ pub compound Scene {
   Vec<Vec3> tour;
   flag has_terrain;
   SceneTerrain terrain;
+  ScenePlayer player;
+}
+
+// A player drawn as a plain box, moving as a person walks.
+pub fun scene_player() ScenePlayer {
+  ScenePlayer p = ScenePlayer{
+    model = "",
+    height = 1.8,
+    idle = "",
+    body_height = 1.8,
+    radius = 0.3,
+    walk_speed = 4.5,
+    jump_speed = 4.5,
+    grip = 12,
+    turn_speed = 1.8,
+    camera_distance = 6,
+    camera_height = 2.2
+  };
+  p.gaits.init(2);
+  p.gait_speeds.init(2);
+  ret p;
 }
 
 pub fun scene_new(str name) Scene {
@@ -83,6 +129,7 @@ pub fun scene_new(str name) Scene {
   s.tour.init(4);
   s.has_terrain = false;
   s.terrain = SceneTerrain{seed = 0, height = 0, scale = 1, octaves = 1, cells = 1, cell_size = 1};
+  s.player = scene_player();
   ret s;
 }
 
@@ -184,6 +231,38 @@ impl Scene {
       t.set(owned("cell_size"), .Float(self.terrain.cell_size as dec));
       doc.add_table(t);
     }
+    ScenePlayer p = self.player;
+    TomlTable t = toml_table_init(owned("player"));
+    if len(p.model) > 0 {
+      t.set(owned("model"), .Str(owned(p.model)));
+    }
+    t.set(owned("height"), .Float(p.height as dec));
+    if len(p.idle) > 0 {
+      t.set(owned("idle"), .Str(owned(p.idle)));
+    }
+    if p.gaits.len() > 0 {
+      Vec<TomlValue> names;
+      names.init(p.gaits.len());
+      Vec<TomlValue> speeds;
+      speeds.init(p.gaits.len());
+      num g = 0;
+      for g < p.gaits.len() {
+        names.push(.Str(owned(p.gaits.get(g))));
+        speeds.push(.Float(p.gait_speeds.get(g) as dec));
+        g += 1;
+      }
+      t.set(owned("gaits"), toml_array(names));
+      t.set(owned("gait_speeds"), toml_array(speeds));
+    }
+    t.set(owned("body_height"), .Float(p.body_height as dec));
+    t.set(owned("radius"), .Float(p.radius as dec));
+    t.set(owned("walk_speed"), .Float(p.walk_speed as dec));
+    t.set(owned("jump_speed"), .Float(p.jump_speed as dec));
+    t.set(owned("grip"), .Float(p.grip as dec));
+    t.set(owned("turn_speed"), .Float(p.turn_speed as dec));
+    t.set(owned("camera_distance"), .Float(p.camera_distance as dec));
+    t.set(owned("camera_height"), .Float(p.camera_height as dec));
+    doc.add_table(t);
     ret doc.stringify();
   }
 
@@ -200,7 +279,91 @@ impl Scene {
   pub free() {
     self.boxes.free();
     self.tour.free();
+    self.player.gaits.free();
+    self.player.gait_speeds.free();
   }
+}
+
+// Reads the `[player]` table `t` into `p`, over its defaults; what's wrong
+// with it, or "".
+fun read_player(TomlTable t, ScenePlayer* p) str {
+  let model = t.get("model");
+  if model.is_some() {
+    p.model = owned(model.unwrap().as_str().unwrap_or(""));
+  }
+  let idle = t.get("idle");
+  if idle.is_some() {
+    p.idle = owned(idle.unwrap().as_str().unwrap_or(""));
+  }
+  let gaits = t.get("gaits");
+  let speeds = t.get("gait_speeds");
+  if gaits.is_some() || speeds.is_some() {
+    let names = gaits.is_some() ? gaits.unwrap().as_array() : .None;
+    let at = speeds.is_some() ? speeds.unwrap().as_array() : .None;
+    if names.is_none() || at.is_none() || names.unwrap().len() != at.unwrap().len() {
+      ret "needs `gaits` and `gait_speeds`, lists of the same length";
+    }
+    Vec<TomlValue> n = names.unwrap();
+    Vec<TomlValue> v = at.unwrap();
+    num i = 0;
+    for i < n.len() {
+      let name = n.get(i).as_str();
+      let speed = v.get(i).as_num();
+      if name.is_none() || speed.is_none() {
+        ret "gaits are clip names and gait_speeds numbers";
+      }
+      if i > 0 && (speed.unwrap() as f32) <= p.gait_speeds.get(i - 1) {
+        ret "gait_speeds must rise";
+      }
+      p.gaits.push(owned(name.unwrap()));
+      p.gait_speeds.push(speed.unwrap() as f32);
+      i += 1;
+    }
+  }
+  for field : [
+    "height",
+    "body_height",
+    "radius",
+    "walk_speed",
+    "jump_speed",
+    "grip",
+    "turn_speed",
+    "camera_distance",
+    "camera_height"
+  ] {
+    let v = t.get(field);
+    if v.is_none() {
+      continue;
+    }
+    let n = v.unwrap().as_num();
+    if n.is_none() || n.unwrap() < 0 {
+      ret format("{str} must be a number, not below zero", field);
+    }
+    f32 x = n.unwrap() as f32;
+    if equals(field, "height") {
+      p.height = x;
+    } elif equals(field, "body_height") {
+      p.body_height = x;
+    } elif equals(field, "radius") {
+      p.radius = x;
+    } elif equals(field, "walk_speed") {
+      p.walk_speed = x;
+    } elif equals(field, "jump_speed") {
+      p.jump_speed = x;
+    } elif equals(field, "grip") {
+      p.grip = x;
+    } elif equals(field, "turn_speed") {
+      p.turn_speed = x;
+    } elif equals(field, "camera_distance") {
+      p.camera_distance = x;
+    } else {
+      p.camera_height = x;
+    }
+  }
+  if p.height <= 0 || p.body_height <= 0 || p.radius <= 0 || p.radius * 2 > p.body_height {
+    ret "needs height and body_height above zero, and a radius under half the body's height";
+  }
+  ret "";
 }
 
 // Reads a scene from TOML `text`; `origin` names it in errors.
@@ -300,6 +463,14 @@ pub fun scene_parse(str text, str origin) Result<Scene, str> {
     if s.terrain.cells < 1 || s.terrain.cell_size <= 0 || s.terrain.scale <= 0 {
       s.free();
       ret .Err(format("{str}: terrain needs cells, cell_size and scale above zero", origin));
+    }
+  }
+  let player = doc.table("player");
+  if player.is_some() {
+    str bad = read_player(player.unwrap(), &s.player);
+    if len(bad) > 0 {
+      s.free();
+      ret .Err(format("{str}: player {str}", origin, bad));
     }
   }
   ret .Ok(s);
@@ -405,4 +576,39 @@ test "a scene's terrain writes as TOML and reads back the same" {
   Scene flat = none.unwrap();
   defer flat.free();
   assert !flat.has_terrain, "expected no terrain unless asked";
+}
+
+test "a scene's player writes as TOML and reads back the same, and a bad one says why" {
+  Scene s = scene_new("played");
+  defer s.free();
+  s.player.model = "assets/models/fox/Fox.gltf";
+  s.player.height = 0.9;
+  s.player.idle = "Survey";
+  s.player.gaits.push("Walk");
+  s.player.gait_speeds.push(1.5);
+  s.player.gaits.push("Run");
+  s.player.gait_speeds.push(4.5);
+  s.player.body_height = 1;
+  s.player.camera_distance = 7;
+  str text = s.to_toml();
+  defer free(text);
+  let back = scene_parse(text, "played");
+  assert back.is_ok(), back.is_err() ? back.unwrap_err() : "";
+  Scene b = back.unwrap();
+  defer b.free();
+  assert equals(b.player.model, "assets/models/fox/Fox.gltf") && equals(b.player.idle, "Survey"), "expected the model and idle clip";
+  assert b.player.gaits.len() == 2 && equals(b.player.gaits.get(1), "Run") &&
+    near(b.player.gait_speeds.get(1), 4.5), "expected the gaits";
+  assert near(b.player.height, 0.9) && near(b.player.body_height, 1) &&
+    near(b.player.camera_distance, 7), "expected the sizes";
+  Scene plain = scene_parse("name = \"plain\"", "plain").unwrap();
+  defer plain.free();
+  assert equals(plain.player.model, "") && near(plain.player.walk_speed, 4.5), "expected a box player walking by default";
+  let falling = scene_parse(
+    "[player]\ngaits = [\"Run\", \"Walk\"]\ngait_speeds = [4.0, 1.0]",
+    "falling"
+  );
+  assert falling.is_err() && contains(falling.unwrap_err(), "must rise"), "expected falling gait speeds refused";
+  let fat = scene_parse("[player]\nradius = 2.0", "fat");
+  assert fat.is_err() && contains(fat.unwrap_err(), "radius"), "expected a body wider than it's tall refused";
 }
