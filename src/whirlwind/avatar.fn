@@ -1,0 +1,153 @@
+// What a player is drawn as: the model its scene names, stood on its feet
+// at the origin and scaled to the height the scene gives, looking about
+// standing still and moving through its gaits as its speed rises; or, when
+// the scene names no model, a plain box the size of its body.
+
+use vmath;
+use model;
+use gltf;
+use mesh;
+use animation;
+use scene;
+use scene3d;
+use scene3d_host;
+use files;
+use std.vec;
+use std.math;
+use std.io;
+use std.string;
+use std.result;
+use std.c.mem;
+
+pub compound Avatar {
+  // Drawn as a box: no model, no clips.
+  flag boxed;
+  MeshId box;
+  Vec3 box_size;
+  Model* model;
+  ModelId gpu;
+  // From the model's own space to feet at the origin, its height tall.
+  Mat4 stand;
+  num joints;
+}
+
+// Loads `player`'s model and uploads it through `r` into `out`, or makes
+// its box. Why it failed, or "".
+pub fun avatar_load(SceneRenderer* r, ScenePlayer* player, Avatar* out) str {
+  out.boxed = len(player.model) == 0;
+  out.model = nil;
+  out.joints = 0;
+  if out.boxed {
+    MeshData cube = mesh_cube(1);
+    defer cube.free();
+    let up = r.upload_mesh(&cube);
+    if up.is_err() {
+      ret "could not upload the player's box";
+    }
+    out.box = up.unwrap();
+    out.box_size = vec3(player.radius * 2, player.body_height, player.radius * 2);
+    ret "";
+  }
+  str path = model_file(player.model);
+  let loaded = ends_with(path, ".wwm") ? model_load(path) : gltf_load(path);
+  if loaded.is_err() {
+    ret format(
+      "could not load the player's model {str}: {str}",
+      path,
+      loaded.unwrap_err().message
+    );
+  }
+  out.model = malloc(sizeof(Model));
+  *out.model = loaded.unwrap();
+  // Every clip the scene names must be there to play.
+  Vec<str> wanted;
+  wanted.init(player.gaits.len() + 1);
+  defer wanted.free();
+  if len(player.idle) > 0 {
+    wanted.push(player.idle);
+  }
+  for g : player.gaits {
+    wanted.push(g);
+  }
+  for clip : wanted {
+    if out.model.clip(clip) < 0 {
+      out.model.free();
+      free(out.model);
+      ret format("the player's model {str} has no clip named {str}", path, clip);
+    }
+  }
+  let up = r.upload_model(out.model);
+  if up.is_err() {
+    out.model.free();
+    free(out.model);
+    ret up.unwrap_err();
+  }
+  out.gpu = up.unwrap();
+  Vec3 lo = vec3_splat(0);
+  Vec3 hi = vec3_splat(0);
+  out.model.bounds(&lo, &hi);
+  f32 scale = hi.y() - lo.y() > 0 ? player.height / (hi.y() - lo.y()) : 1;
+  Vec3 offset = vec3(
+    0 - (lo.x() + hi.x()) / 2,
+    0 - lo.y(),
+    0 - (lo.z() + hi.z()) / 2
+  ).scale(scale);
+  out.stand = mat4_trs(offset, quat_identity(), vec3_splat(scale));
+  out.joints = out.model.skeleton.parents.len();
+  ret "";
+}
+
+impl Avatar {
+  // An animator for one player, set by "speed" in meters a second: its
+  // idle clip standing still, blending through its gaits once it moves.
+  // Nil for a box, which has nothing to play.
+  pub animator(ScenePlayer* player) Animator* {
+    if self.boxed {
+      ret nil;
+    }
+    Animator* a = malloc(sizeof(Animator));
+    *a = animator_new(self.model);
+    num idle = len(player.idle) > 0 ? a.add_state("idle", player.idle, 1, true) : -1;
+    if player.gaits.len() > 0 {
+      num moving = a.add_blend("moving", "speed", &player.gaits, &player.gait_speeds);
+      if idle >= 0 {
+        a.add_transition(idle, moving, "speed", false, 0.3, 0.25);
+        a.add_transition(moving, idle, "speed", true, 0.2, 0.25);
+      }
+    }
+    ret a;
+  }
+
+  // Room for one player's skinning matrices.
+  pub skin_buffer() Mat4* {
+    ret malloc(max(self.joints, 1) * sizeof(Mat4));
+  }
+
+  // Draws the player posed as `a` says, feet at `feet`, turned `facing`
+  // radians about up, in `tint` when it's a box. `skin` is scratch from
+  // `skin_buffer`.
+  pub draw(SceneRenderer* r, Animator* a, Mat4* skin, Vec3 feet, f32 facing, Vec3 tint) {
+    Mat4 place = mat4_trs(feet, quat_axis_angle(vec3(0, 1, 0), facing), vec3_splat(1));
+    if self.boxed {
+      Vec3 middle = vec3(0, self.box_size.y() / 2, 0);
+      r.draw(self.box, place * mat4_trs(middle, quat_identity(), self.box_size), tint);
+      ret;
+    }
+    if a == nil || self.joints == 0 {
+      r.draw_model(self.gpu, place * self.stand);
+      ret;
+    }
+    a.skin(skin);
+    r.draw_skinned(self.gpu, place * self.stand, skin, self.joints);
+  }
+
+  pub free(SceneRenderer* r) {
+    if self.boxed {
+      r.unload_mesh(self.box);
+      ret;
+    }
+    r.unload_model(self.gpu);
+    self.model.free();
+    free(self.model);
+  }
+}

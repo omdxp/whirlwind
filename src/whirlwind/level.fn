@@ -1,0 +1,84 @@
+// A scene's boxes in a physics world: each a body, still or one that can be
+// shoved, kept with what it takes to draw it, and room to read where each
+// is every frame.
+
+use vmath;
+use physics;
+use scene;
+use std.vec;
+use std.math;
+use std.c.mem;
+
+// A box in the level: still, or a crate a player can shove.
+pub compound Block {
+  BodyId body;
+  Vec3 half;
+  Vec3 color;
+  flag moves;
+}
+
+// Adds every box of `scene` to the world, and to `level` to draw.
+pub fun build_scene(PhysicsEngine* p, Scene* scene, Vec<Block>* level) {
+  for b : scene.boxes {
+    Vec3 half = b.size.scale(0.5);
+    BodyDesc d = body_desc(.Box(half), b.at, b.moves ? .Dynamic : .Static);
+    d.rotation = b.rotation();
+    d.friction = b.friction;
+    d.mass = b.mass;
+    level.push(Block{body = p.add(d), half = half, color = b.color, moves = b.moves});
+  }
+}
+
+// Takes every box of `level` out of the world, leaving it empty.
+pub fun clear_level(PhysicsEngine* p, Vec<Block>* level) {
+  num i = 0;
+  for i < level.len() {
+    p.remove(level.get_ptr(i).body);
+    i += 1;
+  }
+  level.clear();
+}
+
+// The level's bodies, and room to read where they are each frame.
+pub compound Poses {
+  BodyId* ids;
+  Vec3* positions;
+  Quat* rotations;
+  num count;
+}
+
+pub fun poses_new() Poses {
+  ret Poses{ids = nil, positions = nil, rotations = nil, count = 0};
+}
+
+impl Poses {
+  // Sizes the room to `level` and takes its bodies.
+  pub fill(Vec<Block>* level) {
+    self.free();
+    num n = max(level.len(), 1);
+    self.ids = malloc(n * sizeof(BodyId));
+    self.positions = malloc(n * sizeof(Vec3));
+    self.rotations = malloc(n * sizeof(Quat));
+    self.count = level.len();
+    num i = 0;
+    for i < level.len() {
+      self.ids[i] = level.get_ptr(i).body;
+      i += 1;
+    }
+  }
+
+  // Reads where every body is now.
+  pub read(PhysicsEngine* p) {
+    p.poses(self.ids, self.count, self.positions, self.rotations);
+  }
+
+  pub free() {
+    free(self.ids);
+    free(self.positions);
+    free(self.rotations);
+    self.ids = nil;
+    self.positions = nil;
+    self.rotations = nil;
+    self.count = 0;
+  }
+}
