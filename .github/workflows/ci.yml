@@ -214,6 +214,24 @@ jobs:
           [ "$RUNNER_OS" = "macOS" ] || test -s hop.png
           test -s cooked/models/fox/Fox.wwm
 
+      # The new game's dedicated server, with no window, joined by the game.
+      # Hosted macOS runners can't open the game's window, so there only the
+      # server is checked.
+      - name: Serve the new game and join it
+        shell: bash
+        run: |
+          cd fun-out/hop
+          ww="$GITHUB_WORKSPACE/fun-out/bin/ww"
+          [ -x "$ww.exe" ] && ww="$ww.exe"
+          "$ww" serve -port 4071 -seconds 60 > server.log 2>&1 &
+          for i in $(seq 1 120); do grep -q "serving" server.log && break; sleep 1; done
+          cat server.log
+          WW="$ww" bash "$GITHUB_WORKSPACE/scripts/run-scene.sh" run -join 127.0.0.1:4071 -frames 300 -shot hop-joined.png
+          wait
+          cat server.log
+          grep -q "served for" server.log
+          [ "$RUNNER_OS" = "macOS" ] || grep -q "1 of 8 players" server.log
+
       # Where the GPU offers ray queries the scenes above trace the sun's
       # shadows; the shadow maps every other GPU draws are forced here, over
       # each kind of geometry, so both paths run on every system.
@@ -268,4 +286,6 @@ jobs:
             walk.png
             netwalk.png
             netwalk-open.png
+            fun-out/hop/hop.png
+            fun-out/hop/hop-joined.png
           if-no-files-found: ignore

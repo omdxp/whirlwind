@@ -6,6 +6,12 @@
 // rebuilds the level in place. What makes it a particular game is its
 // `Gameplay`: told when the game starts, each fixed step before the player
 // moves, and each frame once the world is drawn.
+//
+// A game can be played together: one program hosts it, or a dedicated
+// server serves it with no window, and others join. The server owns the
+// world; each player's program moves its own player at once by predicting
+// where the server will put it, and draws everyone else and every crate
+// from the server's snapshots.
 
 use gfx;
 use gfx_host;
@@ -26,6 +32,14 @@ use scene3d;
 use scene3d_host;
 use watch;
 use files;
+use netgame;
+use connection;
+use replication;
+use transport_sim;
+use matchmaking;
+use std.net;
+use std.bytes;
+use std.time;
 use std.vec;
 use std.math;
 use std.io;
@@ -45,6 +59,37 @@ pub compound GameDesc {
 pub fun game_desc(str title, str scene) GameDesc {
   ret GameDesc{title = title, scene = scene, width = 1280, height = 720};
 }
+
+// How a game is played: alone, hosting it for others, or joining a host.
+pub enum NetMode {
+  Solo,
+  Host,
+  Join,
+}
+
+// Who plays a game and how they meet. Hosting, `port` is where (0 picks
+// one) and `seats` how many can play; joining, `address` is the host
+// ("host:port"). `directory` ("host:port") is where a host lists the game
+// under `name`, and where a joiner with no address finds it by `name`
+// ("" takes the first listed); "" for none.
+pub compound NetPlay {
+  NetMode mode;
+  num port;
+  num seats;
+  str address;
+  str directory;
+  str name;
+}
+
+// Played alone.
+pub fun solo() NetPlay {
+  ret NetPlay{mode = .Solo, port = 4040, seats = 8, address = "", directory = "", name = ""};
+}
+
+// The most players a game seats.
+pub const num MAX_GAME_PLAYERS = 16;
+// How far around each player a host sends the world, in meters.
+const f32 NET_INTEREST = 30;
 
 // What the player is asked to do this step: which way to walk, in the
 // world, as far as 1 for flat out; whether to jump; and how far to turn
@@ -87,6 +132,20 @@ pub compound Game {
   num steps;
   num frames;
   num reloads;
+  // Played together: the server this program hosts, if it does, with its
+  // own world and level; this player's client, nil when playing alone;
+  // the prediction of its own player and where that's drawn; and how
+  // every other player is posed and facing, by their seat.
+  NetPlay net;
+  GameServer* server;
+  PhysicsEngine* server_world;
+  Vec<Block> server_level;
+  ByteWriter wire;
+  GameClient* client;
+  Predictor* predicted;
+  Vec3 drawn;
+  Vec<Animator*> others;
+  Vec<f32> others_facing;
 }
 
 // What makes a game a particular one.
@@ -114,6 +173,11 @@ impl Game {
   // Where the player's feet are.
   pub player_position() Vec3 {
     ret self.player.position(self.physics);
+  }
+
+  // Whether the game is played over a network.
+  pub online() flag {
+    ret self.client != nil;
   }
 
   // Which way the camera faces, flat on the ground.
@@ -222,6 +286,10 @@ impl Game {
 
   // One fixed step: the gameplay, then the player and the world.
   fixed(Gameplay play, f32 dt) {
+    if self.online() {
+      self.net_fixed(play, dt);
+      ret;
+    }
     self.control = self.keys_control();
     play.step(self, dt);
     // Gameplay may have changed how the player moves.
@@ -239,10 +307,130 @@ impl Game {
     self.steps += 1;
   }
 
+  // One fixed step played together: the gameplay, then the server when
+  // this program hosts it, then this player's input sent and its own
+  // player predicted, caught up with what the server last said.
+  net_fixed(Gameplay play, f32 dt) {
+    self.control = self.keys_control();
+    play.step(self, dt);
+    self.predicted.walker.speed = self.scene.player.walk_speed;
+    self.predicted.walker.jump_speed = self.scene.player.jump_speed;
+    self.predicted.walker.grip = self.scene.player.grip;
+    self.yaw += self.control.turn * dt;
+    if self.server != nil {
+      self.server.serve(
+        self.server_world,
+        &self.scene,
+        &self.server_level,
+        &self.wire,
+        NET_INTEREST,
+        false
+      );
+    }
+    self.client.update();
+    if self.client.connected() {
+      self.client.send(self.control.wish, self.control.jump);
+      self.predicted.advance(self.client.sent.get(self.client.sent.len() - 1), dt);
+    }
+    self.predicted.reconcile(self.client);
+    self.drawn = self.predicted.drawn_at(dt);
+    self.player = self.predicted.walker;
+    if self.moves != nil {
+      self.moves.set(
+        "speed",
+        vec3(self.player.velocity.x(), 0, self.player.velocity.z()).length()
+      );
+      self.moves.update(dt);
+    }
+    // Everyone else's gait follows the speed they're drawn moving at.
+    Moment m = self.client.view.moment(TICK_SECONDS, DRAW_BEHIND);
+    num k = 0;
+    for k < MAX_GAME_PLAYERS {
+      Vec3 at = vec3_splat(0);
+      Vec3 velocity = vec3_splat(0);
+      if k != self.client.net.slot &&
+        blend_player(&self.client.view, m, PLAYER_ID + k, &at, &velocity) {
+        Animator* a = self.others.get(k);
+        if a == nil {
+          a = self.avatar.animator(&self.scene.player);
+          self.others.set(k, a);
+        }
+        Vec3 flat = vec3(velocity.x(), 0, velocity.z());
+        if a != nil {
+          a.set("speed", flat.length());
+          a.update(dt);
+        }
+        if flat.length() > 0.2 {
+          self.others_facing.set(k, atan2_f32(flat.x(), flat.z()));
+        }
+      }
+      k += 1;
+    }
+    self.steps += 1;
+  }
+
+  // Draws the level as the server last sent it: its still boxes where the
+  // scene puts them, its crates and every other player blended between
+  // the two snapshots around a moment a little behind the newest.
+  draw_shared() {
+    Moment m = self.client.view.moment(TICK_SECONDS, DRAW_BEHIND);
+    num i = 0;
+    for i < self.scene.boxes.len() {
+      SceneBox b = self.scene.boxes.get(i);
+      Vec3 at = b.at;
+      Quat turn = b.rotation();
+      if b.moves {
+        _ = blend_crate(&self.client.view, m, i, &at, &turn);
+      }
+      self.renderer.draw(self.cube, mat4_trs(at, turn, b.size), b.color);
+      i += 1;
+    }
+    num k = 0;
+    for k < MAX_GAME_PLAYERS {
+      Vec3 at = vec3_splat(0);
+      Vec3 velocity = vec3_splat(0);
+      if k != self.client.net.slot &&
+        blend_player(&self.client.view, m, PLAYER_ID + k, &at, &velocity) {
+        self.avatar.draw(
+          self.renderer,
+          self.others.get(k),
+          self.skin,
+          at,
+          self.others_facing.get(k),
+          vec3(0.3, 0.5, 0.85)
+        );
+      }
+      k += 1;
+    }
+  }
+
+  // A line saying how the game is played together.
+  net_note() {
+    str line = "";
+    if !self.client.connected() {
+      line = format("joining {str}", self.net.address);
+    } elif self.server != nil {
+      line = format(
+        "hosting on port {num}: {num} of {num} players",
+        self.server.net.port(),
+        self.server.joined(),
+        self.server.players.len()
+      );
+    } else {
+      line = format(
+        "player {num}, {num} ms there and back",
+        self.client.net.slot + 1,
+        (self.client.net.link().round_trip() * 1000) as num
+      );
+    }
+    defer free(line);
+    self.note(line);
+  }
+
   // One frame: the camera, the level, the player, the gameplay's own
   // drawing and the text over it all.
   frame(Gameplay play) {
-    Vec3 feet = self.player_position();
+    Vec3 feet = self.online() ? self.drawn : self.player_position();
     Vec3 target = feet + vec3(0, self.scene.player.body_height * 0.8, 0);
     Vec3 eye = target - self.forward().scale(self.scene.player.camera_distance) +
       vec3(0, self.scene.player.camera_height, 0);
@@ -254,16 +442,20 @@ impl Game {
       400,
       eye
     );
-    self.poses.read(self.physics);
-    num i = 0;
-    for i < self.level.len() {
-      Block* b = self.level.get_ptr(i);
-      self.renderer.draw(
-        self.cube,
-        mat4_trs(self.poses.positions[i], self.poses.rotations[i], b.half.scale(2)),
-        b.color
-      );
-      i += 1;
+    if self.online() {
+      self.draw_shared();
+    } else {
+      self.poses.read(self.physics);
+      num i = 0;
+      for i < self.level.len() {
+        Block* b = self.level.get_ptr(i);
+        self.renderer.draw(
+          self.cube,
+          mat4_trs(self.poses.positions[i], self.poses.rotations[i], b.half.scale(2)),
+          b.color
+        );
+        i += 1;
+      }
     }
     Vec3 heading = vec3(self.player.velocity.x(), 0, self.player.velocity.z());
     if heading.length() > 0.2 {
@@ -279,6 +471,9 @@ impl Game {
     );
     self.clear_notes();
     play.draw(self);
+    if self.online() {
+      self.net_note();
+    }
     if len(self.reload_error) > 0 {
       self.note(self.reload_error);
     }
@@ -313,9 +508,135 @@ fun same_look(ScenePlayer* a, ScenePlayer* b) flag {
   ret true;
 }
 
-// Plays `d` by `play`: `frames` above zero stops after that many,
+// Plays `d` alone by `play`: `frames` above zero stops after that many,
 // `uncapped` turns vsync off, and a non-empty `shot` saves the last frame.
 pub fun game_run(GameDesc* d, Gameplay play, num frames, flag uncapped, str shot) GameStats {
+  ret game_play(d, play, solo(), frames, uncapped, shot);
+}
+
+// Opens the network side of `g` as `net` says: a server when hosting,
+// this player's client, and the prediction of its own player, whose world
+// becomes the game's. Why it couldn't, or "".
+fun open_net(Game* g, NetPlay net) str {
+  NetConditions direct = NetConditions{latency = 0, jitter = 0, loss = 0};
+  NetAddr at = NetAddr{ip = 0, port = 0};
+  flag pinned = false;
+  u8[32] pin;
+  if net.mode == .Host {
+    g.server_world = malloc(sizeof(PhysicsEngine));
+    str failed = physics_open(g.server_world, 4096);
+    if len(failed) > 0 {
+      free(g.server_world);
+      g.server_world = nil;
+      ret failed;
+    }
+    build_scene(g.server_world, &g.scene, &g.server_level);
+    g.server = malloc(sizeof(GameServer));
+    num seats = min(max(net.seats, 1), MAX_GAME_PLAYERS);
+    str opened = game_server_open(g.server, g.server_world, &g.scene, net.port, seats, direct, 7);
+    if len(opened) > 0 {
+      free(g.server);
+      g.server = nil;
+      ret opened;
+    }
+    if len(net.directory) > 0 {
+      str listed = g.server.list(net.directory, len(net.name) > 0 ? net.name : g.title);
+      if len(listed) > 0 {
+        ret listed;
+      }
+    }
+    at = net_addr("127.0.0.1", g.server.net.port()).unwrap();
+    g.net.address = format("127.0.0.1:{num}", g.server.net.port());
+  } elif len(net.address) == 0 && len(net.directory) > 0 {
+    ServerListing found;
+    str missing = find_listed(net.directory, net.name, &found);
+    if len(missing) > 0 {
+      ret missing;
+    }
+    at = found.addr;
+    pinned = true;
+    memcpy(&pin[0], &found.identity[0], 32);
+    g.net.address = format("{str} in {str}", found.name, net.directory);
+    free(found.name);
+  } else {
+    str bad = parse_host_port(net.address, &at);
+    if len(bad) > 0 {
+      ret bad;
+    }
+  }
+  g.client = malloc(sizeof(GameClient));
+  str joining = pinned ? game_client_open_pinned(g.client, at, &pin[0]) : game_client_open(
+    g.client,
+    at,
+    direct,
+    100
+  );
+  if len(joining) > 0 {
+    free(g.client);
+    g.client = nil;
+    ret joining;
+  }
+  g.predicted = malloc(sizeof(Predictor));
+  str predicting = predictor_open(g.predicted, &g.scene);
+  if len(predicting) > 0 {
+    free(g.predicted);
+    g.predicted = nil;
+    ret predicting;
+  }
+  g.physics = g.predicted.world;
+  g.player = g.predicted.walker;
+  g.drawn = g.scene.spawn;
+  num k = 0;
+  for k < MAX_GAME_PLAYERS {
+    g.others.push(nil);
+    g.others_facing.push(3.14159);
+    k += 1;
+  }
+  ret "";
+}
+
+// Closes what `open_net` opened.
+fun close_net(Game* g) {
+  for a : g.others {
+    if a != nil {
+      a.free();
+      free(a);
+    }
+  }
+  g.others.free();
+  g.others_facing.free();
+  if g.predicted != nil {
+    g.predicted.close();
+    free(g.predicted);
+  }
+  if g.client != nil {
+    g.client.close();
+    free(g.client);
+  }
+  if g.server != nil {
+    g.server.close(g.server_world);
+    free(g.server);
+  }
+  if g.server_world != nil {
+    clear_level(g.server_world, &g.server_level);
+    physics_close(g.server_world);
+    free(g.server_world);
+  }
+  g.server_level.free();
+  g.wire.free();
+}
+
+// Plays `d` by `play`, alone or together as `net` says: `frames` above
+// zero stops after that many, `uncapped` turns vsync off, and a non-empty
+// `shot` saves the last frame.
+pub fun game_play(
+  GameDesc* d,
+  Gameplay play,
+  NetPlay net,
+  num frames,
+  flag uncapped,
+  str shot
+) GameStats {
   GameStats stats = GameStats{frames = 0, seconds = 0, at = vec3_splat(0), error = ""};
   str path = shipped_file(d.scene);
   let loaded = scene_load(path);
@@ -330,15 +651,59 @@ pub fun game_run(GameDesc* d, Gameplay play, num frames, flag uncapped, str shot
   defer g.scene.free();
   g.scene_path = path;
   g.title = d.title;
-  g.physics = malloc(sizeof(PhysicsEngine));
-  defer free(g.physics);
-  str failed = physics_open(g.physics, 4096);
-  if len(failed) > 0 {
-    stats.frames = NO_WINDOW;
-    stats.error = failed;
-    ret stats;
+  g.net = net;
+  g.server = nil;
+  g.server_world = nil;
+  g.server_level.init(64);
+  g.wire = byte_writer(64);
+  g.client = nil;
+  g.predicted = nil;
+  g.others.init(MAX_GAME_PLAYERS);
+  g.others_facing.init(MAX_GAME_PLAYERS);
+  g.physics = nil;
+  g.moves = nil;
+  g.skin = nil;
+  g.level.init(64);
+  defer g.level.free();
+  g.poses = poses_new();
+  defer g.poses.free();
+  g.notes.init(4);
+  defer g.notes.free();
+  defer g.clear_notes();
+  if net.mode == .Solo {
+    g.physics = malloc(sizeof(PhysicsEngine));
+    str failed = physics_open(g.physics, 4096);
+    if len(failed) > 0 {
+      free(g.physics);
+      stats.frames = NO_WINDOW;
+      stats.error = failed;
+      ret stats;
+    }
+    build_scene(g.physics, &g.scene, &g.level);
+    g.poses.fill(&g.level);
+    CharacterDesc body = character_desc(g.scene.spawn);
+    body.height = g.scene.player.body_height;
+    body.radius = g.scene.player.radius;
+    g.player = walker_with(g.physics, body);
+    g.tune_player();
+  } else {
+    str why_net = open_net(g, net);
+    if len(why_net) > 0 {
+      close_net(g);
+      stats.frames = NO_WINDOW;
+      stats.error = why_net;
+      ret stats;
+    }
   }
-  defer physics_close(g.physics);
+  defer {
+    if net.mode == .Solo {
+      clear_level(g.physics, &g.level);
+      physics_close(g.physics);
+      free(g.physics);
+    } else {
+      close_net(g);
+    }
+  }
   GfxHost* host = malloc(sizeof(GfxHost));
   defer free(host);
   str opened = gfx_open(host, "vulkan", d.width, d.height, d.title, !uncapped);
@@ -366,8 +731,6 @@ pub fun game_run(GameDesc* d, Gameplay play, num frames, flag uncapped, str shot
   }
   g.cube = up.unwrap();
   defer g.renderer.unload_mesh(g.cube);
-  g.moves = nil;
-  g.skin = nil;
   str look = g.load_avatar();
   if len(look) > 0 {
     stats.frames = NO_WINDOW;
@@ -375,22 +738,8 @@ pub fun game_run(GameDesc* d, Gameplay play, num frames, flag uncapped, str shot
     ret stats;
   }
   defer g.free_avatar();
-  g.level.init(64);
-  defer g.level.free();
-  build_scene(g.physics, &g.scene, &g.level);
-  g.poses = poses_new();
-  g.poses.fill(&g.level);
-  defer g.poses.free();
-  CharacterDesc body = character_desc(g.scene.spawn);
-  body.height = g.scene.player.body_height;
-  body.radius = g.scene.player.radius;
-  g.player = walker_with(g.physics, body);
-  g.tune_player();
   g.yaw = 0;
   g.facing = 3.14159;
-  g.notes.init(4);
-  defer g.notes.free();
-  defer g.clear_notes();
   g.reload_error = "";
   g.steps = 0;
   g.frames = 0;
@@ -400,7 +749,8 @@ pub fun game_run(GameDesc* d, Gameplay play, num frames, flag uncapped, str shot
   *watch = file_watch(path);
   play.start(g);
   let on_step = fun(f32 dt) {
-    if watch.changed(g.gfx.time()) {
+    // Played together, the server's copy of the scene is the one played.
+    if !g.online() && watch.changed(g.gfx.time()) {
       g.reload();
     }
     g.fixed(play, dt);
@@ -412,23 +762,143 @@ pub fun game_run(GameDesc* d, Gameplay play, num frames, flag uncapped, str shot
   f64 started = g.gfx.time();
   stats.frames = loop_gfx(g.gfx, rgba(150, 185, 220, 255), frames, shot, 60, on_step, on_draw);
   stats.seconds = g.gfx.time() - started;
-  stats.at = g.player_position();
+  stats.at = g.online() ? g.drawn : g.player_position();
   on_step.free();
   on_draw.free();
   ret stats;
 }
 
+// Says the formatted `line` at once, as a server's log must, wherever its
+// output goes, and frees it.
+fun say(str line) {
+  println(line);
+  Sink out = Sink.Stdout;
+  _ = out.flush();
+  free(line);
+}
+
+// Serves `d`'s scene with no window, as `net` says (its port, seats, and
+// the directory to list it in), for `seconds` (0 for ever), saying who
+// comes and goes. The exit code: 0 once it has served, 1 when it couldn't.
+pub fun game_serve(GameDesc* d, NetPlay net, f64 seconds) num {
+  str path = shipped_file(d.scene);
+  let loaded = scene_load(path);
+  if loaded.is_err() {
+    say(format("{str}: {str}", d.title, loaded.unwrap_err()));
+    ret 1;
+  }
+  Scene scene = loaded.unwrap();
+  defer scene.free();
+  PhysicsEngine* world = malloc(sizeof(PhysicsEngine));
+  defer free(world);
+  str failed = physics_open(world, 4096);
+  if len(failed) > 0 {
+    say(format("{str}: {str}", d.title, failed));
+    ret 1;
+  }
+  defer physics_close(world);
+  Vec<Block> level;
+  level.init(64);
+  defer level.free();
+  build_scene(world, &scene, &level);
+  defer clear_level(world, &level);
+  GameServer* server = malloc(sizeof(GameServer));
+  defer free(server);
+  num seats = min(max(net.seats, 1), MAX_GAME_PLAYERS);
+  NetConditions direct = NetConditions{latency = 0, jitter = 0, loss = 0};
+  str opened = game_server_open(server, world, &scene, net.port, seats, direct, 7);
+  if len(opened) > 0 {
+    say(format("{str}: {str}", d.title, opened));
+    ret 1;
+  }
+  defer server.close(world);
+  if len(net.directory) > 0 {
+    str listed = server.list(net.directory, len(net.name) > 0 ? net.name : d.title);
+    if len(listed) > 0 {
+      say(format("{str}: {str}", d.title, listed));
+      ret 1;
+    }
+  }
+  ByteWriter wire = byte_writer(64);
+  defer wire.free();
+  say(
+    format(
+      "{str}: serving {str} on port {num} for up to {num} players",
+      d.title,
+      scene.name,
+      server.net.port(),
+      seats
+    )
+  );
+  f64 started = monotonic_seconds();
+  f64 next = started;
+  num joined = 0;
+  num most = 0;
+  for seconds <= 0 || monotonic_seconds() - started < seconds {
+    server.serve(world, &scene, &level, &wire, NET_INTEREST, false);
+    if server.joined() != joined {
+      joined = server.joined();
+      most = max(most, joined);
+      say(format("{str}: {num} of {num} players", d.title, joined, seats));
+    }
+    next += STEP_SECONDS;
+    f64 wait = next - monotonic_seconds();
+    if wait > 0 {
+      sleep_ms((wait * 1000) as num);
+    }
+  }
+  say(
+    format(
+      "{str}: served for {num} seconds, at most {num} of {num} players at once",
+      d.title,
+      (monotonic_seconds() - started) as num,
+      most,
+      seats
+    )
+  );
+  ret 0;
+}
+
+// A dedicated server's `main`: serves `d` with the options in `args`
+// (`-port N`, 4040 by default; `-seats N`, 8; `-directory HOST:PORT` and
+// `-name NAME` to be listed; `-seconds S` to stop after that long).
+pub fun game_serve_main(GameDesc* d, str[] args) num {
+  Vec<str> value_flags;
+  value_flags.init(5);
+  value_flags.push("port");
+  value_flags.push("seats");
+  value_flags.push("directory");
+  value_flags.push("name");
+  value_flags.push("seconds");
+  let cli = cli_parse_flags(args, &value_flags);
+  value_flags.free();
+  NetPlay net = solo();
+  net.mode = .Host;
+  net.port = parse_int(cli.get_or("port", "4040"));
+  net.seats = parse_int(cli.get_or("seats", "8"));
+  net.directory = cli.get_or("directory", "");
+  net.name = cli.get_or("name", "");
+  ret game_serve(d, net, parse_dec(cli.get_or("seconds", "0")) as f64);
+}
+
 // A game's `main`: plays `d` by `play` with the options in `args`
-// (`-frames N`, `-uncapped`, `-shot FILE`, `-size WxH`), says how it went,
-// and returns the exit code: 0 when it ran, 3 when it couldn't start, as on
-// a machine with no display or no usable GPU, and 2 for options it can't
-// read.
+// (`-frames N`, `-uncapped`, `-shot FILE`, `-size WxH`; `-host` with
+// `-port N` and `-seats N` to host it, `-join HOST:PORT` to join a host,
+// and `-directory HOST:PORT` with `-name NAME` to list a hosted game or
+// find one to join), says how it went, and returns the exit code: 0 when
+// it ran, 3 when it couldn't start, as on a machine with no display or no
+// usable GPU, and 2 for options it can't read.
 pub fun game_main(GameDesc* d, Gameplay play, str[] args) num {
   Vec<str> value_flags;
-  value_flags.init(3);
+  value_flags.init(8);
   value_flags.push("frames");
   value_flags.push("shot");
   value_flags.push("size");
+  value_flags.push("port");
+  value_flags.push("seats");
+  value_flags.push("join");
+  value_flags.push("directory");
+  value_flags.push("name");
   let cli = cli_parse_flags(args, &value_flags);
   value_flags.free();
   if cli.has("size") {
@@ -443,9 +913,21 @@ pub fun game_main(GameDesc* d, Gameplay play, str[] args) num {
       parse_int(substr(size, x + 1, len(size) - x - 1)) as i32
     );
   }
-  GameStats stats = game_run(
+  NetPlay net = solo();
+  net.port = parse_int(cli.get_or("port", "4040"));
+  net.seats = parse_int(cli.get_or("seats", "8"));
+  net.directory = cli.get_or("directory", "");
+  net.name = cli.get_or("name", "");
+  if cli.has("host") {
+    net.mode = .Host;
+  } elif cli.has("join") || len(net.directory) > 0 {
+    net.mode = .Join;
+    net.address = cli.get_or("join", "");
+  }
+  GameStats stats = game_play(
     d,
     play,
+    net,
     parse_int(cli.get_or("frames", "0")),
     cli.has("uncapped"),
     cli.get_or("shot", "")

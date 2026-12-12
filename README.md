@@ -141,6 +141,16 @@ Saving the scene while the game runs rebuilds the level in place. The
 game finds its files beside its executable first, then where it runs, so
 the same layout works packaged.
 
+A game is played together the same way: `ww run -host` plays it and
+hosts it on port 4040 (`-port`, `-seats` to change), `ww run -join
+HOST:PORT` joins a host, and `ww serve` runs the game's dedicated server,
+a second program `ww new` makes, the same scene served with no window.
+With `-directory HOST:PORT`, a host or server is listed in a `ww
+directory` under `-name`, and a player with no address finds it there by
+that name. The server owns the world; each player's game moves its own
+player at once by predicting where the server will put it, and draws the
+crates and everyone else from the server's snapshots.
+
 The runtime opens the window and renderer, builds the scene's boxes into
 a physics world, walks the player by WASD relative to the camera (the
 arrows turn it, space jumps), poses their model by speed, and follows them
@@ -186,6 +196,10 @@ over the frame.
   saved and loaded as TOML a person or a tool can edit.
 - `game`: the game runtime above, `level` a scene's boxes as bodies, and
   `avatar` a player drawn as their model, posed by speed, or as a box.
+- `netgame`: playing together: the authoritative server, a player's
+  client and the prediction of its own player, the snapshots they share,
+  and finding a game in a directory. The game runtime and the networked
+  walk both play through it.
 - `files`: where a program's shipped files are, beside its executable
   first, then where it runs, and where a model's cooked form goes.
 - `animation`: skeletal animation: clips sampled into poses, poses
