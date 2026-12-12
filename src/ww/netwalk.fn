@@ -34,8 +34,8 @@ use ..whirlwind.cells;
 use ..whirlwind.ground;
 use ..whirlwind.jobs;
 use ..whirlwind.terrain_view;
-use walk;
-use fox;
+use ..whirlwind.level;
+use ..whirlwind.avatar;
 use std.net;
 use std.vec;
 use std.bytes;
@@ -61,6 +61,8 @@ const num GROUND_QUADS = 64;
 const f32 GROUND_AHEAD = 4;
 // How far around your player a window draws the ground fine.
 const f32 VIEW_RADIUS = 700;
+// The color a player drawn as a box takes.
+const Vec3 PLAYER_TINT = vec3(0.85, 0.45, 0.2);
 
 pub compound NetWalkStats {
   num frames;
@@ -1132,17 +1134,21 @@ pub fun run_netwalk_window(
   MeshData cube_data = mesh_cube(1);
   defer cube_data.free();
   let c = r.upload_mesh(&cube_data);
-  Fox* fox = malloc(sizeof(Fox));
-  defer free(fox);
-  str fox_failed = c.is_err() ? "could not upload the meshes" : fox_load(r, fox);
-  if len(fox_failed) > 0 {
+  Avatar* look = malloc(sizeof(Avatar));
+  defer free(look);
+  str look_failed = c.is_err() ? "could not upload the meshes" : avatar_load(
+    r,
+    &nw.scene.player,
+    look
+  );
+  if len(look_failed) > 0 {
     host.close();
     stats.frames = NO_WINDOW;
-    stats.error = fox_failed;
+    stats.error = look_failed;
     ret stats;
   }
   MeshId cube = c.unwrap();
-  Vec<Animator>* moves = malloc(sizeof(Vec<Animator>));
+  Vec<Animator*>* moves = malloc(sizeof(Vec<Animator*>));
   defer free(moves);
   moves.init(players);
   Vec<f32>* facing = malloc(sizeof(Vec<f32>));
@@ -1150,11 +1156,11 @@ pub fun run_netwalk_window(
   facing.init(players);
   num i = 0;
   for i < players {
-    moves.push(fox.animator());
+    moves.push(look.animator(&nw.scene.player));
     facing.push(3.14159);
     i += 1;
   }
-  Mat4* skin = fox.skin_buffer();
+  Mat4* skin = look.skin_buffer();
   defer free(skin);
   f32* yaw = malloc(sizeof(f32));
   defer free(yaw);
@@ -1245,13 +1251,13 @@ pub fun run_netwalk_window(
         }
       }
     }
-    // Each fox's gait follows the speed it's drawn moving at.
+    // Each player's gait follows the speed it's drawn moving at.
     Moment m = me.view.moment(TICK_SECONDS, DRAW_BEHIND);
     num k = 0;
     for k < players {
       Vec3 at = vec3_splat(0);
       Vec3 velocity = vec3_splat(0);
-      Animator* a = moves.get_ptr(k);
+      Animator* a = moves.get(k);
       flag seen = blend_player(&me.view, m, PLAYER_ID + k, &at, &velocity);
       if k == me.net.slot && predicted.ready {
         velocity = predicted.walker.velocity;
@@ -1259,12 +1265,16 @@ pub fun run_netwalk_window(
       }
       if seen {
         velocity = vec3(velocity.x(), 0, velocity.z());
-        a.set("speed", velocity.length());
+        if a != nil {
+          a.set("speed", velocity.length());
+        }
         if velocity.length() > 0.2 {
           *facing.get_ptr(k) = atan2_f32(velocity.x(), velocity.z());
         }
       }
-      a.update(dt);
+      if a != nil {
+        a.update(dt);
+      }
       k += 1;
     }
   };
@@ -1308,9 +1318,9 @@ pub fun run_netwalk_window(
       Vec3 v = vec3_splat(0);
       if k == me.net.slot && predicted.ready {
         // Your own, where it's predicted, not where it was.
-        fox.draw(r, moves.get_ptr(k), skin, *mine, facing.get(k));
+        look.draw(r, moves.get(k), skin, *mine, facing.get(k), PLAYER_TINT);
       } elif blend_player(&me.view, m, PLAYER_ID + k, &at, &v) {
-        fox.draw(r, moves.get_ptr(k), skin, at, facing.get(k));
+        look.draw(r, moves.get(k), skin, at, facing.get(k), PLAYER_TINT);
       }
       k += 1;
     }
@@ -1360,8 +1370,10 @@ pub fun run_netwalk_window(
   stats.caught_up = predicted.caught_up;
   stats.worst_cm = (predicted.worst_error * 100) as num;
   for a : *moves {
-    Animator copy = a;
-    copy.free();
+    if a != nil {
+      a.free();
+      free(a);
+    }
   }
   moves.free();
   facing.free();
@@ -1369,7 +1381,7 @@ pub fun run_netwalk_window(
     ground_view.free();
   }
   r.unload_mesh(cube);
-  fox.free(r);
+  look.free(r);
   host.close();
   ret stats;
 }
