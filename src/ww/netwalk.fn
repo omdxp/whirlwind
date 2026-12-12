@@ -9,9 +9,7 @@
 // byte, on where each crate ended up.
 
 use ..whirlwind.vmath;
-use ..whirlwind.physics;
 use ..whirlwind.physics_host;
-use ..whirlwind.character;
 use ..whirlwind.scene;
 use ..whirlwind.connection;
 use ..whirlwind.replication;
@@ -36,6 +34,7 @@ use ..whirlwind.jobs;
 use ..whirlwind.terrain_view;
 use ..whirlwind.level;
 use ..whirlwind.avatar;
+use ..whirlwind.netgame;
 use std.net;
 use std.vec;
 use std.bytes;
@@ -46,19 +45,6 @@ use std.io;
 use std.string;
 use std.c.mem;
 
-// Snapshots a second.
-const f64 TICK_SECONDS = 1.0 / 30.0;
-// Simulation steps a second.
-const f64 STEP_SECONDS = 1.0 / 60.0;
-// Network ids: crates by their place in the level, players above these.
-const num PLAYER_ID = 100000;
-// On a scene's terrain: how far around each player the server keeps the
-// ground in its physics world, and how finely; a client keeps its own
-// player's the same way, so it predicts where the server will hold it.
-const f32 GROUND_RADIUS = 200;
-const num GROUND_QUADS = 64;
-// How far ahead a player's ground must be loaded for it to walk on.
-const f32 GROUND_AHEAD = 4;
 // How far around your player a window draws the ground fine.
 const f32 VIEW_RADIUS = 700;
 // The color a player drawn as a box takes.
@@ -89,272 +75,16 @@ pub compound NetWalkStats {
   str error;
 }
 
-// What a player asked to do for one step, numbered in the order asked.
-compound Input {
-  num seq;
-  Vec3 wish;
-  flag jump;
-}
-
-// Inputs a client repeats in each message, so one lost costs nothing.
-const num INPUTS_SENT = 4;
-// Inputs the server holds for a player before dropping the oldest.
-const num INPUTS_QUEUED = 10;
-
-// One player's walker on the server, and the inputs waiting to move it.
-compound Player {
-  flag here;
-  // On terrain, a player joins before its walker exists: it's placed at
-  // `spawn` once the ground there is loaded.
-  flag placed;
-  Vec3 spawn;
-  Walker walker;
-  Vec<Input> queue;
-  // The input it's moving by, and the newest one received.
-  Input current;
-  num newest;
-}
-
-compound WalkServer {
-  NetServer net;
-  ReplicationServer rep;
-  Vec<Player> players;
-  Vec<NetEvent> events;
-  f64 next_send;
-  // On a scene's terrain, the ground streamed around every player, and
-  // where they are for it; nil without terrain.
-  Terrain* terrain;
-  JobSystem* workers;
-  GroundStreamer* ground;
-  Vec<CellViewer> viewers;
-  num most_cells;
-  f32 sank;
-}
-
-// One bot player's client.
+// One bot player: its client, and the tour it walks.
 compound Bot {
-  NetClient net;
-  ReplicationClient view;
-  Vec<NetEvent> events;
+  GameClient client;
   num stop;
   num reached;
   f32 stuck;
-  ByteWriter out;
   // A person steers this one instead, with `wish` and `jump`.
   flag steered;
   Vec3 wish;
   flag jump;
-  // Inputs sent, newest last, and the next one's number.
-  Vec<Input> sent;
-  num next_seq;
-}
-
-// A player as replicated: where its feet are, how it's moving, and the
-// last of its inputs the server has moved it by.
-fun write_player(ByteWriter* w, Vec3 at, Vec3 velocity, num applied) {
-  w.clear();
-  w.put_f32(at.x());
-  w.put_f32(at.y());
-  w.put_f32(at.z());
-  w.put_f32(velocity.x());
-  w.put_f32(velocity.y());
-  w.put_f32(velocity.z());
-  w.put_u32(applied);
-}
-
-fun read_applied(Blob b) num {
-  ByteReader r = byte_reader(b.data, b.len);
-  r.at = 24;
-  ret r.get_u32();
-}
-
-fun read_position(Blob b) Vec3 {
-  ByteReader r = byte_reader(b.data, b.len);
-  f32 x = r.get_f32();
-  f32 y = r.get_f32();
-  f32 z = r.get_f32();
-  ret vec3(x, y, z);
-}
-
-// `wish`, or standing still when the ground a step ahead of `at` hasn't
-// loaded yet: the same rule on the server and in a client's prediction.
-fun held(GroundStreamer* ground, Vec3 at, Vec3 wish) Vec3 {
-  if !ground.ready_at(at.x() + wish.x() * GROUND_AHEAD, at.z() + wish.z() * GROUND_AHEAD) {
-    ret vec3_splat(0);
-  }
-  ret wish;
-}
-
-impl WalkServer {
-  // Takes in what arrived: players joining and leaving, and their inputs.
-  listen(PhysicsEngine* p, Scene* scene) {
-    self.net.update(&self.events);
-    self.rep.absorb(&self.events);
-    for e : self.events {
-      if e.peer < 0 || e.peer >= self.players.len() {
-        continue;
-      }
-      Player* pl = self.players.get_ptr(e.peer);
-      if e.kind == .Connected && !pl.here {
-        // Spread out along x so nobody spawns inside anybody; on terrain,
-        // each at its own stop of the tour, far apart.
-        pl.spawn = scene.spawn + vec3((e.peer as f32) * 1.2 - 1.8, 0, 0);
-        if self.ground != nil && scene.tour.len() > 0 {
-          pl.spawn = scene.tour.get(e.peer % scene.tour.len());
-        }
-        pl.placed = false;
-        if self.ground == nil {
-          self.place(p, pl);
-        }
-        pl.here = true;
-        pl.queue.clear();
-        pl.current = Input{seq = 0, wish = vec3_splat(0), jump = false};
-        pl.newest = 0;
-        self.rep.remove(PLAYER_ID + e.peer);
-      } elif e.kind == .Disconnected && pl.here {
-        if pl.placed {
-          p.remove_character(pl.walker.body);
-        }
-        pl.here = false;
-        self.rep.remove(PLAYER_ID + e.peer);
-      } elif e.kind == .Message && e.channel == CHANNEL_GAME && pl.here {
-        // The last few inputs, oldest first; only new ones are kept.
-        ByteReader r = byte_reader(e.data, e.len);
-        num count = r.get_u8();
-        num k = 0;
-        for k < count {
-          num seq = r.get_u32();
-          f32 x = r.get_f32();
-          f32 z = r.get_f32();
-          flag jump = r.get_u8() == 1;
-          if !r.ok() {
-            break;
-          }
-          if seq > pl.newest {
-            pl.newest = seq;
-            pl.queue.push(Input{seq = seq, wish = vec3(x, 0, z), jump = jump});
-            if pl.queue.len() > INPUTS_QUEUED {
-              _ = pl.queue.remove_at(0);
-            }
-          }
-          k += 1;
-        }
-      }
-    }
-    net_events_clear(&self.events);
-  }
-
-  // Gives `pl` its walker at its spawn, on the ground there when there's
-  // terrain.
-  place(PhysicsEngine* p, Player* pl) {
-    Vec3 at = pl.spawn;
-    if self.terrain != nil {
-      at = vec3(at.x(), self.terrain.height_at(at.x(), at.z()) + 0.5, at.z());
-    }
-    CharacterDesc body = character_desc(at);
-    body.height = 1;
-    body.radius = 0.3;
-    pl.walker = walker_with(p, body);
-    pl.placed = true;
-  }
-
-  // On terrain: streams the ground around every player, places those
-  // whose spawn has loaded, and notes how deep anyone has sunk.
-  keep_ground(PhysicsEngine* p) {
-    self.viewers.clear();
-    num i = 0;
-    for i < self.players.len() {
-      Player* pl = self.players.get_ptr(i);
-      if pl.here {
-        Vec3 at = pl.placed ? pl.walker.position(p) : pl.spawn;
-        self.viewers.push(CellViewer{x = at.x(), z = at.z()});
-      }
-      i += 1;
-    }
-    self.ground.update(&self.viewers);
-    self.most_cells = max(self.most_cells, self.ground.ready_cells());
-    i = 0;
-    for i < self.players.len() {
-      Player* pl = self.players.get_ptr(i);
-      if pl.here && !pl.placed && self.ground.ready_at(pl.spawn.x(), pl.spawn.z()) {
-        self.place(p, pl);
-      }
-      if pl.here && pl.placed {
-        Vec3 feet = pl.walker.position(p);
-        RayHit under = p.raycast(feet + vec3(0, 3, 0), vec3(0, -6, 0));
-        if under.hit {
-          self.sank = max(self.sank, under.point.y() - feet.y());
-        }
-      }
-      i += 1;
-    }
-  }
-
-  // Moves every walker and the world one step.
-  step(PhysicsEngine* p, f32 dt) {
-    if self.ground != nil {
-      self.keep_ground(p);
-    }
-    num i = 0;
-    for i < self.players.len() {
-      Player* pl = self.players.get_ptr(i);
-      if pl.here && pl.placed {
-        // One input a step, as the client stepped it. With none waiting,
-        // it keeps walking the way it was, without jumping again.
-        if pl.queue.len() > 0 {
-          pl.current = pl.queue.get(0);
-          _ = pl.queue.remove_at(0);
-        } else {
-          pl.current.jump = false;
-        }
-        Vec3 wish = pl.current.wish;
-        if self.ground != nil {
-          wish = held(self.ground, pl.walker.position(p), wish);
-        }
-        pl.walker.step(p, wish, pl.current.jump, dt);
-      }
-      i += 1;
-    }
-    p.step(dt);
-  }
-
-  // Puts every player and crate in this tick's snapshot and sends it.
-  // Each player is sent what's within `interest` meters of it; 0 sends
-  // everything.
-  publish(PhysicsEngine* p, Vec<Block>* level, ByteWriter* w, f32 interest) {
-    num i = 0;
-    for i < self.players.len() {
-      Player* pl = self.players.get_ptr(i);
-      if pl.here && pl.placed {
-        Vec3 at = pl.walker.position(p);
-        write_player(w, at, pl.walker.velocity, pl.current.seq);
-        self.rep.set(PLAYER_ID + i, w.ptr() as raw*, w.len());
-        self.rep.place(PLAYER_ID + i, at);
-        self.rep.focus(i, at, interest);
-      }
-      i += 1;
-    }
-    i = 0;
-    for i < level.len() {
-      Block* b = level.get_ptr(i);
-      if b.moves {
-        Vec3 at = p.position(b.body);
-        Quat turn = p.rotation(b.body);
-        w.clear();
-        w.put_f32(at.x());
-        w.put_f32(at.y());
-        w.put_f32(at.z());
-        w.put_f32(turn.v[0]);
-        w.put_f32(turn.v[1]);
-        w.put_f32(turn.v[2]);
-        w.put_f32(turn.v[3]);
-        self.rep.set(i, w.ptr() as raw*, w.len());
-        self.rep.place(i, at);
-      }
-      i += 1;
-    }
-    self.rep.send(&self.net);
-  }
 }
 
 impl Bot {
@@ -362,15 +92,13 @@ impl Bot {
   // steering it asked for, or else a walk toward the next tour stop, or
   // standing still when `idle`.
   think(Scene* scene, flag idle, f32 dt) {
-    self.net.update(&self.events);
-    self.view.absorb(&self.net, &self.events);
-    net_events_clear(&self.events);
-    if !self.net.connected() {
+    self.client.update();
+    if !self.client.connected() {
       ret;
     }
     Vec3 wish = vec3_splat(0);
     flag jump = false;
-    let me = self.view.get(PLAYER_ID + self.net.slot);
+    let me = self.client.me();
     if self.steered {
       wish = self.wish;
       jump = self.jump;
@@ -391,56 +119,8 @@ impl Bot {
         self.stuck = 0;
       }
     }
-    self.sent.push(Input{seq = self.next_seq, wish = wish, jump = jump});
-    self.next_seq += 1;
-    if self.sent.len() > 120 {
-      _ = self.sent.remove_at(0);
-    }
-    num from = max(self.sent.len() - INPUTS_SENT, 0);
-    self.out.clear();
-    self.out.put_u8(self.sent.len() - from);
-    num k = from;
-    for k < self.sent.len() {
-      Input in = self.sent.get(k);
-      self.out.put_u32(in.seq);
-      self.out.put_f32(in.wish.x());
-      self.out.put_f32(in.wish.z());
-      self.out.put_u8(in.jump ? 1 : 0);
-      k += 1;
-    }
-    _ = self.net.send(self.out.ptr() as raw*, self.out.len());
+    self.client.send(wish, jump);
   }
-}
-
-fun read_velocity(Blob b) Vec3 {
-  ByteReader r = byte_reader(b.data, b.len);
-  r.at = 12;
-  f32 x = r.get_f32();
-  f32 y = r.get_f32();
-  f32 z = r.get_f32();
-  ret vec3(x, y, z);
-}
-
-// True when `view`'s newest snapshot holds every crate the server's does,
-// with the same bytes.
-fun crates_agree(ReplicationServer* rep, ReplicationClient* view, Vec<Block>* level) flag {
-  num i = 0;
-  for i < level.len() {
-    if level.get_ptr(i).moves {
-      let theirs_now = rep.get(i);
-      let mine = view.get(i);
-      if theirs_now.is_none() || mine.is_none() {
-        ret false;
-      }
-      Blob theirs = theirs_now.unwrap();
-      Blob got = mine.unwrap();
-      if theirs.len != got.len || memcmp(theirs.data, got.data, got.len) != 0 {
-        ret false;
-      }
-    }
-    i += 1;
-  }
-  ret true;
 }
 
 // The most players a run draws or seats.
@@ -478,77 +158,17 @@ compound NetWalk {
   PhysicsEngine* p;
   Scene scene;
   Vec<Block> level;
-  WalkServer* server;
+  GameServer* server;
   Vec<Bot> bots;
   ByteWriter w;
   num crates;
   f32 interest;
-  // When hosting with a directory: where the game is listed, and how.
-  DirectoryMatchmaker* mm;
-  ServerListing listing;
-}
-
-// Finds the game named `name` (or any, for "") in the directory at
-// `directory`, waiting up to a few seconds. Why it couldn't, or "".
-fun find_listed(str directory, str name, ServerListing* out) str {
-  NetAddr dir_at = NetAddr{ip = 0, port = 0};
-  str bad = parse_host_port(directory, &dir_at);
-  if len(bad) > 0 {
-    ret bad;
-  }
-  DirectoryMatchmaker* mm = malloc(sizeof(DirectoryMatchmaker));
-  defer free(mm);
-  str why = directory_matchmaker(mm, dir_at);
-  if len(why) > 0 {
-    ret why;
-  }
-  defer mm.close();
-  mm.refresh();
-  f64 until = monotonic_seconds() + 5;
-  for monotonic_seconds() < until {
-    mm.update();
-    for l : *mm.listings() {
-      if len(name) == 0 || equals(l.name, name) {
-        *out = l;
-        out.name = substr(l.name, 0, len(l.name));
-        ret "";
-      }
-    }
-    if mm.listings().len() > 0 {
-      ret format("no game named {str} in {str}", name, directory);
-    }
-    sleep_ms(10);
-  }
-  ret format("no games listed in {str}", directory);
-}
-
-// "host:port" as an address; why it isn't one, or "".
-fun parse_host_port(str text, NetAddr* out) str {
-  num colon = last_index_of_char(text, ':');
-  if colon <= 0 || colon == len(text) - 1 {
-    ret format("expected host:port, got {str}", text);
-  }
-  str host = substr(text, 0, colon);
-  defer free(host);
-  str port_text = substr(text, colon + 1, len(text) - colon - 1);
-  defer free(port_text);
-  num port = parse_int(port_text);
-  if port <= 0 || port > 65535 {
-    ret format("{str} is not a port", port_text);
-  }
-  let found = net_addr(host, port);
-  if found.is_err() {
-    ret format("can't find {str}", host);
-  }
-  *out = found.unwrap();
-  ret "";
 }
 
 // Opens a run as `setup` says. Why it failed, or "".
 fun netwalk_open(NetWalk* nw, NetWalkSetup setup) str {
   nw.server = nil;
   nw.p = nil;
-  nw.mm = nil;
   nw.level.init(64);
   nw.bots.init(max(setup.clients, 1));
   nw.w = byte_writer(64);
@@ -583,69 +203,22 @@ fun netwalk_open(NetWalk* nw, NetWalkSetup setup) str {
       }
     }
     num players = min(setup.seats, MAX_PLAYERS);
-    nw.server = malloc(sizeof(WalkServer));
-    WalkServer* server = nw.server;
-    str opened = net_server_open_with(&server.net, setup.port, players, link, 7);
+    nw.server = malloc(sizeof(GameServer));
+    str opened = game_server_open(nw.server, nw.p, &nw.scene, setup.port, players, link, 7);
     if len(opened) > 0 {
       free(nw.server);
       nw.server = nil;
       ret opened;
     }
-    server.rep = replication_server(players);
-    server.players.init(players);
-    server.events.init(32);
-    server.next_send = 0;
-    server.terrain = nil;
-    server.workers = nil;
-    server.ground = nil;
-    server.viewers.init(players);
-    server.most_cells = 0;
-    server.sank = 0;
-    if nw.scene.has_terrain {
-      SceneTerrain st = nw.scene.terrain;
-      server.terrain = malloc(sizeof(Terrain));
-      *server.terrain = terrain_new(st.seed, st.height, st.scale, st.octaves);
-      server.workers = job_system_new(2);
-      f32 side = (st.cells as f32) * st.cell_size;
-      server.ground = malloc(sizeof(GroundStreamer));
-      *server.ground = ground_streamer(
-        server.terrain,
-        cell_grid(st.cells, st.cell_size, -side / 2, -side / 2),
-        GROUND_RADIUS,
-        GROUND_QUADS,
-        nw.p,
-        server.workers
-      );
-    }
-    num i = 0;
-    for i < players {
-      Player none;
-      none.here = false;
-      none.placed = false;
-      none.queue.init(INPUTS_QUEUED + 1);
-      none.newest = 0;
-      server.players.push(none);
-      i += 1;
-    }
-    at = net_addr("127.0.0.1", server.net.port()).unwrap();
+    at = net_addr("127.0.0.1", nw.server.net.port()).unwrap();
     if len(setup.directory) > 0 {
-      NetAddr dir_at = NetAddr{ip = 0, port = 0};
-      str bad_dir = parse_host_port(setup.directory, &dir_at);
-      if len(bad_dir) > 0 {
-        ret bad_dir;
+      str why_listed = nw.server.list(
+        setup.directory,
+        len(setup.name) > 0 ? setup.name : "whirlwind walk"
+      );
+      if len(why_listed) > 0 {
+        ret why_listed;
       }
-      nw.mm = malloc(sizeof(DirectoryMatchmaker));
-      str why_mm = directory_matchmaker(nw.mm, dir_at);
-      if len(why_mm) > 0 {
-        free(nw.mm);
-        nw.mm = nil;
-        ret why_mm;
-      }
-      nw.listing.name = len(setup.name) > 0 ? setup.name : "whirlwind walk";
-      nw.listing.addr = NetAddr{ip = 0, port = server.net.port()};
-      nw.listing.players = 0;
-      nw.listing.seats = players;
-      memcpy(&nw.listing.identity[0], server.net.identity_public(), 32);
     }
   } elif len(setup.directory) > 0 {
     ServerListing found;
@@ -666,8 +239,8 @@ fun netwalk_open(NetWalk* nw, NetWalkSetup setup) str {
   num i = 0;
   for i < setup.clients {
     Bot b;
-    str joining = pinned ? net_client_open_pinned(&b.net, at, &pin[0]) : net_client_open_with(
-      &b.net,
+    str joining = pinned ? game_client_open_pinned(&b.client, at, &pin[0]) : game_client_open(
+      &b.client,
       at,
       link,
       100 + i
@@ -675,17 +248,12 @@ fun netwalk_open(NetWalk* nw, NetWalkSetup setup) str {
     if len(joining) > 0 {
       ret joining;
     }
-    b.view = replication_client();
-    b.events.init(16);
     b.stop = i;
     b.reached = 0;
     b.stuck = 0;
-    b.out = byte_writer(16);
     b.steered = false;
     b.wish = vec3_splat(0);
     b.jump = false;
-    b.sent.init(128);
-    b.next_seq = 1;
     nw.bots.push(b);
     i += 1;
   }
@@ -698,19 +266,7 @@ impl NetWalk {
   // player's client does its part, walking unless `idle`.
   frame(flag idle, flag frozen) {
     if self.server != nil {
-      self.server.listen(self.p, &self.scene);
-      if !frozen {
-        self.server.step(self.p, STEP_SECONDS as f32);
-      }
-      if monotonic_seconds() >= self.server.next_send {
-        self.server.next_send = monotonic_seconds() + TICK_SECONDS;
-        self.server.publish(self.p, &self.level, &self.w, self.interest);
-      }
-      if self.mm != nil {
-        self.mm.update();
-        self.listing.players = self.joined();
-        self.mm.advertise(&self.listing);
-      }
+      self.server.serve(self.p, &self.scene, &self.level, &self.w, self.interest, frozen);
     }
     num i = 0;
     for i < self.bots.len() {
@@ -721,7 +277,7 @@ impl NetWalk {
 
   // Players the server let in; -1 when the server is elsewhere.
   joined() num {
-    ret self.server == nil ? -1 : self.server.net.connected();
+    ret self.server == nil ? -1 : self.server.joined();
   }
 
   // Crates still moving on the server.
@@ -736,43 +292,13 @@ impl NetWalk {
   }
 
   close() {
-    if self.mm != nil {
-      self.mm.close();
-      free(self.mm);
-    }
     for b : self.bots {
       Bot copy = b;
-      copy.view.free();
-      copy.out.free();
-      copy.events.free();
-      copy.sent.free();
-      copy.net.close();
+      copy.client.close();
     }
     self.bots.free();
     if self.server != nil {
-      num i = 0;
-      for i < self.server.players.len() {
-        Player* pl = self.server.players.get_ptr(i);
-        if pl.here && pl.placed {
-          self.p.remove_character(pl.walker.body);
-        }
-        i += 1;
-      }
-      self.server.net.close();
-      self.server.rep.free();
-      for pl : self.server.players {
-        Vec<Input> q = pl.queue;
-        q.free();
-      }
-      self.server.players.free();
-      self.server.events.free();
-      self.server.viewers.free();
-      if self.server.ground != nil {
-        self.server.ground.free();
-        free(self.server.ground);
-        self.server.workers.free();
-        free(self.server.terrain);
-      }
+      self.server.close(self.p);
       free(self.server);
     }
     self.w.free();
@@ -856,228 +382,13 @@ pub fun run_netwalk(num players, num frames, f64 latency, f64 loss, str scene_pa
   }
   for b : nw.bots {
     Bot copy = b;
-    if crates_agree(&nw.server.rep, &copy.view, &nw.level) {
+    if crates_agree(&nw.server.rep, &copy.client.view, &nw.level) {
       stats.agreed += 1;
     }
     stats.reached += b.reached;
   }
   ret stats;
 }
-
-// Object `id` drawn `m.t` of the way between its two snapshots: where it
-// was and its velocity, for a player.
-fun blend_player(ReplicationClient* view, Moment m, num id, Vec3* at, Vec3* velocity) flag {
-  let a = view.get_at(m.older, id);
-  let b = view.get_at(m.newer, id);
-  if a.is_none() && b.is_none() {
-    ret false;
-  }
-  Blob from = a.is_some() ? a.unwrap() : b.unwrap();
-  Blob to = b.is_some() ? b.unwrap() : from;
-  Vec3 pa = read_position(from);
-  Vec3 pb = read_position(to);
-  *at = pa + (pb - pa).scale(m.t);
-  *velocity = read_velocity(to);
-  ret true;
-}
-
-fun read_crate(Blob b, Vec3* at, Quat* turn) {
-  ByteReader r = byte_reader(b.data, b.len);
-  f32 x = r.get_f32();
-  f32 y = r.get_f32();
-  f32 z = r.get_f32();
-  *at = vec3(x, y, z);
-  f32 qx = r.get_f32();
-  f32 qy = r.get_f32();
-  f32 qz = r.get_f32();
-  f32 qw = r.get_f32();
-  *turn = quat(qx, qy, qz, qw);
-}
-
-// A crate drawn between its two snapshots, its turn blended the short way
-// round.
-fun blend_crate(ReplicationClient* view, Moment m, num id, Vec3* at, Quat* turn) flag {
-  let a = view.get_at(m.older, id);
-  let b = view.get_at(m.newer, id);
-  if a.is_none() && b.is_none() {
-    ret false;
-  }
-  Vec3 pa = vec3_splat(0);
-  Vec3 pb = vec3_splat(0);
-  Quat qa = quat_identity();
-  Quat qb = quat_identity();
-  read_crate(a.is_some() ? a.unwrap() : b.unwrap(), &pa, &qa);
-  read_crate(b.is_some() ? b.unwrap() : a.unwrap(), &pb, &qb);
-  *at = pa + (pb - pa).scale(m.t);
-  f32 dot = qa.v[0] * qb.v[0] + qa.v[1] * qb.v[1] + qa.v[2] * qb.v[2] +
-    qa.v[3] * qb.v[3];
-  f32 sign = dot < 0 ? -1 : 1;
-  f32 s = 1 - m.t;
-  f32 t = m.t * sign;
-  *turn = quat(
-    qa.v[0] * s + qb.v[0] * t,
-    qa.v[1] * s + qb.v[1] * t,
-    qa.v[2] * s + qb.v[2] * t,
-    qa.v[3] * s + qb.v[3] * t
-  ).normalize();
-  ret true;
-}
-
-// Your own player, moved by your inputs at once instead of a round trip
-// later. It walks a copy of the level's still boxes in a world of its own,
-// on terrain the ground streamed around it, and each time a snapshot
-// arrives it goes back to where the server had it, then replays the
-// inputs the server hadn't moved it by yet. Where the replay lands
-// differs from where it was drawn only when the prediction was wrong;
-// that difference is eased out over a few frames rather than jumped.
-compound Predictor {
-  PhysicsEngine* world;
-  // On a scene's terrain, the ground around your player; nil without.
-  Terrain* terrain;
-  JobSystem* workers;
-  GroundStreamer* ground;
-  Vec<CellViewer> viewers;
-  Walker walker;
-  flag ready;
-  // The snapshot last caught up with.
-  num known;
-  // Added to where it's drawn, shrinking to nothing.
-  Vec3 offset;
-  // How far off the last correction found it, and the worst, in meters.
-  f32 last_error;
-  f32 worst_error;
-  // Snapshots caught up with.
-  num caught_up;
-}
-
-fun predictor_open(Predictor* pr, Scene* scene) str {
-  pr.world = malloc(sizeof(PhysicsEngine));
-  str failed = physics_open(pr.world, 256);
-  if len(failed) > 0 {
-    free(pr.world);
-    ret failed;
-  }
-  for b : scene.boxes {
-    if !b.moves {
-      BodyDesc d = body_desc(.Box(b.size.scale(0.5)), b.at, .Static);
-      d.rotation = b.rotation();
-      d.friction = b.friction;
-      _ = pr.world.add(d);
-    }
-  }
-  pr.terrain = nil;
-  pr.workers = nil;
-  pr.ground = nil;
-  pr.viewers.init(1);
-  pr.viewers.push(CellViewer{x = scene.spawn.x(), z = scene.spawn.z()});
-  if scene.has_terrain {
-    SceneTerrain st = scene.terrain;
-    pr.terrain = malloc(sizeof(Terrain));
-    *pr.terrain = terrain_new(st.seed, st.height, st.scale, st.octaves);
-    pr.workers = job_system_new(2);
-    f32 side = (st.cells as f32) * st.cell_size;
-    pr.ground = malloc(sizeof(GroundStreamer));
-    *pr.ground = ground_streamer(
-      pr.terrain,
-      cell_grid(st.cells, st.cell_size, -side / 2, -side / 2),
-      GROUND_RADIUS,
-      GROUND_QUADS,
-      pr.world,
-      pr.workers
-    );
-  }
-  CharacterDesc body = character_desc(scene.spawn);
-  body.height = 1;
-  body.radius = 0.3;
-  pr.walker = walker_with(pr.world, body);
-  pr.ready = false;
-  pr.known = -1;
-  pr.offset = vec3_splat(0);
-  pr.last_error = 0;
-  pr.worst_error = 0;
-  pr.caught_up = 0;
-  ret "";
-}
-
-impl Predictor {
-  // `wish` as the server will move by it: held still at the edge of
-  // ground not yet loaded.
-  holding(Vec3 wish) Vec3 {
-    if self.ground == nil {
-      ret wish;
-    }
-    ret held(self.ground, self.walker.position(self.world), wish);
-  }
-
-  // Moves by `input`, the one just sent, streaming the ground around it.
-  advance(Input input, f32 dt) {
-    if self.ground != nil && self.ready {
-      Vec3 at = self.walker.position(self.world);
-      self.viewers.set(0, CellViewer{x = at.x(), z = at.z()});
-      self.ground.update(&self.viewers);
-    }
-    if self.ready {
-      self.walker.step(self.world, self.holding(input.wish), input.jump, dt);
-    }
-  }
-
-  // Catches up with a newly arrived snapshot of `me`.
-  reconcile(Bot* me) {
-    num tick = me.view.tick();
-    if tick < 0 || tick == self.known {
-      ret;
-    }
-    let mine = me.view.get(PLAYER_ID + me.net.slot);
-    if mine.is_none() {
-      ret;
-    }
-    self.known = tick;
-    Vec3 before = self.walker.position(self.world);
-    num applied = read_applied(mine.unwrap());
-    self.walker.reset(
-      self.world,
-      read_position(mine.unwrap()),
-      read_velocity(mine.unwrap())
-    );
-    for input : me.sent {
-      if input.seq > applied {
-        self.walker.step(self.world, self.holding(input.wish), input.jump, STEP_SECONDS as f32);
-      }
-    }
-    Vec3 after = self.walker.position(self.world);
-    if self.ready {
-      self.offset = self.offset + (before - after);
-      self.last_error = (before - after).length();
-      self.worst_error = max(self.worst_error, self.last_error);
-      self.caught_up += 1;
-    }
-    self.ready = true;
-  }
-
-  // Where to draw it, easing the last correction out.
-  drawn_at(f32 dt) Vec3 {
-    self.offset = self.offset.scale(exp((0 - 12 * dt) as f64) as f32);
-    ret self.walker.position(self.world) + self.offset;
-  }
-
-  close() {
-    if self.ground != nil {
-      self.ground.free();
-      free(self.ground);
-      free(self.terrain);
-    }
-    self.viewers.free();
-    self.world.remove_character(self.walker.body);
-    physics_close(self.world);
-    free(self.world);
-    if self.workers != nil {
-      self.workers.free();
-    }
-  }
-}
-
-// How far behind the newest snapshot the world is drawn, in seconds.
-const f64 DRAW_BEHIND = 0.1;
 
 // Runs `players` players in a window, the first steered with WASD (until
 // then it tours like the rest), drawn as its client sees the world.
@@ -1226,10 +537,10 @@ pub fun run_netwalk_window(
     me.wish = forward.scale(ahead) + right.scale(aside);
     me.jump = jump;
     nw.frame(false, false);
-    if me.sent.len() > 0 {
-      predicted.advance(me.sent.get(me.sent.len() - 1), dt);
+    if me.client.sent.len() > 0 {
+      predicted.advance(me.client.sent.get(me.client.sent.len() - 1), dt);
     }
-    predicted.reconcile(me);
+    predicted.reconcile(&me.client);
     *mine = predicted.drawn_at(dt);
     if !me.steered {
       // The camera swings round behind the way it walks.
@@ -1252,14 +563,14 @@ pub fun run_netwalk_window(
       }
     }
     // Each player's gait follows the speed it's drawn moving at.
-    Moment m = me.view.moment(TICK_SECONDS, DRAW_BEHIND);
+    Moment m = me.client.view.moment(TICK_SECONDS, DRAW_BEHIND);
     num k = 0;
     for k < players {
       Vec3 at = vec3_splat(0);
       Vec3 velocity = vec3_splat(0);
       Animator* a = moves.get(k);
-      flag seen = blend_player(&me.view, m, PLAYER_ID + k, &at, &velocity);
-      if k == me.net.slot && predicted.ready {
+      flag seen = blend_player(&me.client.view, m, PLAYER_ID + k, &at, &velocity);
+      if k == me.client.net.slot && predicted.ready {
         velocity = predicted.walker.velocity;
         seen = true;
       }
@@ -1280,7 +591,7 @@ pub fun run_netwalk_window(
   };
   let on_draw = fun(f32 alpha) {
     _ = alpha;
-    Moment m = me.view.moment(TICK_SECONDS, DRAW_BEHIND);
+    Moment m = me.client.view.moment(TICK_SECONDS, DRAW_BEHIND);
     Vec3 forward = vec3(sin(*yaw as f64) as f32, 0, 0 - (cos(*yaw as f64) as f32));
     Vec3 target = *mine + vec3(0, 0.8, 0);
     Vec3 eye = target - forward.scale(7) + vec3(0, 2.6, 0);
@@ -1304,7 +615,7 @@ pub fun run_netwalk_window(
         // out of its interest, could be anywhere by now.
         Vec3 at = b.at;
         Quat turn = b.rotation();
-        if blend_crate(&me.view, m, k, &at, &turn) {
+        if blend_crate(&me.client.view, m, k, &at, &turn) {
           r.draw(cube, mat4_trs(at, turn, b.size), b.color);
         }
       } else {
@@ -1316,10 +627,10 @@ pub fun run_netwalk_window(
     for k < players {
       Vec3 at = vec3_splat(0);
       Vec3 v = vec3_splat(0);
-      if k == me.net.slot && predicted.ready {
+      if k == me.client.net.slot && predicted.ready {
         // Your own, where it's predicted, not where it was.
         look.draw(r, moves.get(k), skin, *mine, facing.get(k), PLAYER_TINT);
-      } elif blend_player(&me.view, m, PLAYER_ID + k, &at, &v) {
+      } elif blend_player(&me.client.view, m, PLAYER_ID + k, &at, &v) {
         look.draw(r, moves.get(k), skin, at, facing.get(k), PLAYER_TINT);
       }
       k += 1;
@@ -1338,10 +649,10 @@ pub fun run_netwalk_window(
     defer free(where);
     str line2 = format(
       "player {num}, {str}, round trip {num} ms{str}",
-      me.net.slot + 1,
+      me.client.net.slot + 1,
       where,
-      (me.net.link().round_trip() * 1000) as num,
-      me.net.link().is_congested() ? ", congested" : (latency > 0 || loss > 0 ? " (simulated delay and loss on)" : "")
+      (me.client.net.link().round_trip() * 1000) as num,
+      me.client.net.link().is_congested() ? ", congested" : (latency > 0 || loss > 0 ? " (simulated delay and loss on)" : "")
     );
     defer free(line2);
     str line3 = format(
