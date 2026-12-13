@@ -1,5 +1,5 @@
-// Game projects: `ww new` makes one, `ww cook` cooks its models and
-// `ww run` builds and plays it. A project is a Fun package depending on
+// Game projects: `ww new` makes one, `ww cook` cooks its models,
+// `ww run` builds and plays it, and `ww package` zips it up to ship. A project is a Fun package depending on
 // this engine, its scenes under scenes/, its source models under assets/
 // and their cooked forms under cooked/.
 
@@ -16,6 +16,7 @@ use std.string;
 use std.io;
 use std.sys;
 use std.math;
+use std.zip;
 use std.c.mem;
 
 // The engine's default font and its licence, which every game ships.
@@ -117,7 +118,7 @@ fun write_template(str dir, str name, str root) str {
     `[package]
     `name = "{str}"
     `version = "0.1.0"
-    `min_fun_version = "0.109.3"
+    `min_fun_version = "0.110.0"
     `
     `[deps]
     `whirlwind = { path = "{str}" }
@@ -184,6 +185,8 @@ fun write_template(str dir, str name, str root) str {
     `  server, the same game with no window, which players join the same way.
     `  With ``-directory HOST:PORT``, a host or server is listed in a ``ww
     `  directory`` and players find it there by ``-name``.
+    `- ``ww package`` builds it for release and zips it, with its server and
+    `  all they need to run on a machine with nothing installed, into dist/.
     `- ``ww cook`` only cooks the models.
     `- scenes/main.toml is the level and who it's played as. Save it while
     `  the game runs to see the change.
@@ -456,10 +459,10 @@ fun copy_if_newer(str from, str to) str {
 
 // The name this system gives Jolt's shared library.
 fun joltc_name() str {
-  if runtime_backend_is_windows() {
+  if equals(TARGET_OS, "windows") {
     ret "joltc.dll";
   }
-  if exists("/System/Library/CoreServices/SystemVersion.plist") {
+  if equals(TARGET_OS, "macos") {
     ret "libjoltc.dylib";
   }
   ret "libjoltc.so";
@@ -482,6 +485,254 @@ pub fun stage_engine_files(str root, str bin) str {
   ret copy_if_newer(path_join(root, lib), path_join(bin, joltc_name()));
 }
 
+// The project's version, from its fun.toml, or "0.0.0".
+fun project_version() str {
+  str text = read_to_string("fun.toml");
+  defer free(text);
+  TomlDoc doc = parse_document(text);
+  defer doc.free();
+  let package = doc.table("package");
+  if package.is_some() && len(package.unwrap().get_str("version")) > 0 {
+    ret package.unwrap().get_str("version");
+  }
+  ret "0.0.0";
+}
+
+// Whether `name` is a licence or notice that must travel with what it
+// covers.
+fun is_notice(str name) flag {
+  str upper = to_upper(name);
+  ret starts_with(upper, "LICENSE") || starts_with(upper, "LICENCE") ||
+    starts_with(upper, "COPYING") ||
+    starts_with(upper, "NOTICE") || starts_with(upper, "OFL");
+}
+
+// On Windows, the Visual C++ runtime the game and Jolt were built against,
+// from the newest Visual Studio's redistributables, so the game starts on
+// a machine without it installed. Empty elsewhere, or when there's none.
+fun windows_runtime_files() Vec<str> {
+  Vec<str> out;
+  out.init(12);
+  if !equals(TARGET_OS, "windows") {
+    ret out;
+  }
+  str vswhere = "C:/Program Files (x86)/Microsoft Visual Studio/Installer/vswhere.exe";
+  if !exists(vswhere) {
+    ret out;
+  }
+  Vec<str> ask;
+  ask.init(6);
+  ask.push(vswhere);
+  ask.push("-latest");
+  ask.push("-products");
+  ask.push("*");
+  ask.push("-property");
+  ask.push("installationPath");
+  str[] argv = argv_from(&ask);
+  let found = run(argv);
+  free_argv(argv);
+  ask.free();
+  if found.is_err() {
+    ret out;
+  }
+  str install = forward_slashes(trim(found.unwrap().stdout_text));
+  str redist = path_join(install, "VC/Redist/MSVC");
+  let versions = list_dir(redist);
+  if versions.is_err() {
+    ret out;
+  }
+  Vec<str> listed = versions.unwrap();
+  defer listed.free();
+  listed.sort();
+  str cpu = equals(TARGET_ARCH, "aarch64") ? "arm64" : "x64";
+  num v = listed.len();
+  for v > 0 {
+    v -= 1;
+    str arch_dir = path_join(path_join(redist, listed.get(v)), cpu);
+    let kinds = list_dir(arch_dir);
+    if kinds.is_err() {
+      continue;
+    }
+    Vec<str> crts = kinds.unwrap();
+    defer crts.free();
+    for kind : crts {
+      if starts_with(kind, "Microsoft.VC") && ends_with(kind, ".CRT") {
+        str crt = path_join(arch_dir, kind);
+        let dlls = list_dir(crt);
+        if dlls.is_ok() {
+          Vec<str> names = dlls.unwrap();
+          for name : names {
+            if ends_with(name, ".dll") {
+              out.push(path_join(crt, name));
+            }
+          }
+          names.free();
+        }
+        ret out;
+      }
+    }
+  }
+  ret out;
+}
+
+// Adds every file under the project's `dir` to `z`, under `prefix`.
+fun add_project_tree(ZipWriter* z, str dir, str prefix) Result<flag, Error> {
+  if !is_dir(dir) {
+    ret .Ok(true);
+  }
+  ret z.add_tree(dir, prefix, 9);
+}
+
+// `ww package`: the game in this directory cooked, built for release and
+// zipped, with everything it needs to run on a machine with nothing
+// installed, into `out_dir`/NAME-VERSION-OS-ARCH.zip. Its one folder holds
+// the game and its dedicated server; Jolt's library, and on Windows the
+// Visual C++ runtime, beside them; the engine's font; the scenes and
+// cooked models; every licence notice under assets/, under licences/; and
+// a short README. Its exit code.
+pub fun package_project(str out_dir) num {
+  str program = project_program(false);
+  if len(program) == 0 {
+    println(
+      "ww: package zips up the game in this directory, and there's no fun.toml here naming one"
+    );
+    ret 1;
+  }
+  str server = project_program(true);
+  str root = engine_root();
+  if len(root) == 0 {
+    println("ww: can't find the engine's checkout; set WW_HOME to it");
+    ret 1;
+  }
+  if cook_project() < 0 {
+    ret 1;
+  }
+  Vec<str> build;
+  build.init(2);
+  defer build.free();
+  build.push("fun");
+  build.push("build");
+  if run_through(&build) != 0 {
+    ret 1;
+  }
+  str exe_suffix = equals(TARGET_OS, "windows") ? ".exe" : "";
+  str label = format(
+    "{str}-{str}-{str}-{str}",
+    program,
+    project_version(),
+    TARGET_OS,
+    TARGET_ARCH
+  );
+  if make_dir_all(out_dir).is_err() {
+    println_fmt("ww: could not make {str}", out_dir);
+    ret 1;
+  }
+  str zip_path = path_join(out_dir, format("{str}.zip", label));
+  let opened = zip_create(zip_path);
+  if opened.is_err() {
+    println_fmt("ww: could not write {str}", zip_path);
+    ret 1;
+  }
+  ZipWriter z = opened.unwrap();
+  str why = add_package_files(&z, root, program, server, exe_suffix);
+  let finished = z.finish();
+  if len(why) > 0 || finished.is_err() {
+    println_fmt("ww: {str}", len(why) > 0 ? why : finished.unwrap_err().message);
+    _ = remove_file(zip_path);
+    ret 1;
+  }
+  println_fmt("packaged {str} ({num} KB)", zip_path, size(zip_path) / 1024);
+  ret 0;
+}
+
+// Why a step of packaging failed, or "".
+fun why_not(Result<flag, Error> r) str {
+  ret r.is_err() ? r.unwrap_err().message : "";
+}
+
+// Puts the package's files into `z` under the program's name; what went
+// wrong, or "".
+fun add_package_files(ZipWriter* z, str root, str program, str server, str exe_suffix) str {
+  str top = program;
+  for name : [program, server] {
+    if len(name) == 0 {
+      continue;
+    }
+    str exe = format("{str}{str}", name, exe_suffix);
+    let added = z.add_file(format("{str}/{str}", top, exe), path_join("fun-out/bin", exe));
+    if added.is_err() {
+      ret format("could not add {str}: {str}", exe, added.unwrap_err().message);
+    }
+  }
+  str lib = format("vendor/joltc/lib/{str}", joltc_name());
+  if !exists(path_join(root, lib)) {
+    ret format("the engine has no {str}; run scripts/fetch-jolt.sh in it", lib);
+  }
+  str failed1 = why_not(
+    z.add_file(format("{str}/{str}", top, joltc_name()), path_join(root, lib))
+  );
+  if len(failed1) > 0 {
+    ret failed1;
+  }
+  Vec<str> runtime = windows_runtime_files();
+  defer runtime.free();
+  for dll : runtime {
+    str failed2 = why_not(z.add_file(format("{str}/{str}", top, basename(dll)), dll));
+    if len(failed2) > 0 {
+      ret failed2;
+    }
+  }
+  for rel : [FONT, FONT_LICENCE] {
+    str failed3 = why_not(z.add_file(format("{str}/{str}", top, rel), path_join(root, rel)));
+    if len(failed3) > 0 {
+      ret failed3;
+    }
+  }
+  str failed4 = why_not(add_project_tree(z, "scenes", format("{str}/scenes", top)));
+  if len(failed4) > 0 {
+    ret failed4;
+  }
+  str failed5 = why_not(add_project_tree(z, "cooked", format("{str}/cooked", top)));
+  if len(failed5) > 0 {
+    ret failed5;
+  }
+  Vec<str> sources = walk_files("assets");
+  defer sources.free();
+  for rel : sources {
+    if is_notice(basename(rel)) {
+      str failed6 = why_not(
+        z.add_file(format("{str}/licences/{str}", top, rel), format("assets/{str}", rel))
+      );
+      if len(failed6) > 0 {
+        ret failed6;
+      }
+    }
+  }
+  str readme = format(
+    `{str}
+    `
+    `Run {str}{str} to play. Options: -host to host a game for others on
+    `port 4040 (-port N to change), -join HOST:PORT to join one.
+    `{str}
+    `Made with Whirlwind. The licences of what it ships with are under
+    `licences/ and assets/.
+    ``,
+    program,
+    program,
+    exe_suffix,
+    len(server) > 0 ? format(
+      "\n{str}{str} serves the game with no window, for players to join\n(-port N, -seats N, -seconds S).\n",
+      server,
+      exe_suffix
+    ) : ""
+  );
+  defer free(readme);
+  str failed7 = why_not(z.add_bytes(format("{str}/README.txt", top), readme as u8*, len(readme)));
+  if len(failed7) > 0 {
+    ret failed7;
+  }
+  ret "";
+}
 // Runs `argv`, its output straight through; its exit code, or -1 when it
 // couldn't start.
 fun run_through(Vec<str>* argv) num {

@@ -151,6 +151,15 @@ that name. The server owns the world; each player's game moves its own
 player at once by predicting where the server will put it, and draws the
 crates and everyone else from the server's snapshots.
 
+`ww package` ships a game: it cooks the models, builds the game for
+release, and zips it into `dist/NAME-VERSION-OS-ARCH.zip`, one folder
+holding the game and its dedicated server, Jolt's library beside them and,
+on Windows, the Visual C++ runtime they were built against, the engine's
+font, the scenes and cooked models, every licence notice under `assets/`
+in `licences/`, and a short README. Unzipped anywhere, it runs on a
+machine with nothing installed but a Vulkan driver, wherever it's started
+from. Each system packages its own; CI packages the new game on all three.
+
 The runtime opens the window and renderer, builds the scene's boxes into
 a physics world, walks the player by WASD relative to the camera (the
 arrows turn it, space jumps), poses their model by speed, and follows them
