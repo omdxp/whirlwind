@@ -232,6 +232,40 @@ jobs:
           grep -q "served for" server.log
           [ "$RUNNER_OS" = "macOS" ] || grep -q "1 of 8 players" server.log
 
+      # The new game packaged for this system and unzipped somewhere else by
+      # the system's own tools, then served and played from a directory with
+      # nothing of the project's in it.
+      - name: Package the new game and play the package
+        shell: bash
+        run: |
+          cd fun-out/hop
+          ww="$GITHUB_WORKSPACE/fun-out/bin/ww"
+          [ -x "$ww.exe" ] && ww="$ww.exe"
+          "$ww" package -out "$RUNNER_TEMP/dist"
+          ls -la "$RUNNER_TEMP/dist"
+          mkdir -p "$RUNNER_TEMP/shipped"
+          cd "$RUNNER_TEMP/shipped"
+          zip=$(ls ../dist/hop-*.zip)
+          # Windows' own tar reads zips; Git Bash's tar doesn't, and takes a
+          # drive letter for a remote host.
+          if [ "$RUNNER_OS" = "Windows" ]; then
+            /c/Windows/System32/tar.exe -xf "$zip"
+          else
+            unzip -q "$zip"
+          fi
+          find hop -type f | sort
+          exe="$PWD/hop/hop"
+          srv="$PWD/hop/hop_server"
+          if [ "$RUNNER_OS" = "Windows" ]; then
+            exe="$exe.exe"
+            srv="$srv.exe"
+          fi
+          "$srv" -port 4072 -seconds 3
+          mkdir -p elsewhere
+          cd elsewhere
+          WW="$exe" bash "$GITHUB_WORKSPACE/scripts/run-scene.sh" -frames 120 -shot "$GITHUB_WORKSPACE/hop-packaged.png"
+          [ "$RUNNER_OS" = "macOS" ] || test -s "$GITHUB_WORKSPACE/hop-packaged.png"
+
       # Where the GPU offers ray queries the scenes above trace the sun's
       # shadows; the shadow maps every other GPU draws are forced here, over
       # each kind of geometry, so both paths run on every system.
@@ -288,4 +322,5 @@ jobs:
             netwalk-open.png
             fun-out/hop/hop.png
             fun-out/hop/hop-joined.png
+            hop-packaged.png
           if-no-files-found: ignore
