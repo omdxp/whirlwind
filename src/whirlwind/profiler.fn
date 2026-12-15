@@ -1,0 +1,577 @@
+// A frame profiler: where each frame's time went on the CPU, zone by named
+// zone, and on the GPU, pass by pass, and what the network carried, kept
+// for the last few seconds of frames so an overlay can draw them, and
+// written as it goes, when asked, to a trace a trace viewer opens
+// (Perfetto, or chrome://tracing).
+//
+// Zones nest: `prof_zone("physics")` starts one and the `ProfZone` it gives
+// back ends it, as `defer z.end();` does at the end of a block. There is
+// one profiler a program, `profiler()`, and zones only count while it is
+// on and only on the thread that runs the frames.
+
+use std.vec;
+use std.time;
+use std.io;
+use std.fs;
+use std.string;
+use std.math;
+use std.atomic;
+use std.c.mem;
+
+// Frames kept for the overlay: four seconds at 60 a second.
+pub const num PROF_FRAMES = 240;
+// The slots they are kept in: one more, for the frame being recorded.
+const num PROF_SLOTS = PROF_FRAMES + 1;
+
+// One timed zone of a frame: its name, how deep in other zones it sat,
+// and when it started and ended, in nanoseconds on the monotonic clock.
+pub compound ProfSpan {
+  str name;
+  num depth;
+  num start_ns;
+  num end_ns;
+}
+
+// A GPU pass's time in one frame, in milliseconds.
+pub compound ProfPass {
+  str name;
+  f64 ms;
+}
+
+// What the network carried in one frame: packets and bytes each way, the
+// round trip, the share of packets lately lost, the size of the last
+// snapshot of the world sent or received, and how many objects it covers.
+pub compound ProfNet {
+  flag on;
+  num packets_out;
+  num packets_in;
+  num bytes_out;
+  num bytes_in;
+  f64 round_trip;
+  f64 loss;
+  num snapshot_bytes;
+  num objects;
+}
+
+pub fun prof_net_none() ProfNet {
+  ret ProfNet{
+    on = false,
+    packets_out = 0,
+    packets_in = 0,
+    bytes_out = 0,
+    bytes_in = 0,
+    round_trip = 0,
+    loss = 0,
+    snapshot_bytes = 0,
+    objects = 0
+  };
+}
+
+// One frame: when it started and ended, its zones in the order they
+// started, its GPU passes, and its network.
+pub compound ProfFrame {
+  num start_ns;
+  num end_ns;
+  Vec<ProfSpan> spans;
+  Vec<ProfPass> passes;
+  ProfNet net;
+}
+
+impl ProfFrame {
+  pub ms() f64 {
+    ret ((self.end_ns - self.start_ns) as f64) / 1000000;
+  }
+}
+
+pub compound Profiler {
+  flag on;
+  // The last `PROF_FRAMES` frames, oldest overwritten, `next` the slot the
+  // coming frame fills and `count` how many are kept.
+  Vec<ProfFrame> frames;
+  num next;
+  num count;
+  // The frame being recorded, its zones still open (by their place in its
+  // spans), and whether one is under way.
+  flag in_frame;
+  Vec<num> open;
+  // Where the trace goes, when one is written: the file, and whether an
+  // event has been written yet.
+  File trace;
+  flag tracing;
+  flag traced_any;
+  num trace_started_ns;
+}
+
+Once prof_made;
+Profiler prof_one;
+
+// The program's profiler, off until `start`.
+pub fun profiler() Profiler* {
+  if prof_made.begin() {
+    prof_one.on = false;
+    prof_one.frames.init(PROF_SLOTS);
+    num i = 0;
+    for i < PROF_SLOTS {
+      ProfFrame f = ProfFrame{start_ns = 0, end_ns = 0, net = prof_net_none()};
+      f.spans.init(32);
+      f.passes.init(32);
+      prof_one.frames.push(f);
+      i += 1;
+    }
+    prof_one.next = 0;
+    prof_one.count = 0;
+    prof_one.in_frame = false;
+    prof_one.open.init(16);
+    prof_one.tracing = false;
+    prof_one.traced_any = false;
+    prof_one.trace_started_ns = 0;
+    prof_made.finish();
+  }
+  ret &prof_one;
+}
+
+// A zone being timed; `end` stops it.
+pub compound ProfZone {
+  num at;
+}
+
+// Starts timing the zone `name` in the frame being recorded, inside any
+// zone still open. The name is kept, not copied: a string that lives as
+// long as the program, as a literal does.
+pub fun prof_zone(str name) ProfZone {
+  Profiler* p = profiler();
+  if !p.on || !p.in_frame {
+    ret ProfZone{at = -1};
+  }
+  ProfFrame* f = p.frames.get_ptr(p.next);
+  f.spans.push(ProfSpan{name = name, depth = p.open.len(), start_ns = monotonic_ns(), end_ns = 0});
+  p.open.push(f.spans.len() - 1);
+  ret ProfZone{at = f.spans.len() - 1};
+}
+
+impl ProfZone {
+  // Stops timing the zone, and any started inside it still open.
+  pub end() {
+    if self.at < 0 {
+      ret;
+    }
+    Profiler* p = profiler();
+    if !p.in_frame {
+      ret;
+    }
+    ProfFrame* f = p.frames.get_ptr(p.next);
+    num now = monotonic_ns();
+    for p.open.len() > 0 {
+      num last = p.open.pop();
+      f.spans.get_ptr(last).end_ns = now;
+      if last == self.at {
+        break;
+      }
+    }
+  }
+}
+
+impl Profiler {
+  // Starts profiling; with `trace_path`, also writes a trace there as
+  // frames end. Why it couldn't, or "".
+  pub start(str trace_path) str {
+    self.on = true;
+    if len(trace_path) > 0 {
+      let opened = try_open_write(trace_path);
+      if opened.is_err() {
+        ret format("could not write {str}", trace_path);
+      }
+      self.trace = opened.unwrap();
+      self.tracing = true;
+      self.traced_any = false;
+      self.trace_started_ns = monotonic_ns();
+      _ = self.trace.write(
+        `{"displayTimeUnit":"ms","traceEvents":[
+        `{"name":"thread_name","ph":"M","pid":1,"tid":1,"args":{"name":"CPU"}},
+        `{"name":"thread_name","ph":"M","pid":1,"tid":2,"args":{"name":"GPU, each frame's passes end to end from its start"}}`
+      );
+      self.traced_any = true;
+    }
+    ret "";
+  }
+
+  // Starts recording a frame.
+  pub frame_begin() {
+    if !self.on {
+      ret;
+    }
+    ProfFrame* f = self.frames.get_ptr(self.next);
+    f.spans.clear();
+    f.passes.clear();
+    f.net = prof_net_none();
+    f.start_ns = monotonic_ns();
+    f.end_ns = f.start_ns;
+    self.open.clear();
+    self.in_frame = true;
+  }
+
+  // Notes a GPU pass's time, from a frame or two before, in the frame being
+  // recorded.
+  pub gpu_pass(str name, f64 ms) {
+    if self.on && self.in_frame {
+      self.frames.get_ptr(self.next).passes.push(ProfPass{name = name, ms = ms});
+    }
+  }
+
+  // Notes what the network carried in the frame being recorded.
+  pub network(ProfNet net) {
+    if self.on && self.in_frame {
+      self.frames.get_ptr(self.next).net = net;
+    }
+  }
+
+  // Ends the frame being recorded, closing any zone still open, and keeps
+  // it; writes it to the trace when there is one.
+  pub frame_end() {
+    if !self.on || !self.in_frame {
+      ret;
+    }
+    ProfFrame* f = self.frames.get_ptr(self.next);
+    f.end_ns = monotonic_ns();
+    for self.open.len() > 0 {
+      f.spans.get_ptr(self.open.pop()).end_ns = f.end_ns;
+    }
+    if self.tracing {
+      self.write_frame(f);
+    }
+    self.in_frame = false;
+    self.next = (self.next + 1) % PROF_SLOTS;
+    self.count = min(self.count + 1, PROF_FRAMES);
+  }
+
+  // The `i`th frame kept, oldest first.
+  pub frame(num i) ProfFrame* {
+    num oldest = (self.next - self.count + PROF_SLOTS) % PROF_SLOTS;
+    ret self.frames.get_ptr((oldest + i) % PROF_SLOTS);
+  }
+
+  // Writes `f`'s zones, passes and network to the trace.
+  write_frame(ProfFrame* f) {
+    StringBuilder b = string_builder_init(256);
+    trace_event(&b, "frame", 1, f.start_ns - self.trace_started_ns, f.end_ns - f.start_ns);
+    for s : f.spans {
+      trace_event(&b, s.name, 1, s.start_ns - self.trace_started_ns, s.end_ns - s.start_ns);
+    }
+    num at = f.start_ns - self.trace_started_ns;
+    for pass : f.passes {
+      num took = (pass.ms * 1000000) as num;
+      trace_event(&b, pass.name, 2, at, took);
+      at += took;
+    }
+    if f.net.on {
+      str ts = us_text(f.start_ns - self.trace_started_ns);
+      defer free(ts);
+      put(
+        &b,
+        format(
+          ",\n{\"name\":\"network bytes\",\"ph\":\"C\",\"pid\":1,\"ts\":{str},\"args\":{\"in\":{num},\"out\":{num},\"snapshot\":{num}}}",
+          ts,
+          f.net.bytes_in,
+          f.net.bytes_out,
+          f.net.snapshot_bytes
+        )
+      );
+    }
+    str text = b.build();
+    _ = self.trace.write(text);
+    free(text);
+  }
+
+  // Finishes the trace, when one is being written, so it opens.
+  pub stop() {
+    if self.tracing {
+      _ = self.trace.write("\n]}\n");
+      self.trace.close();
+      self.tracing = false;
+    }
+    self.on = false;
+  }
+
+  // Over the frames kept: the average and longest frame, in milliseconds.
+  pub frame_ms(f64* average, f64* longest) {
+    f64 total = 0;
+    f64 most = 0;
+    num i = 0;
+    for i < self.count {
+      f64 ms = self.frame(i).ms();
+      total += ms;
+      most = max(most, ms);
+      i += 1;
+    }
+    *average = self.count > 0 ? total / (self.count as f64) : 0;
+    *longest = most;
+  }
+
+  // The average time each zone named in the frames kept took a frame, in
+  // milliseconds, the outermost zones only once each, slowest first: as
+  // name and time in `names` and `ms`.
+  pub zone_averages(Vec<str>* names, Vec<f64>* ms) {
+    self.averages(names, ms, false);
+  }
+
+  // The same for the GPU's passes.
+  pub pass_averages(Vec<str>* names, Vec<f64>* ms) {
+    self.averages(names, ms, true);
+  }
+
+  averages(Vec<str>* names, Vec<f64>* ms, flag gpu) {
+    names.clear();
+    ms.clear();
+    num i = 0;
+    for i < self.count {
+      ProfFrame* f = self.frame(i);
+      if gpu {
+        for pass : f.passes {
+          add_to(names, ms, pass.name, pass.ms);
+        }
+      } else {
+        for s : f.spans {
+          add_to(names, ms, s.name, ((s.end_ns - s.start_ns) as f64) / 1000000);
+        }
+      }
+      i += 1;
+    }
+    num k = 0;
+    for k < ms.len() {
+      ms.set(k, ms.get(k) / (max(self.count, 1) as f64));
+      k += 1;
+    }
+    // Slowest first, by insertion: there are a few dozen at most.
+    num a = 1;
+    for a < ms.len() {
+      num b = a;
+      for b > 0 && ms.get(b - 1) < ms.get(b) {
+        f64 t = ms.get(b - 1);
+        ms.set(b - 1, ms.get(b));
+        ms.set(b, t);
+        str n = names.get(b - 1);
+        names.set(b - 1, names.get(b));
+        names.set(b, n);
+        b -= 1;
+      }
+      a += 1;
+    }
+  }
+
+  // The network over the frames kept: bytes a second each way, packets a
+  // second each way, and the newest round trip, loss and snapshot.
+  pub network_rates(ProfNet* out) {
+    *out = prof_net_none();
+    if self.count == 0 {
+      ret;
+    }
+    f64 seconds = 0;
+    num i = 0;
+    for i < self.count {
+      ProfFrame* f = self.frame(i);
+      seconds += f.ms() / 1000;
+      if f.net.on {
+        out.on = true;
+        out.bytes_in += f.net.bytes_in;
+        out.bytes_out += f.net.bytes_out;
+        out.packets_in += f.net.packets_in;
+        out.packets_out += f.net.packets_out;
+      }
+      i += 1;
+    }
+    ProfFrame* newest = self.frame(self.count - 1);
+    out.round_trip = newest.net.round_trip;
+    out.loss = newest.net.loss;
+    out.snapshot_bytes = newest.net.snapshot_bytes;
+    out.objects = newest.net.objects;
+    if seconds > 0 {
+      out.bytes_in = ((out.bytes_in as f64) / seconds) as num;
+      out.bytes_out = ((out.bytes_out as f64) / seconds) as num;
+      out.packets_in = ((out.packets_in as f64) / seconds) as num;
+      out.packets_out = ((out.packets_out as f64) / seconds) as num;
+    }
+  }
+
+  // The frames kept, as lines of text: how long a frame took, each zone
+  // and pass a frame, slowest first, and the network.
+  pub summary() str {
+    StringBuilder b = string_builder_init(512);
+    f64 average = 0;
+    f64 longest = 0;
+    self.frame_ms(&average, &longest);
+    b.append("over ");
+    b.append_num(self.count);
+    b.append(" frames: ");
+    b.append_dec(average, 2);
+    b.append(" ms a frame on average, ");
+    b.append_dec(longest, 2);
+    b.append(" ms at worst\n");
+    Vec<str> names;
+    names.init(16);
+    defer names.free();
+    Vec<f64> ms;
+    ms.init(16);
+    defer ms.free();
+    self.zone_averages(&names, &ms);
+    num i = 0;
+    for i < names.len() {
+      timed_line(&b, "cpu", ms.get(i), names.get(i));
+      i += 1;
+    }
+    self.pass_averages(&names, &ms);
+    i = 0;
+    for i < names.len() {
+      timed_line(&b, "gpu", ms.get(i), names.get(i));
+      i += 1;
+    }
+    ProfNet net = prof_net_none();
+    self.network_rates(&net);
+    if net.on {
+      put(
+        &b,
+        format(
+          "  network {num} bytes/s in, {num} bytes/s out, {num} ms there and back, snapshot {num} bytes for {num} objects\n",
+          net.bytes_in,
+          net.bytes_out,
+          (net.round_trip * 1000) as num,
+          net.snapshot_bytes,
+          net.objects
+        )
+      );
+    }
+    ret b.build();
+  }
+}
+
+// A line of the summary: `ms` taken by `name` on the `side`.
+fun timed_line(StringBuilder* b, str side, f64 ms, str name) {
+  b.append("  ");
+  b.append(side);
+  b.append(" ");
+  b.append_dec(ms, 2);
+  b.append(" ms  ");
+  b.append(name);
+  b.append("\n");
+}
+
+// `ms` milliseconds to two places, as text shows them: "0.07".
+pub fun ms_text(f64 ms) str {
+  ret format_dec(ms, 2);
+}
+
+// Appends `text` to `b` and frees it.
+fun put(StringBuilder* b, str text) {
+  b.append(text);
+  free(text);
+}
+
+// `ns` nanoseconds as microseconds to the nanosecond, as a trace counts
+// time: "1234.005".
+fun us_text(num ns) str {
+  num part = ns % 1000;
+  str pad = part < 10 ? "00" : (part < 100 ? "0" : "");
+  ret format("{num}.{str}{num}", ns / 1000, pad, part);
+}
+
+// Adds a trace event to `b`: `name` on thread `tid`, from `start_ns` after
+// the trace started for `ns`.
+fun trace_event(StringBuilder* b, str name, num tid, num start_ns, num ns) {
+  str ts = us_text(start_ns);
+  defer free(ts);
+  str dur = us_text(ns);
+  defer free(dur);
+  put(
+    b,
+    format(
+      ",\n{\"name\":\"{str}\",\"ph\":\"X\",\"pid\":1,\"tid\":{num},\"ts\":{str},\"dur\":{str}}",
+      name,
+      tid,
+      ts,
+      dur
+    )
+  );
+}
+
+// Adds `value` to the entry for `name`, making it when it's new.
+fun add_to(Vec<str>* names, Vec<f64>* values, str name, f64 value) {
+  num i = 0;
+  for i < names.len() {
+    if equals(names.get(i), name) {
+      values.set(i, values.get(i) + value);
+      ret;
+    }
+    i += 1;
+  }
+  names.push(name);
+  values.push(value);
+}
+
+test "zones nest within frames, averages put the slowest first, and the trace opens" {
+  str path = "fun-out/profiler-test.json";
+  Profiler* p = profiler();
+  assert equals(p.start(path), ""), "expected the trace to open";
+  num f = 0;
+  for f < 3 {
+    p.frame_begin();
+    ProfZone outer = prof_zone("outer");
+    ProfZone inner = prof_zone("inner");
+    sleep_ms(2);
+    inner.end();
+    outer.end();
+    ProfZone quick = prof_zone("quick");
+    quick.end();
+    p.gpu_pass("pass", 0.5);
+    p.frame_end();
+    f += 1;
+  }
+  assert p.count == 3, "expected three frames kept";
+  ProfFrame* last = p.frame(2);
+  assert last.spans.len() == 3 && last.spans.get(1).depth == 1, "expected the inner zone inside the outer";
+  assert last.spans.get(0).end_ns >= last.spans.get(1).end_ns, "expected the outer zone to end last";
+  Vec<str> names;
+  names.init(4);
+  defer names.free();
+  Vec<f64> ms;
+  ms.init(4);
+  defer ms.free();
+  p.zone_averages(&names, &ms);
+  assert names.len() == 3 && !equals(names.get(2), "outer") && ms.get(0) >= ms.get(1), "expected the slowest zone first";
+  p.pass_averages(&names, &ms);
+  assert names.len() == 1 && ms.get(0) > 0.49 && ms.get(0) < 0.51, "expected the pass's average";
+  f64 average = 0;
+  f64 longest = 0;
+  p.frame_ms(&average, &longest);
+  assert average >= 2 && longest >= average, "expected frames as long as their zones";
+  // With every slot filled, the frame being recorded is still not one of
+  // those kept.
+  num k = 0;
+  for k < PROF_FRAMES {
+    p.frame_begin();
+    ProfZone z = prof_zone("quick");
+    z.end();
+    p.frame_end();
+    k += 1;
+  }
+  p.frame_begin();
+  _ = prof_zone("still open");
+  p.zone_averages(&names, &ms);
+  assert p.count == PROF_FRAMES && names.len() == 1 && ms.get(0) >= 0, "expected only the frames ended";
+  p.frame_end();
+  p.stop();
+  str trace = read_to_string(path);
+  defer free(trace);
+  _ = remove_file(path);
+  assert starts_with(trace, "{\"displayTimeUnit\"") && ends_with(trace, "]}\n"), "expected a whole trace";
+  assert contains(trace, "\"name\":\"inner\"") && contains(trace, "\"tid\":2"), "expected zones and passes in the trace";
+  assert contains(trace, "\"dur\":500.000"), "expected the pass's time to the nanosecond";
+}
+
+test "times in a trace are microseconds to the nanosecond" {
+  str a = us_text(1234005);
+  defer free(a);
+  str b = us_text(7);
+  defer free(b);
+  str c = us_text(98760);
+  defer free(c);
+  assert equals(a, "1234.005") && equals(b, "0.007") && equals(c, "98.760"), "expected three places";
+}

@@ -37,6 +37,8 @@ use connection;
 use replication;
 use transport_sim;
 use matchmaking;
+use profiler;
+use profile_overlay;
 use std.net;
 use std.bytes;
 use std.time;
@@ -146,6 +148,13 @@ pub compound Game {
   Vec3 drawn;
   Vec<Animator*> others;
   Vec<f32> others_facing;
+  // The window's host, for the GPU's pass times; whether the profiler is
+  // drawn over the frame, as F3 switches it, and whether F3 was down the
+  // frame before; and what the network had carried by then.
+  GfxHost* host;
+  flag profile_shown;
+  flag f3_down;
+  NetTraffic traffic_seen;
 }
 
 // What makes a game a particular one.
@@ -167,6 +176,23 @@ pub compound GameStats {
   f64 seconds;
   Vec3 at;
   str error;
+}
+
+// How a game runs: `frames` above zero stops it after that many,
+// `uncapped` turns vsync off, a non-empty `shot` saves the last frame, a
+// non-empty `trace` writes a profile there that a trace viewer opens, and
+// `profile` profiles it from the start, shown over the frame.
+pub compound RunOptions {
+  num frames;
+  flag uncapped;
+  str shot;
+  str trace;
+  flag profile;
+}
+
+// Runs until the window closes, as it is, unprofiled.
+pub fun run_options() RunOptions {
+  ret RunOptions{frames = 0, uncapped = false, shot = "", trace = "", profile = false};
 }
 
 impl Game {
@@ -291,12 +317,20 @@ impl Game {
       ret;
     }
     self.control = self.keys_control();
+    ProfZone gameplay = prof_zone("gameplay");
     play.step(self, dt);
+    gameplay.end();
     // Gameplay may have changed how the player moves.
     self.tune_player();
     self.yaw += self.control.turn * dt;
+    ProfZone moving = prof_zone("player");
     self.player.step(self.physics, self.control.wish, self.control.jump, dt);
+    moving.end();
+    ProfZone simulating = prof_zone("physics");
     self.physics.step(dt);
+    simulating.end();
+    ProfZone posing = prof_zone("animation");
+    defer posing.end();
     if self.moves != nil {
       self.moves.set(
         "speed",
@@ -312,11 +346,14 @@ impl Game {
   // player predicted, caught up with what the server last said.
   net_fixed(Gameplay play, f32 dt) {
     self.control = self.keys_control();
+    ProfZone gameplay = prof_zone("gameplay");
     play.step(self, dt);
+    gameplay.end();
     self.predicted.walker.speed = self.scene.player.walk_speed;
     self.predicted.walker.jump_speed = self.scene.player.jump_speed;
     self.predicted.walker.grip = self.scene.player.grip;
     self.yaw += self.control.turn * dt;
+    ProfZone serving = prof_zone("server");
     if self.server != nil {
       self.server.serve(
         self.server_world,
@@ -327,7 +364,11 @@ impl Game {
         false
       );
     }
+    serving.end();
+    ProfZone joining = prof_zone("client");
     self.client.update();
+    joining.end();
+    ProfZone predicting = prof_zone("prediction");
     if self.client.connected() {
       self.client.send(self.control.wish, self.control.jump);
       self.predicted.advance(self.client.sent.get(self.client.sent.len() - 1), dt);
@@ -335,6 +376,9 @@ impl Game {
     self.predicted.reconcile(self.client);
     self.drawn = self.predicted.drawn_at(dt);
     self.player = self.predicted.walker;
+    predicting.end();
+    ProfZone posing = prof_zone("animation");
+    defer posing.end();
     if self.moves != nil {
       self.moves.set(
         "speed",
@@ -427,9 +471,72 @@ impl Game {
     self.note(line);
   }
 
+  // Starts the profiler and the GPU's pass timers with it, writing a
+  // trace to `trace` when it isn't "". Why it couldn't, or "".
+  profile_from_now(str trace) str {
+    Profiler* p = profiler();
+    if p.on {
+      ret "";
+    }
+    str why = p.start(trace);
+    if len(why) > 0 {
+      ret why;
+    }
+    // The GPU is timed only on Vulkan; elsewhere the CPU still is.
+    _ = self.host.start_profiling();
+    ret "";
+  }
+
+  // Notes in the profiler the GPU's passes and what the network carried
+  // since the frame before.
+  sample() {
+    Profiler* p = profiler();
+    let times = self.host.latest_pass_times();
+    if p.on && times != nil {
+      num i = 0;
+      for i < times.len() {
+        p.gpu_pass(times.get(i).name, times.get(i).total_ms);
+        i += 1;
+      }
+    }
+    if !self.online() {
+      ret;
+    }
+    // Hosting, what the server carried, its own player's included;
+    // joining, what this player's link did.
+    NetTraffic now = self.server != nil ? self.server.net.traffic() : self.client.net.traffic();
+    ProfNet n = prof_net_none();
+    n.on = true;
+    n.packets_out = now.packets_out - self.traffic_seen.packets_out;
+    n.packets_in = now.packets_in - self.traffic_seen.packets_in;
+    n.bytes_out = now.bytes_out - self.traffic_seen.bytes_out;
+    n.bytes_in = now.bytes_in - self.traffic_seen.bytes_in;
+    self.traffic_seen = now;
+    Link* link = self.client.net.link();
+    n.round_trip = link.round_trip();
+    n.loss = link.recent_loss(monotonic_seconds());
+    if self.server != nil {
+      n.snapshot_bytes = self.server.rep.last_sent_bytes();
+      n.objects = self.server.rep.objects();
+    } else {
+      n.snapshot_bytes = self.client.view.last_bytes;
+      n.objects = self.client.view.objects();
+    }
+    p.network(n);
+  }
+
   // One frame: the camera, the level, the player, the gameplay's own
-  // drawing and the text over it all.
+  // drawing and the text over it all, and the profiler over that when
+  // it's shown.
   frame(Gameplay play) {
+    flag f3 = self.gfx.key_down(KEY_F3);
+    if f3 && !self.f3_down {
+      self.profile_shown = !self.profile_shown;
+      if self.profile_shown {
+        _ = self.profile_from_now("");
+      }
+    }
+    self.f3_down = f3;
     Vec3 feet = self.online() ? self.drawn : self.player_position();
     Vec3 target = feet + vec3(0, self.scene.player.body_height * 0.8, 0);
     Vec3 eye = target - self.forward().scale(self.scene.player.camera_distance) +
@@ -442,6 +549,7 @@ impl Game {
       400,
       eye
     );
+    ProfZone level = prof_zone("level");
     if self.online() {
       self.draw_shared();
     } else {
@@ -457,6 +565,7 @@ impl Game {
         i += 1;
       }
     }
+    level.end();
     Vec3 heading = vec3(self.player.velocity.x(), 0, self.player.velocity.z());
     if heading.length() > 0.2 {
       self.facing = atan2_f32(heading.x(), heading.z());
@@ -470,7 +579,11 @@ impl Game {
       vec3(0.85, 0.45, 0.2)
     );
     self.clear_notes();
+    ProfZone gameplay = prof_zone("gameplay draw");
     play.draw(self);
+    gameplay.end();
+    ProfZone text = prof_zone("text");
+    defer text.end();
     if self.online() {
       self.net_note();
     }
@@ -478,7 +591,7 @@ impl Game {
       self.note(self.reload_error);
     }
     if self.notes.len() == 0 {
-      self.note("WASD walks, the arrows turn, space jumps");
+      self.note("WASD walks, the arrows turn, space jumps, F3 profiles");
     }
     str title = format(
       "{str}: {num} fps on {str}",
@@ -488,6 +601,10 @@ impl Game {
     );
     defer free(title);
     hud(self.gfx, title, self.notes.data, self.notes.len());
+    self.sample();
+    if self.profile_shown {
+      profile_overlay(self.gfx, profiler());
+    }
     self.frames += 1;
   }
 }
@@ -508,10 +625,9 @@ fun same_look(ScenePlayer* a, ScenePlayer* b) flag {
   ret true;
 }
 
-// Plays `d` alone by `play`: `frames` above zero stops after that many,
-// `uncapped` turns vsync off, and a non-empty `shot` saves the last frame.
-pub fun game_run(GameDesc* d, Gameplay play, num frames, flag uncapped, str shot) GameStats {
-  ret game_play(d, play, solo(), frames, uncapped, shot);
+// Plays `d` alone by `play`, run as `run` says.
+pub fun game_run(GameDesc* d, Gameplay play, RunOptions run) GameStats {
+  ret game_play(d, play, solo(), run);
 }
 
 // Opens the network side of `g` as `net` says: a server when hosting,
@@ -626,17 +742,9 @@ fun close_net(Game* g) {
   g.wire.free();
 }
 
-// Plays `d` by `play`, alone or together as `net` says: `frames` above
-// zero stops after that many, `uncapped` turns vsync off, and a non-empty
-// `shot` saves the last frame.
-pub fun game_play(
-  GameDesc* d,
-  Gameplay play,
-  NetPlay net,
-  num frames,
-  flag uncapped,
-  str shot
-) GameStats {
+// Plays `d` by `play`, alone or together as `net` says, run as `run`
+// says.
+pub fun game_play(GameDesc* d, Gameplay play, NetPlay net, RunOptions run) GameStats {
   GameStats stats = GameStats{frames = 0, seconds = 0, at = vec3_splat(0), error = ""};
   str path = shipped_file(d.scene);
   let loaded = scene_load(path);
@@ -660,6 +768,10 @@ pub fun game_play(
   g.predicted = nil;
   g.others.init(MAX_GAME_PLAYERS);
   g.others_facing.init(MAX_GAME_PLAYERS);
+  g.host = nil;
+  g.profile_shown = false;
+  g.f3_down = false;
+  g.traffic_seen = net_traffic_none();
   g.physics = nil;
   g.moves = nil;
   g.skin = nil;
@@ -706,7 +818,7 @@ pub fun game_play(
   }
   GfxHost* host = malloc(sizeof(GfxHost));
   defer free(host);
-  str opened = gfx_open(host, "vulkan", d.width, d.height, d.title, !uncapped);
+  str opened = gfx_open(host, "vulkan", d.width, d.height, d.title, !run.uncapped);
   if len(opened) > 0 {
     stats.frames = NO_WINDOW;
     stats.error = opened;
@@ -721,6 +833,7 @@ pub fun game_play(
     ret stats;
   }
   g.gfx = host.gfx();
+  g.host = host;
   MeshData cube = mesh_cube(1);
   let up = g.renderer.upload_mesh(&cube);
   cube.free();
@@ -747,6 +860,16 @@ pub fun game_play(
   FileWatch* watch = malloc(sizeof(FileWatch));
   defer free(watch);
   *watch = file_watch(path);
+  if run.profile || len(run.trace) > 0 {
+    str profiling = g.profile_from_now(run.trace);
+    if len(profiling) > 0 {
+      stats.frames = NO_WINDOW;
+      stats.error = profiling;
+      ret stats;
+    }
+  }
+  g.profile_shown = run.profile;
+  defer profiler().stop();
   play.start(g);
   let on_step = fun(f32 dt) {
     // Played together, the server's copy of the scene is the one played.
@@ -760,7 +883,15 @@ pub fun game_play(
     g.frame(play);
   };
   f64 started = g.gfx.time();
-  stats.frames = loop_gfx(g.gfx, rgba(150, 185, 220, 255), frames, shot, 60, on_step, on_draw);
+  stats.frames = loop_gfx(
+    g.gfx,
+    rgba(150, 185, 220, 255),
+    run.frames,
+    run.shot,
+    60,
+    on_step,
+    on_draw
+  );
   stats.seconds = g.gfx.time() - started;
   stats.at = g.online() ? g.drawn : g.player_position();
   on_step.free();
@@ -882,7 +1013,9 @@ pub fun game_serve_main(GameDesc* d, str[] args) num {
 }
 
 // A game's `main`: plays `d` by `play` with the options in `args`
-// (`-frames N`, `-uncapped`, `-shot FILE`, `-size WxH`; `-host` with
+// (`-frames N`, `-uncapped`, `-shot FILE`, `-size WxH`; `-trace FILE` to
+// write a profile a trace viewer opens, `-profile` to show where the time
+// goes as it plays and say so once it ends, F3 showing or hiding it; `-host` with
 // `-port N` and `-seats N` to host it, `-join HOST:PORT` to join a host,
 // and `-directory HOST:PORT` with `-name NAME` to list a hosted game or
 // find one to join), says how it went, and returns the exit code: 0 when
@@ -890,8 +1023,9 @@ pub fun game_serve_main(GameDesc* d, str[] args) num {
 // usable GPU, and 2 for options it can't read.
 pub fun game_main(GameDesc* d, Gameplay play, str[] args) num {
   Vec<str> value_flags;
-  value_flags.init(8);
+  value_flags.init(9);
   value_flags.push("frames");
+  value_flags.push("trace");
   value_flags.push("shot");
   value_flags.push("size");
   value_flags.push("port");
@@ -924,14 +1058,13 @@ pub fun game_main(GameDesc* d, Gameplay play, str[] args) num {
     net.mode = .Join;
     net.address = cli.get_or("join", "");
   }
-  GameStats stats = game_play(
-    d,
-    play,
-    net,
-    parse_int(cli.get_or("frames", "0")),
-    cli.has("uncapped"),
-    cli.get_or("shot", "")
-  );
+  RunOptions run = run_options();
+  run.frames = parse_int(cli.get_or("frames", "0"));
+  run.uncapped = cli.has("uncapped");
+  run.shot = cli.get_or("shot", "");
+  run.trace = cli.get_or("trace", "");
+  run.profile = cli.has("profile");
+  GameStats stats = game_play(d, play, net, run);
   if stats.frames == NO_WINDOW {
     println_fmt("{str}: could not start ({str})", d.title, stats.error);
     ret 3;
@@ -945,5 +1078,13 @@ pub fun game_main(GameDesc* d, Gameplay play, str[] args) num {
     stats.at.y(),
     stats.at.z()
   );
+  if run.profile {
+    str summary = profiler().summary();
+    defer free(summary);
+    print(summary);
+  }
+  if len(run.trace) > 0 {
+    println_fmt("{str}: wrote the trace to {str}", d.title, run.trace);
+  }
   ret 0;
 }

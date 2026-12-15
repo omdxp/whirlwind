@@ -1,0 +1,188 @@
+// The profiler drawn over a frame: a graph of the frames kept, how long
+// they took against the time a frame has at 60 and at 30 a second, the
+// slowest zones on the CPU, the slowest passes on the GPU, and what the
+// network carries.
+
+use types;
+use gfx;
+use color;
+use profiler;
+use std.vec;
+use std.math;
+use std.string;
+use std.c.mem;
+
+const f32 PANEL_WIDTH = 380;
+const f32 GRAPH_HEIGHT = 90;
+const f32 SIZE = 14;
+const f32 LINE = 18;
+const f32 PAD = 10;
+// The frame time the graph reaches the top at, in milliseconds.
+const f64 GRAPH_MS = 40;
+// Zones and passes listed, slowest first.
+const num LISTED = 6;
+
+// Bytes as text, in the unit that suits them.
+fun bytes_text(num n) str {
+  if n >= 1048576 {
+    str v = format_dec((n as f64) / 1048576, 2);
+    defer free(v);
+    ret format("{str} MB", v);
+  }
+  if n >= 1024 {
+    str v = format_dec((n as f64) / 1024, 2);
+    defer free(v);
+    ret format("{str} KB", v);
+  }
+  ret format("{num} bytes", n);
+}
+
+// A line of text, freed once drawn, and the place for the next.
+fun line(Gfx g, str text, f32 x, f32* y, Color ink) {
+  g.text(text, x, *y, SIZE, ink);
+  *y += LINE;
+  free(text);
+}
+
+// A line of `ms` taken by `name`.
+fun time_line(Gfx g, f64 ms, str name, f32 x, f32* y, Color ink) {
+  str took = ms_text(ms);
+  defer free(took);
+  line(g, format("{str} ms  {str}", took, name), x, y, ink);
+}
+
+// A heading, kept, and the place for the next line.
+fun heading(Gfx g, str text, f32 x, f32* y, Color ink) {
+  g.text(text, x, *y, SIZE, ink);
+  *y += LINE;
+}
+
+// A line across the graph, its top at `top`, where a frame of `ms` ends.
+fun limit_line(Gfx g, f32 x, f32 top, f32 width, f64 ms) {
+  f32 at = top + GRAPH_HEIGHT - ((ms / GRAPH_MS) as f32) * GRAPH_HEIGHT;
+  g.rect(Rectangle{x = x, y = at, width = width, height = 1}, rgba(255, 255, 255, 90));
+}
+
+// Draws what `p` has kept at the top right of `g`'s screen.
+pub fun profile_overlay(Gfx g, Profiler* p) {
+  Vec<str> names;
+  names.init(16);
+  defer names.free();
+  Vec<f64> ms;
+  ms.init(16);
+  defer ms.free();
+  Vec<str> passes;
+  passes.init(16);
+  defer passes.free();
+  Vec<f64> pass_ms;
+  pass_ms.init(16);
+  defer pass_ms.free();
+  p.zone_averages(&names, &ms);
+  p.pass_averages(&passes, &pass_ms);
+  ProfNet net = prof_net_none();
+  p.network_rates(&net);
+  num zones = min(names.len(), LISTED);
+  num timed = min(passes.len(), LISTED);
+  num lines = 2 + zones + (timed > 0 ? 1 + timed : 0) + (net.on ? 3 : 0);
+  f32 x = g.width() - PANEL_WIDTH - 8;
+  f32 y = 8;
+  g.rect(
+    Rectangle{
+      x = x,
+      y = y,
+      width = PANEL_WIDTH,
+      height = PAD * 3 + GRAPH_HEIGHT + (lines as f32) * LINE
+    },
+    rgba(0, 0, 0, 170)
+  );
+  x += PAD;
+  y += PAD;
+  // The graph, a bar a frame, oldest on the left, with lines where a
+  // frame at 60 and at 30 a second ends.
+  f32 graph_width = PANEL_WIDTH - PAD * 2;
+  g.rect(
+    Rectangle{x = x, y = y, width = graph_width, height = GRAPH_HEIGHT},
+    rgba(20, 20, 20, 200)
+  );
+  f32 bar = graph_width / (PROF_FRAMES as f32);
+  num i = 0;
+  for i < p.count {
+    f64 took = p.frame(i).ms();
+    f32 tall = (min(took / GRAPH_MS, 1.0) as f32) * GRAPH_HEIGHT;
+    Color shade = took <= 1000.0 / 60 ? rgba(90, 200, 110, 255) : (
+      took <= 1000.0 / 30 ? rgba(230, 190, 70, 255) : rgba(230, 80, 70, 255)
+    );
+    g.rect(
+      Rectangle{
+        x = x + ((PROF_FRAMES - p.count + i) as f32) * bar,
+        y = y + GRAPH_HEIGHT - tall,
+        width = max(bar - 0.5, 0.5),
+        height = tall
+      },
+      shade
+    );
+    i += 1;
+  }
+  limit_line(g, x, y, graph_width, 1000.0 / 60);
+  limit_line(g, x, y, graph_width, 1000.0 / 30);
+  y += GRAPH_HEIGHT + PAD;
+  Color ink = rgba(240, 240, 240, 255);
+  Color dim = rgba(170, 170, 170, 255);
+  f64 average = 0;
+  f64 longest = 0;
+  p.frame_ms(&average, &longest);
+  str usual = ms_text(average);
+  defer free(usual);
+  str worst = ms_text(longest);
+  defer free(worst);
+  line(g, format("frame {str} ms on average, {str} ms at worst", usual, worst), x, &y, ink);
+  heading(g, "CPU, a frame", x, &y, dim);
+  num k = 0;
+  for k < zones {
+    time_line(g, ms.get(k), names.get(k), x, &y, ink);
+    k += 1;
+  }
+  if timed > 0 {
+    heading(g, "GPU, a frame", x, &y, dim);
+    k = 0;
+    for k < timed {
+      time_line(g, pass_ms.get(k), passes.get(k), x, &y, ink);
+      k += 1;
+    }
+  }
+  if net.on {
+    str down = bytes_text(net.bytes_in);
+    defer free(down);
+    str up = bytes_text(net.bytes_out);
+    defer free(up);
+    str snapshot = bytes_text(net.snapshot_bytes);
+    defer free(snapshot);
+    line(
+      g,
+      format("network in {str}/s, {num} packets/s", down, net.packets_in),
+      x,
+      &y,
+      ink
+    );
+    line(
+      g,
+      format("network out {str}/s, {num} packets/s", up, net.packets_out),
+      x,
+      &y,
+      ink
+    );
+    line(
+      g,
+      format(
+        "{num} ms there and back, {num}% lost, snapshot {str} for {num} objects",
+        (net.round_trip * 1000) as num,
+        (net.loss * 100) as num,
+        snapshot,
+        net.objects
+      ),
+      x,
+      &y,
+      ink
+    );
+  }
+}
