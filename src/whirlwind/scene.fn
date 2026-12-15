@@ -66,6 +66,15 @@ pub compound SceneProp {
   flag solid;
 }
 
+// A spot gameplay looks for, drawn by nothing itself: `kind` is what
+// gameplay asks for ("coin", "goal"), and the player is at it within
+// `radius` metres of `at`.
+pub compound SceneMarker {
+  str kind;
+  Vec3 at;
+  f32 radius;
+}
+
 // Rolling ground: `cells` by `cells` cells, `cell_size` metres across,
 // centred on the origin, its heights from noise with `seed` rising and
 // falling about `height` metres over hills about `scale` apart, `octaves`
@@ -109,6 +118,7 @@ pub compound Scene {
   Vec3 spawn;
   Vec<SceneBox> boxes;
   Vec<SceneProp> props;
+  Vec<SceneMarker> markers;
   Vec<Vec3> tour;
   flag has_terrain;
   SceneTerrain terrain;
@@ -141,6 +151,7 @@ pub fun scene_new(str name) Scene {
   s.spawn = vec3_splat(0);
   s.boxes.init(16);
   s.props.init(4);
+  s.markers.init(4);
   s.tour.init(4);
   s.has_terrain = false;
   s.terrain = SceneTerrain{seed = 0, height = 0, scale = 1, octaves = 1, cells = 1, cell_size = 1};
@@ -281,6 +292,13 @@ impl Scene {
       }
       doc.add_array_table(t);
     }
+    for m : self.markers {
+      TomlTable t = toml_table_init(owned("marker"));
+      t.set(owned("kind"), .Str(owned(m.kind)));
+      t.set(owned("at"), vec3_toml(m.at));
+      t.set(owned("radius"), .Float(m.radius as dec));
+      doc.add_array_table(t);
+    }
     if self.has_terrain {
       TomlTable t = toml_table_init(owned("terrain"));
       t.set(owned("seed"), .Int(self.terrain.seed));
@@ -339,6 +357,7 @@ impl Scene {
   pub free() {
     self.boxes.free();
     self.props.free();
+    self.markers.free();
     self.tour.free();
     self.player.gaits.free();
     self.player.gait_speeds.free();
@@ -537,6 +556,31 @@ pub fun scene_parse(str text, str origin) Result<Scene, str> {
     }
     s.props.push(pr);
   }
+  Vec<TomlTable> markers = doc.array("marker");
+  defer markers.free();
+  i = 0;
+  for t : markers {
+    i += 1;
+    SceneMarker m = SceneMarker{
+      kind = owned(t.get_str("kind")),
+      at = vec3_splat(0),
+      radius = 0.75
+    };
+    let at = t.get("at");
+    if len(m.kind) == 0 || at.is_none() || !vec3_of(at.unwrap(), &m.at) {
+      s.free();
+      ret .Err(format("{str}: marker {num} needs a `kind` and `at`, three numbers", origin, i));
+    }
+    let radius = t.get("radius");
+    if radius.is_some() {
+      m.radius = radius.unwrap().as_num().unwrap_or(0.75) as f32;
+      if m.radius <= 0 {
+        s.free();
+        ret .Err(format("{str}: marker {num}'s radius must be above zero", origin, i));
+      }
+    }
+    s.markers.push(m);
+  }
   let terrain = doc.table("terrain");
   if terrain.is_some() {
     TomlTable t = terrain.unwrap();
@@ -725,4 +769,22 @@ test "a scene's props write as TOML and read back the same, and a bad one says w
   assert b.props.get(1).solid && b.props.get(1).scale == 1, "expected a plain prop solid at its own size";
   let bad = scene_parse("[[prop]]\nname = \"x\"\nat = [0, 0, 0]\n", "bad.toml");
   assert bad.is_err() && contains(bad.unwrap_err(), "prop 1"), "expected a prop with no model reported";
+}
+
+test "a scene's markers write as TOML and read back the same, and a bad one says which" {
+  Scene s = scene_new("markers");
+  defer s.free();
+  s.markers.push(SceneMarker{kind = "coin", at = vec3(1, 0.5, 2), radius = 0.625});
+  s.markers.push(SceneMarker{kind = "goal", at = vec3(-4, 0, 9), radius = 1.5});
+  str text = s.to_toml();
+  defer free(text);
+  let back = scene_parse(text, "markers.toml");
+  assert back.is_ok(), "expected the markers to read back";
+  Scene b = back.unwrap();
+  defer b.free();
+  assert b.markers.len() == 2 && equals(b.markers.get(0).kind, "coin") &&
+    b.markers.get(0).radius == 0.625, "expected the coin";
+  assert equals(b.markers.get(1).kind, "goal") && b.markers.get(1).at.z() == 9, "expected the goal";
+  let bad = scene_parse("[[marker]]\nat = [0, 0, 0]\n", "bad.toml");
+  assert bad.is_err() && contains(bad.unwrap_err(), "marker 1"), "expected a marker with no kind reported";
 }
