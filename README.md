@@ -167,6 +167,24 @@ with the camera. A gameplay reads and changes `Game`: `g.control` before
 the player moves, `g.scene.player` for how they move, `g.note` for lines
 over the frame.
 
+### Editing scenes
+
+`ww edit` opens a scene in the editor: the game's `scenes/main.toml` in
+its directory, the walk's level elsewhere, or `-scene FILE`. Right-drag
+turns the camera, middle-drag (or shift and right-drag) slides it, the
+wheel brings it closer, and WASD with the right button held flies. Click
+a box, the player's start or a stop on the tour to select it, or pick it
+from the list on the left; drag its handles to move it (W), turn it (E)
+or size it (R), the square in the middle sliding it along the ground,
+snapped to a quarter metre and fifteen degrees unless G or Ctrl says
+otherwise. The inspector on the right edits the same things by number, a
+field dragged sideways or clicked and typed into, along with a box's
+colour, weight and friction and how the player looks and moves, chosen
+from the models under `assets/`. N adds a box, Ctrl+D copies, Delete
+deletes, Ctrl+Z and Ctrl+Y undo and redo, Ctrl+S saves, and F5 saves and
+starts the game beside the editor, which rebuilds its level every time
+the scene is saved.
+
 ### Profiling
 
 F3 in a game (and in `ww walk`) shows where each frame's time goes, over
@@ -224,6 +242,9 @@ gameplay can time its own with `prof_zone("name")` and the zone's `end()`.
   client and the prediction of its own player, the snapshots they share,
   and finding a game in a directory. The game runtime and the networked
   walk both play through it.
+- `editor`: the scene editor; `ui` the immediate-mode widgets it's built
+  from, and `gizmo` the view, picking and handles for working on a 3D
+  world through the screen.
 - `profiler`: the frame profiler, its zones, GPU passes and network for
   the frames kept, and the trace it writes; `profile_overlay` draws it
   over a frame.
