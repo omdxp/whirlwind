@@ -126,12 +126,14 @@ one, which is how CI runs it.
 ## Making a game
 
 A game is a Fun package depending on the engine. `ww new NAME [-in DIR]`
-makes one: a level in `scenes/main.toml` (boxes, crates to shove, and who
-it's played as), the fox to play it as under `assets/`, and two source
-files. `src/main.fn` opens the scene through the engine's game runtime;
-`src/play.fn` is the gameplay, a `Gameplay` the runtime tells when the game
-starts, each fixed step before the player moves, and each frame once the
-world is drawn.
+makes one: a level in `scenes/main.toml` (boxes, crates to shove, coins
+and a goal, and who it's played as), the fox to play it as under
+`assets/`, and two source files. `src/main.fn` opens the scene through the
+engine's game runtime; `src/play.fn` is the gameplay, a `Gameplay` the
+runtime tells when the game starts, each fixed step before the player
+moves, and each frame once the world is drawn. Here it's a small game:
+take every coin, then reach the goal. Coins and the goal are the scene's
+markers, which gameplay finds by kind and the editor places.
 
 In the game's directory, `ww run` cooks every model under `assets/` that
 changed into `cooked/`, builds the game with `fun build`, puts the engine's
@@ -222,7 +224,7 @@ gameplay can time its own with `prof_zone("name")` and the zone's `end()`.
   lights. `render3d_vk` in `src/gpu/` implements it on Vulkan, and
   `scene3d_host` picks the renderer at build time, so scenes call it
   directly and changing renderers is one line.
-- `scene`: a level as data, its boxes, the models placed in it, where the player starts, a tour
+- `scene`: a level as data, its boxes, the models placed in it, markers, where the player starts, a tour
   of stops and who it's played as (their model, clips, size and pace),
   saved and loaded as TOML a person or a tool can edit.
 - `game`: the game runtime above, `level` a scene's boxes as bodies, and
