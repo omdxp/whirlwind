@@ -10,9 +10,9 @@ use std.string;
 
 // One physical control that can be held down.
 pub enum Source {
-  Key(i32),
-  Mouse(i32),
-  Pad(i32),
+  Key(Key),
+  Mouse(MouseButton),
+  Pad(PadButton),
 }
 
 compound ButtonBinding {
@@ -22,9 +22,10 @@ compound ButtonBinding {
 
 compound AxisBinding {
   num action;
-  i32 neg_key;
-  i32 pos_key;
-  i32 pad_axis;
+  Key neg_key;
+  Key pos_key;
+  flag has_pad;
+  PadAxis pad_axis;
 }
 
 pub compound Input {
@@ -75,26 +76,40 @@ impl Input {
     self.buttons.push(ButtonBinding{action = self.action_id(action), source = source});
   }
 
-  pub bind_key(str action, i32 key) {
+  pub bind_key(str action, Key key) {
     self.bind(action, .Key(key));
   }
 
   // `action` reads -1 while `neg_key` is held, 1 while `pos_key` is, and
   // otherwise follows gamepad axis `pad_axis`.
-  pub bind_axis(str action, i32 neg_key, i32 pos_key, i32 pad_axis) {
+  pub bind_axis(str action, Key neg_key, Key pos_key, PadAxis pad_axis) {
     self.axis_bindings.push(
       AxisBinding{
         action = self.action_id(action),
         neg_key = neg_key,
         pos_key = pos_key,
+        has_pad = true,
         pad_axis = pad_axis
+      }
+    );
+  }
+
+  // `action` reads -1 while `neg_key` is held and 1 while `pos_key` is.
+  pub bind_key_axis(str action, Key neg_key, Key pos_key) {
+    self.axis_bindings.push(
+      AxisBinding{
+        action = self.action_id(action),
+        neg_key = neg_key,
+        pos_key = pos_key,
+        has_pad = false,
+        pad_axis = .LeftX
       }
     );
   }
 
   // Takes this frame's snapshot through `held`, which says whether a control
   // is down, and `stick`, which reads a gamepad axis from -1 to 1.
-  pub update(closure(Source) flag held, closure(i32) f32 stick) {
+  pub update(closure(Source) flag held, closure(PadAxis) f32 stick) {
     num i = 0;
     for i < self.now.len() {
       self.before.set(i, self.now.get(i));
@@ -115,7 +130,7 @@ impl Input {
       if held(.Key(a.pos_key)) {
         v += 1;
       }
-      if v == 0 && a.pad_axis >= 0 {
+      if v == 0 && a.has_pad {
         f32 s = stick(a.pad_axis);
         if s > self.deadzone || s < 0 - self.deadzone {
           v = s;
@@ -136,7 +151,7 @@ impl Input {
         .Pad(p) -> { ret g.pad_down(pad, p); }
       }
     };
-    let stick = fun(i32 axis) f32 {
+    let stick = fun(PadAxis axis) f32 {
       ret g.pad_axis(pad, axis);
     };
     self.update(held, stick);
@@ -179,17 +194,17 @@ impl Input {
 test "an action is pressed once, held, then released" {
   Input in = input_new();
   defer in.free();
-  in.bind_key("jump", KEY_SPACE);
-  in.bind("jump", .Pad(PAD_A));
+  in.bind_key("jump", .Space);
+  in.bind("jump", .Pad(.A));
   flag space = true;
-  let stick = fun(i32 axis) f32 {
+  let stick = fun(PadAxis axis) f32 {
     _ = axis;
     ret 0;
   };
   defer stick.free();
   let held = fun[&space](Source s) flag {
     fit s {
-      .Key(k) -> { ret space && k == KEY_SPACE; }
+      .Key(k) -> { ret space && k == .Space; }
       _ -> { ret false; }
     }
   };
@@ -206,17 +221,17 @@ test "an action is pressed once, held, then released" {
 test "axes combine keys and a gamepad stick with a deadzone" {
   Input in = input_new();
   defer in.free();
-  in.bind_axis("move_x", KEY_LEFT, KEY_RIGHT, PAD_LEFT_X);
+  in.bind_axis("move_x", .Left, .Right, .LeftX);
   flag right = true;
   f32 pad = 0.1;
   let held = fun[&right](Source s) flag {
     fit s {
-      .Key(k) -> { ret right && k == KEY_RIGHT; }
+      .Key(k) -> { ret right && k == .Right; }
       _ -> { ret false; }
     }
   };
   defer held.free();
-  let stick = fun[&pad](i32 axis) f32 {
+  let stick = fun[&pad](PadAxis axis) f32 {
     _ = axis;
     ret pad;
   };
@@ -232,7 +247,7 @@ test "axes combine keys and a gamepad stick with a deadzone" {
 }
 
 // 1 while `plus` is held, -1 while `minus` is, 0 for both or neither.
-pub fun key_axis(Gfx g, i32 plus, i32 minus) f32 {
+pub fun key_axis(Gfx g, Key plus, Key minus) f32 {
   f32 v = 0;
   if g.key_down(plus) {
     v += 1;
