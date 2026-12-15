@@ -3,10 +3,17 @@
 
 use ..glfw.glfw;
 use ..gpu.gl;
+use std.string;
+use std.vec;
+use std.c.mem;
 
-// Wheel movement since the last `Window.poll`, from GLFW's scroll callback,
-// which has no user data of its own to carry it.
+// Wheel movement, text typed and keys pressed since the last
+// `Window.poll`, from GLFW's callbacks, which have no user data of their
+// own to carry them.
 f64 scroll_pending = 0;
+StringBuilder typed_pending;
+Vec<i32> pressed_pending;
+flag input_ready = false;
 
 fun on_scroll(raw* window, f64 dx, f64 dy) {
   _ = window;
@@ -14,12 +21,41 @@ fun on_scroll(raw* window, f64 dx, f64 dy) {
   scroll_pending += dy;
 }
 
+fun on_char(raw* window, u32 codepoint) {
+  _ = window;
+  typed_pending.append_codepoint(codepoint as num);
+}
+
+fun on_key(raw* window, i32 key, i32 scancode, i32 action, i32 mods) {
+  _ = window;
+  _ = scancode;
+  _ = mods;
+  if action == GLFW_PRESS || action == GLFW_REPEAT {
+    pressed_pending.push(key);
+  }
+}
+
+// Has `handle` report its input to the callbacks above.
+fun listen(raw* handle) {
+  if !input_ready {
+    typed_pending = string_builder_init(16);
+    pressed_pending.init(8);
+    input_ready = true;
+  }
+  _ = glfwSetScrollCallback(handle, on_scroll);
+  _ = glfwSetCharCallback(handle, on_char);
+  _ = glfwSetKeyCallback(handle, on_key);
+}
+
 // An open window and its OpenGL context.
 pub compound Window {
   raw* handle;
   GL gl;
-  // Wheel movement during the last `poll`.
+  // Wheel movement during the last `poll`, the text typed, and the keys
+  // pressed, each repeat a key makes as it's held counted again.
   f64 scroll;
+  str typed;
+  Vec<i32> pressed;
 }
 
 // Why a window could not open.
@@ -53,10 +89,12 @@ pub fun window_open(i32 width, i32 height, str title, flag vsync) Result<Window,
   }
   glfwMakeContextCurrent(handle);
   glfwSwapInterval(vsync ? 1 : 0);
-  _ = glfwSetScrollCallback(handle, on_scroll);
+  listen(handle);
   Window w;
   w.handle = handle;
   w.scroll = 0;
+  w.typed = typed_pending.peek();
+  w.pressed.init(8);
   if gl_load(&w.gl) > 0 {
     glfwDestroyWindow(handle);
     glfwTerminate();
@@ -87,10 +125,12 @@ pub fun window_open_vulkan(
     glfwTerminate();
     ret .Err(.NoContext);
   }
-  _ = glfwSetScrollCallback(handle, on_scroll);
+  listen(handle);
   Window w;
   w.handle = handle;
   w.scroll = 0;
+  w.typed = typed_pending.peek();
+  w.pressed.init(8);
   ret .Ok(w);
 }
 
@@ -112,8 +152,27 @@ impl Window {
   // Takes in window and input events.
   pub poll() {
     scroll_pending = 0;
+    typed_pending.clear();
+    pressed_pending.clear();
     glfwPollEvents();
     self.scroll = scroll_pending;
+    free(self.typed);
+    self.typed = typed_pending.peek();
+    self.pressed.clear();
+    for key : pressed_pending {
+      self.pressed.push(key);
+    }
+  }
+
+  // Whether `key` went down, or repeated as it was held, during the last
+  // `poll`.
+  pub key_pressed(i32 key) flag {
+    for k : self.pressed {
+      if k == key {
+        ret true;
+      }
+    }
+    ret false;
   }
 
   // The drawable size in pixels, which a high-density display makes larger
@@ -189,6 +248,8 @@ impl Window {
 
   // Closes the window and shuts GLFW down.
   pub close() {
+    free(self.typed);
+    self.pressed.free();
     glfwDestroyWindow(self.handle);
     glfwTerminate();
   }

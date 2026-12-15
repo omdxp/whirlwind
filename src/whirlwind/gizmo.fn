@@ -1,0 +1,746 @@
+// What a tool needs to work on a 3D world through a 2D screen: a view
+// that takes world points to the screen and the mouse back into the
+// world as a ray, rays tested against boxes and spheres, lines drawn over
+// the frame, and a gizmo that moves, turns and sizes a thing by handles
+// dragged with the mouse.
+
+use types;
+use gfx;
+use color;
+use vmath;
+use std.math;
+use std.c.mem;
+
+// A camera as a tool sees it: where it is, how it projects, and the
+// screen it fills, in screen units.
+pub compound View {
+  Mat4 view;
+  Mat4 view_proj;
+  Mat4 inverse;
+  Vec3 eye;
+  f32 near;
+  f32 width;
+  f32 height;
+}
+
+// A view from `eye` toward `target`, `fov` radians tall, onto a `width`
+// by `height` screen.
+pub fun view_new(Vec3 eye, Vec3 target, f32 fov, f32 width, f32 height, f32 near, f32 far) View {
+  Mat4 view = mat4_look_at(eye, target, vec3(0, 1, 0));
+  Mat4 proj = mat4_perspective(fov, width / max(height, 1), near, far);
+  Mat4 vp = proj * view;
+  ret View{
+    view = view,
+    view_proj = vp,
+    inverse = vp.inverse(),
+    eye = eye,
+    near = near,
+    width = width,
+    height = height
+  };
+}
+
+impl View {
+  // Where `p` lands on the screen; false when it's behind the camera.
+  pub to_screen(Vec3 p, f32* x, f32* y) flag {
+    Vec4 c = self.view_proj.transform(p.point());
+    if c.w() <= 0.00001 {
+      ret false;
+    }
+    *x = (c.x() / c.w() * 0.5 + 0.5) * self.width;
+    *y = (0.5 - c.y() / c.w() * 0.5) * self.height;
+    ret true;
+  }
+
+  // The ray from the camera through screen point `x, y`.
+  pub ray(f32 x, f32 y, Vec3* origin, Vec3* dir) {
+    f32 nx = x / self.width * 2 - 1;
+    f32 ny = 1 - y / self.height * 2;
+    Vec3 a = self.inverse.transform(vec4(nx, ny, 0, 1)).xyz_over_w();
+    Vec3 b = self.inverse.transform(vec4(nx, ny, 1, 1)).xyz_over_w();
+    *origin = a;
+    *dir = (b - a).normalize();
+  }
+
+  // The part of segment `a`-`b` in front of the camera, on the screen;
+  // false when none of it is.
+  pub segment(Vec3 a, Vec3 b, f32* ax, f32* ay, f32* bx, f32* by) flag {
+    f32 za = self.view.transform_point(a).z();
+    f32 zb = self.view.transform_point(b).z();
+    f32 front = 0 - self.near * 1.01;
+    if za > front && zb > front {
+      ret false;
+    }
+    Vec3 p = a;
+    Vec3 q = b;
+    if za > front {
+      p = a.lerp(b, (front - za) / (zb - za));
+    } elif zb > front {
+      q = a.lerp(b, (front - za) / (zb - za));
+    }
+    ret self.to_screen(p, ax, ay) && self.to_screen(q, bx, by);
+  }
+
+  // How many world units a screen unit covers at `p`, for handles that
+  // keep their size on screen: a metre along the camera's right, measured
+  // on the screen.
+  pub units_at(Vec3 p) f32 {
+    Vec3 right = vec3(self.view.at(0, 0), self.view.at(0, 1), self.view.at(0, 2));
+    f32 ax = 0;
+    f32 ay = 0;
+    f32 bx = 0;
+    f32 by = 0;
+    if !self.to_screen(p, &ax, &ay) || !self.to_screen(p + right, &bx, &by) {
+      ret 0.01;
+    }
+    f32 pixels = sqrt_f32((bx - ax) * (bx - ax) + (by - ay) * (by - ay));
+    ret pixels > 0.0001 ? 1 / pixels : 0.01;
+  }
+}
+
+// How far along the ray from `o` in direction `d` it first meets the box
+// centred on `at`, turned by `turn` and `size` across; -1 when it misses.
+pub fun ray_box(Vec3 o, Vec3 d, Vec3 at, Quat turn, Vec3 size) f32 {
+  Quat back = turn.conjugate();
+  Vec3 lo = back.rotate(o - at);
+  Vec3 ld = back.rotate(d);
+  Vec3 half = size.scale(0.5);
+  f32 near = -1000000000;
+  f32 far = 1000000000;
+  num i = 0;
+  for i < 3 {
+    f32 p = component(lo, i);
+    f32 v = component(ld, i);
+    f32 h = component(half, i);
+    if abs(v) < 0.0000001 {
+      if p < 0 - h || p > h {
+        ret -1;
+      }
+    } else {
+      f32 t0 = (0 - h - p) / v;
+      f32 t1 = (h - p) / v;
+      near = max(near, min(t0, t1));
+      far = min(far, max(t0, t1));
+      if near > far {
+        ret -1;
+      }
+    }
+    i += 1;
+  }
+  if far < 0 {
+    ret -1;
+  }
+  ret near >= 0 ? near : far;
+}
+
+// How far along the ray it first meets the sphere at `at`; -1 when it
+// misses.
+pub fun ray_sphere(Vec3 o, Vec3 d, Vec3 at, f32 radius) f32 {
+  Vec3 w = o - at;
+  f32 b = w.dot(d);
+  f32 c = w.dot(w) - radius * radius;
+  f32 h = b * b - c;
+  if h < 0 {
+    ret -1;
+  }
+  f32 t = 0 - b - sqrt_f32(h);
+  if t < 0 {
+    t = 0 - b + sqrt_f32(h);
+  }
+  ret t < 0 ? -1 : t;
+}
+
+// Where on the line through `p` along unit `axis` the ray from `o` along
+// unit `d` passes closest, as a distance along the axis; false when the
+// two run parallel.
+pub fun closest_on_axis(Vec3 p, Vec3 axis, Vec3 o, Vec3 d, f32* s) flag {
+  Vec3 w = p - o;
+  f32 b = axis.dot(d);
+  f32 denom = 1 - b * b;
+  if abs(denom) < 0.000001 {
+    ret false;
+  }
+  *s = (b * d.dot(w) - axis.dot(w)) / denom;
+  ret true;
+}
+
+// Where the ray meets the flat plane at height `y`; false when it runs
+// along it or away from it.
+pub fun ray_ground(Vec3 o, Vec3 d, f32 y, Vec3* hit) flag {
+  if abs(d.y()) < 0.000001 {
+    ret false;
+  }
+  f32 t = (y - o.y()) / d.y();
+  if t < 0 {
+    ret false;
+  }
+  *hit = o + d.scale(t);
+  ret true;
+}
+
+// The `i`th of x, y and z.
+pub fun component(Vec3 v, num i) f32 {
+  ret i == 0 ? v.x() : (i == 1 ? v.y() : v.z());
+}
+
+// `v` with its `i`th component `value`.
+pub fun with_component(Vec3 v, num i, f32 value) Vec3 {
+  ret i == 0 ? vec3(value, v.y(), v.z()) : (
+    i == 1 ? vec3(v.x(), value, v.z()) : vec3(v.x(), v.y(), value)
+  );
+}
+
+// `v` to the nearest multiple of `step`.
+pub fun snapped(f32 v, f32 step) f32 {
+  ret step > 0 ? round_f32(v / step) * step : v;
+}
+
+// How far point `x, y` lies from the segment `ax, ay`-`bx, by`.
+pub fun segment_distance(f32 x, f32 y, f32 ax, f32 ay, f32 bx, f32 by) f32 {
+  f32 dx = bx - ax;
+  f32 dy = by - ay;
+  f32 len2 = dx * dx + dy * dy;
+  f32 t = len2 > 0 ? clamp(((x - ax) * dx + (y - ay) * dy) / len2, 0, 1) : 0;
+  f32 px = ax + dx * t - x;
+  f32 py = ay + dy * t - y;
+  ret sqrt_f32(px * px + py * py);
+}
+
+// Lines drawn over the frame, as thin quads of a one-pixel white texture.
+pub compound Lines {
+  Gfx g;
+  Tex2D white;
+}
+
+pub fun lines_new(Gfx g) Lines {
+  u8[4] px;
+  px[0] = 255;
+  px[1] = 255;
+  px[2] = 255;
+  px[3] = 255;
+  ret Lines{g = g, white = g.upload(&px[0], 1, 1)};
+}
+
+impl Lines {
+  // A line from `ax, ay` to `bx, by`, `width` wide.
+  pub screen(f32 ax, f32 ay, f32 bx, f32 by, f32 width, Color c) {
+    f32 dx = bx - ax;
+    f32 dy = by - ay;
+    f32 length = sqrt_f32(dx * dx + dy * dy);
+    if length < 0.01 {
+      ret;
+    }
+    f32 degrees = atan2_f32(dy, dx) * 180 / (PI as f32);
+    self.g.sprite(
+      self.white,
+      Rectangle{x = 0, y = 0, width = 1, height = 1},
+      (ax + bx) / 2,
+      (ay + by) / 2,
+      length,
+      width,
+      degrees,
+      c
+    );
+  }
+
+  // The part of world segment `a`-`b` in front of the camera.
+  pub world(View* v, Vec3 a, Vec3 b, f32 width, Color c) {
+    f32 ax = 0;
+    f32 ay = 0;
+    f32 bx = 0;
+    f32 by = 0;
+    if v.segment(a, b, &ax, &ay, &bx, &by) {
+      self.screen(ax, ay, bx, by, width, c);
+    }
+  }
+
+  // The twelve edges of the box centred on `at`, turned by `turn`.
+  pub box(View* v, Vec3 at, Quat turn, Vec3 size, f32 width, Color c) {
+    Vec3 h = size.scale(0.5);
+    Vec3[8] corner;
+    num i = 0;
+    for i < 8 {
+      Vec3 local = vec3(
+        (i & 1) != 0 ? h.x() : 0 - h.x(),
+        (i & 2) != 0 ? h.y() : 0 - h.y(),
+        (i & 4) != 0 ? h.z() : 0 - h.z()
+      );
+      corner[i] = at + turn.rotate(local);
+      i += 1;
+    }
+    i = 0;
+    for i < 8 {
+      num bit = 1;
+      for bit < 8 {
+        if (i & bit) == 0 {
+          self.world(v, corner[i], corner[i | bit], width, c);
+        }
+        bit = bit * 2;
+      }
+      i += 1;
+    }
+  }
+
+  // A circle about `axis` through `at`, `radius` across.
+  pub ring(View* v, Vec3 at, Vec3 axis, f32 radius, f32 width, Color c) {
+    Vec3 u = abs(axis.y()) < 0.9 ? axis.cross(vec3(0, 1, 0)).normalize() : axis.cross(
+      vec3(1, 0, 0)
+    ).normalize();
+    Vec3 w = axis.cross(u);
+    num n = 48;
+    num i = 0;
+    for i < n {
+      f32 a0 = (i as f32) / (n as f32) * (PI as f32) * 2;
+      f32 a1 = ((i + 1) as f32) / (n as f32) * (PI as f32) * 2;
+      Vec3 p = at + u.scale(cos_f32(a0) * radius) + w.scale(sin_f32(a0) * radius);
+      Vec3 q = at + u.scale(cos_f32(a1) * radius) + w.scale(sin_f32(a1) * radius);
+      self.world(v, p, q, width, c);
+      i += 1;
+    }
+  }
+
+  // Lines every `spacing` across the ground at height `y`, `extent` out
+  // from `middle` each way, fading toward the edge.
+  pub grid(View* v, Vec3 middle, f32 y, f32 extent, f32 spacing) {
+    f32 x0 = snapped(middle.x(), spacing) - extent;
+    f32 z0 = snapped(middle.z(), spacing) - extent;
+    num n = (extent * 2 / spacing) as num;
+    num i = 0;
+    for i <= n {
+      f32 x = x0 + (i as f32) * spacing;
+      f32 z = z0 + (i as f32) * spacing;
+      u8 alpha = (round_f32(snapped(x, spacing * 10) - x) == 0) ? 90 : 45;
+      u8 alpha_z = (round_f32(snapped(z, spacing * 10) - z) == 0) ? 90 : 45;
+      self.world(v, vec3(x, y, z0), vec3(x, y, z0 + extent * 2), 1, rgba(255, 255, 255, alpha));
+      self.world(v, vec3(x0, y, z), vec3(x0 + extent * 2, y, z), 1, rgba(255, 255, 255, alpha_z));
+      i += 1;
+    }
+  }
+}
+
+// What a gizmo does to what it holds.
+pub enum GizmoMode {
+  Move,
+  Turn,
+  Scale,
+}
+
+// What a gizmo works on: where it is, its size, and its turn in degrees
+// about x, y and z, applied x first, as `SceneBox.rotation` does; and
+// whether it can be turned and sized at all.
+pub compound Held {
+  Vec3 at;
+  Vec3 size;
+  Vec3 turn;
+  flag turns;
+  flag sizes;
+}
+
+// Handles: 0 for none, 1 to 3 for the x, y and z axes or rings, 4 for the
+// middle, which moves along the ground or sizes all three axes at once.
+pub compound Gizmo {
+  GizmoMode mode;
+  num hot;
+  num held;
+  // Set the frame a handle is grabbed, for the tool to remember what came
+  // before for undo.
+  flag grabbed;
+  Held start;
+  f32 start_s;
+  f32 start_angle;
+  f32 angle;
+  Vec3 start_hit;
+  f32 press_x;
+  // Snapping: metres for moving and sizing, degrees for turning.
+  f32 step;
+  f32 angle_step;
+}
+
+pub fun gizmo_new() Gizmo {
+  ret Gizmo{
+    mode = .Move,
+    hot = 0,
+    held = 0,
+    grabbed = false,
+    start = Held{
+      at = vec3_splat(0),
+      size = vec3_splat(1),
+      turn = vec3_splat(0),
+      turns = false,
+      sizes = false
+    },
+    start_s = 0,
+    start_angle = 0,
+    angle = 0,
+    start_hit = vec3_splat(0),
+    press_x = 0,
+    step = 0.25,
+    angle_step = 15
+  };
+}
+
+// The rotation `turn` degrees make, x first, then y, then z.
+pub fun turn_rotation(Vec3 turn) Quat {
+  f32 rad = (PI as f32) / 180;
+  Quat qx = quat_axis_angle(vec3(1, 0, 0), turn.x() * rad);
+  Quat qy = quat_axis_angle(vec3(0, 1, 0), turn.y() * rad);
+  Quat qz = quat_axis_angle(vec3(0, 0, 1), turn.z() * rad);
+  ret (qz * qy * qx).normalize();
+}
+
+impl Gizmo {
+  // The direction handle `i` (0 to 2) works along: world axes for moving,
+  // the thing's own for sizing, and for turning the axis each angle turns
+  // about, z in the world, y after z, and x after both.
+  pub axis(Held* h, num i) Vec3 {
+    Vec3 unit = i == 0 ? vec3(1, 0, 0) : (i == 1 ? vec3(0, 1, 0) : vec3(0, 0, 1));
+    if self.mode == .Move {
+      ret unit;
+    }
+    if self.mode == .Scale {
+      ret turn_rotation(h.turn).rotate(unit);
+    }
+    f32 rad = (PI as f32) / 180;
+    Quat qz = quat_axis_angle(vec3(0, 0, 1), h.turn.z() * rad);
+    Quat qy = quat_axis_angle(vec3(0, 1, 0), h.turn.y() * rad);
+    if i == 2 {
+      ret unit;
+    }
+    if i == 1 {
+      ret qz.rotate(unit);
+    }
+    ret (qz * qy).normalize().rotate(unit);
+  }
+
+  // How long the handles reach, in world units, so they keep their size
+  // on screen.
+  pub reach(View* v, Held* h) f32 {
+    ret v.units_at(h.at) * 90;
+  }
+
+  // The handle under the mouse at `mx, my`, or 0.
+  pub handle_at(View* v, Held* h, f32 mx, f32 my) num {
+    f32 ox = 0;
+    f32 oy = 0;
+    if !v.to_screen(h.at, &ox, &oy) {
+      ret 0;
+    }
+    if (self.mode == .Move || self.mode == .Scale) &&
+      sqrt_f32((mx - ox) * (mx - ox) + (my - oy) * (my - oy)) < 10 {
+      ret 4;
+    }
+    f32 reach = self.reach(v, h);
+    num best = 0;
+    f32 nearest = 8;
+    num i = 0;
+    for i < 3 {
+      if self.mode == .Turn && !h.turns || self.mode == .Scale && !h.sizes {
+        ret 0;
+      }
+      Vec3 a = self.axis(h, i);
+      if self.mode == .Turn {
+        f32 d = ring_distance(v, h.at, a, reach, mx, my);
+        if d < nearest {
+          nearest = d;
+          best = i + 1;
+        }
+      } else {
+        f32 ax = 0;
+        f32 ay = 0;
+        f32 bx = 0;
+        f32 by = 0;
+        if v.segment(h.at, h.at + a.scale(reach), &ax, &ay, &bx, &by) {
+          f32 d = segment_distance(mx, my, ax, ay, bx, by);
+          if d < nearest {
+            nearest = d;
+            best = i + 1;
+          }
+        }
+      }
+      i += 1;
+    }
+    ret best;
+  }
+
+  // Follows the mouse: `pressed` grabs the handle under it, holding drags
+  // it, and letting go drops it. `snap` snaps to the steps. True when `h`
+  // changed.
+  pub update(View* v, Held* h, f32 mx, f32 my, flag pressed, flag down, flag snap) flag {
+    self.grabbed = false;
+    if !down {
+      self.held = 0;
+    }
+    if self.held == 0 {
+      self.hot = self.handle_at(v, h, mx, my);
+      if pressed && self.hot != 0 {
+        self.grab(v, h, mx, my);
+      }
+      ret false;
+    }
+    ret self.drag(v, h, mx, my, snap);
+  }
+
+  grab(View* v, Held* h, f32 mx, f32 my) {
+    self.held = self.hot;
+    self.grabbed = true;
+    self.start = *h;
+    self.press_x = mx;
+    Vec3 o = vec3_splat(0);
+    Vec3 d = vec3_splat(0);
+    v.ray(mx, my, &o, &d);
+    if self.held == 4 {
+      if !ray_ground(o, d, h.at.y(), &self.start_hit) {
+        self.start_hit = h.at;
+      }
+      ret;
+    }
+    Vec3 a = self.axis(h, self.held - 1);
+    if self.mode == .Turn {
+      self.start_angle = screen_angle(v, h.at, mx, my);
+      self.angle = 0;
+      ret;
+    }
+    f32 s = 0;
+    if !closest_on_axis(h.at, a, o, d, &s) {
+      s = 0;
+    }
+    self.start_s = s;
+  }
+
+  drag(View* v, Held* h, f32 mx, f32 my, flag snap) flag {
+    Vec3 o = vec3_splat(0);
+    Vec3 d = vec3_splat(0);
+    v.ray(mx, my, &o, &d);
+    Held before = *h;
+    if self.held == 4 {
+      if self.mode == .Scale {
+        f32 factor = max(1 + (mx - self.press_x) / 150, 0.05);
+        num i = 0;
+        for i < 3 {
+          f32 s = max(component(self.start.size, i) * factor, 0.05);
+          h.size = with_component(h.size, i, snap ? max(snapped(s, self.step), self.step) : s);
+          i += 1;
+        }
+      } else {
+        Vec3 hit = vec3_splat(0);
+        if ray_ground(o, d, self.start.at.y(), &hit) {
+          Vec3 at = self.start.at + (hit - self.start_hit);
+          if snap {
+            at = vec3(snapped(at.x(), self.step), at.y(), snapped(at.z(), self.step));
+          }
+          h.at = at;
+        }
+      }
+      ret !same_held(&before, h);
+    }
+    num i = self.held - 1;
+    Vec3 a = self.axis(&self.start, i);
+    if self.mode == .Turn {
+      f32 now = screen_angle(v, self.start.at, mx, my);
+      f32 step = now - self.start_angle;
+      // Unwrapped, so a drag round and round keeps turning.
+      for step >(PI as f32) {
+        step -= (PI as f32) * 2;
+      }
+      for step < 0 - (PI as f32) {
+        step += (PI as f32) * 2;
+      }
+      self.angle += step;
+      self.start_angle = now;
+      f32 facing = a.dot(v.eye - self.start.at) >= 0 ? 1 : -1;
+      f32 degrees = component(self.start.turn, i) - self.angle * facing * 180 / (PI as f32);
+      h.turn = with_component(h.turn, i, snap ? snapped(degrees, self.angle_step) : degrees);
+      ret !same_held(&before, h);
+    }
+    f32 s = 0;
+    if !closest_on_axis(self.start.at, a, o, d, &s) {
+      ret false;
+    }
+    if self.mode == .Move {
+      f32 value = component(self.start.at, i) + (s - self.start_s);
+      h.at = with_component(h.at, i, snap ? snapped(value, self.step) : value);
+    } else {
+      f32 from = abs(self.start_s) > 0.001 ? self.start_s : 0.001;
+      f32 size = max(component(self.start.size, i) * s / from, 0.05);
+      h.size = with_component(h.size, i, snap ? max(snapped(size, self.step), self.step) : size);
+    }
+    ret !same_held(&before, h);
+  }
+
+  // Draws the handles, the one under the mouse or held brighter.
+  pub draw(Lines* l, View* v, Held* h) {
+    f32 reach = self.reach(v, h);
+    num i = 0;
+    for i < 3 {
+      flag lit = self.held == i + 1 || (self.held == 0 && self.hot == i + 1);
+      Color c = axis_color(i, lit);
+      f32 width = lit ? 4 : 2.5;
+      Vec3 a = self.axis(h, i);
+      if self.mode == .Turn {
+        if h.turns {
+          l.ring(v, h.at, a, reach, width, c);
+        }
+      } elif self.mode == .Move || h.sizes {
+        Vec3 tip = h.at + a.scale(reach);
+        l.world(v, h.at, tip, width, c);
+        f32 tx = 0;
+        f32 ty = 0;
+        if v.to_screen(tip, &tx, &ty) {
+          f32 knob = self.mode == .Scale ? 9 : 11;
+          self.g_knob(l, tx, ty, knob, c);
+        }
+      }
+      i += 1;
+    }
+    if self.mode != .Turn {
+      f32 ox = 0;
+      f32 oy = 0;
+      if v.to_screen(h.at, &ox, &oy) {
+        flag lit = self.held == 4 || (self.held == 0 && self.hot == 4);
+        self.g_knob(
+          l,
+          ox,
+          oy,
+          lit ? 14 : 11,
+          lit ? rgba(255, 240, 120, 255) : rgba(240, 220, 90, 230)
+        );
+      }
+    }
+  }
+
+  g_knob(Lines* l, f32 x, f32 y, f32 size, Color c) {
+    l.g.rect(Rectangle{x = x - size / 2, y = y - size / 2, width = size, height = size}, c);
+  }
+}
+
+// Red, green and blue for x, y and z; lighter when lit.
+fun axis_color(num i, flag lit) Color {
+  if i == 0 {
+    ret lit ? rgba(255, 140, 130, 255) : rgba(225, 70, 70, 255);
+  }
+  if i == 1 {
+    ret lit ? rgba(160, 255, 140, 255) : rgba(90, 200, 80, 255);
+  }
+  ret lit ? rgba(140, 180, 255, 255) : rgba(70, 120, 235, 255);
+}
+
+// The mouse's angle round where `at` lands on the screen.
+fun screen_angle(View* v, Vec3 at, f32 mx, f32 my) f32 {
+  f32 ox = 0;
+  f32 oy = 0;
+  _ = v.to_screen(at, &ox, &oy);
+  ret atan2_f32(my - oy, mx - ox);
+}
+
+// How far the mouse is from a ring of handles, on the screen.
+fun ring_distance(View* v, Vec3 at, Vec3 axis, f32 radius, f32 mx, f32 my) f32 {
+  Vec3 u = abs(axis.y()) < 0.9 ? axis.cross(vec3(0, 1, 0)).normalize() : axis.cross(vec3(1, 0, 0))
+    .normalize();
+  Vec3 w = axis.cross(u);
+  f32 best = 1000000;
+  num n = 48;
+  num i = 0;
+  for i < n {
+    f32 a0 = (i as f32) / (n as f32) * (PI as f32) * 2;
+    f32 a1 = ((i + 1) as f32) / (n as f32) * (PI as f32) * 2;
+    Vec3 p = at + u.scale(cos_f32(a0) * radius) + w.scale(sin_f32(a0) * radius);
+    Vec3 q = at + u.scale(cos_f32(a1) * radius) + w.scale(sin_f32(a1) * radius);
+    f32 ax = 0;
+    f32 ay = 0;
+    f32 bx = 0;
+    f32 by = 0;
+    if v.segment(p, q, &ax, &ay, &bx, &by) {
+      best = min(best, segment_distance(mx, my, ax, ay, bx, by));
+    }
+    i += 1;
+  }
+  ret best;
+}
+
+fun same_held(Held* a, Held* b) flag {
+  ret a.at == b.at && a.size == b.size && a.turn == b.turn;
+}
+
+test "a ray from the screen's middle runs straight ahead and finds the box there" {
+  View v = view_new(vec3(0, 0, 10), vec3(0, 0, 0), 1, 800, 600, 0.1, 100);
+  Vec3 o = vec3_splat(0);
+  Vec3 d = vec3_splat(0);
+  v.ray(400, 300, &o, &d);
+  assert d.dot(vec3(0, 0, -1)) > 0.999, "expected the ray to look along -z";
+  f32 t = ray_box(o, d, vec3(0, 0, 0), quat_identity(), vec3(2, 2, 2));
+  assert abs((o + d.scale(t)).z() - 1) < 0.001, "expected the ray to meet the box's near face";
+  assert ray_box(o, d, vec3(5, 0, 0), quat_identity(), vec3(2, 2, 2)) < 0, "expected a box to one side missed";
+  f32 x = 0;
+  f32 y = 0;
+  assert v.to_screen(vec3(0, 0, 0), &x, &y) && abs(x - 400) < 0.01 && abs(y - 300) < 0.01, "expected the middle back in the middle";
+  assert v.to_screen(vec3(0, 1, 0), &x, &y) && y < 300, "expected up to be up the screen";
+  assert !v.to_screen(vec3(0, 0, 20), &x, &y), "expected a point behind the camera left out";
+}
+
+test "a turned box is met where its turn puts it" {
+  Vec3 o = vec3(0, 0, 10);
+  Vec3 d = vec3(0, 0, -1);
+  Quat quarter = quat_axis_angle(vec3(0, 1, 0), (PI as f32) / 2);
+  // Four long along x, turned a quarter about y, so four deep along z.
+  f32 t = ray_box(o, d, vec3(0, 0, 0), quarter, vec3(4, 1, 1));
+  assert abs(t - 8) < 0.001, "expected the ray to meet the long side turned toward it";
+  assert ray_sphere(o, d, vec3(0, 0, 0), 1) > 8.99, "expected the sphere's near side";
+}
+
+test "dragging along an axis follows the mouse's ray" {
+  View v = view_new(vec3(0, 5, 10), vec3(0, 0, 0), 1, 800, 600, 0.1, 100);
+  Gizmo g = gizmo_new();
+  Held h = Held{
+    at = vec3(0, 0, 0),
+    size = vec3_splat(1),
+    turn = vec3_splat(0),
+    turns = true,
+    sizes = true
+  };
+  f32 reach = g.reach(&v, &h);
+  // Grab the x arrow halfway along it.
+  f32 gx = 0;
+  f32 gy = 0;
+  assert v.to_screen(vec3(reach * 0.5, 0, 0), &gx, &gy), "expected the arrow on screen";
+  assert g.handle_at(&v, &h, gx, gy) == 1, "expected the x arrow under the mouse";
+  _ = g.update(&v, &h, gx, gy, true, true, false);
+  assert g.grabbed && g.held == 1, "expected the arrow grabbed";
+  // Drag to where x = 3 lands.
+  f32 tx = 0;
+  f32 ty = 0;
+  assert v.to_screen(vec3(reach * 0.5 + 3, 0, 0), &tx, &ty), "expected the target on screen";
+  assert g.update(&v, &h, tx, ty, false, true, false), "expected the drag to move it";
+  assert abs(h.at.x() - 3) < 0.01 && h.at.y() == 0 && h.at.z() == 0, "expected it moved 3 along x only";
+  _ = g.update(&v, &h, tx + 3, ty, false, true, true);
+  assert abs(h.at.x() / 0.25 - round_f32(h.at.x() / 0.25)) < 0.001, "expected a snapped drag on the grid";
+  _ = g.update(&v, &h, tx, ty, false, false, false);
+  assert g.held == 0, "expected letting go to drop it";
+}
+
+test "turning by a ring changes only its own angle" {
+  View v = view_new(vec3(0, 10, 0.01), vec3(0, 0, 0), 1, 800, 600, 0.1, 100);
+  Gizmo g = gizmo_new();
+  g.mode = .Turn;
+  Held h = Held{
+    at = vec3(0, 0, 0),
+    size = vec3_splat(1),
+    turn = vec3(0, 0, 0),
+    turns = true,
+    sizes = true
+  };
+  f32 reach = g.reach(&v, &h);
+  // From above, the y ring is a circle on the screen; grab it on its right.
+  f32 gx = 0;
+  f32 gy = 0;
+  assert v.to_screen(vec3(reach, 0, 0), &gx, &gy), "expected the ring on screen";
+  assert g.handle_at(&v, &h, gx, gy) == 2, "expected the y ring under the mouse";
+  _ = g.update(&v, &h, gx, gy, true, true, false);
+  // A quarter turn round the screen.
+  f32 qx = 0;
+  f32 qy = 0;
+  assert v.to_screen(vec3(0, 0, 0 - reach), &qx, &qy), "expected the quarter point on screen";
+  _ = g.update(&v, &h, qx, qy, false, true, false);
+  assert abs(abs(h.turn.y()) - 90) < 1 && h.turn.x() == 0 && h.turn.z() == 0, "expected a quarter turn about y alone";
+  // Looking down y, from x toward -z is a turn the right hand's way about y.
+  assert h.turn.y() > 0, "expected the turn the right hand's way";
+}

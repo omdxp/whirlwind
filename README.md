@@ -167,6 +167,13 @@ with the camera. A gameplay reads and changes `Game`: `g.control` before
 the player moves, `g.scene.player` for how they move, `g.note` for lines
 over the frame.
 
+### Editing scenes
+
+`ww edit` opens the game's scene (or `-scene FILE`) in the editor: click
+to select, drag the handles to move, turn and size, edit by number in the
+inspector, Ctrl+S to save and F5 to play beside it. `ww help` lists the
+keys.
+
 ### Profiling
 
 F3 in a game (and in `ww walk`) shows where each frame's time goes, over
@@ -224,6 +231,9 @@ gameplay can time its own with `prof_zone("name")` and the zone's `end()`.
   client and the prediction of its own player, the snapshots they share,
   and finding a game in a directory. The game runtime and the networked
   walk both play through it.
+- `editor`: the scene editor; `ui` the immediate-mode widgets it's built
+  from, and `gizmo` the view, picking and handles for working on a 3D
+  world through the screen.
 - `profiler`: the frame profiler, its zones, GPU passes and network for
   the frames kept, and the trace it writes; `profile_overlay` draws it
   over a frame.

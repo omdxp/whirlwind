@@ -1,0 +1,533 @@
+// Immediate-mode widgets for tools, drawn with `Gfx` over a frame: panels
+// laid out top to bottom, labels, buttons, checkboxes, rows to pick from,
+// and fields for text and numbers that take typing, or for numbers a drag
+// sideways. Each frame the tool calls the widgets it shows; a widget says
+// whether it changed what it edits. Widgets are told apart by an id the
+// caller gives, which must stay the same from frame to frame.
+
+use types;
+use gfx;
+use color;
+use keys;
+use std.string;
+use std.io;
+use std.math;
+use std.vec;
+use std.c.mem;
+
+const f32 TEXT = 14;
+const f32 ROW = 24;
+const f32 PAD = 8;
+// Pixels the mouse must move with a button down before a press on a
+// number field becomes a drag.
+const f32 DRAG_START = 3;
+
+pub compound Ui {
+  Gfx g;
+  // The mouse this frame and last, and its left button.
+  f32 mx;
+  f32 my;
+  f32 last_mx;
+  f32 last_my;
+  flag down;
+  flag pressed;
+  flag released;
+  // The widget the mouse is pressing, and where the press began; the
+  // field being typed into, its text and whether the press became a drag.
+  num active;
+  f32 press_x;
+  f32 press_y;
+  flag dragging;
+  num focus;
+  StringBuilder edit;
+  flag commit;
+  // The panel being laid out: its left edge, width, and the next row's top.
+  f32 x;
+  f32 y;
+  f32 width;
+  // The panels drawn this frame, so the mouse over one is the tool's and
+  // not the world's.
+  Vec<Rectangle> areas;
+  // Whether the mouse was over a panel when the frame began, or any
+  // widget is being used.
+  flag over;
+}
+
+pub fun ui_new(Gfx g) Ui {
+  Ui u;
+  u.g = g;
+  u.mx = 0;
+  u.my = 0;
+  u.last_mx = 0;
+  u.last_my = 0;
+  u.down = false;
+  u.pressed = false;
+  u.released = false;
+  u.active = 0;
+  u.press_x = 0;
+  u.press_y = 0;
+  u.dragging = false;
+  u.focus = 0;
+  u.edit = string_builder_init(32);
+  u.commit = false;
+  u.x = 0;
+  u.y = 0;
+  u.width = 0;
+  u.areas.init(8);
+  u.over = false;
+  ret u;
+}
+
+// A widget's id from a name, the same each frame.
+pub fun ui_id(str name) num {
+  num h = 1469598103;
+  num i = 0;
+  for i < len(name) {
+    h = ((h ^ (name[i] as num & 0xFF)) * 1099511) & 0x7FFFFFFFFFFF;
+    i += 1;
+  }
+  ret h == 0 ? 1 : h;
+}
+
+// Whether the point lies in `r`.
+pub fun rect_has(Rectangle r, f32 x, f32 y) flag {
+  ret x >= r.x && y >= r.y && x < r.x + r.width && y < r.y + r.height;
+}
+
+impl Ui {
+  // Starts a frame: reads the mouse, and whether it's over the panels
+  // the last frame drew.
+  pub begin() {
+    self.last_mx = self.mx;
+    self.last_my = self.my;
+    self.mx = self.g.mouse_x();
+    self.my = self.g.mouse_y();
+    flag was = self.down;
+    self.down = self.g.mouse_down(.Left);
+    self.pressed = self.down && !was;
+    self.released = !self.down && was;
+    self.over = self.active != 0;
+    for r : self.areas {
+      if rect_has(r, self.mx, self.my) {
+        self.over = true;
+      }
+    }
+    self.areas.clear();
+    // Any press finishes the field being typed into.
+    if self.pressed && self.focus != 0 {
+      self.commit = true;
+    }
+  }
+
+  // Ends a frame: lets go of the widget pressed once the button is up, and
+  // of a field asked to finish that wasn't drawn to finish itself.
+  pub end() {
+    if self.released {
+      self.active = 0;
+      self.dragging = false;
+    }
+    if self.commit {
+      self.focus = 0;
+      self.commit = false;
+    }
+  }
+
+  // Whether the mouse belongs to the panels this frame, rather than to
+  // whatever is drawn behind them.
+  pub wants_mouse() flag {
+    ret self.over;
+  }
+
+  // Whether a field is being typed into, so keys are its and not the
+  // tool's shortcuts.
+  pub wants_keys() flag {
+    ret self.focus != 0;
+  }
+
+  // How far the mouse moved this frame.
+  pub mouse_dx() f32 {
+    ret self.mx - self.last_mx;
+  }
+
+  pub mouse_dy() f32 {
+    ret self.my - self.last_my;
+  }
+
+  // Draws a panel and lays the widgets after it out inside it, from its
+  // top.
+  pub panel(Rectangle r) {
+    self.g.rect(r, rgba(24, 27, 33, 228));
+    self.areas.push(r);
+    self.x = r.x + PAD;
+    self.y = r.y + PAD;
+    self.width = r.width - PAD * 2;
+  }
+
+  // Space between widgets.
+  pub space(f32 h) {
+    self.y += h;
+  }
+
+  pub heading(str text) {
+    self.g.text(text, self.x, self.y + 4, TEXT + 2, rgba(255, 255, 255, 255));
+    self.y += ROW + 2;
+  }
+
+  pub label(str text) {
+    self.g.text(text, self.x, self.y + 5, TEXT, rgba(170, 178, 190, 255));
+    self.y += ROW;
+  }
+
+  // The row the next widget takes, and the press state of the mouse on it.
+  row() Rectangle {
+    Rectangle r = Rectangle{x = self.x, y = self.y, width = self.width, height = ROW - 2};
+    self.y += ROW;
+    ret r;
+  }
+
+  // Whether the widget `id` in `r` was clicked: pressed and let go over it.
+  clicked(num id, Rectangle r) flag {
+    flag inside = rect_has(r, self.mx, self.my);
+    if self.pressed && inside {
+      self.active = id;
+    }
+    ret self.released && self.active == id && inside;
+  }
+
+  pub button(str text) flag {
+    Rectangle r = self.row();
+    num id = ui_id(text);
+    flag hit = self.clicked(id, r);
+    flag inside = rect_has(r, self.mx, self.my);
+    u8 shade = self.active == id && self.down ? 90 : (inside ? 70 : 52);
+    self.g.rect(r, rgba(shade, shade + 6, shade + 16, 255));
+    self.g.text(text, r.x + 8, r.y + 4, TEXT, rgba(235, 238, 242, 255));
+    ret hit;
+  }
+
+  // A button at `r` rather than in the panel's next row, lit when `lit`.
+  pub button_at(Rectangle r, str text, flag lit) flag {
+    num id = ui_id(text) ^ 0x5151;
+    flag hit = self.clicked(id, r);
+    flag inside = rect_has(r, self.mx, self.my);
+    if lit {
+      self.g.rect(r, rgba(52, 96, 150, 255));
+    } else {
+      u8 shade = self.active == id && self.down ? 90 : (inside ? 70 : 46);
+      self.g.rect(r, rgba(shade, shade + 6, shade + 16, 255));
+    }
+    f32 w = self.g.text_width(text, TEXT);
+    self.g.text(
+      text,
+      r.x + (r.width - w) / 2,
+      r.y + (r.height - TEXT) / 2 - 1,
+      TEXT,
+      rgba(235, 238, 242, 255)
+    );
+    ret hit;
+  }
+
+  // Counts a rectangle as the panels', so the mouse over it is theirs.
+  pub claim(Rectangle r) {
+    self.areas.push(r);
+  }
+
+  // The next row's top, and the bottom of the panel being laid out, for
+  // lists that show only the rows that fit.
+  pub next_row() f32 {
+    ret self.y;
+  }
+
+  // A row that reads as chosen when `chosen`; true when it's clicked.
+  pub choice(str text, flag chosen) flag {
+    Rectangle r = self.row();
+    num id = ui_id(text) ^ (self.y as num);
+    flag hit = self.clicked(id, r);
+    if chosen {
+      self.g.rect(r, rgba(52, 96, 150, 255));
+    } elif rect_has(r, self.mx, self.my) {
+      self.g.rect(r, rgba(44, 49, 58, 255));
+    }
+    self.g.text(text, r.x + 6, r.y + 4, TEXT, rgba(235, 238, 242, 255));
+    ret hit;
+  }
+
+  // A box ticked when `*on`; true when a click changed it.
+  pub checkbox(str text, flag* on) flag {
+    Rectangle r = self.row();
+    num id = ui_id(text);
+    flag hit = self.clicked(id, r);
+    if hit {
+      *on = !*on;
+    }
+    Rectangle mark = Rectangle{x = r.x, y = r.y + 4, width = 14, height = 14};
+    self.g.rect(mark, rgba(60, 66, 78, 255));
+    if *on {
+      self.g.rect(
+        Rectangle{x = mark.x + 3, y = mark.y + 3, width = 8, height = 8},
+        rgba(120, 190, 255, 255)
+      );
+    }
+    self.g.text(text, r.x + 22, r.y + 4, TEXT, rgba(235, 238, 242, 255));
+    ret hit;
+  }
+
+  // Starts typing into field `id`, its text `text` to begin with.
+  focus_on(num id, str text) {
+    self.focus = id;
+    self.edit.clear();
+    self.edit.append(text);
+  }
+
+  // Takes this frame's typing into the field being typed into. True when
+  // it's finished: by Enter, Tab, a press elsewhere, or Escape, which
+  // `cancelled` tells apart.
+  typing(flag* cancelled) flag {
+    *cancelled = false;
+    str typed = self.g.typed();
+    num i = 0;
+    for i < len(typed) {
+      chr c = typed[i];
+      // Control characters aren't text; Enter and Tab end the field below.
+      if (c as num & 0xFF) >= 32 {
+        self.edit.append_char(c);
+      }
+      i += 1;
+    }
+    if self.g.key_pressed(.Backspace) && self.edit.len() > 0 {
+      str now = self.edit.peek();
+      num cut = utf8_prev(now, len(now));
+      free(now);
+      self.edit.truncate(cut);
+    }
+    if self.g.key_pressed(.Escape) {
+      *cancelled = true;
+      ret true;
+    }
+    ret self.g.key_pressed(.Enter) || self.g.key_pressed(.KpEnter) ||
+      self.g.key_pressed(.Tab) || self.commit;
+  }
+
+  // Draws the field being typed into, with its caret.
+  draw_editing(Rectangle box) {
+    self.g.rect(box, rgba(18, 20, 24, 255));
+    self.g.rect(
+      Rectangle{x = box.x, y = box.y + box.height - 2, width = box.width, height = 2},
+      rgba(120, 190, 255, 255)
+    );
+    str now = self.edit.peek();
+    defer free(now);
+    self.g.text(now, box.x + 6, box.y + 4, TEXT, rgba(255, 255, 255, 255));
+    f32 caret = box.x + 6 + self.g.text_width(now, TEXT);
+    // The caret blinks twice a second.
+    if ((self.g.time() * 2) as num) % 2 == 0 {
+      self.g.rect(
+        Rectangle{x = caret + 1, y = box.y + 4, width = 1, height = TEXT + 2},
+        rgba(255, 255, 255, 255)
+      );
+    }
+  }
+
+  // The part of a row a field's value takes, after its label.
+  field_box(Rectangle r) Rectangle {
+    f32 label_width = min(self.width * 0.4, 110);
+    ret Rectangle{
+      x = r.x + label_width,
+      y = r.y,
+      width = r.width - label_width,
+      height = r.height
+    };
+  }
+
+  // A field for text: true once a change to `*value` is finished. The new
+  // text is the caller's to free.
+  pub text_field(str id_name, str text, str* value) flag {
+    Rectangle r = self.row();
+    num id = ui_id(id_name);
+    Rectangle box = self.field_box(r);
+    self.g.text(text, r.x, r.y + 4, TEXT, rgba(170, 178, 190, 255));
+    if self.focus == id {
+      flag cancelled = false;
+      flag done = self.typing(&cancelled);
+      self.draw_editing(box);
+      if done {
+        self.focus = 0;
+        self.commit = false;
+        if !cancelled {
+          str now = self.edit.peek();
+          if equals(now, *value) {
+            free(now);
+            ret false;
+          }
+          *value = now;
+          ret true;
+        }
+      }
+      ret false;
+    }
+    if self.clicked(id, box) {
+      self.focus_on(id, *value);
+    }
+    self.g.rect(box, rgba(38, 42, 50, 255));
+    self.g.text(*value, box.x + 6, box.y + 4, TEXT, rgba(235, 238, 242, 255));
+    ret false;
+  }
+
+  // A field for a number: dragged sideways it changes by `step` a pixel,
+  // clicked it takes typing. True when `*value` changed this frame.
+  pub number_field(str id_name, str text, f32* value, f32 step) flag {
+    Rectangle r = self.row();
+    if len(text) > 0 {
+      self.g.text(text, r.x, r.y + 4, TEXT, rgba(170, 178, 190, 255));
+    }
+    Rectangle box = len(text) > 0 ? self.field_box(r) : r;
+    ret self.number_in(id_name, box, value, step);
+  }
+
+  // Three number fields in a row, for x, y and z.
+  pub vec_field(str id_name, str text, f32* x, f32* y, f32* z, f32 step) flag {
+    Rectangle r = self.row();
+    self.g.text(text, r.x, r.y + 4, TEXT, rgba(170, 178, 190, 255));
+    Rectangle box = self.field_box(r);
+    f32 third = (box.width - 4) / 3;
+    flag changed = false;
+    str ix = format("{str}.x", id_name);
+    defer free(ix);
+    str iy = format("{str}.y", id_name);
+    defer free(iy);
+    str iz = format("{str}.z", id_name);
+    defer free(iz);
+    if self.number_in(
+      ix,
+      Rectangle{x = box.x, y = box.y, width = third, height = box.height},
+      x,
+      step
+    ) {
+      changed = true;
+    }
+    if self.number_in(
+      iy,
+      Rectangle{x = box.x + third + 2, y = box.y, width = third, height = box.height},
+      y,
+      step
+    ) {
+      changed = true;
+    }
+    if self.number_in(
+      iz,
+      Rectangle{x = box.x + (third + 2) * 2, y = box.y, width = third, height = box.height},
+      z,
+      step
+    ) {
+      changed = true;
+    }
+    ret changed;
+  }
+
+  number_in(str id_name, Rectangle box, f32* value, f32 step) flag {
+    num id = ui_id(id_name);
+    if self.focus == id {
+      flag cancelled = false;
+      flag done = self.typing(&cancelled);
+      self.draw_editing(box);
+      if done {
+        self.focus = 0;
+        self.commit = false;
+        if !cancelled {
+          str now = self.edit.peek();
+          defer free(now);
+          if len(trim(now)) > 0 {
+            f32 typed = parse_dec(now) as f32;
+            if typed != *value {
+              *value = typed;
+              ret true;
+            }
+          }
+        }
+      }
+      ret false;
+    }
+    flag inside = rect_has(box, self.mx, self.my);
+    flag changed = false;
+    if self.pressed && inside {
+      self.active = id;
+      self.press_x = self.mx;
+      self.press_y = self.my;
+      self.dragging = false;
+    }
+    if self.active == id && self.down {
+      if !self.dragging && abs(self.mx - self.press_x) > DRAG_START {
+        self.dragging = true;
+      }
+      f32 dx = self.mouse_dx();
+      if self.dragging && dx != 0 {
+        *value += dx * step;
+        changed = true;
+      }
+    }
+    if self.active == id && self.released && !self.dragging && inside {
+      str shown = number_text(*value);
+      defer free(shown);
+      self.focus_on(id, shown);
+    }
+    u8 shade = self.active == id ? 58 : (inside ? 48 : 38);
+    self.g.rect(box, rgba(shade, shade + 4, shade + 12, 255));
+    str shown = number_text(*value);
+    defer free(shown);
+    self.g.text(shown, box.x + 6, box.y + 4, TEXT, rgba(235, 238, 242, 255));
+    ret changed;
+  }
+
+  // A line of text at the bottom of the window.
+  pub status(str text) {
+    f32 h = ROW;
+    Rectangle r = Rectangle{x = 0, y = self.g.height() - h, width = self.g.width(), height = h};
+    self.g.rect(r, rgba(16, 18, 22, 235));
+    self.areas.push(r);
+    self.g.text(text, 10, r.y + 5, TEXT, rgba(200, 206, 214, 255));
+  }
+
+  pub free() {
+    self.edit.free();
+    self.areas.free();
+  }
+}
+
+// A number as a field shows it: to three places at most, without trailing
+// zeros.
+pub fun number_text(f32 v) str {
+  str s = format_dec(v as f64, 3);
+  if index_of_str(s, ".") < 0 {
+    ret s;
+  }
+  num end = len(s);
+  for end > 0 && s[end - 1] == '0' {
+    end -= 1;
+  }
+  if end > 0 && s[end - 1] == '.' {
+    end -= 1;
+  }
+  str kept = substr(s, 0, end);
+  free(s);
+  if equals(kept, "-0") {
+    free(kept);
+    ret substr("0", 0, 1);
+  }
+  ret kept;
+}
+
+test "numbers are shown to three places without trailing zeros" {
+  str a = number_text(1.5);
+  defer free(a);
+  str b = number_text(2);
+  defer free(b);
+  str c = number_text(-0.0001);
+  defer free(c);
+  str d = number_text(0.125);
+  defer free(d);
+  assert equals(a, "1.5") && equals(b, "2") && equals(c, "0") && equals(d, "0.125"), "expected short numbers";
+}
+
+test "ids are the same for the same name and differ for others" {
+  assert ui_id("size.x") == ui_id("size.x") && ui_id("size.x") != ui_id("size.y"), "expected stable ids";
+}
