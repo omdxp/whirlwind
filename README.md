@@ -297,7 +297,11 @@ frame, which anti-aliasing turns into the penumbra the sun's size casts.
 A smooth surface traces its reflection the same way, one ray a pixel
 drawn from its gloss, and sees what's really there.
 Every other GPU draws three cascaded shadow maps (`shadow` fits them) in
-a pass of their own, and reflects the sky. Point lights are clustered: a compute pass cuts the view
+a pass of their own, and reflects the sky.
+The sky can be drawn from Earth's atmosphere (`Scene3D.atmosphere`, `ww
+world -time HOUR`): air, haze and ozone worked out into tables after
+Hillaire's method, so the sky is blue by day and reddens round a low sun,
+and the sun's light reaching the ground is what the air lets through. Point lights are clustered: a compute pass cuts the view
 into tiles by slices of depth and lists the lights reaching each, and
 shading reads only its own cluster's list. Skinned meshes are bent by
 `skin_vk`, a compute pass ahead of the shadows writing each one's posed
