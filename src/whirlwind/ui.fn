@@ -248,7 +248,7 @@ impl Ui {
     } elif rect_has(r, self.mx, self.my) {
       self.g.rect(r, rgba(44, 49, 58, 255));
     }
-    self.g.text(text, r.x + 6, r.y + 4, TEXT, rgba(235, 238, 242, 255));
+    self.fitted_text(text, r.x + 6, r.y + 4, r.width - 12, rgba(235, 238, 242, 255));
     ret hit;
   }
 
@@ -317,8 +317,10 @@ impl Ui {
     );
     str now = self.edit.peek();
     defer free(now);
-    self.g.text(now, box.x + 6, box.y + 4, TEXT, rgba(255, 255, 255, 255));
-    f32 caret = box.x + 6 + self.g.text_width(now, TEXT);
+    str shown = self.fitted(now, box.width - 14);
+    defer free(shown);
+    self.g.text(shown, box.x + 6, box.y + 4, TEXT, rgba(255, 255, 255, 255));
+    f32 caret = box.x + 6 + self.g.text_width(shown, TEXT);
     // The caret blinks twice a second.
     if ((self.g.time() * 2) as num) % 2 == 0 {
       self.g.rect(
@@ -369,7 +371,7 @@ impl Ui {
       self.focus_on(id, *value);
     }
     self.g.rect(box, rgba(38, 42, 50, 255));
-    self.g.text(*value, box.x + 6, box.y + 4, TEXT, rgba(235, 238, 242, 255));
+    self.fitted_text(*value, box.x + 6, box.y + 4, box.width - 12, rgba(235, 238, 242, 255));
     ret false;
   }
 
@@ -476,6 +478,34 @@ impl Ui {
     defer free(shown);
     self.g.text(shown, box.x + 6, box.y + 4, TEXT, rgba(235, 238, 242, 255));
     ret changed;
+  }
+
+  // `text` as it fits in `width` at the widgets' size: whole, or the most
+  // of its end that fits after "...", the end of a path being what tells
+  // one from another.
+  pub fitted(str text, f32 width) str {
+    if self.g.text_width(text, TEXT) <= width {
+      ret substr(text, 0, len(text));
+    }
+    num start = 0;
+    for start < len(text) {
+      start += utf8_seq_len(text[start]);
+      str end = substr(text, start, len(text) - start);
+      str tail = format("...{str}", end);
+      free(end);
+      if self.g.text_width(tail, TEXT) <= width {
+        ret tail;
+      }
+      free(tail);
+    }
+    ret substr("...", 0, 3);
+  }
+
+  // Draws `text` at `x, y` cut to fit `width`, as `fitted` cuts it.
+  pub fitted_text(str text, f32 x, f32 y, f32 width, Color c) {
+    str shown = self.fitted(text, width);
+    self.g.text(shown, x, y, TEXT, c);
+    free(shown);
   }
 
   // A line of text at the bottom of the window.
