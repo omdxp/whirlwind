@@ -390,8 +390,9 @@ fun frame_descriptors(VkContext* c, Render3D* r) flag {
   // The frame's block, the shadow map, the instances, the point
   // lights, each cluster's light count and list, the kept shadow map, the
   // light probes, and, where rays are traced, the scene's acceleration
-  // structure in place of both shadow maps.
-  u32[9] kinds = [
+  // structure in place of both shadow maps and what reflection rays meet
+  // in it.
+  u32[10] kinds = [
     VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER,
     VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER,
     VK_DESCRIPTOR_TYPE_STORAGE_BUFFER,
@@ -401,12 +402,13 @@ fun frame_descriptors(VkContext* c, Render3D* r) flag {
     VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER,
     VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER,
     VK_DESCRIPTOR_TYPE_ACCELERATION_STRUCTURE_KHR,
+    VK_DESCRIPTOR_TYPE_STORAGE_BUFFER,
   ];
-  u32 binding_count = c.traces() ? 9 : 8;
+  u32 binding_count = c.traces() ? 10 : 8;
   u32 lit = VK_SHADER_STAGE_FRAGMENT_BIT | VK_SHADER_STAGE_COMPUTE_BIT;
   // The shadow maps and probes are read by the fog volume's compute pass
   // too.
-  u32[9] stages = [
+  u32[10] stages = [
     c.vertex_stages() | lit,
     lit,
     // Instances are read when shading from the visibility buffer too.
@@ -417,8 +419,9 @@ fun frame_descriptors(VkContext* c, Render3D* r) flag {
     lit,
     lit,
     lit,
+    lit,
   ];
-  VkDescriptorSetLayoutBinding[9] bindings;
+  VkDescriptorSetLayoutBinding[10] bindings;
   u32 b = 0;
   for b < binding_count {
     bindings[b] = VkDescriptorSetLayoutBinding{
@@ -450,7 +453,7 @@ fun frame_descriptors(VkContext* c, Render3D* r) flag {
     },
     VkDescriptorPoolSize{
       kind = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER,
-      descriptorCount = (sets * 4) as u32,
+      descriptorCount = (sets * 5) as u32,
     },
     VkDescriptorPoolSize{
       kind = VK_DESCRIPTOR_TYPE_ACCELERATION_STRUCTURE_KHR,
@@ -2218,12 +2221,18 @@ impl Render3D {
     );
   }
 
-  // Queues `mesh` placed by `model` in plain sRGB color `r`, `g`, `b`.
-  draw_gpu(GpuMesh* mesh, Mat4 model, f32 r, f32 g, f32 b) {
+  // Queues `mesh` placed by `model` in plain sRGB `color`, `metallic`
+  // and `roughness` from 0 to 1.
+  draw_gpu(GpuMesh* mesh, Mat4 model, Vec3 color, f32 metallic, f32 roughness) {
     MeshDraw d = MeshDraw{mesh = mesh, set = self.plain_set};
-    d.data.base = [srgb_to_linear(r), srgb_to_linear(g), srgb_to_linear(b), 1];
+    d.data.base = [
+      srgb_to_linear(color.x()),
+      srgb_to_linear(color.y()),
+      srgb_to_linear(color.z()),
+      1
+    ];
     d.data.emissive = [0, 0, 0, 0];
-    d.data.params = [0, 0.6, 1, 0];
+    d.data.params = [clamp(metallic, 0, 1), clamp(roughness, 0.04, 1), 1, 0];
     self.queue(d, mesh, model);
   }
 
@@ -2403,17 +2412,32 @@ impl Render3D {
       accelerationStructureCount = 1,
       pAccelerationStructures = &top,
     };
+    VkDescriptorBufferInfo surfaces = VkDescriptorBufferInfo{
+      buffer = self.accel.surface_buffer(),
+      offset = 0,
+      range = VK_WHOLE_SIZE,
+    };
     k = 0;
     for k < 1 + PROBE_FACES {
-      VkWriteDescriptorSet w = VkWriteDescriptorSet{
-        sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET,
-        pNext = &traced,
-        dstSet = sets[k],
-        dstBinding = 8,
-        descriptorCount = 1,
-        descriptorType = VK_DESCRIPTOR_TYPE_ACCELERATION_STRUCTURE_KHR,
-      };
-      c.vk.UpdateDescriptorSets(c.device, 1, &w, 0, nil);
+      VkWriteDescriptorSet[2] w = [
+        VkWriteDescriptorSet{
+          sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET,
+          pNext = &traced,
+          dstSet = sets[k],
+          dstBinding = 8,
+          descriptorCount = 1,
+          descriptorType = VK_DESCRIPTOR_TYPE_ACCELERATION_STRUCTURE_KHR,
+        },
+        VkWriteDescriptorSet{
+          sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET,
+          dstSet = sets[k],
+          dstBinding = 9,
+          descriptorCount = 1,
+          descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER,
+          pBufferInfo = &surfaces,
+        }
+      ];
+      c.vk.UpdateDescriptorSets(c.device, 2, &w[0], 0, nil);
       k += 1;
     }
     ret self.accel.top_buffer();
@@ -2940,14 +2964,13 @@ impl Render3D as Scene3D {
   }
 
   pub draw(MeshId mesh, Mat4 world, Vec3 color) {
-    self.draw_gpu(
-      self.meshes.get(mesh.id as num),
-      world,
-      color.x(),
-      color.y(),
-      color.z()
-    );
+    self.draw_gpu(self.meshes.get(mesh.id as num), world, color, 0, 0.6);
   }
+
+  pub draw_surface(MeshId mesh, Mat4 world, Vec3 color, f32 metallic, f32 roughness) {
+    self.draw_gpu(self.meshes.get(mesh.id as num), world, color, metallic, roughness);
+  }
+
 
   pub draw_glow(MeshId mesh, Mat4 world, Vec3 color) {
     self.draw_gpu_glow(self.meshes.get(mesh.id as num), world, color);
