@@ -2,7 +2,8 @@
 // shared libraries. A packaged game keeps them beside its executable, and
 // a game run from its project, or the engine from its checkout, keeps them
 // under the directory it runs in, so both places are looked in, in that
-// order, under the same relative path.
+// order, under the same relative path; then the engine's own files, for a
+// tool of the engine's run from a game's directory.
 
 use std.process;
 use std.path;
@@ -20,9 +21,20 @@ pub fun exe_dir() str {
   ret dirname(exe);
 }
 
+// The engine's checkout, looked in last, when a tool of the engine's sets
+// it; "" for none.
+str engine_files = "";
+
+// Has `shipped_file` look in `root`, the engine's checkout, after the
+// places a program's own files are.
+pub fun look_in_engine(str root) {
+  engine_files = root;
+}
+
 // Where the file at `rel`, a path relative to wherever the program's files
-// are, is: beside the executable if it's there, else `rel` itself, from
-// the working directory.
+// are, is: beside the executable if it's there, else `rel` itself from the
+// working directory if it's there, else under the engine's checkout when
+// one was given; `rel` when it's nowhere.
 pub fun shipped_file(str rel) str {
   if is_abs(rel) {
     ret rel;
@@ -32,6 +44,12 @@ pub fun shipped_file(str rel) str {
     str beside = path_join(dir, rel);
     if exists(beside) {
       ret beside;
+    }
+  }
+  if len(engine_files) > 0 && !exists(rel) {
+    str engine = path_join(engine_files, rel);
+    if exists(engine) {
+      ret engine;
     }
   }
   ret rel;
