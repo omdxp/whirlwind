@@ -32,13 +32,14 @@ use std.process;
 use std.c.mem;
 
 // What can be picked: nothing, where the player starts, a box, a placed
-// model, or a stop on the tour.
+// model, a stop on the tour, or a marker.
 pub enum PickKind {
   None,
   Spawn,
   Box,
   Prop,
   Stop,
+  Marker,
 }
 
 pub compound Pick {
@@ -282,6 +283,36 @@ impl EditDoc {
     self.settle();
   }
 
+  // Adds a marker of `kind` at `at`, a little above the ground; its index.
+  pub add_marker(str kind, Vec3 at) num {
+    self.change();
+    self.scene.markers.push(
+      SceneMarker{
+        kind = substr(kind, 0, len(kind)),
+        at = vec3(at.x(), 0.75, at.z()),
+        radius = 0.75
+      }
+    );
+    self.settle();
+    ret self.scene.markers.len() - 1;
+  }
+
+  // Copies marker `i` a little to one side; the copy's index.
+  pub duplicate_marker(num i) num {
+    self.change();
+    SceneMarker m = self.scene.markers.get(i);
+    m.at = m.at + vec3(1, 0, 0);
+    self.scene.markers.push(m);
+    self.settle();
+    ret self.scene.markers.len() - 1;
+  }
+
+  pub delete_marker(num i) {
+    self.change();
+    _ = self.scene.markers.remove_at(i);
+    self.settle();
+  }
+
   pub free() {
     self.scene.free();
     free(self.settled);
@@ -509,26 +540,35 @@ impl Editor {
 
   // Puts the camera where it sees the whole scene.
   frame_scene() {
-    Vec3 lo = self.doc.scene.spawn;
-    Vec3 hi = self.doc.scene.spawn;
-    for b : self.doc.scene.boxes {
-      Vec3 h = b.size.scale(0.5);
-      lo = vec3(
-        min(lo.x(), b.at.x() - h.x()),
-        min(lo.y(), b.at.y() - h.y()),
-        min(lo.z(), b.at.z() - h.z())
-      );
-      hi = vec3(
-        max(hi.x(), b.at.x() + h.x()),
-        max(hi.y(), b.at.y() + h.y()),
-        max(hi.z(), b.at.z() + h.z())
-      );
+    Scene* sc = &self.doc.scene;
+    Vec3 lo = sc.spawn;
+    Vec3 hi = sc.spawn;
+    // Ground-sized boxes are left out, or the level would be a speck in
+    // the middle of its floor.
+    for b : sc.boxes {
+      if max(b.size.x(), b.size.z()) <= 30 {
+        Vec3 h = b.size.scale(0.5);
+        grow(&lo, &hi, b.at - h);
+        grow(&lo, &hi, b.at + h);
+      }
     }
+    for pr : sc.props {
+      grow(&lo, &hi, pr.at);
+    }
+    for m : sc.markers {
+      grow(&lo, &hi, m.at);
+    }
+    for stop : sc.tour {
+      grow(&lo, &hi, stop);
+    }
+    // The panels cover the window's sides, so the camera stands back as
+    // far again as they narrow the view.
+    f32 shown = max(self.g.width() - LEFT - RIGHT, 200);
     self.orbit = Orbit{
       pivot = (lo + hi).scale(0.5),
       yaw = 0.7,
       pitch = 0.6,
-      distance = max((hi - lo).length() * 0.9, 8)
+      distance = max((hi - lo).length() * 0.9 * self.g.width() / shown, 8)
     };
   }
 
@@ -569,6 +609,16 @@ impl Editor {
           sizes = false
         };
       }
+      .Marker -> {
+        SceneMarker m = s.markers.get(self.selected.index);
+        ret Held{
+          at = m.at,
+          size = vec3_splat(m.radius * 2),
+          turn = vec3_splat(0),
+          turns = false,
+          sizes = false
+        };
+      }
       .Prop -> {
         SceneProp pr = s.props.get(self.selected.index);
         ret Held{
@@ -603,6 +653,7 @@ impl Editor {
       }
       .Spawn -> { s.spawn = h.at; }
       .Stop -> { s.tour.set(self.selected.index, h.at); }
+      .Marker -> { s.markers.get_ptr(self.selected.index).at = h.at; }
       .Prop -> {
         SceneProp* pr = s.props.get_ptr(self.selected.index);
         pr.at = h.at;
@@ -666,6 +717,15 @@ impl Editor {
       best = Pick{kind = .Spawn, index = -1};
     }
     num i = 0;
+    for i < s.markers.len() {
+      t = ray_sphere(o, d, s.markers.get(i).at, 0.35);
+      if t >= 0 && t < nearest {
+        nearest = t;
+        best = Pick{kind = .Marker, index = i};
+      }
+      i += 1;
+    }
+    i = 0;
     for i < s.tour.len() {
       t = ray_sphere(o, d, s.tour.get(i) + vec3(0, 0.2, 0), 0.35);
       if t >= 0 && t < nearest {
@@ -907,7 +967,8 @@ impl Editor {
   after_history() {
     if self.selected.kind == .Box && self.selected.index >= self.doc.scene.boxes.len() ||
       self.selected.kind == .Prop && self.selected.index >= self.doc.scene.props.len() ||
-      self.selected.kind == .Stop && self.selected.index >= self.doc.scene.tour.len() {
+      self.selected.kind == .Stop && self.selected.index >= self.doc.scene.tour.len() ||
+      self.selected.kind == .Marker && self.selected.index >= self.doc.scene.markers.len() {
       self.selected = pick_none();
     }
     self.reload_look();
@@ -948,6 +1009,8 @@ impl Editor {
     } elif self.selected.kind == .Stop {
       Vec3 at = self.doc.scene.tour.get(self.selected.index) + vec3(1, 0, 0);
       self.selected = Pick{kind = .Stop, index = self.doc.add_stop(at)};
+    } elif self.selected.kind == .Marker {
+      self.selected = Pick{kind = .Marker, index = self.doc.duplicate_marker(self.selected.index)};
     }
   }
 
@@ -960,6 +1023,9 @@ impl Editor {
       self.selected = pick_none();
     } elif self.selected.kind == .Stop {
       self.doc.delete_stop(self.selected.index);
+      self.selected = pick_none();
+    } elif self.selected.kind == .Marker {
+      self.doc.delete_marker(self.selected.index);
       self.selected = pick_none();
     }
   }
@@ -997,6 +1063,13 @@ impl Editor {
       self.renderer.draw(self.cube, mat4_trs(b.at, b.rotation(), b.size), b.color);
     }
     self.props.draw(s);
+    for m : s.markers {
+      self.renderer.draw(
+        self.cube,
+        mat4_trs(m.at, quat_identity(), vec3_splat(0.25)),
+        kind_color(m.kind)
+      );
+    }
     for stop : s.tour {
       self.renderer.draw(
         self.cube,
@@ -1045,6 +1118,16 @@ impl Editor {
       }
       i += 1;
     }
+    for m : s.markers {
+      Vec3 c = kind_color(m.kind);
+      Color ink = rgba((c.x() * 255) as u8, (c.y() * 255) as u8, (c.z() * 255) as u8, 220);
+      l.ring(&self.view, m.at, vec3(0, 1, 0), m.radius, 1.5, ink);
+      f32 x = 0;
+      f32 y = 0;
+      if self.view.to_screen(m.at + vec3(0, 0.45, 0), &x, &y) {
+        self.g.text(m.kind, x - self.g.text_width(m.kind, 14) / 2, y - 10, 14, ink);
+      }
+    }
     if self.hovered.kind != .None &&
       !(self.hovered.kind == self.selected.kind && self.hovered.index == self.selected.index) {
       self.outline(self.hovered, 1.5, rgba(255, 255, 255, 170));
@@ -1080,6 +1163,16 @@ impl Editor {
         Vec3 size = vec3_splat(0);
         self.prop_shape(&pr, &middle, &size);
         self.lines.box(&self.view, middle, pr.rotation(), size, width, c);
+      }
+      .Marker -> {
+        self.lines.box(
+          &self.view,
+          s.markers.get(p.index).at,
+          quat_identity(),
+          vec3_splat(0.4),
+          width,
+          c
+        );
       }
       .Stop -> {
         self.lines.box(
@@ -1183,9 +1276,11 @@ impl Editor {
       self.selected = Pick{kind = .Spawn, index = -1};
     }
     Scene* s = &self.doc.scene;
-    // Stops, then boxes, in one list that scrolls under the wheel.
-    num total = s.tour.len() + s.props.len() + s.boxes.len();
-    f32 list_bottom = bottom - 3 * 24 - 16;
+    // Markers, stops, models, then boxes, in one list that scrolls under
+    // the wheel.
+    num marks = s.markers.len();
+    num total = marks + s.tour.len() + s.props.len() + s.boxes.len();
+    f32 list_bottom = bottom - 4 * 24 - 16;
     num fits = max(((list_bottom - self.ui.next_row()) / 24) as num, 1);
     Rectangle list = Rectangle{
       x = 0,
@@ -1200,14 +1295,21 @@ impl Editor {
     num row = self.outliner_scroll;
     num shown = 0;
     for row < total && shown < fits {
-      if row < s.tour.len() {
-        str text = format("Stop {num}", row + 1);
-        if self.ui.choice(text, self.selected.kind == .Stop && self.selected.index == row) {
-          self.selected = Pick{kind = .Stop, index = row};
+      num past = row - marks;
+      if row < marks {
+        str text = format("{str} {num}", s.markers.get(row).kind, row + 1);
+        if self.ui.choice(text, self.selected.kind == .Marker && self.selected.index == row) {
+          self.selected = Pick{kind = .Marker, index = row};
         }
         free(text);
-      } elif row < s.tour.len() + s.props.len() {
-        num j = row - s.tour.len();
+      } elif past < s.tour.len() {
+        str text = format("Stop {num}", past + 1);
+        if self.ui.choice(text, self.selected.kind == .Stop && self.selected.index == past) {
+          self.selected = Pick{kind = .Stop, index = past};
+        }
+        free(text);
+      } elif past < s.tour.len() + s.props.len() {
+        num j = past - s.tour.len();
         if self.ui.choice(
           s.props.get(j).name,
           self.selected.kind == .Prop && self.selected.index == j
@@ -1215,7 +1317,7 @@ impl Editor {
           self.selected = Pick{kind = .Prop, index = j};
         }
       } else {
-        num i = row - s.tour.len() - s.props.len();
+        num i = past - s.tour.len() - s.props.len();
         if self.ui.choice(
           s.boxes.get(i).name,
           self.selected.kind == .Box && self.selected.index == i
@@ -1233,6 +1335,12 @@ impl Editor {
     if self.ui.button("Add tour stop") {
       self.selected = Pick{kind = .Stop, index = self.doc.add_stop(self.drop_point())};
     }
+    if self.ui.button("Add marker") {
+      self.selected = Pick{
+        kind = .Marker,
+        index = self.doc.add_marker("marker", self.drop_point())
+      };
+    }
     if self.ui.button("Frame all") {
       self.selected = pick_none();
       self.frame_scene();
@@ -1247,6 +1355,7 @@ impl Editor {
       .Prop -> { self.prop_inspector(); }
       .Spawn -> { self.player_inspector(); }
       .Stop -> { self.stop_inspector(); }
+      .Marker -> { self.marker_inspector(); }
       _ -> { self.scene_inspector(); }
     }
   }
@@ -1427,6 +1536,35 @@ impl Editor {
     }
   }
 
+  marker_inspector() {
+    num i = self.selected.index;
+    SceneMarker* m = self.doc.scene.markers.get_ptr(i);
+    self.ui.heading("Marker");
+    str kind = m.kind;
+    if self.ui.text_field("marker.kind", "Kind", &kind) {
+      self.doc.change();
+      m.kind = kind;
+    }
+    f32 x = m.at.x();
+    f32 y = m.at.y();
+    f32 z = m.at.z();
+    if self.ui.vec_field("marker.at", "Position", &x, &y, &z, 0.02) {
+      self.doc.change();
+      m.at = vec3(x, y, z);
+    }
+    self.number("marker.radius", "Reach (m)", &m.radius, 0.01, 0.05);
+    self.ui.label("Gameplay finds markers by kind,");
+    self.ui.label("as `coin` or `goal`, and asks");
+    self.ui.label("`g.near(at, radius)`.");
+    if self.ui.button("Copy (Ctrl+D)") {
+      self.duplicate();
+      ret;
+    }
+    if self.ui.button("Delete (Del)") {
+      self.delete();
+    }
+  }
+
   stop_inspector() {
     num i = self.selected.index;
     str title = format("Tour stop {num} of {num}", i + 1, self.doc.scene.tour.len());
@@ -1460,10 +1598,10 @@ impl Editor {
       s.name = name;
     }
     str counts = format(
-      "{num} boxes, {num} models, {num} tour stops",
+      "{num} boxes, {num} models, {num} markers",
       s.boxes.len(),
       s.props.len(),
-      s.tour.len()
+      s.markers.len()
     );
     self.ui.label(counts);
     free(counts);
@@ -1563,6 +1701,30 @@ impl Editor {
     self.doc.change();
     self.doc.scene.props.get_ptr(i).model = model;
   }
+}
+
+// Widens the box `lo` to `hi` to take in `p`.
+fun grow(Vec3* lo, Vec3* hi, Vec3 p) {
+  *lo = vec3(min(lo.x(), p.x()), min(lo.y(), p.y()), min(lo.z(), p.z()));
+  *hi = vec3(max(hi.x(), p.x()), max(hi.y(), p.y()), max(hi.z(), p.z()));
+}
+
+// A colour for markers of `kind`, the same each time it's asked: a hue
+// from its name.
+fun kind_color(str kind) Vec3 {
+  num h = ui_id(kind) % 360;
+  f32 hue = (h as f32) / 60;
+  f32 x = 1 - abs((hue - floor_f32(hue / 2) * 2) - 1);
+  Vec3 c = hue < 1 ? vec3(1, x, 0) : (
+    hue < 2 ? vec3(x, 1, 0) : (
+      hue < 3 ? vec3(0, 1, x) : (hue < 4 ? vec3(0, x, 1) : (hue < 5 ? vec3(x, 0, 1) : vec3(
+        1,
+        0,
+        x
+      )))
+    )
+  );
+  ret c.scale(0.75) + vec3_splat(0.25);
 }
 
 // The player's gaits as text: "Walk 1.4, Run 4".
@@ -1713,4 +1875,25 @@ test "models placed are named after their file, copied apart, and undone" {
   d.delete_prop(0);
   assert d.scene.props.len() == 1 && equals(d.scene.props.get(0).name, "lantern 2"), "expected the first deleted";
   assert d.undo_step() && d.scene.props.len() == 2, "expected the delete undone";
+}
+
+test "markers are added a little above the ground, copied beside, and undone" {
+  Scene s = scene_new("markers test");
+  str text = s.to_toml();
+  defer free(text);
+  s.free();
+  str path = "fun-out/editor-markers-test.toml";
+  assert write_string(path, text), "expected the scene written";
+  defer remove_file(path);
+  let opened = edit_doc_open(path);
+  assert opened.is_ok(), "expected the scene opened";
+  EditDoc d = opened.unwrap();
+  defer d.free();
+  num a = d.add_marker("coin", vec3(3, 9, 4));
+  SceneMarker m = d.scene.markers.get(a);
+  assert equals(m.kind, "coin") && m.at.y() == 0.75 && m.at.x() == 3 && m.radius > 0, "expected a coin a little above the ground";
+  num b = d.duplicate_marker(a);
+  assert d.scene.markers.get(b).at.x() == 4 && equals(d.scene.markers.get(b).kind, "coin"), "expected the copy beside it";
+  d.delete_marker(a);
+  assert d.scene.markers.len() == 1 && d.undo_step() && d.scene.markers.len() == 2, "expected the delete undone";
 }
