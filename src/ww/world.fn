@@ -21,6 +21,7 @@ use ..whirlwind.keys;
 use ..whirlwind.input;
 use ..whirlwind.scene3d;
 use ..whirlwind.scene3d_host;
+use ..whirlwind.atmosphere;
 use std.io;
 use std.rand;
 use std.math;
@@ -65,21 +66,47 @@ pub fun load_model(str path) Result<Model, Error> {
   ret gltf_load(path);
 }
 
-// Runs the world for `frames` frames, or until the window closes when
-// `frames` is 0, with the model at `model_path` in the middle when it
-// isn't empty. `uncapped` turns vsync off to measure; a non-empty `shot`
-// saves the last frame; `profile` prints each render pass's average time
-// on the GPU at the end; `polished` lays polished steel for the ground, so
-// it mirrors what stands on it.
-pub fun run_world(
-  num frames,
-  flag uncapped,
-  str shot,
-  str model_path,
-  num light_count,
-  flag profile,
-  flag polished
-) WorldStats {
+// How the world runs: for `frames` frames, or until the window closes when
+// 0; with the model at `model` in the middle when it isn't empty, and
+// `lights` point lights at dusk. `uncapped` turns vsync off to measure; a
+// non-empty `shot` saves the last frame; `profile` prints each render
+// pass's average time on the GPU at the end; `polished` lays polished
+// steel for the ground, so it mirrors what stands on it; and `hour`, 0 to
+// 24, draws the sky from the atmosphere with the sun where it stands then,
+// or -1 for the plain sky.
+pub compound WorldOptions {
+  num frames;
+  flag uncapped;
+  str shot;
+  str model;
+  num lights;
+  flag profile;
+  flag polished;
+  f32 hour;
+}
+
+pub fun world_options() WorldOptions {
+  ret WorldOptions{
+    frames = 0,
+    uncapped = false,
+    shot = "",
+    model = "",
+    lights = 0,
+    profile = false,
+    polished = false,
+    hour = -1
+  };
+}
+
+// Runs the world as `o` says.
+pub fun run_world(WorldOptions o) WorldStats {
+  num frames = o.frames;
+  flag uncapped = o.uncapped;
+  str shot = o.shot;
+  str model_path = o.model;
+  num light_count = o.lights;
+  flag profile = o.profile;
+  flag polished = o.polished;
   WorldStats stats = WorldStats{frames = 0, seconds = 0, objects = 0, error = ""};
   GfxHost* host = malloc(sizeof(GfxHost));
   defer free(host);
@@ -189,6 +216,15 @@ pub fun run_world(
       phase = (rng.range(0, 6283) as f32) / 1000,
     };
     i += 1;
+  }
+  if o.hour >= 0 {
+    // Midsummer at 40 degrees north, the sun above the air white.
+    Vec3 toward = sun_toward(o.hour, 172, 40);
+    r.light(toward.scale(-1), vec3(3.6, 3.6, 3.6));
+    r.atmosphere(
+      true,
+      polished ? vec3(0.62, 0.63, 0.65) : vec3(0.42, 0.55, 0.36)
+    );
   }
   if light_count > 0 {
     r.light(
