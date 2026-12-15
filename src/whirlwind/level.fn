@@ -1,23 +1,28 @@
 // A scene's boxes in a physics world: each a body, still or one that can be
 // shoved, kept with what it takes to draw it, and room to read where each
-// is every frame.
+// is every frame. A solid prop stands in it as a still box no one sees.
 
 use vmath;
 use physics;
 use scene;
+use props;
+use physics_host;
 use std.vec;
 use std.math;
 use std.c.mem;
 
-// A box in the level: still, or a crate a player can shove.
+// A box in the level: still, or a crate a player can shove; drawn, unless
+// it's the box a prop stands in.
 pub compound Block {
   BodyId body;
   Vec3 half;
   Vec3 color;
   flag moves;
+  flag shown;
 }
 
-// Adds every box of `scene` to the world, and to `level` to draw.
+// Adds every box of `scene` to the world, and to `level` to draw, in the
+// scene's order, then a still box for each solid prop.
 pub fun build_scene(PhysicsEngine* p, Scene* scene, Vec<Block>* level) {
   for b : scene.boxes {
     Vec3 half = b.size.scale(0.5);
@@ -25,7 +30,43 @@ pub fun build_scene(PhysicsEngine* p, Scene* scene, Vec<Block>* level) {
     d.rotation = b.rotation();
     d.friction = b.friction;
     d.mass = b.mass;
-    level.push(Block{body = p.add(d), half = half, color = b.color, moves = b.moves});
+    level.push(Block{body = p.add(d), half = half, color = b.color, moves = b.moves, shown = true});
+  }
+  Vec<BodyDesc> solid;
+  solid.init(scene.props.len());
+  defer solid.free();
+  prop_bodies(scene, &solid);
+  for d : solid {
+    Vec3 half = vec3_splat(0);
+    fit d.collider {
+      .Box(h) -> { half = h; }
+      _ -> {}
+    }
+    level.push(
+      Block{body = p.add(d), half = half, color = vec3_splat(0), moves = false, shown = false}
+    );
+  }
+}
+
+// The still box each solid prop of `scene` stands in, its model's bounds
+// placed as the prop is. A prop whose model won't load has none.
+pub fun prop_bodies(Scene* scene, Vec<BodyDesc>* out) {
+  for pr : scene.props {
+    if !pr.solid {
+      continue;
+    }
+    Vec3 lo = vec3_splat(0);
+    Vec3 hi = vec3_splat(0);
+    if len(prop_bounds(pr.model, &lo, &hi)) > 0 {
+      continue;
+    }
+    Vec3 middle = vec3_splat(0);
+    Vec3 size = vec3_splat(0);
+    prop_box(&pr, lo, hi, &middle, &size);
+    BodyDesc d = body_desc(.Box(size.scale(0.5)), middle, .Static);
+    d.rotation = pr.rotation();
+    d.friction = 0.7;
+    out.push(d);
   }
 }
 
@@ -81,4 +122,32 @@ impl Poses {
     self.rotations = nil;
     self.count = 0;
   }
+}
+
+test "a solid prop stands in the world as a still box the size of its model" {
+  Scene s = scene_new("props");
+  defer s.free();
+  SceneProp lantern = scene_prop("lantern", "assets/models/lantern/Lantern.gltf", vec3(4, 0, 0));
+  lantern.scale = 0.5;
+  s.props.push(lantern);
+  SceneProp ghost = scene_prop("ghost", "assets/models/lantern/Lantern.gltf", vec3(-4, 0, 0));
+  ghost.solid = false;
+  s.props.push(ghost);
+  Vec<BodyDesc> bodies;
+  bodies.init(2);
+  defer bodies.free();
+  prop_bodies(&s, &bodies);
+  assert bodies.len() == 1, "expected a body for the solid prop only";
+  Vec3 lo = vec3_splat(0);
+  Vec3 hi = vec3_splat(0);
+  assert equals(prop_bounds(lantern.model, &lo, &hi), ""), "expected the lantern's bounds";
+  BodyDesc d = bodies.get(0);
+  Vec3 half = vec3_splat(0);
+  fit d.collider {
+    .Box(h) -> { half = h; }
+    _ -> {}
+  }
+  assert abs(half.y() * 2 - (hi.y() - lo.y()) * 0.5) < 0.001, "expected the box as tall as the scaled model";
+  assert d.motion == .Static &&
+    abs(d.position.x() - (4 + (lo.x() + hi.x()) * 0.25)) < 0.001, "expected a still box where the model is";
 }

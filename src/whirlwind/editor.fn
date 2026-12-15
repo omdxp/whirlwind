@@ -17,6 +17,7 @@ use scene;
 use scene3d;
 use scene3d_host;
 use avatar;
+use props;
 use animation;
 use mesh;
 use ui;
@@ -30,12 +31,13 @@ use std.path;
 use std.process;
 use std.c.mem;
 
-// What can be picked: nothing, where the player starts, a box, or a stop
-// on the tour.
+// What can be picked: nothing, where the player starts, a box, a placed
+// model, or a stop on the tour.
 pub enum PickKind {
   None,
   Spawn,
   Box,
+  Prop,
   Stop,
 }
 
@@ -189,6 +191,11 @@ impl EditDoc {
         ret true;
       }
     }
+    for pr : self.scene.props {
+      if equals(pr.name, name) {
+        ret true;
+      }
+    }
     ret false;
   }
 
@@ -239,6 +246,42 @@ impl EditDoc {
     self.settle();
   }
 
+  // Places the model at `model` on the ground at `at`, named after its
+  // file; its index.
+  pub add_prop(str model, Vec3 at) num {
+    self.change();
+    str file = basename(model);
+    defer free(file);
+    str stem = strip_ext(file);
+    defer free(stem);
+    str base = to_lower(stem);
+    defer free(base);
+    self.scene.props.push(
+      scene_prop(self.fresh_name(base), substr(model, 0, len(model)), vec3(at.x(), 0, at.z()))
+    );
+    self.settle();
+    ret self.scene.props.len() - 1;
+  }
+
+  // Copies prop `i` a little to one side; the copy's index.
+  pub duplicate_prop(num i) num {
+    self.change();
+    SceneProp pr = self.scene.props.get(i);
+    str base = base_name(pr.name);
+    defer free(base);
+    pr.name = self.fresh_name(base);
+    pr.at = pr.at + vec3(1, 0, 1);
+    self.scene.props.push(pr);
+    self.settle();
+    ret self.scene.props.len() - 1;
+  }
+
+  pub delete_prop(num i) {
+    self.change();
+    _ = self.scene.props.remove_at(i);
+    self.settle();
+  }
+
   pub free() {
     self.scene.free();
     free(self.settled);
@@ -267,7 +310,7 @@ fun base_name(str name) str {
 }
 
 // How the editor opens: the scene file, the command that plays it, a box
-// to select to begin with (by name, or ""), and for a run that stops by
+// or model to select to begin with (by name, or ""), and for a run that stops by
 // itself, how many frames and where the last is saved.
 pub compound EditOptions {
   str scene;
@@ -312,6 +355,7 @@ compound Editor {
   Gfx g;
   SceneRenderer* renderer;
   MeshId cube;
+  PropModels props;
   Avatar avatar;
   Animator* idle;
   Mat4* skin;
@@ -373,6 +417,8 @@ pub fun edit_run(EditOptions o, str* why) num {
   }
   e.cube = up.unwrap();
   defer e.renderer.unload_mesh(e.cube);
+  e.props = prop_models(e.renderer);
+  defer e.props.free();
   e.idle = nil;
   e.skin = nil;
   str look = e.load_look();
@@ -396,12 +442,24 @@ pub fun edit_run(EditOptions o, str* why) num {
   e.played = 0;
   e.models = find_models();
   defer free_names(&e.models);
+  str missing = e.props.load(&e.doc.scene);
+  if len(missing) > 0 {
+    e.say(missing);
+  }
   e.frame_scene();
   if len(o.select) > 0 {
     num i = 0;
     for i < e.doc.scene.boxes.len() {
       if equals(e.doc.scene.boxes.get(i).name, o.select) {
         e.selected = Pick{kind = .Box, index = i};
+        e.focus();
+      }
+      i += 1;
+    }
+    i = 0;
+    for i < e.doc.scene.props.len() {
+      if equals(e.doc.scene.props.get(i).name, o.select) {
+        e.selected = Pick{kind = .Prop, index = i};
         e.focus();
       }
       i += 1;
@@ -511,6 +569,16 @@ impl Editor {
           sizes = false
         };
       }
+      .Prop -> {
+        SceneProp pr = s.props.get(self.selected.index);
+        ret Held{
+          at = pr.at,
+          size = self.prop_native(&pr).scale(pr.scale),
+          turn = pr.turn,
+          turns = true,
+          sizes = true
+        };
+      }
       _ -> {
         ret Held{
           at = vec3_splat(0),
@@ -535,8 +603,47 @@ impl Editor {
       }
       .Spawn -> { s.spawn = h.at; }
       .Stop -> { s.tour.set(self.selected.index, h.at); }
+      .Prop -> {
+        SceneProp* pr = s.props.get_ptr(self.selected.index);
+        pr.at = h.at;
+        pr.turn = h.turn;
+        // A prop sizes evenly: whichever axis was dragged furthest from
+        // its old scale sets the new one.
+        Vec3 native = self.prop_native(pr);
+        f32 best = pr.scale;
+        num i = 0;
+        for i < 3 {
+          f32 n = component(native, i);
+          if n > 0.0001 {
+            f32 scale = component(h.size, i) / n;
+            if abs(scale - pr.scale) > abs(best - pr.scale) {
+              best = scale;
+            }
+          }
+          i += 1;
+        }
+        pr.scale = max(best, 0.01);
+      }
       _ -> {}
     }
+  }
+
+  // A prop's model's own size, or a metre each way while it won't load.
+  prop_native(SceneProp* pr) Vec3 {
+    Vec3 lo = vec3_splat(0);
+    Vec3 hi = vec3_splat(0);
+    if self.props.bounds(pr.model, &lo, &hi) {
+      ret hi - lo;
+    }
+    ret vec3_splat(1);
+  }
+
+  // The box a prop fills in the world, for picking and outlining.
+  prop_shape(SceneProp* pr, Vec3* middle, Vec3* size) {
+    Vec3 lo = vec3_splat(-0.5);
+    Vec3 hi = vec3_splat(0.5);
+    _ = self.props.bounds(pr.model, &lo, &hi);
+    prop_box(pr, lo, hi, middle, size);
   }
 
   // What's under the mouse in the world, nearest first.
@@ -564,6 +671,19 @@ impl Editor {
       if t >= 0 && t < nearest {
         nearest = t;
         best = Pick{kind = .Stop, index = i};
+      }
+      i += 1;
+    }
+    i = 0;
+    for i < s.props.len() {
+      SceneProp pr = s.props.get(i);
+      Vec3 middle = vec3_splat(0);
+      Vec3 size = vec3_splat(0);
+      self.prop_shape(&pr, &middle, &size);
+      t = ray_box(o, d, middle, pr.rotation(), size);
+      if t >= 0 && t < nearest {
+        nearest = t;
+        best = Pick{kind = .Prop, index = i};
       }
       i += 1;
     }
@@ -786,10 +906,15 @@ impl Editor {
   // and the player's look follows the scene.
   after_history() {
     if self.selected.kind == .Box && self.selected.index >= self.doc.scene.boxes.len() ||
+      self.selected.kind == .Prop && self.selected.index >= self.doc.scene.props.len() ||
       self.selected.kind == .Stop && self.selected.index >= self.doc.scene.tour.len() {
       self.selected = pick_none();
     }
     self.reload_look();
+    str missing = self.props.load(&self.doc.scene);
+    if len(missing) > 0 {
+      self.say(missing);
+    }
   }
 
   reload_look() {
@@ -818,6 +943,8 @@ impl Editor {
   duplicate() {
     if self.selected.kind == .Box {
       self.selected = Pick{kind = .Box, index = self.doc.duplicate(self.selected.index)};
+    } elif self.selected.kind == .Prop {
+      self.selected = Pick{kind = .Prop, index = self.doc.duplicate_prop(self.selected.index)};
     } elif self.selected.kind == .Stop {
       Vec3 at = self.doc.scene.tour.get(self.selected.index) + vec3(1, 0, 0);
       self.selected = Pick{kind = .Stop, index = self.doc.add_stop(at)};
@@ -827,6 +954,9 @@ impl Editor {
   delete() {
     if self.selected.kind == .Box {
       self.doc.delete_box(self.selected.index);
+      self.selected = pick_none();
+    } elif self.selected.kind == .Prop {
+      self.doc.delete_prop(self.selected.index);
       self.selected = pick_none();
     } elif self.selected.kind == .Stop {
       self.doc.delete_stop(self.selected.index);
@@ -866,6 +996,7 @@ impl Editor {
     for b : s.boxes {
       self.renderer.draw(self.cube, mat4_trs(b.at, b.rotation(), b.size), b.color);
     }
+    self.props.draw(s);
     for stop : s.tour {
       self.renderer.draw(
         self.cube,
@@ -942,6 +1073,13 @@ impl Editor {
           width,
           c
         );
+      }
+      .Prop -> {
+        SceneProp pr = s.props.get(p.index);
+        Vec3 middle = vec3_splat(0);
+        Vec3 size = vec3_splat(0);
+        self.prop_shape(&pr, &middle, &size);
+        self.lines.box(&self.view, middle, pr.rotation(), size, width, c);
       }
       .Stop -> {
         self.lines.box(
@@ -1046,7 +1184,7 @@ impl Editor {
     }
     Scene* s = &self.doc.scene;
     // Stops, then boxes, in one list that scrolls under the wheel.
-    num total = s.tour.len() + s.boxes.len();
+    num total = s.tour.len() + s.props.len() + s.boxes.len();
     f32 list_bottom = bottom - 3 * 24 - 16;
     num fits = max(((list_bottom - self.ui.next_row()) / 24) as num, 1);
     Rectangle list = Rectangle{
@@ -1068,8 +1206,16 @@ impl Editor {
           self.selected = Pick{kind = .Stop, index = row};
         }
         free(text);
+      } elif row < s.tour.len() + s.props.len() {
+        num j = row - s.tour.len();
+        if self.ui.choice(
+          s.props.get(j).name,
+          self.selected.kind == .Prop && self.selected.index == j
+        ) {
+          self.selected = Pick{kind = .Prop, index = j};
+        }
       } else {
-        num i = row - s.tour.len();
+        num i = row - s.tour.len() - s.props.len();
         if self.ui.choice(
           s.boxes.get(i).name,
           self.selected.kind == .Box && self.selected.index == i
@@ -1098,6 +1244,7 @@ impl Editor {
     self.ui.panel(Rectangle{x = left, y = TOP, width = RIGHT, height = self.g.height() - 24 - TOP});
     fit self.selected.kind {
       .Box -> { self.box_inspector(); }
+      .Prop -> { self.prop_inspector(); }
       .Spawn -> { self.player_inspector(); }
       .Stop -> { self.stop_inspector(); }
       _ -> { self.scene_inspector(); }
@@ -1312,7 +1459,12 @@ impl Editor {
       self.doc.change();
       s.name = name;
     }
-    str counts = format("{num} boxes, {num} tour stops", s.boxes.len(), s.tour.len());
+    str counts = format(
+      "{num} boxes, {num} models, {num} tour stops",
+      s.boxes.len(),
+      s.props.len(),
+      s.tour.len()
+    );
     self.ui.label(counts);
     free(counts);
     if s.has_terrain {
@@ -1322,6 +1474,94 @@ impl Editor {
     self.ui.label("Click a thing to select it;");
     self.ui.label("drag its handles to move it,");
     self.ui.label("or type into its fields.");
+    self.ui.space(6);
+    self.ui.heading("Place a model");
+    if self.models.len() == 0 {
+      self.ui.label("None found under assets/");
+    }
+    for m : self.models {
+      if self.ui.choice(m, false) {
+        self.place(m);
+      }
+    }
+  }
+
+  // Places the model at `path` in the middle of the view, selected.
+  place(str path) {
+    str why = "";
+    if self.props.find(path, &why) < 0 {
+      self.say(why);
+      ret;
+    }
+    self.selected = Pick{kind = .Prop, index = self.doc.add_prop(path, self.drop_point())};
+  }
+
+  prop_inspector() {
+    num i = self.selected.index;
+    SceneProp* pr = self.doc.scene.props.get_ptr(i);
+    self.ui.heading("Model");
+    str name = pr.name;
+    if self.ui.text_field("prop.name", "Name", &name) {
+      self.doc.change();
+      pr.name = name;
+    }
+    str model = pr.model;
+    if self.ui.text_field("prop.model", "Model", &model) {
+      self.set_prop_model(i, model);
+      pr = self.doc.scene.props.get_ptr(i);
+    }
+    f32 x = pr.at.x();
+    f32 y = pr.at.y();
+    f32 z = pr.at.z();
+    if self.ui.vec_field("prop.at", "Position", &x, &y, &z, 0.02) {
+      self.doc.change();
+      pr.at = vec3(x, y, z);
+    }
+    x = pr.turn.x();
+    y = pr.turn.y();
+    z = pr.turn.z();
+    if self.ui.vec_field("prop.turn", "Turn", &x, &y, &z, 0.5) {
+      self.doc.change();
+      pr.turn = vec3(x, y, z);
+    }
+    self.number("prop.scale", "Scale", &pr.scale, 0.005, 0.01);
+    flag solid = pr.solid;
+    if self.ui.checkbox("Solid, a box around it", &solid) {
+      self.doc.change();
+      pr.solid = solid;
+    }
+    self.ui.space(8);
+    if self.ui.button("Copy (Ctrl+D)") {
+      self.duplicate();
+      ret;
+    }
+    if self.ui.button("Delete (Del)") {
+      self.delete();
+      ret;
+    }
+    self.ui.space(6);
+    self.ui.heading("Show another model");
+    for m : self.models {
+      if self.ui.choice(m, equals(m, pr.model)) {
+        self.set_prop_model(i, substr(m, 0, len(m)));
+        ret;
+      }
+    }
+  }
+
+  // Shows prop `i` as `model`, keeping what it showed when that won't
+  // load.
+  set_prop_model(num i, str model) {
+    if equals(model, self.doc.scene.props.get(i).model) {
+      ret;
+    }
+    str why = "";
+    if self.props.find(model, &why) < 0 {
+      self.say(why);
+      ret;
+    }
+    self.doc.change();
+    self.doc.scene.props.get_ptr(i).model = model;
   }
 }
 
@@ -1380,7 +1620,10 @@ fun find_models() Vec<str> {
   for f : all {
     str lower = to_lower(f);
     if ends_with(lower, ".gltf") || ends_with(lower, ".glb") {
-      out.push(replace_char(f, '\\', '/'));
+      // Found below `assets/`, and named from where the editor runs.
+      str full = path_join("assets", f);
+      out.push(replace_char(full, '\\', '/'));
+      free(full);
     }
     free(lower);
   }
@@ -1445,4 +1688,29 @@ test "copies of copies are named after the original" {
   str c = base_name("2");
   defer free(c);
   assert equals(a, "crate") && equals(b, "box") && equals(c, "2"), "expected numbers cut from the end";
+}
+
+test "models placed are named after their file, copied apart, and undone" {
+  Scene s = scene_new("props test");
+  str text = s.to_toml();
+  defer free(text);
+  s.free();
+  str path = "fun-out/editor-props-test.toml";
+  assert write_string(path, text), "expected the scene written";
+  defer remove_file(path);
+  let opened = edit_doc_open(path);
+  assert opened.is_ok(), "expected the scene opened";
+  EditDoc d = opened.unwrap();
+  defer d.free();
+  num a = d.add_prop("assets/models/lantern/Lantern.gltf", vec3(2, 5, 3));
+  SceneProp placed = d.scene.props.get(a);
+  assert equals(placed.name, "lantern") && placed.at.y() == 0 && placed.solid, "expected the model on the ground, named for its file";
+  num b = d.duplicate_prop(a);
+  assert equals(d.scene.props.get(b).name, "lantern 2"), "expected the copy named apart";
+  num c = d.add_box(vec3(0, 0, 0));
+  _ = c;
+  assert equals(d.fresh_name("lantern"), "lantern 3"), "expected names unique across boxes and models";
+  d.delete_prop(0);
+  assert d.scene.props.len() == 1 && equals(d.scene.props.get(0).name, "lantern 2"), "expected the first deleted";
+  assert d.undo_step() && d.scene.props.len() == 2, "expected the delete undone";
 }

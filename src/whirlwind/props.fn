@@ -1,0 +1,198 @@
+// Models placed in scenes: how big each model is, read once however many
+// worlds and programs ask, the still box a solid one stands in, and the
+// models a renderer has uploaded to draw them.
+
+use vmath;
+use model;
+use gltf;
+use files;
+use scene;
+use scene3d;
+use scene3d_host;
+use std.vec;
+use std.string;
+use std.io;
+use std.atomic;
+use std.sync;
+use std.c.mem;
+
+// Each model's bounds, by path, kept for the program's life.
+Once bounds_made;
+Mutex bounds_lock;
+Vec<str> bounds_paths;
+Vec<Vec3> bounds_lo;
+Vec<Vec3> bounds_hi;
+
+// Loads the model at `path` (a source model or its cooked form, as
+// `model_file` finds it).
+pub fun prop_model_load(str path) Result<Model, str> {
+  str file = model_file(path);
+  let loaded = ends_with(file, ".wwm") ? model_load(file) : gltf_load(file);
+  if loaded.is_err() {
+    ret .Err(format("could not load the model {str}: {str}", file, loaded.unwrap_err().message));
+  }
+  ret .Ok(loaded.unwrap());
+}
+
+// The bounds of the model at `path`, in its own space; why they couldn't
+// be had, or "".
+pub fun prop_bounds(str path, Vec3* lo, Vec3* hi) str {
+  if bounds_made.begin() {
+    bounds_lock = mutex_new();
+    _ = bounds_lock.init();
+    bounds_paths.init(8);
+    bounds_lo.init(8);
+    bounds_hi.init(8);
+    bounds_made.finish();
+  }
+  _ = bounds_lock.lock();
+  defer {
+    _ = bounds_lock.unlock();
+  }
+  num i = 0;
+  for i < bounds_paths.len() {
+    if equals(bounds_paths.get(i), path) {
+      *lo = bounds_lo.get(i);
+      *hi = bounds_hi.get(i);
+      ret "";
+    }
+    i += 1;
+  }
+  let loaded = prop_model_load(path);
+  if loaded.is_err() {
+    ret loaded.unwrap_err();
+  }
+  Model m = loaded.unwrap();
+  m.bounds(lo, hi);
+  m.free();
+  bounds_paths.push(substr(path, 0, len(path)));
+  bounds_lo.push(*lo);
+  bounds_hi.push(*hi);
+  ret "";
+}
+
+// The box a prop whose model spans `lo` to `hi` fills in the world: its
+// middle and full size, turned as the prop is.
+pub fun prop_box(SceneProp* pr, Vec3 lo, Vec3 hi, Vec3* middle, Vec3* size) {
+  Vec3 own = (lo + hi).scale(0.5 * pr.scale);
+  *middle = pr.at + pr.rotation().rotate(own);
+  *size = (hi - lo).scale(pr.scale);
+}
+
+// The models a renderer has uploaded for props, each once, by path.
+pub compound PropModels {
+  SceneRenderer* renderer;
+  Vec<str> paths;
+  Vec<Model*> models;
+  Vec<ModelId> ids;
+}
+
+pub fun prop_models(SceneRenderer* r) PropModels {
+  PropModels m = PropModels{renderer = r};
+  m.paths.init(4);
+  m.models.init(4);
+  m.ids.init(4);
+  ret m;
+}
+
+impl PropModels {
+  // The uploaded model for `path`, loading it the first time; -1 with why
+  // in `why` when it won't load.
+  pub find(str path, str* why) num {
+    num i = 0;
+    for i < self.paths.len() {
+      if equals(self.paths.get(i), path) {
+        ret i;
+      }
+      i += 1;
+    }
+    let loaded = prop_model_load(path);
+    if loaded.is_err() {
+      *why = loaded.unwrap_err();
+      ret -1;
+    }
+    Model* m = malloc(sizeof(Model));
+    *m = loaded.unwrap();
+    let up = self.renderer.upload_model(m);
+    if up.is_err() {
+      m.free();
+      free(m);
+      *why = up.unwrap_err();
+      ret -1;
+    }
+    self.paths.push(substr(path, 0, len(path)));
+    self.models.push(m);
+    self.ids.push(up.unwrap());
+    ret self.paths.len() - 1;
+  }
+
+  // Loads every model `scene`'s props show; why the first that wouldn't
+  // load didn't, or "".
+  pub load(Scene* scene) str {
+    for pr : scene.props {
+      str why = "";
+      if self.find(pr.model, &why) < 0 {
+        ret why;
+      }
+    }
+    ret "";
+  }
+
+  // Draws every prop of `scene` whose model is loaded.
+  pub draw(Scene* scene) {
+    for pr : scene.props {
+      num i = 0;
+      for i < self.paths.len() {
+        if equals(self.paths.get(i), pr.model) {
+          self.renderer.draw_model(self.ids.get(i), pr.placement());
+          break;
+        }
+        i += 1;
+      }
+    }
+  }
+
+  // The bounds of the loaded model for `path`; false when it isn't loaded.
+  pub bounds(str path, Vec3* lo, Vec3* hi) flag {
+    num i = 0;
+    for i < self.paths.len() {
+      if equals(self.paths.get(i), path) {
+        self.models.get(i).bounds(lo, hi);
+        ret true;
+      }
+      i += 1;
+    }
+    ret false;
+  }
+
+  pub free() {
+    num i = 0;
+    for i < self.paths.len() {
+      self.renderer.unload_model(self.ids.get(i));
+      Model* m = self.models.get(i);
+      m.free();
+      free(m);
+      free(self.paths.get(i));
+      i += 1;
+    }
+    self.paths.free();
+    self.models.free();
+    self.ids.free();
+  }
+}
+
+test "a prop's box follows its place, turn and scale" {
+  SceneProp pr = scene_prop("crate", "crate.glb", vec3(10, 0, 0));
+  pr.scale = 2;
+  pr.turn = vec3(0, 90, 0);
+  Vec3 middle = vec3_splat(0);
+  Vec3 size = vec3_splat(0);
+  // A model one wide, two tall and four deep, standing on its origin and
+  // reaching one forward of it along x.
+  prop_box(&pr, vec3(0, 0, -2), vec3(1, 2, 2), &middle, &size);
+  assert size == vec3(2, 4, 8), "expected the size scaled";
+  // Its middle is half a unit along x, scaled to one, then turned a
+  // quarter about y onto -z.
+  assert abs(middle.x() - 10) < 0.001 && abs(middle.y() - 2) < 0.001 &&
+    abs(middle.z() + 1) < 0.001, "expected the middle turned with it";
+}

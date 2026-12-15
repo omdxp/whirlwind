@@ -53,6 +53,19 @@ pub compound SceneBox {
   f32 friction;
 }
 
+// A model placed in the scene: `model` is the glTF or cooked model, its
+// own origin put at `at`, turned `turn` degrees about x, y and z as a box
+// is, and `scale` times its own size. A solid one stands in the physics
+// world as a still box around it.
+pub compound SceneProp {
+  str name;
+  str model;
+  Vec3 at;
+  Vec3 turn;
+  f32 scale;
+  flag solid;
+}
+
 // Rolling ground: `cells` by `cells` cells, `cell_size` metres across,
 // centred on the origin, its heights from noise with `seed` rising and
 // falling about `height` metres over hills about `scale` apart, `octaves`
@@ -95,6 +108,7 @@ pub compound Scene {
   str name;
   Vec3 spawn;
   Vec<SceneBox> boxes;
+  Vec<SceneProp> props;
   Vec<Vec3> tour;
   flag has_terrain;
   SceneTerrain terrain;
@@ -126,6 +140,7 @@ pub fun scene_new(str name) Scene {
   s.name = name;
   s.spawn = vec3_splat(0);
   s.boxes.init(16);
+  s.props.init(4);
   s.tour.init(4);
   s.has_terrain = false;
   s.terrain = SceneTerrain{seed = 0, height = 0, scale = 1, octaves = 1, cells = 1, cell_size = 1};
@@ -148,14 +163,43 @@ pub fun scene_box(str name, Vec3 at, Vec3 size, Vec3 color) SceneBox {
   };
 }
 
+// A solid prop named `name` showing `model` at `at`, at its own size.
+pub fun scene_prop(str name, str model, Vec3 at) SceneProp {
+  ret SceneProp{
+    name = name,
+    model = model,
+    at = at,
+    turn = vec3_splat(0),
+    scale = 1,
+    solid = true
+  };
+}
+
+impl SceneProp {
+  // Its rotation, from `turn`, as a box's.
+  pub rotation() Quat {
+    ret turn_quat(self.turn);
+  }
+
+  // Where it sits in the world.
+  pub placement() Mat4 {
+    ret mat4_trs(self.at, self.rotation(), vec3_splat(self.scale));
+  }
+}
+
+// The rotation `turn` degrees about x, y and z make, x first.
+pub fun turn_quat(Vec3 turn) Quat {
+  f32 rad = (PI as f32) / 180;
+  Quat qx = quat_axis_angle(vec3(1, 0, 0), turn.x() * rad);
+  Quat qy = quat_axis_angle(vec3(0, 1, 0), turn.y() * rad);
+  Quat qz = quat_axis_angle(vec3(0, 0, 1), turn.z() * rad);
+  ret (qz * qy * qx).normalize();
+}
+
 impl SceneBox {
   // Its rotation, from `turn`.
   pub rotation() Quat {
-    f32 rad = (PI as f32) / 180;
-    Quat qx = quat_axis_angle(vec3(1, 0, 0), self.turn.x() * rad);
-    Quat qy = quat_axis_angle(vec3(0, 1, 0), self.turn.y() * rad);
-    Quat qz = quat_axis_angle(vec3(0, 0, 1), self.turn.z() * rad);
-    ret (qz * qy * qx).normalize();
+    ret turn_quat(self.turn);
   }
 }
 
@@ -221,6 +265,22 @@ impl Scene {
       t.set(owned("friction"), .Float(b.friction as dec));
       doc.add_array_table(t);
     }
+    for pr : self.props {
+      TomlTable t = toml_table_init(owned("prop"));
+      t.set(owned("name"), .Str(owned(pr.name)));
+      t.set(owned("model"), .Str(owned(pr.model)));
+      t.set(owned("at"), vec3_toml(pr.at));
+      if pr.turn.x() != 0 || pr.turn.y() != 0 || pr.turn.z() != 0 {
+        t.set(owned("turn"), vec3_toml(pr.turn));
+      }
+      if pr.scale != 1 {
+        t.set(owned("scale"), .Float(pr.scale as dec));
+      }
+      if !pr.solid {
+        t.set(owned("solid"), .Bool(false));
+      }
+      doc.add_array_table(t);
+    }
     if self.has_terrain {
       TomlTable t = toml_table_init(owned("terrain"));
       t.set(owned("seed"), .Int(self.terrain.seed));
@@ -278,6 +338,7 @@ impl Scene {
 
   pub free() {
     self.boxes.free();
+    self.props.free();
     self.tour.free();
     self.player.gaits.free();
     self.player.gait_speeds.free();
@@ -446,6 +507,36 @@ pub fun scene_parse(str text, str origin) Result<Scene, str> {
     }
     s.boxes.push(b);
   }
+  Vec<TomlTable> props = doc.array("prop");
+  defer props.free();
+  i = 0;
+  for t : props {
+    i += 1;
+    SceneProp pr = scene_prop(owned(t.get_str("name")), owned(t.get_str("model")), vec3_splat(0));
+    let at = t.get("at");
+    if len(pr.model) == 0 || at.is_none() || !vec3_of(at.unwrap(), &pr.at) {
+      s.free();
+      ret .Err(format("{str}: prop {num} needs a `model` and `at`, three numbers", origin, i));
+    }
+    let turn = t.get("turn");
+    if turn.is_some() && !vec3_of(turn.unwrap(), &pr.turn) {
+      s.free();
+      ret .Err(format("{str}: prop {num}'s turn must be three numbers", origin, i));
+    }
+    let scale = t.get("scale");
+    if scale.is_some() {
+      pr.scale = scale.unwrap().as_num().unwrap_or(1) as f32;
+      if pr.scale <= 0 {
+        s.free();
+        ret .Err(format("{str}: prop {num}'s scale must be above zero", origin, i));
+      }
+    }
+    let solid = t.get("solid");
+    if solid.is_some() {
+      pr.solid = solid.unwrap().as_bool().unwrap_or(true);
+    }
+    s.props.push(pr);
+  }
   let terrain = doc.table("terrain");
   if terrain.is_some() {
     TomlTable t = terrain.unwrap();
@@ -611,4 +702,27 @@ test "a scene's player writes as TOML and reads back the same, and a bad one say
   assert falling.is_err() && contains(falling.unwrap_err(), "must rise"), "expected falling gait speeds refused";
   let fat = scene_parse("[player]\nradius = 2.0", "fat");
   assert fat.is_err() && contains(fat.unwrap_err(), "radius"), "expected a body wider than it's tall refused";
+}
+
+test "a scene's props write as TOML and read back the same, and a bad one says which" {
+  Scene s = scene_new("props");
+  defer s.free();
+  SceneProp lamp = scene_prop("lamp", "assets/models/lamp.glb", vec3(1, 0, 2));
+  lamp.turn = vec3(0, 90, 0);
+  lamp.scale = 2.5;
+  lamp.solid = false;
+  s.props.push(lamp);
+  s.props.push(scene_prop("rock", "assets/models/rock.gltf", vec3(-3, 0, 4)));
+  str text = s.to_toml();
+  defer free(text);
+  let back = scene_parse(text, "props.toml");
+  assert back.is_ok(), "expected the props to read back";
+  Scene b = back.unwrap();
+  defer b.free();
+  assert b.props.len() == 2 && equals(b.props.get(0).model, "assets/models/lamp.glb"), "expected both props";
+  SceneProp l = b.props.get(0);
+  assert l.turn.y() == 90 && l.scale == 2.5 && !l.solid && l.at.z() == 2, "expected the lamp as written";
+  assert b.props.get(1).solid && b.props.get(1).scale == 1, "expected a plain prop solid at its own size";
+  let bad = scene_parse("[[prop]]\nname = \"x\"\nat = [0, 0, 0]\n", "bad.toml");
+  assert bad.is_err() && contains(bad.unwrap_err(), "prop 1"), "expected a prop with no model reported";
 }
