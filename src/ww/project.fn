@@ -148,7 +148,7 @@ fun write_template(str dir, str name, str root) str {
     `
     `fun main(str[] args) num {
     `  GameDesc game = game_desc("{str}", "scenes/main.toml");
-    `  Play play = Play{highest = 0};
+    `  Play play = play_new();
     `  ret game_main(&game, &play, args);
     `}
     ``,
@@ -228,49 +228,120 @@ fun write_template(str dir, str name, str root) str {
 }
 
 // The new game's gameplay.
-const str PLAY_FN = `// What makes this game: playing alone, the player starts over with R, and
-`// the highest they've climbed shows under the title.
+const str PLAY_FN = `// What makes this game: gold coins around the level are taken by walking
+`// into them, and once they're all taken, reaching the goal wins. The
+`// coins and the goal are the scene's markers, of kinds "coin" and "goal",
+`// placed in the editor (``ww edit``). R starts over when playing alone.
 `
 `use deps.whirlwind.src.whirlwind.game;
-`use deps.whirlwind.src.whirlwind.keys;
+`use deps.whirlwind.src.whirlwind.scene;
 `use deps.whirlwind.src.whirlwind.vmath;
 `use std.io;
 `use std.math;
+`use std.string;
+`use std.vec;
 `use std.c.mem;
 `
 `pub compound Play {
-`  // Meters above the ground, the most so far.
-`  f32 highest;
+`  // Which markers are taken coins, by their place among the scene's.
+`  Vec<flag> taken;
+`  num coins;
+`  num got;
+`  flag won;
+`}
+`
+`pub fun play_new() Play {
+`  Play p = Play{coins = 0, got = 0, won = false};
+`  p.taken.init(8);
+`  ret p;
+`}
+`
+`impl Play {
+`  // Puts every coin back, counted from the scene as it is now.
+`  restart(Game* g) {
+`    self.taken.clear();
+`    self.coins = 0;
+`    for m : g.scene.markers {
+`      self.taken.push(false);
+`      if equals(m.kind, "coin") {
+`        self.coins += 1;
+`      }
+`    }
+`    self.got = 0;
+`    self.won = false;
+`  }
 `}
 `
 `impl Play as Gameplay {
 `  start(Game* g) {
-`    _ = g;
-`    self.highest = 0;
+`    self.restart(g);
 `  }
 `
 `  step(Game* g, f32 dt) {
 `    _ = dt;
+`    // Saving the scene while the game runs can add coins or take some away.
+`    if self.taken.len() != g.scene.markers.len() {
+`      self.restart(g);
+`    }
 `    // Played together, the server owns where the player is.
 `    if !g.online() && g.key_down(.R) {
 `      g.player.reset(g.physics, g.scene.spawn, vec3_splat(0));
+`      self.restart(g);
 `    }
-`    self.highest = max(self.highest, g.player_position().y());
+`    num i = 0;
+`    for i < g.scene.markers.len() {
+`      SceneMarker m = g.scene.markers.get(i);
+`      if equals(m.kind, "coin") && !self.taken.get(i) && g.near(m.at, m.radius) {
+`        self.taken.set(i, true);
+`        self.got += 1;
+`      }
+`      if equals(m.kind, "goal") && self.got == self.coins && g.near(m.at, m.radius) {
+`        self.won = true;
+`      }
+`      i += 1;
+`    }
 `  }
 `
 `  draw(Game* g) {
-`    str line = format("highest climb {f32} m", self.highest);
-`    defer free(line);
-`    g.note(line);
-`    g.note("WASD walks, the arrows turn, space jumps, R starts over alone");
+`    f32 now = g.time() as f32;
+`    num i = 0;
+`    for i < g.scene.markers.len() {
+`      SceneMarker m = g.scene.markers.get(i);
+`      if equals(m.kind, "coin") && !self.taken.get(i) {
+`        // Coins spin and bob, each a little out of step with the rest.
+`        f32 bob = sin_f32(now * 3 + (i as f32)) * 0.1;
+`        g.draw_box(m.at + vec3(0, bob, 0), vec3(0.5, 0.5, 0.12), now * 2 + (i as f32), vec3(1, 0.78, 0.2));
+`      }
+`      if equals(m.kind, "goal") {
+`        // A post that turns green once every coin is taken.
+`        Vec3 color = self.got == self.coins ? vec3(0.3, 0.9, 0.4) : vec3(0.45, 0.45, 0.5);
+`        g.draw_box(vec3(m.at.x(), 1, m.at.z()), vec3(0.25, 2, 0.25), 0, color);
+`        g.draw_box(vec3(m.at.x() + 0.4, 1.75, m.at.z()), vec3(0.6, 0.4, 0.06), 0, color);
+`      }
+`      i += 1;
+`    }
+`    if self.won {
+`      g.note("Every coin taken and the goal reached: you win! R plays again");
+`    } else {
+`      str line = format(
+`        "coins {num} of {num}{str}",
+`        self.got,
+`        self.coins,
+`        self.got == self.coins ? ", now reach the goal" : ""
+`      );
+`      defer free(line);
+`      g.note(line);
+`    }
+`    g.note("WASD walks, the arrows turn, space jumps, R starts over");
 `  }
 `}
 ``;
 
 // The new game's level: a field with steps up to a ledge, a ramp down its
-// far side, and crates to shove.
+// far side, crates to shove, coins to take and a goal past the ramp.
 const str MAIN_SCENE = `# The level: a field with steps up to a ledge, a ramp down its far side,
-`# and crates to shove. Save this file while the game runs to see a change.
+`# crates to shove, gold coins to take and a goal to reach. Edit it with
+`# ``ww edit``, or save this file while the game runs to see a change.
 `name = "main"
 `spawn = [0.0, 0.0, 6.0]
 `
@@ -340,6 +411,37 @@ const str MAIN_SCENE = `# The level: a field with steps up to a ledge, a ramp do
 `color = [0.82, 0.62, 0.32]
 `moves = true
 `friction = 0.6
+`
+`# Gold coins to take, then the goal, past the foot of the ramp.
+`[[marker]]
+`kind = "coin"
+`at = [-2.0, 0.75, 3.0]
+`radius = 0.6
+`
+`[[marker]]
+`kind = "coin"
+`at = [2.0, 0.75, -4.0]
+`radius = 0.6
+`
+`[[marker]]
+`kind = "coin"
+`at = [8.0, 1.95, 1.5]
+`radius = 0.6
+`
+`[[marker]]
+`kind = "coin"
+`at = [8.0, 1.95, -1.5]
+`radius = 0.6
+`
+`[[marker]]
+`kind = "coin"
+`at = [-6.0, 0.75, -4.0]
+`radius = 0.6
+`
+`[[marker]]
+`kind = "goal"
+`at = [18.0, 1.0, 0.0]
+`radius = 1.2
 `
 `# Played as the fox, looking about standing still and walking, then
 `# running, as it speeds up.
