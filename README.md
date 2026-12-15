@@ -294,8 +294,10 @@ and compacted, one for each skinned copy refitted to its pose every frame,
 and a top level over everything drawn, rebuilt every frame; each pixel
 sends one ray toward a point on the sun's disc, a different one each
 frame, which anti-aliasing turns into the penumbra the sun's size casts.
+A smooth surface traces its reflection the same way, one ray a pixel
+drawn from its gloss, and sees what's really there.
 Every other GPU draws three cascaded shadow maps (`shadow` fits them) in
-a pass of their own. Point lights are clustered: a compute pass cuts the view
+a pass of their own, and reflects the sky. Point lights are clustered: a compute pass cuts the view
 into tiles by slices of depth and lists the lights reaching each, and
 shading reads only its own cluster's list. Skinned meshes are bent by
 `skin_vk`, a compute pass ahead of the shadows writing each one's posed
