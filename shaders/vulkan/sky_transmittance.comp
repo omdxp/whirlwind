@@ -1,0 +1,38 @@
+#version 450
+#extension GL_GOOGLE_include_directive : require
+// What the air lets through from each height toward each angle, to the top
+// of the atmosphere: one texel an invocation, marched in forty steps. A ray
+// that meets the ground lets nothing through. Worked out once.
+layout(local_size_x = 8, local_size_y = 8) in;
+
+#include "atmosphere.glsl"
+
+layout(std430, set = 0, binding = 0) writeonly buffer Transmittance {
+  vec4 transmittance_out[];
+};
+
+void main() {
+  uvec2 p = gl_GlobalInvocationID.xy;
+  if (p.x >= TRANSMITTANCE_W || p.y >= TRANSMITTANCE_H) {
+    return;
+  }
+  vec2 uv = (vec2(p) + 0.5) / vec2(TRANSMITTANCE_W, TRANSMITTANCE_H);
+  float r;
+  float mu;
+  transmittance_from_uv(uv, r, mu);
+  uint at = p.y * TRANSMITTANCE_W + p.x;
+  if (meets_ground(r, mu)) {
+    transmittance_out[at] = vec4(0.0, 0.0, 0.0, 1.0);
+    return;
+  }
+  float reach = sphere_distance(r, mu, TOP_KM);
+  const int STEPS = 40;
+  float dt = max(reach, 0.0) / float(STEPS);
+  vec3 depth = vec3(0.0);
+  for (int i = 0; i < STEPS; i++) {
+    float t = (float(i) + 0.5) * dt;
+    float h = sqrt(r * r + t * t + 2.0 * r * t * mu) - GROUND_KM;
+    depth += extinction(densities(h)) * dt;
+  }
+  transmittance_out[at] = vec4(exp(-depth), 1.0);
+}
