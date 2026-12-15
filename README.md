@@ -171,8 +171,8 @@ over the frame.
 
 `ww edit` opens the game's scene (or `-scene FILE`) in the editor: click
 to select, drag the handles to move, turn and size, edit by number in the
-inspector, Ctrl+S to save and F5 to play beside it. `ww help` lists the
-keys.
+inspector, place models from `assets/` as solid props, Ctrl+S to save and
+F5 to play beside it. `ww help` lists the keys.
 
 ### Profiling
 
@@ -222,7 +222,7 @@ gameplay can time its own with `prof_zone("name")` and the zone's `end()`.
   lights. `render3d_vk` in `src/gpu/` implements it on Vulkan, and
   `scene3d_host` picks the renderer at build time, so scenes call it
   directly and changing renderers is one line.
-- `scene`: a level as data, its boxes, where the player starts, a tour
+- `scene`: a level as data, its boxes, the models placed in it, where the player starts, a tour
   of stops and who it's played as (their model, clips, size and pace),
   saved and loaded as TOML a person or a tool can edit.
 - `game`: the game runtime above, `level` a scene's boxes as bodies, and
@@ -231,6 +231,8 @@ gameplay can time its own with `prof_zone("name")` and the zone's `end()`.
   client and the prediction of its own player, the snapshots they share,
   and finding a game in a directory. The game runtime and the networked
   walk both play through it.
+- `props`: models placed in scenes, the boxes solid ones stand in, and
+  the models a renderer draws them with.
 - `editor`: the scene editor; `ui` the immediate-mode widgets it's built
   from, and `gizmo` the view, picking and handles for working on a 3D
   world through the screen.
