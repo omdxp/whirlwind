@@ -3,6 +3,7 @@
 use types;
 use clock;
 use gfx;
+use profiler;
 use std.string;
 
 // Returned by a scene when no window could be opened, as on a machine with
@@ -14,7 +15,8 @@ pub const num NO_WINDOW = -1;
 // saves the last of them. `fixed_update` runs zero or more times a frame
 // with steps of `1 / hz` seconds, then `draw` runs with how far the frame
 // falls between the last step and the next, from 0 to 1. Returns how many
-// frames ran.
+// frames ran. Each frame is profiled, when the profiler is on, in zones
+// for starting it, the steps, drawing and showing it.
 pub fun loop_gfx(
   Gfx g,
   Color background,
@@ -25,24 +27,35 @@ pub fun loop_gfx(
   closure(f32) void draw
 ) num {
   FixedStep clock = fixed_step(hz);
+  Profiler* prof = profiler();
   num frames = 0;
   for !g.should_close() {
     if max_frames > 0 && frames >= max_frames {
       break;
     }
+    prof.frame_begin();
+    ProfZone starting = prof_zone("begin frame");
     g.begin_frame(background);
+    starting.end();
     num steps = clock.advance(g.frame_time());
+    ProfZone stepping = prof_zone("fixed steps");
     num i = 0;
     for i < steps {
       fixed_update(clock.step);
       i += 1;
     }
+    stepping.end();
+    ProfZone drawing = prof_zone("draw");
     draw(clock.alpha());
+    drawing.end();
     frames += 1;
     if max_frames > 0 && frames == max_frames && len(screenshot) > 0 {
       g.screenshot(screenshot);
     }
+    ProfZone showing = prof_zone("end frame");
     g.end_frame();
+    showing.end();
+    prof.frame_end();
   }
   ret frames;
 }

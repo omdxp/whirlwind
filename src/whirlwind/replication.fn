@@ -349,6 +349,21 @@ impl ReplicationServer {
     on_ack.free();
   }
 
+  // The size of the snapshots last sent, added up over every client, in
+  // bytes.
+  pub last_sent_bytes() num {
+    num total = 0;
+    for n : self.last_size {
+      total += n;
+    }
+    ret total;
+  }
+
+  // How many objects the world being replicated holds.
+  pub objects() num {
+    ret self.current.items.len();
+  }
+
   // Sends this tick's snapshot to every connected client, every third one
   // to a client whose link is congested, and moves on to the next tick.
   // Call at the network rate.
@@ -447,8 +462,9 @@ pub compound ReplicationClient {
   History got;
   // The newest snapshot rebuilt, or -1 before any.
   num latest;
-  // When the newest arrived, by the monotonic clock.
+  // When the newest arrived, by the monotonic clock, and its size as sent.
   f64 latest_at;
+  num last_bytes;
   ByteWriter out;
 }
 
@@ -457,6 +473,7 @@ pub fun replication_client() ReplicationClient {
   r.got = history_new();
   r.latest = -1;
   r.latest_at = 0;
+  r.last_bytes = 0;
   r.out = byte_writer(8);
   ret r;
 }
@@ -476,6 +493,15 @@ impl ReplicationClient {
     };
     take_replication(events, on_snapshot);
     on_snapshot.free();
+  }
+
+  // How many objects the newest snapshot holds, 0 before any.
+  pub objects() num {
+    if self.latest < 0 {
+      ret 0;
+    }
+    Snapshot* s = self.got.at(self.latest);
+    ret s == nil ? 0 : s.items.len();
   }
 
   take_in(NetClient* client, u8* data, num len) {
@@ -522,6 +548,7 @@ impl ReplicationClient {
     self.got.keep(next);
     self.latest = tick;
     self.latest_at = monotonic_seconds();
+    self.last_bytes = len;
     self.out.clear();
     self.out.put_u32(tick);
     _ = client.send_on(

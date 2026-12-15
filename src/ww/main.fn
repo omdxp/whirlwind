@@ -12,6 +12,8 @@ use openworld;
 use gi;
 use physicsdemo;
 use walk;
+use ..whirlwind.game;
+use ..whirlwind.profiler;
 use netwalk;
 use ..whirlwind.model;
 use ..whirlwind.gltf;
@@ -85,11 +87,14 @@ fun print_usage() {
     `      -no-gi lights it by the sky alone; -fog fills it with fog the sun
     `      shines through; -profile prints each render pass's average time on
     `      the GPU
-    `  walk [-scene FILE] [-hot] [-frames N] [-uncapped] [-shot FILE]
+    `  walk [-scene FILE] [-hot] [-frames N] [-uncapped] [-shot FILE] [-trace FILE]
+    `      [-profile]
     `      a fox walking a level in third person: WASD walks, arrows turn, space
-    `      jumps; left alone it tours the level. -scene loads another level
-    `      (default assets/scenes/walk.toml), rebuilt whenever it's saved; -hot
-    `      plays by the walkplay library, swapped in on every fun build
+    `      jumps, F3 shows where each frame's time goes; left alone it tours the
+    `      level. -scene loads another level (default assets/scenes/walk.toml),
+    `      rebuilt whenever it's saved; -hot plays by the walkplay library,
+    `      swapped in on every fun build; -trace writes a profile a trace viewer
+    `      opens; -profile shows where the time goes and says so once it ends
     `  netwalk [-window] [-players N] [-frames N] [-latency SECONDS] [-loss SHARE]
     `      [-scene FILE] [-uncapped] [-shot FILE]
     `      players walking a level together through a server, over a simulated
@@ -194,6 +199,7 @@ fun main(str[] args) num {
   value_flags.push("size");
   value_flags.push("in");
   value_flags.push("out");
+  value_flags.push("trace");
   let cli = cli_parse_flags(args, &value_flags);
   value_flags.free();
   str command = cli.at_positional(0).unwrap_or("help");
@@ -571,13 +577,13 @@ fun main(str[] args) num {
     ret stats.agreed == stats.players && stats.joined == stats.players && grounded ? 0 : 1;
   }
   if equals(command, "walk") {
-    let stats = run_walk(
-      parse_int(cli.get_or("frames", "0")),
-      cli.has("uncapped"),
-      cli.get_or("shot", ""),
-      cli.get_or("scene", "assets/scenes/walk.toml"),
-      cli.has("hot")
-    );
+    RunOptions run = run_options();
+    run.frames = parse_int(cli.get_or("frames", "0"));
+    run.uncapped = cli.has("uncapped");
+    run.shot = cli.get_or("shot", "");
+    run.trace = cli.get_or("trace", "");
+    run.profile = cli.has("profile");
+    let stats = run_walk(run, cli.get_or("scene", "assets/scenes/walk.toml"), cli.has("hot"));
     if stats.frames == NO_WINDOW {
       println_fmt("ww: could not start ({str})", stats.error);
       ret EXIT_NO_WINDOW;
@@ -592,6 +598,11 @@ fun main(str[] args) num {
       stats.at.z() as f64,
       fps
     );
+    if run.profile {
+      str summary = profiler().summary();
+      defer free(summary);
+      print(summary);
+    }
     ret 0;
   }
   if equals(command, "directory") {

@@ -167,6 +167,21 @@ with the camera. A gameplay reads and changes `Game`: `g.control` before
 the player moves, `g.scene.player` for how they move, `g.note` for lines
 over the frame.
 
+### Profiling
+
+F3 in a game (and in `ww walk`) shows where each frame's time goes, over
+the last four seconds of frames: a graph of how long each took against
+the time a frame has at 60 and at 30 a second, the slowest zones on the
+CPU, the slowest passes on the GPU (timed on Vulkan), and, played
+together, the bytes and packets a second each way, the round trip, the
+share lost and the size of the latest snapshot. `-profile` shows it from
+the start and prints a summary when the game ends; `-trace FILE` writes
+every frame's zones and passes as a trace that Perfetto or
+chrome://tracing opens. The frame loop times starting, stepping, drawing
+and showing each frame; the game runtime times its gameplay, player,
+physics, server, client, prediction and drawing inside those, and
+gameplay can time its own with `prof_zone("name")` and the zone's `end()`.
+
 ## What's in the engine
 
 `src/whirlwind/` holds the engine, one module per system:
@@ -209,6 +224,9 @@ over the frame.
   client and the prediction of its own player, the snapshots they share,
   and finding a game in a directory. The game runtime and the networked
   walk both play through it.
+- `profiler`: the frame profiler, its zones, GPU passes and network for
+  the frames kept, and the trace it writes; `profile_overlay` draws it
+  over a frame.
 - `files`: where a program's shipped files are, beside its executable
   first, then where it runs, and where a model's cooked form goes.
 - `animation`: skeletal animation: clips sampled into poses, poses
