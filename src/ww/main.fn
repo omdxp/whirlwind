@@ -14,6 +14,7 @@ use physicsdemo;
 use walk;
 use ..whirlwind.game;
 use ..whirlwind.profiler;
+use ..whirlwind.editor;
 use netwalk;
 use ..whirlwind.model;
 use ..whirlwind.gltf;
@@ -28,6 +29,7 @@ use std.vec;
 use std.string;
 use project;
 use std.fs;
+use std.process;
 
 const str VERSION = "0.1.0";
 
@@ -87,6 +89,11 @@ fun print_usage() {
     `      -no-gi lights it by the sky alone; -fog fills it with fog the sun
     `      shines through; -profile prints each render pass's average time on
     `      the GPU
+    `  edit [-scene FILE] [-select NAME] [-frames N] [-shot FILE]
+    `      the scene editor, on a game's scenes/main.toml in its directory and
+    `      on the walk's level elsewhere: click to select, drag the handles to
+    `      move, turn (E) and size (R), type into the inspector, N adds a box,
+    `      Ctrl+Z undoes, Ctrl+S saves, F5 plays the game beside it
     `  walk [-scene FILE] [-hot] [-frames N] [-uncapped] [-shot FILE] [-trace FILE]
     `      [-profile]
     `      a fox walking a level in third person: WASD walks, arrows turn, space
@@ -200,6 +207,7 @@ fun main(str[] args) num {
   value_flags.push("in");
   value_flags.push("out");
   value_flags.push("trace");
+  value_flags.push("select");
   let cli = cli_parse_flags(args, &value_flags);
   value_flags.free();
   str command = cli.at_positional(0).unwrap_or("help");
@@ -575,6 +583,36 @@ fun main(str[] args) num {
         stats.sank_cm <= 5;
     }
     ret stats.agreed == stats.players && stats.joined == stats.players && grounded ? 0 : 1;
+  }
+  if equals(command, "edit") {
+    // In a game's directory the editor opens the game's scene and plays
+    // the game; elsewhere it opens the walk's level and plays the walk.
+    flag project = exists("fun.toml") && exists("scenes/main.toml");
+    str scene_path = cli.get_or("scene", project ? "scenes/main.toml" : "assets/scenes/walk.toml");
+    EditOptions o = edit_options(scene_path);
+    defer o.play.free();
+    o.play.push(exe_path());
+    if project {
+      o.play.push("run");
+    } else {
+      o.play.push("walk");
+      o.play.push("-scene");
+      o.play.push(scene_path);
+    }
+    o.select = cli.get_or("select", "");
+    o.frames = parse_int(cli.get_or("frames", "0"));
+    o.shot = cli.get_or("shot", "");
+    str why = "";
+    num code = edit_run(o, &why);
+    if code == 3 {
+      println_fmt("ww: could not start ({str})", why);
+      ret EXIT_NO_WINDOW;
+    }
+    if code != 0 {
+      println_fmt("ww: {str}", why);
+      ret 1;
+    }
+    ret 0;
   }
   if equals(command, "walk") {
     RunOptions run = run_options();
