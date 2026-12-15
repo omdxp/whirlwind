@@ -27,6 +27,7 @@ use character;
 use scene;
 use level;
 use avatar;
+use props;
 use animation;
 use scene3d;
 use scene3d_host;
@@ -109,6 +110,8 @@ pub compound Game {
   str title;
   Gfx gfx;
   SceneRenderer* renderer;
+  // The models the scene's props show.
+  PropModels props;
   PhysicsEngine* physics;
   // The scene as last loaded, and where it's read from.
   Scene scene;
@@ -298,6 +301,10 @@ impl Game {
     build_scene(self.physics, &self.scene, &self.level);
     self.poses.fill(&self.level);
     self.tune_player();
+    str missing = self.props.load(&self.scene);
+    if len(missing) > 0 {
+      self.reload_error = missing;
+    }
     if new_look {
       self.free_avatar();
       str why = self.load_avatar();
@@ -557,14 +564,17 @@ impl Game {
       num i = 0;
       for i < self.level.len() {
         Block* b = self.level.get_ptr(i);
-        self.renderer.draw(
-          self.cube,
-          mat4_trs(self.poses.positions[i], self.poses.rotations[i], b.half.scale(2)),
-          b.color
-        );
+        if b.shown {
+          self.renderer.draw(
+            self.cube,
+            mat4_trs(self.poses.positions[i], self.poses.rotations[i], b.half.scale(2)),
+            b.color
+          );
+        }
         i += 1;
       }
     }
+    self.props.draw(&self.scene);
     level.end();
     Vec3 heading = vec3(self.player.velocity.x(), 0, self.player.velocity.z());
     if heading.length() > 0.2 {
@@ -844,6 +854,14 @@ pub fun game_play(GameDesc* d, Gameplay play, NetPlay net, RunOptions run) GameS
   }
   g.cube = up.unwrap();
   defer g.renderer.unload_mesh(g.cube);
+  g.props = prop_models(g.renderer);
+  defer g.props.free();
+  str missing = g.props.load(&g.scene);
+  if len(missing) > 0 {
+    stats.frames = NO_WINDOW;
+    stats.error = missing;
+    ret stats;
+  }
   str look = g.load_avatar();
   if len(look) > 0 {
     stats.frames = NO_WINDOW;
