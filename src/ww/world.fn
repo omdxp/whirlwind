@@ -68,8 +68,18 @@ pub fun load_model(str path) Result<Model, Error> {
 // Runs the world for `frames` frames, or until the window closes when
 // `frames` is 0, with the model at `model_path` in the middle when it
 // isn't empty. `uncapped` turns vsync off to measure; a non-empty `shot`
-// saves the last frame.
-pub fun run_world(num frames, flag uncapped, str shot, str model_path, num light_count) WorldStats {
+// saves the last frame; `profile` prints each render pass's average time
+// on the GPU at the end; `polished` lays polished steel for the ground, so
+// it mirrors what stands on it.
+pub fun run_world(
+  num frames,
+  flag uncapped,
+  str shot,
+  str model_path,
+  num light_count,
+  flag profile,
+  flag polished
+) WorldStats {
   WorldStats stats = WorldStats{frames = 0, seconds = 0, objects = 0, error = ""};
   GfxHost* host = malloc(sizeof(GfxHost));
   defer free(host);
@@ -232,6 +242,12 @@ pub fun run_world(num frames, flag uncapped, str shot, str model_path, num light
     stats.objects += m.parts.len();
   }
   Gfx gfx = host.gfx();
+  if profile {
+    str not_profiling = host.start_profiling();
+    if len(not_profiling) > 0 {
+      println_fmt("ww: {str}", not_profiling);
+    }
+  }
   // Kept between frames: the drawing closure gets a copy of each value it
   // captures, so what changes lives behind pointers.
   Cam3D* cam = malloc(sizeof(Cam3D));
@@ -239,12 +255,19 @@ pub fun run_world(num frames, flag uncapped, str shot, str model_path, num light
   flag* flying = malloc(sizeof(flag));
   defer free(flying);
   *flying = false;
+  // A run that stops by itself moves on a sixtieth of a second a frame,
+  // so it ends on the same view however fast it ran, for frames drawn by
+  // different paths to be compared.
+  num* drawn = malloc(sizeof(num));
+  defer free(drawn);
+  *drawn = 0;
   let on_step = fun(f32 dt) {
     _ = dt;
   };
   let on_draw = fun(f32 alpha) {
     _ = alpha;
-    f32 time = gfx.time() as f32;
+    f32 time = frames > 0 ? (*drawn as f32) / 60 : gfx.time() as f32;
+    *drawn += 1;
     Cam3DInput input = Cam3DInput{
       forward = key_axis(gfx, .W, .S),
       right = key_axis(gfx, .D, .A),
@@ -283,7 +306,12 @@ pub fun run_world(num frames, flag uncapped, str shot, str model_path, num light
       160,
       cam.position
     );
-    r.draw(ground, mat4_identity(), vec3(0.42, 0.55, 0.36));
+    // Polished, the ground is steel plate, which mirrors what stands on it.
+    if polished {
+      r.draw_surface(ground, mat4_identity(), vec3(0.62, 0.63, 0.65), 1, 0.12);
+    } else {
+      r.draw(ground, mat4_identity(), vec3(0.42, 0.55, 0.36));
+    }
     if has_model {
       r.draw_model(shown, placed);
     }
@@ -349,6 +377,11 @@ pub fun run_world(num frames, flag uncapped, str shot, str model_path, num light
   stats.seconds = gfx.time() - started;
   on_step.free();
   on_draw.free();
+  if profile {
+    str passes = host.profile();
+    print(passes);
+    free(passes);
+  }
   r.unload_mesh(cube);
   r.unload_mesh(sphere);
   r.unload_mesh(ground);

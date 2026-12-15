@@ -3,8 +3,9 @@
 // from the sun; from the sky, its irradiance for diffuse and, for
 // specular, the sky along the reflection blurred toward that irradiance as
 // roughness grows, weighted by an analytic fit of the split-sum
-// environment BRDF; emission; then fog, in linear light, unless a fog
-// volume draws it afterwards. Normal maps are applied in a frame made from
+// environment BRDF, or, where rays are traced and the surface is smooth,
+// what its reflection meets; emission; then fog, in linear light, unless a
+// fog volume draws it afterwards. Normal maps are applied in a frame made from
 // how position and texture coordinates change across the screen, so
 // meshes need no tangents. The sun's light is shadowed by three cascaded
 // shadow maps, each filtered over nine texels. Point lights add their own
@@ -17,6 +18,9 @@
 
 #define SUN_SHADOW_SURFACES
 #include "sun_shadow.glsl"
+#ifdef RAY_QUERY
+#include "reflections.glsl"
+#endif
 
 layout(set = 1, binding = 0) uniform sampler2D base_tex;
 layout(set = 1, binding = 1) uniform sampler2D metal_rough_tex;
@@ -125,6 +129,13 @@ vec4 shade_surface(Surface s) {
   vec2 env_brdf = vec2(-1.04, 1.04) * a004 + rr.zw;
   vec3 reflected = reflect(-v, n);
   vec3 env = mix(sky_color(reflected), sky_irradiance(reflected), rough * rough);
+#ifdef RAY_QUERY
+  // Where rays are traced, what a smooth surface reflects is what's there.
+  float share = traced_share(rough);
+  if (share > 0.0) {
+    env = mix(env, traced_reflection(s.world, geometric, n, v, rough, s.pixel), share);
+  }
+#endif
   // Light from all round: the probes' where they're on and captured, the
   // sky's otherwise.
   vec3 around = sky_irradiance(n);

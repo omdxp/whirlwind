@@ -163,6 +163,13 @@ jobs:
           bash scripts/run-scene.sh world -model fun-out/lantern.wwm -lights 300 -frames 60 -shot lights.png
           test -s lights.png
 
+      # A polished steel ground, which mirrors what stands on it: traced
+      # where the GPU has ray queries, the sky's estimate elsewhere.
+      - name: Reflect the world in a polished floor
+        run: |
+          bash scripts/run-scene.sh world -polished -frames 60 -shot polished.png
+          test -s polished.png
+
       # Virtual geometry, each boulder's detail picked on the
       # GPU by its distance, its pages streamed from a cooked file within a
       # 1 MB budget. Smaller than the default field, for software Vulkan.
@@ -280,11 +287,13 @@ jobs:
           [ "$RUNNER_OS" = "macOS" ] || test -s "$GITHUB_WORKSPACE/hop-packaged.png"
 
       # Where the GPU offers ray queries the scenes above trace the sun's
-      # shadows; the shadow maps every other GPU draws are forced here, over
-      # each kind of geometry, so both paths run on every system.
+      # shadows and smooth surfaces' reflections; the shadow maps and the
+      # sky's reflection every other GPU draws are forced here, over each
+      # kind of geometry, so both paths run on every system.
       - name: Draw the same scenes through shadow maps
         run: |
           bash scripts/run-scene.sh world -model fun-out/lantern.wwm -frames 30 -paths ray-query=fallback
+          bash scripts/run-scene.sh world -polished -frames 30 -paths ray-query=fallback
           bash scripts/run-scene.sh dense -side 12 -rings 96 -budget 1 -cooked fun-out/boulder.wwv -frames 30 -paths ray-query=fallback
           bash scripts/run-scene.sh gi -fog -frames 30 -paths ray-query=fallback
           bash scripts/run-scene.sh openworld -cooked fun-out/boulder.wwv -speed 600 -frames 30 -paths ray-query=fallback
@@ -324,6 +333,7 @@ jobs:
             particles.png
             world.png
             lights.png
+            polished.png
             dense.png
             openworld.png
             gi.png

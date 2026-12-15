@@ -38,6 +38,9 @@ use std.result;
 use std.option;
 use std.math;
 
+// The roughness of a box's everyday matte surface.
+pub const f32 MATTE = 0.6;
+
 pub compound SceneBox {
   str name;
   // Its middle, and its full size along each axis.
@@ -47,6 +50,10 @@ pub compound SceneBox {
   Vec3 turn;
   // sRGB.
   Vec3 color;
+  // How metallic and how rough its surface is, from 0 to 1: 0 and `MATTE` for
+  // the everyday matte look, a low roughness polishing it.
+  f32 metallic;
+  f32 roughness;
   flag moves;
   // Kilograms; 0 for what its size weighs as water.
   f32 mass;
@@ -168,6 +175,8 @@ pub fun scene_box(str name, Vec3 at, Vec3 size, Vec3 color) SceneBox {
     size = size,
     turn = vec3_splat(0),
     color = color,
+    metallic = 0,
+    roughness = MATTE,
     moves = false,
     mass = 0,
     friction = 0.7
@@ -267,6 +276,12 @@ impl Scene {
         t.set(owned("turn"), vec3_toml(b.turn));
       }
       t.set(owned("color"), vec3_toml(b.color));
+      if b.metallic != 0 {
+        t.set(owned("metal"), .Float(b.metallic as dec));
+      }
+      if b.roughness != MATTE {
+        t.set(owned("rough"), .Float(b.roughness as dec));
+      }
       if b.moves {
         t.set(owned("moves"), .Bool(true));
       }
@@ -515,6 +530,14 @@ pub fun scene_parse(str text, str origin) Result<Scene, str> {
     let moves = t.get("moves");
     if moves.is_some() {
       b.moves = moves.unwrap().as_bool().unwrap_or(false);
+    }
+    let metal = t.get("metal");
+    if metal.is_some() {
+      b.metallic = clamp(metal.unwrap().as_num().unwrap_or(0) as f32, 0, 1);
+    }
+    let rough = t.get("rough");
+    if rough.is_some() {
+      b.roughness = clamp(rough.unwrap().as_num().unwrap_or(MATTE as dec) as f32, 0.04, 1);
     }
     let mass = t.get("mass");
     if mass.is_some() {
@@ -787,4 +810,30 @@ test "a scene's markers write as TOML and read back the same, and a bad one says
   assert equals(b.markers.get(1).kind, "goal") && b.markers.get(1).at.z() == 9, "expected the goal";
   let bad = scene_parse("[[marker]]\nat = [0, 0, 0]\n", "bad.toml");
   assert bad.is_err() && contains(bad.unwrap_err(), "marker 1"), "expected a marker with no kind reported";
+}
+
+test "a box's surface writes as TOML and reads back, the everyday one left out" {
+  Scene s = scene_new("surfaces");
+  defer s.free();
+  SceneBox steel = scene_box(
+    "steel",
+    vec3(0, 0.5, 0),
+    vec3_splat(1),
+    vec3(0.6, 0.6, 0.62)
+  );
+  steel.metallic = 1;
+  steel.roughness = 0.125;
+  s.boxes.push(steel);
+  s.boxes.push(
+    scene_box("plain", vec3(2, 0.5, 0), vec3_splat(1), vec3(0.5, 0.5, 0.5))
+  );
+  str text = s.to_toml();
+  defer free(text);
+  assert !contains(text, "rough = 0.6"), "expected the everyday roughness left out";
+  let back = scene_parse(text, "surfaces.toml");
+  assert back.is_ok(), "expected the scene to read back";
+  Scene b = back.unwrap();
+  defer b.free();
+  assert b.boxes.get(0).metallic == 1 && b.boxes.get(0).roughness == 0.125, "expected the steel box polished";
+  assert b.boxes.get(1).metallic == 0 && b.boxes.get(1).roughness == MATTE, "expected the plain box matte";
 }
