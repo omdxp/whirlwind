@@ -321,6 +321,31 @@ fun nonce_of(num count, u8* out) {
   }
 }
 
+// What the network has carried so far, in packets and bytes each way.
+pub compound NetTraffic {
+  num packets_out;
+  num packets_in;
+  num bytes_out;
+  num bytes_in;
+}
+
+impl NetTraffic {
+  // `self` and `other` together.
+  pub plus(NetTraffic other) NetTraffic {
+    ret NetTraffic{
+      packets_out = self.packets_out + other.packets_out,
+      packets_in = self.packets_in + other.packets_in,
+      bytes_out = self.bytes_out + other.bytes_out,
+      bytes_in = self.bytes_in + other.bytes_in
+    };
+  }
+}
+
+// Nothing carried yet.
+pub fun net_traffic_none() NetTraffic {
+  ret NetTraffic{packets_out = 0, packets_in = 0, bytes_out = 0, bytes_in = 0};
+}
+
 // One side of a link to a peer.
 pub compound Link {
   NetAddr addr;
@@ -343,6 +368,12 @@ pub compound Link {
   // Packets the peer acknowledged, of those sent.
   num delivered;
   num sent;
+  // Everything sent and heard so far, in packets and bytes, as the
+  // network carried them.
+  num packets_out;
+  num packets_in;
+  num bytes_out;
+  num bytes_in;
   // Reliable messages, once the link is up; nil before.
   Reliable* rel;
   // Keys, once the handshake has given them; nil before.
@@ -376,6 +407,10 @@ fun link_new(NetAddr addr, f64 now) Link {
   l.rtt = 0;
   l.delivered = 0;
   l.sent = 0;
+  l.packets_out = 0;
+  l.packets_in = 0;
+  l.bytes_out = 0;
+  l.bytes_in = 0;
   l.rel = nil;
   l.sec = nil;
   l.congested = false;
@@ -684,6 +719,7 @@ impl Link {
     PacketKind[7] kinds = [.Connect, .Accept, .Deny, .Data, .Keepalive, .Disconnect, .Reliable];
     PacketKind kind = kinds[w.ptr()[4] as num];
     if self.sec == nil || !self.sec.on || !sealed_kind(kind) {
+      self.counted_out(w.len());
       ret t.send(self.addr, w.ptr() as raw*, w.len());
     }
     // The header in the clear, then the counter, then the sealed payload;
@@ -710,7 +746,30 @@ impl Link {
     ) {
       ret false;
     }
+    self.counted_out(HEADER_SIZE + 4 + payload + 16);
     ret t.send(self.addr, &packet[0] as raw*, HEADER_SIZE + 4 + payload + 16);
+  }
+
+  // What this link has carried.
+  pub traffic() NetTraffic {
+    ret NetTraffic{
+      packets_out = self.packets_out,
+      packets_in = self.packets_in,
+      bytes_out = self.bytes_out,
+      bytes_in = self.bytes_in
+    };
+  }
+
+  // Counts a packet of `n` bytes sent.
+  counted_out(num n) {
+    self.packets_out += 1;
+    self.bytes_out += n;
+  }
+
+  // Counts a packet of `n` bytes heard.
+  counted_in(num n) {
+    self.packets_in += 1;
+    self.bytes_in += n;
   }
 
   // Opens a sealed packet of `n` bytes at `data` into `plain`, a reader
@@ -915,6 +974,16 @@ impl NetServer {
     ret &self.identity.public[0];
   }
 
+  // What the links to every client, connected now or not yet replaced,
+  // have carried.
+  pub traffic() NetTraffic {
+    NetTraffic t = net_traffic_none();
+    for c : self.clients {
+      t = t.plus(c.traffic());
+    }
+    ret t;
+  }
+
   // How many clients are connected.
   pub connected() num {
     num n = 0;
@@ -990,6 +1059,7 @@ impl NetServer {
       if !l.unseal(&self.buf[0], d.len, kind, &self.plain[0], &r) {
         continue;
       }
+      l.counted_in(d.len);
       l.heard(seq, ack, bits, now);
       if kind == .Data {
         push_message(events, peer, &r);
@@ -1166,6 +1236,11 @@ pub fun net_client_open_with(
 }
 
 impl NetClient {
+  // What the link to the server has carried.
+  pub traffic() NetTraffic {
+    ret self.server.traffic();
+  }
+
   // True once the server has let this client in, until it leaves.
   pub connected() flag {
     ret self.server.up;
@@ -1241,6 +1316,7 @@ impl NetClient {
       if !self.server.unseal(&self.buf[0], d.len, kind, &self.plain[0], &r) {
         continue;
       }
+      self.server.counted_in(d.len);
       if self.joining {
         // The server's first sealed packet: its keys match, so it is who
         // it should be.

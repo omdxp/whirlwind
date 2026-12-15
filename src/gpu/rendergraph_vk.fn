@@ -39,9 +39,12 @@ pub compound VkRenderGraph {
   u64[2] timers;
   Vec<str>[2] timed;
   Vec<PassTime> times;
+  // The time each pass took in the latest frame read back, in order.
+  Vec<PassTime> latest;
 }
 
-// The time a pass has taken over the frames profiled.
+// The time a pass has taken over the frames profiled; or, in `latest`, in
+// one frame.
 pub compound PassTime {
   str name;
   f64 total_ms;
@@ -56,6 +59,7 @@ pub fun vk_graph_new(VkContext* ctx, VkQuads* quads) VkRenderGraph {
   g.targets.init(4);
   g.records.init(4);
   g.profiling = false;
+  g.latest.init(16);
   g.timers = [0, 0];
   g.timed[0].init(16);
   g.timed[1].init(16);
@@ -329,6 +333,12 @@ impl VkRenderGraph {
     ret "";
   }
 
+  // The time each pass took on the GPU in the latest frame whose timings
+  // are back, a frame or two behind the one being drawn.
+  pub latest_times() Vec<PassTime>* {
+    ret &self.latest;
+  }
+
   // Each pass's average time on the GPU over the frames profiled, a line
   // each, slowest first.
   pub profile() str {
@@ -362,6 +372,7 @@ impl VkRenderGraph {
     Vec<str>* names = &self.timed[slot];
     num n = names.len();
     if n > 0 {
+      self.latest.clear();
       u64[128] stamps;
       i32 got = c.vk.GetQueryPoolResults(
         c.device,
@@ -378,6 +389,7 @@ impl VkRenderGraph {
         for i < n {
           f64 ms = ((stamps[i * 2 + 1] - stamps[i * 2]) as f64) * (c.timestamp_ns as f64) / 1000000;
           self.add_time(names.get(i), ms);
+          self.latest.push(PassTime{name = names.get(i), total_ms = ms, frames = 1});
           i += 1;
         }
       }
@@ -550,6 +562,7 @@ impl VkRenderGraph {
       slot += 1;
     }
     self.times.free();
+    self.latest.free();
     self.graph.free();
   }
 }
