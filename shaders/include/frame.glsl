@@ -38,4 +38,7 @@ layout(set = 0, binding = 0) uniform Frame {
   // Ray-traced shadows: the sun's angular radius, in radians, and the
   // frame's number, which moves where on the sun each pixel's ray goes.
   vec4 trace;
+  // The sky drawn from the atmosphere rather than the colours above: the
+  // sun's light above the air in rgb, and 1 in w when it's on.
+  vec4 atmosphere;
 } frame;

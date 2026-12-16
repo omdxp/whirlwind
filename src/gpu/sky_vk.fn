@@ -1,0 +1,288 @@
+// The sky drawn from Earth's atmosphere: the tables `atmosphere.glsl`
+// describes, kept in storage buffers. What the air lets through and the
+// light scattered more than once are worked out once, when the sky is set
+// up; the sky the camera sees is gathered every frame by `sky_view.comp`,
+// for the sun where it is and the camera's height, and read by everything
+// that shows the sky or is lit by it, through the frame's set.
+
+use vkcontext;
+use vkpipeline;
+use shaders;
+use ..vulkan.vk;
+use ..whirlwind.vmath;
+use std.result;
+use std.c.mem;
+
+// The tables' sizes, as `atmosphere.glsl` has them.
+const num TRANSMITTANCE_W = 256;
+const num TRANSMITTANCE_H = 64;
+const num MULTI_W = 32;
+const num MULTI_H = 32;
+pub const num SKY_VIEW_W = 192;
+pub const num SKY_VIEW_H = 108;
+// Bytes a texel takes: four floats.
+const num TEXEL_BYTES = 16;
+
+compound SkyPush {
+  f32[4] sun_eye;
+  f32[4] land;
+}
+
+pub compound Sky {
+  VkContext* ctx;
+  // One set for all three passes: what gets through, light scattered more
+  // than once, and the sky from the camera.
+  u64 layout;
+  u64 pool;
+  u64 set;
+  GpuPipeline transmittance_pipe;
+  GpuPipeline multi_pipe;
+  GpuPipeline view_pipe;
+  GpuPipeline ambient_pipe;
+  GpuBuffer transmittance;
+  GpuBuffer multi;
+  GpuBuffer view;
+}
+
+fun sky_descriptors(VkContext* c, Sky* s) flag {
+  VkDescriptorSetLayoutBinding[3] bindings;
+  num b = 0;
+  for b < 3 {
+    bindings[b] = VkDescriptorSetLayoutBinding{
+      binding = b as u32,
+      descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER,
+      descriptorCount = 1,
+      stageFlags = VK_SHADER_STAGE_COMPUTE_BIT,
+    };
+    b += 1;
+  }
+  VkDescriptorSetLayoutCreateInfo info = VkDescriptorSetLayoutCreateInfo{
+    sType = VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO,
+    bindingCount = 3,
+    pBindings = &bindings[0],
+  };
+  if c.vk.CreateDescriptorSetLayout(c.device, &info, nil, &s.layout) != 0 {
+    ret false;
+  }
+  VkDescriptorPoolSize size = VkDescriptorPoolSize{
+    kind = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER,
+    descriptorCount = 3,
+  };
+  VkDescriptorPoolCreateInfo pool_info = VkDescriptorPoolCreateInfo{
+    sType = VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO,
+    maxSets = 1,
+    poolSizeCount = 1,
+    pPoolSizes = &size,
+  };
+  if c.vk.CreateDescriptorPool(c.device, &pool_info, nil, &s.pool) != 0 {
+    ret false;
+  }
+  VkDescriptorSetAllocateInfo alloc = VkDescriptorSetAllocateInfo{
+    sType = VK_STRUCTURE_TYPE_DESCRIPTOR_SET_ALLOCATE_INFO,
+    descriptorPool = s.pool,
+    descriptorSetCount = 1,
+    pSetLayouts = &s.layout,
+  };
+  if c.vk.AllocateDescriptorSets(c.device, &alloc, &s.set) != 0 {
+    ret false;
+  }
+  u64[3] buffers = [s.transmittance.buffer, s.multi.buffer, s.view.buffer];
+  VkDescriptorBufferInfo[3] infos;
+  VkWriteDescriptorSet[3] writes;
+  b = 0;
+  for b < 3 {
+    infos[b] = VkDescriptorBufferInfo{buffer = buffers[b], offset = 0, range = VK_WHOLE_SIZE};
+    writes[b] = VkWriteDescriptorSet{
+      sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET,
+      dstSet = s.set,
+      dstBinding = b as u32,
+      descriptorCount = 1,
+      descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER,
+      pBufferInfo = &infos[b],
+    };
+    b += 1;
+  }
+  c.vk.UpdateDescriptorSets(c.device, 3, &writes[0], 0, nil);
+  ret true;
+}
+
+// A compute pipeline on the sky's own set.
+fun sky_pipeline(VkContext* c, Sky* s, u32* code, num words) Result<GpuPipeline, str> {
+  u64[1] layouts = [s.layout];
+  ret gpu_compute_new(c, code, words, sizeof(SkyPush) as u32, &layouts[0], 1);
+}
+
+// Sets up the sky on `c`, working out the tables that don't change.
+pub fun sky_new(VkContext* c) Result<Sky*, str> {
+  Sky* s = malloc(sizeof(Sky));
+  memset(s, 0, sizeof(Sky));
+  s.ctx = c;
+  let t = c.device_buffer(
+    (TRANSMITTANCE_W * TRANSMITTANCE_H * TEXEL_BYTES) as u64,
+    VK_BUFFER_USAGE_STORAGE_BUFFER_BIT
+  );
+  let m = c.device_buffer(
+    (MULTI_W * MULTI_H * TEXEL_BYTES) as u64,
+    VK_BUFFER_USAGE_STORAGE_BUFFER_BIT
+  );
+  // The sky from the camera, and after it the light from the sky above
+  // and from the ground.
+  let v = c.device_buffer(
+    ((SKY_VIEW_W * SKY_VIEW_H + 2) * TEXEL_BYTES) as u64,
+    VK_BUFFER_USAGE_STORAGE_BUFFER_BIT
+  );
+  if t.is_err() || m.is_err() || v.is_err() {
+    if t.is_ok() {
+      s.transmittance = t.unwrap();
+    }
+    if m.is_ok() {
+      s.multi = m.unwrap();
+    }
+    if v.is_ok() {
+      s.view = v.unwrap();
+    }
+    s.free();
+    ret .Err("no GPU memory for the sky's tables");
+  }
+  s.transmittance = t.unwrap();
+  s.multi = m.unwrap();
+  s.view = v.unwrap();
+  if !sky_descriptors(c, s) {
+    s.free();
+    ret .Err("could not set up the sky's descriptors");
+  }
+  let tp = sky_pipeline(c, s, &SKY_TRANSMITTANCE_COMP_SPV[0], SKY_TRANSMITTANCE_COMP_SPV_WORDS);
+  let mp = sky_pipeline(c, s, &SKY_MULTISCATTER_COMP_SPV[0], SKY_MULTISCATTER_COMP_SPV_WORDS);
+  let vp = sky_pipeline(c, s, &SKY_VIEW_COMP_SPV[0], SKY_VIEW_COMP_SPV_WORDS);
+  let ap = sky_pipeline(c, s, &SKY_AMBIENT_COMP_SPV[0], SKY_AMBIENT_COMP_SPV_WORDS);
+  if tp.is_err() || mp.is_err() || vp.is_err() || ap.is_err() {
+    if tp.is_ok() {
+      s.transmittance_pipe = tp.unwrap();
+    }
+    if mp.is_ok() {
+      s.multi_pipe = mp.unwrap();
+    }
+    if vp.is_ok() {
+      s.view_pipe = vp.unwrap();
+    }
+    if ap.is_ok() {
+      s.ambient_pipe = ap.unwrap();
+    }
+    s.free();
+    ret .Err("could not build the sky's passes");
+  }
+  s.transmittance_pipe = tp.unwrap();
+  s.multi_pipe = mp.unwrap();
+  s.view_pipe = vp.unwrap();
+  s.ambient_pipe = ap.unwrap();
+  s.build_tables();
+  ret .Ok(s);
+}
+
+impl Sky {
+  // Works out what gets through, then from it the light scattered more
+  // than once, and waits for them.
+  build_tables() {
+    VkContext* c = self.ctx;
+    raw* cmd = c.run_once_begin();
+    c.vk.CmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, self.transmittance_pipe.pipeline);
+    c.vk.CmdBindDescriptorSets(
+      cmd,
+      VK_PIPELINE_BIND_POINT_COMPUTE,
+      self.transmittance_pipe.layout,
+      0,
+      1,
+      &self.set,
+      0,
+      nil
+    );
+    c.vk.CmdDispatch(
+      cmd,
+      ((TRANSMITTANCE_W + 7) / 8) as u32,
+      ((TRANSMITTANCE_H + 7) / 8) as u32,
+      1
+    );
+    c.memory_barrier(
+      cmd,
+      VK_ACCESS_SHADER_WRITE_BIT,
+      VK_ACCESS_SHADER_READ_BIT,
+      VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,
+      VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT
+    );
+    c.vk.CmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, self.multi_pipe.pipeline);
+    c.vk.CmdBindDescriptorSets(
+      cmd,
+      VK_PIPELINE_BIND_POINT_COMPUTE,
+      self.multi_pipe.layout,
+      0,
+      1,
+      &self.set,
+      0,
+      nil
+    );
+    c.vk.CmdDispatch(cmd, MULTI_W as u32, MULTI_H as u32, 1);
+    c.memory_barrier(
+      cmd,
+      VK_ACCESS_SHADER_WRITE_BIT,
+      VK_ACCESS_SHADER_READ_BIT,
+      VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,
+      VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT
+    );
+    c.run_once_end(cmd);
+  }
+
+  // The sky from the camera, for the render graph to order its readers by
+  // and for the frame's set to point at.
+  pub view_buffer() u64 {
+    ret self.view.buffer;
+  }
+
+  // Records, in the compute pass being recorded, the sky the camera sees
+  // with the sun toward `sun` and the camera `eye_metres` up, then from it
+  // the light of the sky and of ground the linear colour `land`.
+  pub record_view(f32 sun_x, f32 sun_y, f32 sun_z, f32 eye_metres, Vec3 land) {
+    VkContext* c = self.ctx;
+    SkyPush push = SkyPush{
+      sun_eye = [sun_x, sun_y, sun_z, eye_metres / 1000],
+      land = [land.x(), land.y(), land.z(), 0]
+    };
+    self.view_pipe.bind(c);
+    self.view_pipe.bind_set_at(c, 0, self.set);
+    self.view_pipe.push(c, &push);
+    c.vk.CmdDispatch(c.cmd(), ((SKY_VIEW_W + 7) / 8) as u32, ((SKY_VIEW_H + 7) / 8) as u32, 1);
+    c.memory_barrier(
+      c.cmd(),
+      VK_ACCESS_SHADER_WRITE_BIT,
+      VK_ACCESS_SHADER_READ_BIT,
+      VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,
+      VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT
+    );
+    self.ambient_pipe.bind(c);
+    self.ambient_pipe.bind_set_at(c, 0, self.set);
+    self.ambient_pipe.push(c, &push);
+    c.vk.CmdDispatch(c.cmd(), 1, 1, 1);
+  }
+
+  // Frees everything, once the GPU is done with it.
+  pub free() {
+    VkContext* c = self.ctx;
+    c.drain();
+    for pipe : [self.transmittance_pipe, self.multi_pipe, self.view_pipe, self.ambient_pipe] {
+      if pipe.pipeline != 0 {
+        pipe.free(c);
+      }
+    }
+    for buf : [&self.transmittance, &self.multi, &self.view] {
+      if buf.buffer != 0 {
+        c.free_buffer(buf);
+      }
+    }
+    if self.pool != 0 {
+      c.vk.DestroyDescriptorPool(c.device, self.pool, nil);
+    }
+    if self.layout != 0 {
+      c.vk.DestroyDescriptorSetLayout(c.device, self.layout, nil);
+    }
+    free(self);
+  }
+}

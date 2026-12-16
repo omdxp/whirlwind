@@ -52,6 +52,9 @@ pub compound VkGfx {
   Taa* taa;
   num taa_flip;
   flag taa_history;
+  // The sky from the camera, this frame's graph's buffer for it, or -1
+  // when the sky isn't drawn from the atmosphere.
+  num sky_view;
   u32 taa_width;
   u32 taa_height;
   u32 taa_render_w;
@@ -143,6 +146,7 @@ pub fun vk_gfx_open(i32 width, i32 height, str title, flag vsync, VkGfx* out) st
   out.taa = nil;
   out.taa_flip = 0;
   out.taa_history = false;
+  out.sky_view = -1;
   out.taa_width = 0;
   out.taa_height = 0;
   out.taa_render_w = 0;
@@ -220,8 +224,17 @@ impl VkGfx {
   // Pass `pass` lights by the sun: through the scene's acceleration
   // structure `structure` where rays are traced, otherwise through the
   // shadow maps `shadow` and `kept`, read by fragment shaders or, with
-  // `compute`, a compute shader.
+  // `compute`, a compute shader; and by the sky the atmosphere gives, when
+  // it's drawn.
   lit_by_sun(num pass, num shadow, num kept, num structure, flag compute) {
+    // Lit by the sun, it's lit by the sky too.
+    if self.sky_view >= 0 {
+      if compute {
+        self.graph.compute_reads(pass, self.sky_view);
+      } else {
+        self.graph.draws_from(pass, self.sky_view);
+      }
+    }
     if structure >= 0 {
       self.graph.traces(pass, structure);
       ret;
@@ -330,6 +343,17 @@ impl VkGfx {
         };
         num skin_pass = self.graph.pass("skinning", bend_meshes);
         self.graph.computes(skin_pass, bent);
+        // The sky the camera sees, gathered from the atmosphere before
+        // anything lit by it or showing it.
+        self.sky_view = -1;
+        if self.world.sky_on() {
+          self.sky_view = self.graph.buffer("sky view", self.world.sky_buffer());
+          let gather_sky = fun() {
+            me.world.record_sky_view();
+          };
+          num sky_pass = self.graph.pass("sky", gather_sky);
+          self.graph.computes(sky_pass, self.sky_view);
+        }
         self.world.queue_virtual_copies();
         // Then the scene's acceleration structures, over every copy queued
         // this frame, skinned ones as bent.
@@ -445,6 +469,9 @@ impl VkGfx {
           };
           num rays_pass = self.graph.pass("probe rays", gather);
           self.graph.traces(rays_pass, scene_structure);
+          if self.sky_view >= 0 {
+            self.graph.compute_reads(rays_pass, self.sky_view);
+          }
           self.graph.computes(rays_pass, probe_store);
         } elif self.world.probes_on() {
           u32 strip = (PROBE_FACE * 24) as u32;

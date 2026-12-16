@@ -1,0 +1,125 @@
+// Earth's atmosphere as light crosses it: air scattering blue light more
+// than red (Rayleigh), haze scattering all of it alike and forward (Mie),
+// and ozone taking some out, each thinning with height. What reaches the
+// ground from the sun is what the air along the way lets through, which is
+// why the sun reddens as it sets. Shaders draw the sky from the same
+// numbers (`shaders/include/atmosphere.glsl`); here, on the CPU, is what
+// the sun's own light needs, and where the sun is at a time of day.
+
+use vmath;
+use std.math;
+
+// The ground's radius and the top of the air, in kilometres.
+pub const f32 GROUND_KM = 6360;
+pub const f32 TOP_KM = 6460;
+// How fast the air and the haze thin going up: by e every this many
+// kilometres.
+const f32 RAYLEIGH_HEIGHT_KM = 8;
+const f32 MIE_HEIGHT_KM = 1.2;
+// Where ozone is thickest, and how far either side it fades to none.
+const f32 OZONE_MIDDLE_KM = 25;
+const f32 OZONE_HALF_WIDTH_KM = 15;
+
+// How much each takes out of light, per kilometre at its thickest, for
+// red, green and blue: the air scatters it, the haze scatters and absorbs
+// it, ozone absorbs it.
+fun rayleigh_scattering() Vec3 {
+  ret vec3(0.005802, 0.013558, 0.0331);
+}
+
+const f32 MIE_EXTINCTION = 0.00444;
+
+fun ozone_absorption() Vec3 {
+  ret vec3(0.00065, 0.001881, 0.000085);
+}
+
+// The light taken out per kilometre at `km` above the ground, for red,
+// green and blue.
+pub fun extinction_at(f32 km) Vec3 {
+  f32 rayleigh = exp_f32(0 - max(km, 0) / RAYLEIGH_HEIGHT_KM);
+  f32 mie = exp_f32(0 - max(km, 0) / MIE_HEIGHT_KM);
+  f32 ozone = max(0, 1 - abs(km - OZONE_MIDDLE_KM) / OZONE_HALF_WIDTH_KM);
+  ret rayleigh_scattering().scale(rayleigh) + vec3_splat(MIE_EXTINCTION* mie) +
+    ozone_absorption().scale(ozone);
+}
+
+// How far a ray from `km` above the ground, leaving at `cos_zenith` from
+// straight up, goes before it leaves the top of the air; 0 when it meets
+// the ground first.
+pub fun distance_to_top(f32 km, f32 cos_zenith) f32 {
+  f32 r = GROUND_KM + max(km, 0);
+  f32 b = r * cos_zenith;
+  // Below the horizon far enough to meet the ground: nothing gets through.
+  f32 ground = b * b - r * r + GROUND_KM * GROUND_KM;
+  if cos_zenith < 0 && ground >= 0 {
+    ret 0;
+  }
+  ret 0 - b + sqrt_f32(max(b * b - r * r + TOP_KM * TOP_KM, 0));
+}
+
+// The share of red, green and blue light from the sun that reaches `km`
+// above the ground with the sun `cos_zenith` from straight up: 1 with no
+// air, less the thicker the air it crosses.
+pub fun transmittance(f32 km, f32 cos_zenith) Vec3 {
+  f32 length = distance_to_top(km, cos_zenith);
+  if length <= 0 {
+    ret vec3_splat(0);
+  }
+  num steps = 64;
+  f32 step = length / (steps as f32);
+  f32 r = GROUND_KM + max(km, 0);
+  Vec3 depth = vec3_splat(0);
+  num i = 0;
+  for i < steps {
+    f32 t = ((i as f32) + 0.5) * step;
+    // The height at `t` along the ray, by the law of cosines.
+    f32 h = sqrt_f32(r * r + t * t + 2 * r * t * cos_zenith) - GROUND_KM;
+    depth = depth + extinction_at(h).scale(step);
+    i += 1;
+  }
+  ret vec3(exp_f32(0 - depth.x()), exp_f32(0 - depth.y()), exp_f32(0 - depth.z()));
+}
+
+// The way to the sun at `hour` (0 to 24, solar time) on day `day` of the
+// year (1 to 365), at `latitude` degrees north: x east, y up and z south.
+// Below the horizon at night.
+pub fun sun_toward(f32 hour, num day, f32 latitude) Vec3 {
+  f32 rad = (PI as f32) / 180;
+  // The sun's declination through the year, and the hour angle, 15
+  // degrees an hour from noon.
+  f32 declination = 23.44 * rad * sin_f32(2 * (PI as f32) * ((284 + day) as f32) / 365);
+  f32 hour_angle = (hour - 12) * 15 * rad;
+  f32 lat = latitude * rad;
+  // The sun's place in a frame with x east, y up and z north, from the
+  // celestial sphere's turn about the polar axis.
+  f32 east = 0 - cos_f32(declination) * sin_f32(hour_angle);
+  f32 up = sin_f32(lat) * sin_f32(declination) +
+    cos_f32(lat) * cos_f32(declination) * cos_f32(hour_angle);
+  f32 north = cos_f32(lat) * sin_f32(declination) -
+    sin_f32(lat) * cos_f32(declination) * cos_f32(hour_angle);
+  ret vec3(east, up, 0 - north).normalize();
+}
+
+test "the sun is whitest overhead and reddens toward the horizon" {
+  Vec3 noon = transmittance(0, 1);
+  Vec3 low = transmittance(0, 0.05);
+  assert noon.x() > 0.85 && noon.z() > 0.6 && noon.z() < noon.x(), "expected the sun overhead nearly white, a little short of blue";
+  // Low, the red that's left outweighs the blue by far more.
+  assert low.x() / max(low.z(), 0.000001) > 4 * (noon.x() / noon.z()), "expected a low sun far redder";
+  assert transmittance(0, -0.5) == vec3_splat(0), "expected no sunlight from below the ground";
+  // Higher up there's less air above, so more gets through.
+  assert transmittance(5, 0.3).y() > transmittance(0, 0.3).y(), "expected more light on a mountain";
+}
+
+test "the sun rises in the east, stands highest at noon and sets in the west" {
+  // The equinox, at 45 degrees north.
+  Vec3 morning = sun_toward(8, 80, 45);
+  Vec3 noon = sun_toward(12, 80, 45);
+  Vec3 evening = sun_toward(16, 80, 45);
+  Vec3 night = sun_toward(0, 80, 45);
+  assert morning.x() > 0 && evening.x() < 0, "expected morning in the east and evening in the west";
+  assert noon.y() > morning.y() && noon.y() > evening.y() && night.y() < 0, "expected noon highest and midnight below";
+  // In the north the noon sun is to the south, 45 degrees up at an
+  // equinox.
+  assert noon.z() > 0 && abs(asin_f32(noon.y()) * 180 / (PI as f32) - 45) < 1.5, "expected the noon sun 45 degrees up in the south";
+}
