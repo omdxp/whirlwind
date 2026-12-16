@@ -5,6 +5,7 @@
 // than an optimized PNG but needs no compressor, and any PNG reader opens
 // it.
 
+use image;
 use std.vec;
 use std.bytes;
 use std.fs;
@@ -17,20 +18,6 @@ use std.c.mem;
 
 // The eight bytes every PNG file starts with.
 const u8[8] SIGNATURE = [137, 80, 78, 71, 13, 10, 26, 10];
-
-// An image of `width` by `height` pixels, four bytes each (red, green,
-// blue, alpha), top row first.
-pub compound PngImage {
-  num width;
-  num height;
-  Vec<u8> rgba;
-}
-
-impl PngImage {
-  pub free() {
-    self.rgba.free();
-  }
-}
 
 fun get_u32_be(u8* p) num {
   ret ((p[0] as num) << 24) | ((p[1] as num) << 16) | ((p[2] as num) << 8) | (p[3] as num);
@@ -173,8 +160,8 @@ fun sample(u8* row, num index, num depth) num {
 
 // The image the PNG file in the `len` bytes at `data` holds, or why it
 // can't be read.
-pub fun png_decode(u8* data, num len) Result<PngImage, str> {
-  PngImage img = PngImage{width = 0, height = 0};
+pub fun png_decode(u8* data, num len) Result<Image, str> {
+  Image img = Image{width = 0, height = 0};
   img.rgba.init(0);
   if len < 8 || memcmp(data, &SIGNATURE[0], 8) != 0 {
     ret .Err("not a PNG file");
@@ -293,7 +280,7 @@ pub fun png_decode(u8* data, num len) Result<PngImage, str> {
 }
 
 // The image in the PNG file at `path`, or why it can't be read.
-pub fun png_read(str path) Result<PngImage, str> {
+pub fun png_read(str path) Result<Image, str> {
   let read = read_binary(path);
   if read.is_err() {
     ret .Err(format("could not read {str}", path));
@@ -303,7 +290,7 @@ pub fun png_read(str path) Result<PngImage, str> {
   ret png_decode(bytes.data, bytes.len());
 }
 
-fun decode_b64(str text) PngImage {
+fun decode_b64(str text) Image {
   Vec<u8> bytes = decode(text).unwrap();
   defer bytes.free();
   ret png_decode(bytes.data, bytes.len()).unwrap();
@@ -319,7 +306,7 @@ test "an encoded image decodes back the same" {
   assert file.len() == 8 + 25 + 12 + 12 + 2 + 5 + 18 + 4, "expected stored blocks with no compression";
   let back = png_decode(file.data, file.len());
   assert back.is_ok(), "expected the file to decode";
-  PngImage img = back.unwrap();
+  Image img = back.unwrap();
   defer img.free();
   assert img.width == 2 && img.height == 2, "expected a 2 by 2 image";
   assert memcmp(img.rgba.data, &px[0], 16) == 0, "expected the same pixels";
@@ -328,7 +315,7 @@ test "an encoded image decodes back the same" {
 test "every row filter decodes" {
   // A 4 by 5 RGB image compressed by zlib, its rows filtered None, Sub,
   // Up, Average and Paeth in turn.
-  PngImage img = decode_b64(
+  Image img = decode_b64(
     "iVBORw0KGgoAAAANSUhEUgAAAAQAAAAFCAIAAADtz9qMAAAAP0lEQVR42mNgYGC1EWStUGLdYszKyOsG5MhCEBOvGwOvmyyvmxWvWzizVA+zqo6Vqo6nqk44C0hGUJZXECQDACopCYOYNZinAAAAAElFTkSuQmCC"
   );
   defer img.free();
@@ -415,7 +402,7 @@ test "every row filter decodes" {
 test "palettes, transparency, gray and 16-bit samples decode" {
   // 3 by 2 at 2 bits a pixel through a palette of red, green, blue and
   // white, with red opaque, green half transparent and blue clear.
-  PngImage pal = decode_b64(
+  Image pal = decode_b64(
     "iVBORw0KGgoAAAANSUhEUgAAAAMAAAACAgMAAADgGo6JAAAADFBMVEX/AAAA/wAAAP/////7AGD2AAAAA3RSTlP/gAB/bWh4AAAADElEQVR42mOQYHgCAAEwAP1oMM/fAAAAAElFTkSuQmCC"
   );
   defer pal.free();
@@ -424,7 +411,7 @@ test "palettes, transparency, gray and 16-bit samples decode" {
   assert pal.rgba.get(10) == 255 && pal.rgba.get(11) == 0, "expected clear blue";
   assert pal.rgba.get(12) == 255 && pal.rgba.get(15) == 255, "expected white past the transparency list";
   // 2 by 2 gray and alpha at 16 bits, read as their high bytes.
-  PngImage ga = decode_b64(
+  Image ga = decode_b64(
     "iVBORw0KGgoAAAANSUhEUgAAAAIAAAACEAQAAACILxnsAAAAGUlEQVR42mMQMvn/v4EBCP4zNDQwMjowAAA15gUG5N7VzQAAAABJRU5ErkJggg=="
   );
   defer ga.free();

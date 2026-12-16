@@ -8,6 +8,9 @@
 
 use vmath;
 use mesh;
+use image;
+use png;
+use jpeg;
 use std.vec;
 use std.bytes;
 use std.fs;
@@ -20,9 +23,21 @@ use std.string;
 // "WWM3", the first four bytes of a cooked model.
 const u32 COOKED_MAGIC = 0x334D5757;
 
-// An image a material reads, as its file held it: PNG bytes.
+// An image a material reads, as its file held it: PNG or JPEG bytes.
 pub compound ModelImage {
   Vec<u8> encoded;
+}
+
+impl ModelImage {
+  // The image's pixels, or why they can't be read.
+  pub decode() Result<Image, str> {
+    u8* data = self.encoded.data;
+    num n = self.encoded.len();
+    if n >= 2 && data[0] == 0xFF && data[1] == 0xD8 {
+      ret jpeg_decode(data, n);
+    }
+    ret png_decode(data, n);
+  }
 }
 
 // A metallic-roughness material, as glTF describes one. Factors are

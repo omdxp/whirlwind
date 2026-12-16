@@ -7,6 +7,7 @@
 // doesn't count, only where the light falls and its colour.
 
 use ..whirlwind.png;
+use ..whirlwind.image;
 use std.io;
 use std.math;
 use std.vec;
@@ -27,7 +28,7 @@ fun pixel_luma(u8* rgba, num i) f32 {
 
 // Why `p` isn't a picture: its brightness barely varies, or it's all but
 // black or white; "" when it is one.
-pub fun picture_flaw(PngImage* p) str {
+pub fun picture_flaw(Image* p) str {
   num n = p.width * p.height;
   if n == 0 {
     ret "it has no pixels";
@@ -58,7 +59,7 @@ pub fun picture_flaw(PngImage* p) str {
 
 // Each block's mean red, green and blue over the grid, scaled so the whole
 // frame's mean brightness is a half.
-fun block_colors(PngImage* p) Vec<f32> {
+fun block_colors(Image* p) Vec<f32> {
   Vec<f32> blocks;
   blocks.init(CHECK_COLS * CHECK_ROWS * 3);
   u8* rgba = p.rgba.data;
@@ -108,7 +109,7 @@ fun block_colors(PngImage* p) Vec<f32> {
 // colours, each frame scaled to a mean brightness of a half, so 0 is the
 // same picture and 0.1 a tenth of that brightness off on average. An
 // error when they aren't the same size.
-pub fun picture_difference(PngImage* a, PngImage* b) Result<f32, str> {
+pub fun picture_difference(Image* a, Image* b) Result<f32, str> {
   if a.width != b.width || a.height != b.height {
     ret .Err(
       format("one is {num}x{num}, the other {num}x{num}", a.width, a.height, b.width, b.height)
@@ -139,7 +140,7 @@ pub fun run_check(str what, Vec<str>* files, f32 within) num {
         failed += 1;
         continue;
       }
-      PngImage p = read.unwrap();
+      Image p = read.unwrap();
       str flaw = picture_flaw(&p);
       p.free();
       if len(flaw) > 0 {
@@ -160,8 +161,8 @@ pub fun run_check(str what, Vec<str>* files, f32 within) num {
       println_fmt("can't read {str}", ra.is_err() ? pa : pb);
       ret 1;
     }
-    PngImage a = ra.unwrap();
-    PngImage b = rb.unwrap();
+    Image a = ra.unwrap();
+    Image b = rb.unwrap();
     defer a.free();
     defer b.free();
     let diff = picture_difference(&a, &b);
@@ -182,8 +183,8 @@ pub fun run_check(str what, Vec<str>* files, f32 within) num {
 }
 
 // A `w` by `h` image filled by `shade` from each pixel's place, 0 to 255.
-fun test_image(num w, num h, closure(num, num) num shade) PngImage {
-  PngImage p = PngImage{width = w, height = h};
+fun test_image(num w, num h, closure(num, num) num shade) Image {
+  Image p = Image{width = w, height = h};
   p.rgba.init(w * h * 4);
   num y = 0;
   for y < h {
@@ -215,9 +216,9 @@ test "a blank, black or white frame isn't a picture, a gradient is" {
     _ = y;
     ret x * 4;
   };
-  PngImage blank = test_image(64, 36, flat);
-  PngImage black = test_image(64, 36, dark);
-  PngImage gradient = test_image(64, 36, ramp);
+  Image blank = test_image(64, 36, flat);
+  Image black = test_image(64, 36, dark);
+  Image gradient = test_image(64, 36, ramp);
   defer blank.free();
   defer black.free();
   defer gradient.free();
@@ -242,10 +243,10 @@ test "frames agree however bright, and differ when the light falls elsewhere" {
     _ = y;
     ret 40 + (63 - x) * 2;
   };
-  PngImage a = test_image(64, 36, ramp);
-  PngImage b = test_image(64, 36, brighter);
-  PngImage c = test_image(64, 36, reversed);
-  PngImage small = test_image(32, 18, ramp);
+  Image a = test_image(64, 36, ramp);
+  Image b = test_image(64, 36, brighter);
+  Image c = test_image(64, 36, reversed);
+  Image small = test_image(32, 18, ramp);
   defer a.free();
   defer b.free();
   defer c.free();
