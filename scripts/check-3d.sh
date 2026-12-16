@@ -35,8 +35,8 @@ scene world -time 15 -clouds 0.45 -still -frames 32 $fallback -shot clouds-fallb
 scene world -time 19.3 -clouds 0.95 -still -frames 32 -shot overcast.png
 scene world -lights 300 -still -frames 32 -shot lights.png
 scene world -lights 300 -still -frames 32 $fallback -shot lights-fallback.png
-scene world -time 15 -clouds 0.9 -rain 0.8 -still -frames 32 -shot rain.png
-scene world -time 15 -clouds 0.9 -rain 0.8 -still -frames 32 $fallback -shot rain-fallback.png
+scene world -time 15 -clouds 0.9 -rain 0.8 -river -still -frames 32 -shot rain.png
+scene world -time 15 -clouds 0.9 -rain 0.8 -river -still -frames 32 $fallback -shot rain-fallback.png
 scene world -polished -time 15 -still -frames 32 -shot polished.png
 scene world -polished -time 15 -still -frames 32 $fallback -shot polished-fallback.png
 
@@ -72,7 +72,7 @@ scene world -polished -time 15 -reference -frames 32 -shot polished-reference.pn
 scene gi -reference -frames 64 -shot gi-reference.png
 scene gi -fog -reference -frames 64 -shot gi-fog-reference.png
 scene ocean -still -reference -frames 24 -shot ocean-reference.png
-scene world -time 15 -clouds 0.9 -rain 0.8 -reference -frames 32 -shot rain-reference.png
+scene world -time 15 -clouds 0.9 -rain 0.8 -river -reference -frames 32 -shot rain-reference.png
 
 "$ww" check picture *.png
 
@@ -88,8 +88,8 @@ same dense.png dense-expanded.png 0.01
 same dense.png dense-fallback.png 0.01
 same openworld.png openworld-fallback.png 0.01
 same ocean.png ocean-fallback.png 0.02
-# Puddles reflect what stands in them where rays are traced, only the sky
-# elsewhere.
+# Puddles and the river reflect what stands in them where rays are traced,
+# only the sky elsewhere.
 same rain.png rain-fallback.png 0.05
 same gi.png gi-fallback.png 0.08
 same gi-fog.png gi-fog-fallback.png 0.08
