@@ -97,7 +97,7 @@ vec3 traced_reflection(vec3 world, vec3 geometric, vec3 n, vec3 v, float rough, 
   float nl = max(dot(nrm, sun), 0.0);
   // Off the surface by a little more the further away it is, as a float's
   // precision there falls.
-  float reaches = nl > 0.0 ? sky_visible(p + nrm * max(1e-3, dist * 1e-4), sun, 0.0) : 0.0;
+  float reaches = nl > 0.0 ? sky_visible(p + nrm * max(1e-3, dist * 1e-4), sun, 0.0) * cloud_shadow(p) : 0.0;
   vec3 around = sky_irradiance(nrm);
   if (frame.gi_grid.w != 0) {
     around = probes_light(p, nrm, around);

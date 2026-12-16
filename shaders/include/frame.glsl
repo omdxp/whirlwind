@@ -41,4 +41,8 @@ layout(set = 0, binding = 0) uniform Frame {
   // The sky drawn from the atmosphere rather than the colours above: the
   // sun's light above the air in rgb, and 1 in w when it's on.
   vec4 atmosphere;
+  // Clouds in that sky: how much of it they cover, from 0 to 1; where the
+  // camera is across the world under them, x and z in kilometres, the
+  // wind's drift added; and 1 in w when they're on.
+  vec4 clouds;
 } frame;

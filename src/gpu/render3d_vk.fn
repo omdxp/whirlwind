@@ -109,6 +109,9 @@ compound FrameBlock {
   f32[4] trace;
   // With the atmosphere on, the sun's light above the air, and 1 in w.
   f32[4] atmosphere;
+  // Clouds: their coverage, the camera's place under them in kilometres,
+  // their drift added, and 1 in w when they're on.
+  f32[4] clouds;
 }
 
 // What one drawn copy of a mesh has of its own, as the shaders read it
@@ -308,6 +311,17 @@ pub compound Render3D {
   flag physical_sky;
   // The colour of the land under the sky beyond what's drawn, linear.
   Vec3 land;
+  // How much of that sky clouds cover, 0 for none, and how far they've
+  // drifted, in metres; the clouds as the camera sees them, half the
+  // frame's width and height, the pass marching them, and the buffer each
+  // frame slot's sets point at.
+  f32 cloud_cover;
+  Vec3 cloud_drift;
+  GpuBuffer cloud_view;
+  u32 cloud_view_w;
+  u32 cloud_view_h;
+  GpuPipeline clouds_pipe;
+  u64[2] cloud_view_bound;
   // The world path traced rather than drawn, as a reference, where rays
   // are traced; what it was last frame, byte for byte, to start gathering
   // again when anything changes; and its length.
@@ -425,8 +439,9 @@ fun frame_descriptors(VkContext* c, Render3D* r) flag {
   // lights, each cluster's light count and list, the kept shadow map, the
   // light probes, where rays are traced the scene's acceleration
   // structure in place of both shadow maps and what reflection rays meet
-  // in it, and the sky the atmosphere gives.
-  u32[11] kinds = [
+  // in it, the sky the atmosphere gives, the noise its clouds are made of,
+  // and the clouds as the camera sees them.
+  u32[14] kinds = [
     VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER,
     VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER,
     VK_DESCRIPTOR_TYPE_STORAGE_BUFFER,
@@ -438,11 +453,14 @@ fun frame_descriptors(VkContext* c, Render3D* r) flag {
     VK_DESCRIPTOR_TYPE_ACCELERATION_STRUCTURE_KHR,
     VK_DESCRIPTOR_TYPE_STORAGE_BUFFER,
     VK_DESCRIPTOR_TYPE_STORAGE_BUFFER,
+    VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER,
+    VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER,
+    VK_DESCRIPTOR_TYPE_STORAGE_BUFFER,
   ];
   u32 lit = VK_SHADER_STAGE_FRAGMENT_BIT | VK_SHADER_STAGE_COMPUTE_BIT;
   // The shadow maps and probes are read by the fog volume's compute pass
   // too.
-  u32[11] stages = [
+  u32[14] stages = [
     c.vertex_stages() | lit,
     lit,
     // Instances are read when shading from the visibility buffer too.
@@ -455,12 +473,15 @@ fun frame_descriptors(VkContext* c, Render3D* r) flag {
     lit,
     lit,
     lit,
+    lit,
+    lit,
+    lit,
   ];
   // Every binding but the two only tracing uses.
-  VkDescriptorSetLayoutBinding[11] bindings;
+  VkDescriptorSetLayoutBinding[14] bindings;
   u32 binding_count = 0;
   u32 b = 0;
-  for b < 11 {
+  for b < 14 {
     if c.traces() || (b != 8 && b != 9) {
       bindings[binding_count] = VkDescriptorSetLayoutBinding{
         binding = b,
@@ -489,11 +510,11 @@ fun frame_descriptors(VkContext* c, Render3D* r) flag {
     },
     VkDescriptorPoolSize{
       kind = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER,
-      descriptorCount = (6 * sets) as u32,
+      descriptorCount = (8 * sets) as u32,
     },
     VkDescriptorPoolSize{
       kind = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER,
-      descriptorCount = (sets * 6) as u32,
+      descriptorCount = (sets * 7) as u32,
     },
     VkDescriptorPoolSize{
       kind = VK_DESCRIPTOR_TYPE_ACCELERATION_STRUCTURE_KHR,
@@ -605,21 +626,23 @@ fun frame_descriptors(VkContext* c, Render3D* r) flag {
 }
 
 // Points `set`'s buffers at uniform buffer `block` and frame slot `f`'s
-// instances and lights, the cluster lists, the light probes and the sky.
+// instances and lights, the cluster lists, the light probes, the sky, its
+// clouds' noise, and the clouds the camera sees.
 fun write_frame_buffers(VkContext* c, Render3D* r, u64 set, u64 block, num f, u32* kinds) flag {
-  u32[6] slots = [0, 2, 3, 4, 5, 10];
-  u64[6] buffers = [
+  u32[7] slots = [0, 2, 3, 4, 5, 10, 13];
+  u64[7] buffers = [
     block,
     r.instance_buffers[f].buffer,
     r.light_buffers[f].buffer,
     r.cluster_counts.buffer,
     r.cluster_lists.buffer,
     r.sky.view_buffer(),
+    r.cloud_view.buffer,
   ];
-  VkDescriptorBufferInfo[6] infos;
-  VkWriteDescriptorSet[7] writes;
+  VkDescriptorBufferInfo[7] infos;
+  VkWriteDescriptorSet[10] writes;
   num w = 0;
-  for w < 6 {
+  for w < 7 {
     infos[w] = VkDescriptorBufferInfo{
       buffer = buffers[w],
       offset = 0,
@@ -635,7 +658,7 @@ fun write_frame_buffers(VkContext* c, Render3D* r, u64 set, u64 block, num f, u3
     };
     w += 1;
   }
-  VkDescriptorImageInfo[4] volumes;
+  VkDescriptorImageInfo[6] volumes;
   num v = 0;
   for v < 4 {
     volumes[v] = VkDescriptorImageInfo{
@@ -645,7 +668,7 @@ fun write_frame_buffers(VkContext* c, Render3D* r, u64 set, u64 block, num f, u3
     };
     v += 1;
   }
-  writes[6] = VkWriteDescriptorSet{
+  writes[7] = VkWriteDescriptorSet{
     sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET,
     dstSet = set,
     dstBinding = 7,
@@ -653,7 +676,24 @@ fun write_frame_buffers(VkContext* c, Render3D* r, u64 set, u64 block, num f, u3
     descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER,
     pImageInfo = &volumes[0],
   };
-  c.vk.UpdateDescriptorSets(c.device, 7, &writes[0], 0, nil);
+  u64[2] noise = [r.sky.shape_view(), r.sky.detail_view()];
+  for v < 6 {
+    volumes[v] = VkDescriptorImageInfo{
+      sampler = r.sky.noise_sampler(),
+      imageView = noise[v - 4],
+      imageLayout = VK_IMAGE_LAYOUT_GENERAL,
+    };
+    writes[v + 4] = VkWriteDescriptorSet{
+      sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET,
+      dstSet = set,
+      dstBinding = (v + 7) as u32,
+      descriptorCount = 1,
+      descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER,
+      pImageInfo = &volumes[v],
+    };
+    v += 1;
+  }
+  c.vk.UpdateDescriptorSets(c.device, 10, &writes[0], 0, nil);
   ret true;
 }
 
@@ -1075,6 +1115,14 @@ pub fun render3d_new(VkContext* c) Result<Render3D*, str> {
     ret .Err(sky.unwrap_err());
   }
   r.sky = sky.unwrap();
+  // The clouds the camera sees start a texel, made the frame's size once
+  // there are clouds to march.
+  let cloud_view = c.device_buffer(32, VK_BUFFER_USAGE_STORAGE_BUFFER_BIT);
+  if cloud_view.is_err() {
+    r.free();
+    ret .Err("no GPU memory for the clouds");
+  }
+  r.cloud_view = cloud_view.unwrap();
   if !frame_descriptors(c, r) || !material_descriptors(c, r) {
     r.free();
     ret .Err("could not set up 3D drawing's descriptors");
@@ -1240,6 +1288,19 @@ pub fun render3d_new(VkContext* c) Result<Render3D*, str> {
     ret .Err(cluster_pipe.unwrap_err());
   }
   r.cluster_pipe = cluster_pipe.unwrap();
+  let clouds_pipe = gpu_compute_new(
+    c,
+    &CLOUDS_VIEW_COMP_SPV[0],
+    CLOUDS_VIEW_COMP_SPV_WORDS,
+    16,
+    &r.frame_layout,
+    1
+  );
+  if clouds_pipe.is_err() {
+    r.free();
+    ret .Err(clouds_pipe.unwrap_err());
+  }
+  r.clouds_pipe = clouds_pipe.unwrap();
   let fog_volume = fog_volume_new(c, r.frame_layout);
   r.fog_volume = fog_volume.is_ok() ? fog_volume.unwrap() : nil;
   if !gi_descriptors(c, r) || (r.accel != nil && !trace_probe_descriptors(c, r)) {
@@ -2141,6 +2202,7 @@ impl Render3D {
   // buffers.
   upload_frame() {
     VkContext* c = self.ctx;
+    self.place_clouds();
     num slot = c.slot();
     u32 w = 0;
     u32 h = 0;
@@ -2172,13 +2234,98 @@ impl Render3D {
   // Records, in the compute pass being recorded, the sky the camera sees
   // this frame.
   pub record_sky_view() {
+    self.place_clouds();
     self.sky.record_view(
       0 - self.sun.x(),
       0 - self.sun.y(),
       0 - self.sun.z(),
       self.block.eye[1],
-      self.land
+      self.land,
+      self.block.clouds
     );
+  }
+
+  // Whether clouds are marched for the camera this frame, and the buffer
+  // they're marched into, half the frame's width and height, for the
+  // render graph to order its readers by.
+  pub clouds_drawn() flag {
+    ret self.physical_sky && self.cloud_cover > 0;
+  }
+
+  pub cloud_view_buffer() u64 {
+    u32 w = 0;
+    u32 h = 0;
+    self.render_size(&w, &h);
+    w = (w + 1) / 2;
+    h = (h + 1) / 2;
+    if w != self.cloud_view_w || h != self.cloud_view_h {
+      VkContext* c = self.ctx;
+      // Light and what shows through, then the sun's disk through.
+      let made = c.device_buffer(
+        ((w as num) * (h as num) * 32) as u64,
+        VK_BUFFER_USAGE_STORAGE_BUFFER_BIT
+      );
+      if made.is_err() {
+        ret self.cloud_view.buffer;
+      }
+      GpuBuffer gone = self.cloud_view;
+      c.later(fun() {
+        GpuBuffer old = gone;
+        c.free_buffer(&old);
+      });
+      self.cloud_view = made.unwrap();
+      self.cloud_view_w = w;
+      self.cloud_view_h = h;
+    }
+    ret self.cloud_view.buffer;
+  }
+
+  // Records, in the compute pass being recorded, the clouds the camera
+  // sees, at half the frame's size, this frame slot's sets pointed at
+  // them first: the frames that used the slot before are done.
+  pub record_clouds() {
+    VkContext* c = self.ctx;
+    num slot = c.slot();
+    if self.cloud_view_bound[slot] != self.cloud_view.buffer {
+      num k = 0;
+      for k <= PROBE_FACES {
+        u64 set = k == 0 ? self.frame_sets[slot] : self.probe_sets[slot * PROBE_FACES + k - 1];
+        VkDescriptorBufferInfo info = VkDescriptorBufferInfo{
+          buffer = self.cloud_view.buffer,
+          offset = 0,
+          range = VK_WHOLE_SIZE,
+        };
+        VkWriteDescriptorSet w = VkWriteDescriptorSet{
+          sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET,
+          dstSet = set,
+          dstBinding = 13,
+          descriptorCount = 1,
+          descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER,
+          pBufferInfo = &info,
+        };
+        c.vk.UpdateDescriptorSets(c.device, 1, &w, 0, nil);
+        k += 1;
+      }
+      self.cloud_view_bound[slot] = self.cloud_view.buffer;
+    }
+    self.upload_frame();
+    u32[4] size = [self.cloud_view_w, self.cloud_view_h, 0, 0];
+    self.clouds_pipe.bind(c);
+    self.clouds_pipe.bind_set_at(c, 0, self.frame_sets[slot]);
+    self.clouds_pipe.push(c, &size[0]);
+    c.vk.CmdDispatch(c.cmd(), (self.cloud_view_w + 7) / 8, (self.cloud_view_h + 7) / 8, 1);
+  }
+
+  // Puts the clouds over the camera, where they've drifted, for the frame
+  // being recorded.
+  place_clouds() {
+    flag on = self.physical_sky && self.cloud_cover > 0;
+    self.block.clouds = [
+      self.cloud_cover,
+      (self.block.eye[0] + self.cloud_drift.x()) / 1000,
+      (self.block.eye[2] + self.cloud_drift.z()) / 1000,
+      on ? 1 : 0
+    ];
   }
 
   // Whether the world is path traced this frame rather than drawn.
@@ -2986,6 +3133,10 @@ impl Render3D {
     if self.reference != nil {
       self.reference.free();
     }
+    if self.clouds_pipe.pipeline != 0 {
+      self.clouds_pipe.free(c);
+    }
+    c.free_buffer(&self.cloud_view);
     free(self.last_scene);
     self.traced_views.free();
     self.traced_free.free();
@@ -3151,6 +3302,11 @@ impl Render3D as Scene3D {
     self.physical_sky = on;
     self.land = vec3(srgb_to_linear(land.x()), srgb_to_linear(land.y()), srgb_to_linear(land.z()));
     self.sun_light(self.sun, self.sun_color);
+  }
+
+  pub clouds(f32 coverage, Vec3 drift) {
+    self.cloud_cover = clamp(coverage, 0, 1);
+    self.cloud_drift = drift;
   }
 
   pub fog(f32 density, f32 falloff) {

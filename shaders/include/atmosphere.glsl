@@ -32,6 +32,25 @@ const uint MULTI_W = 32u;
 const uint MULTI_H = 32u;
 const uint SKY_VIEW_W = 192u;
 const uint SKY_VIEW_H = 108u;
+// After the sky's own texels, its buffer holds the light from the sky
+// above and from the ground, then the sky with its clouds, laid out the
+// same, then the clouds' shadows round the camera: a square of texels,
+// so many kilometres across, its first texel's corner held to whole texels
+// so the shadows don't crawl as the camera moves; then the whole sky,
+// ground and clouds included, blurred over a cone for rough surfaces to
+// reflect, laid out as the sky's own but smaller.
+const uint SKY_CLOUDY_AT = SKY_VIEW_W * SKY_VIEW_H + 2u;
+const uint SKY_SHADOW_AT = SKY_CLOUDY_AT + SKY_VIEW_W * SKY_VIEW_H;
+const uint CLOUD_SHADOW_SIZE = 128u;
+const float CLOUD_SHADOW_KM = 20.0;
+const uint SKY_BLUR_AT = SKY_SHADOW_AT + CLOUD_SHADOW_SIZE * CLOUD_SHADOW_SIZE;
+const uint SKY_BLUR_W = 48u;
+const uint SKY_BLUR_H = 27u;
+
+vec2 cloud_shadow_corner(vec2 eye_xz_km) {
+  float texel = CLOUD_SHADOW_KM / float(CLOUD_SHADOW_SIZE);
+  return floor(eye_xz_km / texel) * texel - CLOUD_SHADOW_KM * 0.5;
+}
 
 const float ATMOSPHERE_PI = 3.14159265;
 

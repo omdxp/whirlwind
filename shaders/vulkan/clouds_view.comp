@@ -1,0 +1,60 @@
+#version 450
+#extension GL_GOOGLE_include_directive : require
+// The clouds as the camera sees them, at half the frame's width and
+// height, for the sky to blend up to its own: for each texel the light
+// they give along its direction and how much of the clear sky still shows,
+// then, after every texel's, how much of the sun's disk gets through. Each
+// texel's direction and its steps' start move a little every frame, for
+// anti-aliasing to blend. One texel an invocation.
+layout(local_size_x = 8, local_size_y = 8) in;
+
+#include "frame.glsl"
+#include "sky.glsl"
+
+layout(set = 0, binding = 11) uniform sampler3D cloud_shape;
+layout(set = 0, binding = 12) uniform sampler3D cloud_detail;
+
+#include "clouds.glsl"
+
+layout(std430, set = 0, binding = 13) writeonly buffer CloudView {
+  vec4 cloud_view[];
+};
+
+layout(push_constant) uniform Push {
+  // The texels across and down.
+  uvec4 size;
+} pc;
+
+void main() {
+  uvec2 p = gl_GlobalInvocationID.xy;
+  if (p.x >= pc.size.x || p.y >= pc.size.y) {
+    return;
+  }
+  // Interleaved gradient noise, moved on every frame.
+  vec2 moved = vec2(p) + 5.588238 * mod(frame.trace.y, 64.0);
+  float jitter = fract(52.9829189 * fract(dot(moved, vec2(0.06711056, 0.00583715))));
+  // Clip space, +y up and rows counting down.
+  vec2 at = (vec2(p) + 0.5) / vec2(pc.size.xy) * 2.0 - 1.0;
+  at.y = -at.y;
+  vec4 far = frame.inv_view_proj * vec4(at, 1.0, 1.0);
+  vec3 d = normalize(far.xyz / far.w - frame.eye.xyz);
+  float through = 1.0;
+  vec4 seen = vec4(0.0, 0.0, 0.0, 1.0);
+  if (clouds_on() && d.y >= 0.0) {
+    seen = clouds_along(
+      frame.eye.y / 1000.0,
+      frame.clouds.yz,
+      d,
+      normalize(-frame.light_dir.xyz),
+      frame.light_color.rgb,
+      atmosphere_above(),
+      frame.clouds.x,
+      jitter,
+      32,
+      through
+    );
+  }
+  uint i = p.y * pc.size.x + p.x;
+  cloud_view[i] = seen;
+  cloud_view[pc.size.x * pc.size.y + i] = vec4(through);
+}
