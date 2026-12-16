@@ -55,6 +55,8 @@ pub compound VkGfx {
   // The sky from the camera, this frame's graph's buffer for it, or -1
   // when the sky isn't drawn from the atmosphere.
   num sky_view;
+  // The clouds the camera sees, marched this frame, or -1.
+  num cloud_view;
   u32 taa_width;
   u32 taa_height;
   u32 taa_render_w;
@@ -147,6 +149,7 @@ pub fun vk_gfx_open(i32 width, i32 height, str title, flag vsync, VkGfx* out) st
   out.taa_flip = 0;
   out.taa_history = false;
   out.sky_view = -1;
+  out.cloud_view = -1;
   out.taa_width = 0;
   out.taa_height = 0;
   out.taa_render_w = 0;
@@ -227,13 +230,17 @@ impl VkGfx {
   // `compute`, a compute shader; and by the sky the atmosphere gives, when
   // it's drawn.
   lit_by_sun(num pass, num shadow, num kept, num structure, flag compute) {
-    // Lit by the sun, it's lit by the sky too.
+    // Lit by the sun, it's lit by the sky too, and a drawing pass may draw
+    // the sky with its clouds.
     if self.sky_view >= 0 {
       if compute {
         self.graph.compute_reads(pass, self.sky_view);
       } else {
         self.graph.draws_from(pass, self.sky_view);
       }
+    }
+    if self.cloud_view >= 0 && !compute {
+      self.graph.draws_from(pass, self.cloud_view);
     }
     if structure >= 0 {
       self.graph.traces(pass, structure);
@@ -353,6 +360,18 @@ impl VkGfx {
           };
           num sky_pass = self.graph.pass("sky", gather_sky);
           self.graph.computes(sky_pass, self.sky_view);
+        }
+        // Then the clouds the camera sees, at half its size, when there
+        // are any and the world is drawn.
+        self.cloud_view = -1;
+        if self.world.clouds_drawn() && !self.world.tracing_reference() {
+          self.cloud_view = self.graph.buffer("cloud view", self.world.cloud_view_buffer());
+          let march_clouds = fun() {
+            me.world.record_clouds();
+          };
+          num clouds_pass = self.graph.pass("clouds", march_clouds);
+          self.graph.compute_reads(clouds_pass, self.sky_view);
+          self.graph.computes(clouds_pass, self.cloud_view);
         }
         self.world.queue_virtual_copies();
         // Then the scene's acceleration structures, over every copy queued

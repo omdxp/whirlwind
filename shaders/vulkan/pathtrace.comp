@@ -15,8 +15,9 @@
 // it. At each bounce a ray goes to a point on the
 // sun's disc and to one point light; the sun is also met by bounces that
 // happen to head for it, the two weighed by multiple importance sampling.
-// What glows lights the world, and height fog scatters light between
-// surfaces rather than hiding what's behind it. The sun's and the sky's
+// What glows lights the world, height fog scatters light between surfaces
+// rather than hiding what's behind it, and clouds are marched through for
+// every path that leaves for the sky, their shadows on the sun's light. The sun's and the sky's
 // light arrive as given, the light reaching the ground, as the raster
 // paths take them.
 layout(local_size_x = 8, local_size_y = 8) in;
@@ -27,6 +28,11 @@ layout(local_size_x = 8, local_size_y = 8) in;
 #include "sky.glsl"
 #include "sun_shadow.glsl"
 #include "lights.glsl"
+
+layout(set = 0, binding = 11) uniform sampler3D cloud_shape;
+layout(set = 0, binding = 12) uniform sampler3D cloud_detail;
+
+#include "clouds.glsl"
 
 #include "traced.glsl"
 
@@ -429,7 +435,7 @@ vec3 direct_light(vec3 p, Hit h, bool surface, vec3 v) {
     // The sun's light is given as it falls on a surface square to it, its
     // radiance that over the disc's solid angle.
     float weight = sun_pdf * sun_pdf / (sun_pdf * sun_pdf + bounce_pdf * bounce_pdf);
-    vec3 radiance = frame.light_color.rgb * sun_pdf;
+    vec3 radiance = frame.light_color.rgb * sun_pdf * cloud_shadow(p);
     light += f * radiance * weight / sun_pdf;
   }
   uint count = frame.light_info.x;
@@ -505,12 +511,29 @@ void main() {
       origin = p;
       dir = next;
     } else if (!met) {
-      light += carried * sky_light(dir);
+      // The sky, through the clouds marched for this path.
+      vec4 seen = vec4(0.0, 0.0, 0.0, 1.0);
+      float through = 1.0;
+      if (clouds_on() && dir.y >= 0.0) {
+        seen = clouds_along(
+          frame.eye.y / 1000.0 + max(origin.y - frame.eye.y, 0.0) / 1000.0,
+          frame.clouds.yz + (origin.xz - frame.eye.xz) / 1000.0,
+          dir,
+          toward_sun(),
+          frame.light_color.rgb,
+          atmosphere_above(),
+          frame.clouds.x,
+          random(),
+          32,
+          through
+        );
+      }
+      light += carried * (clear_sky_light(dir) * seen.a + seen.rgb);
       if (into_sun(dir)) {
         // The sun met by a bounce, or seen straight from the eye.
         float sun_pdf = 1.0 / sun_solid_angle();
         float weight = bounce == 0u ? 1.0 : last_pdf * last_pdf / (last_pdf * last_pdf + sun_pdf * sun_pdf);
-        light += carried * frame.light_color.rgb * sun_pdf * weight;
+        light += carried * frame.light_color.rgb * sun_pdf * weight * through;
       }
       break;
     } else {

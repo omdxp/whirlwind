@@ -1,0 +1,93 @@
+#version 450
+// The noise clouds are made of, worked out once into two volumes that
+// tile: the shape, 128 texels a side, Perlin-Worley in red and Worley at
+// three sizes in green, blue and alpha; and the detail, 32 a side, Worley
+// at three sizes. Worley is one less the distance to the nearest of a
+// point scattered in each cell, so it bulges like cloud; Perlin-Worley is
+// Perlin noise lifted by Worley, as Schneider builds it. One texel of the
+// shape an invocation, those in the first 32 a side doing the detail's
+// too.
+layout(local_size_x = 4, local_size_y = 4, local_size_z = 4) in;
+
+layout(set = 0, binding = 0, rgba8) uniform writeonly image3D shape;
+layout(set = 0, binding = 1, rgba8) uniform writeonly image3D detail;
+
+// Three numbers from 0 to 1 for a cell, from Jarzynski and Olano's pcg3d.
+vec3 hash3(uvec3 v) {
+  v = v * 1664525u + 1013904223u;
+  v.x += v.y * v.z;
+  v.y += v.z * v.x;
+  v.z += v.x * v.y;
+  v ^= v >> 16u;
+  v.x += v.y * v.z;
+  v.y += v.z * v.x;
+  v.z += v.x * v.y;
+  return vec3(v) * (1.0 / 4294967295.0);
+}
+
+// Worley noise at `p`, 0 to 1 across one tile, with `cells` cells a side.
+float worley(vec3 p, float cells) {
+  vec3 at = p * cells;
+  vec3 cell = floor(at);
+  float nearest = 1e9;
+  for (int z = -1; z <= 1; z++) {
+    for (int y = -1; y <= 1; y++) {
+      for (int x = -1; x <= 1; x++) {
+        vec3 c = cell + vec3(x, y, z);
+        vec3 wrapped = mod(c, cells);
+        vec3 point = c + hash3(uvec3(wrapped));
+        vec3 d = at - point;
+        nearest = min(nearest, dot(d, d));
+      }
+    }
+  }
+  return 1.0 - clamp(sqrt(nearest), 0.0, 1.0);
+}
+
+// Worley at three sizes from `cells`, the largest counting most.
+float worley_fbm(vec3 p, float cells) {
+  return worley(p, cells) * 0.625 + worley(p, cells * 2.0) * 0.25 + worley(p, cells * 4.0) * 0.125;
+}
+
+vec3 gradient(vec3 cell, float cells) {
+  return normalize(hash3(uvec3(mod(cell, cells)) + uvec3(7u, 131u, 911u)) * 2.0 - 1.0);
+}
+
+// Perlin noise at `p`, about -1 to 1, tiling with `cells` cells a side.
+float perlin(vec3 p, float cells) {
+  vec3 at = p * cells;
+  vec3 i = floor(at);
+  vec3 f = at - i;
+  vec3 u = f * f * f * (f * (f * 6.0 - 15.0) + 10.0);
+  float n000 = dot(gradient(i, cells), f);
+  float n100 = dot(gradient(i + vec3(1, 0, 0), cells), f - vec3(1, 0, 0));
+  float n010 = dot(gradient(i + vec3(0, 1, 0), cells), f - vec3(0, 1, 0));
+  float n110 = dot(gradient(i + vec3(1, 1, 0), cells), f - vec3(1, 1, 0));
+  float n001 = dot(gradient(i + vec3(0, 0, 1), cells), f - vec3(0, 0, 1));
+  float n101 = dot(gradient(i + vec3(1, 0, 1), cells), f - vec3(1, 0, 1));
+  float n011 = dot(gradient(i + vec3(0, 1, 1), cells), f - vec3(0, 1, 1));
+  float n111 = dot(gradient(i + vec3(1, 1, 1), cells), f - vec3(1, 1, 1));
+  return mix(
+    mix(mix(n000, n100, u.x), mix(n010, n110, u.x), u.y),
+    mix(mix(n001, n101, u.x), mix(n011, n111, u.x), u.y),
+    u.z
+  );
+}
+
+void main() {
+  uvec3 t = gl_GlobalInvocationID;
+  if (any(greaterThanEqual(t, uvec3(128u)))) {
+    return;
+  }
+  vec3 p = (vec3(t) + 0.5) / 128.0;
+  float fbm = perlin(p, 4.0) * 0.5 + perlin(p, 8.0) * 0.25 + perlin(p, 16.0) * 0.125;
+  float low = clamp(fbm * 0.9 + 0.5, 0.0, 1.0);
+  float cells = worley_fbm(p, 4.0);
+  // Perlin lifted where Worley bulges: remapped from Worley's floor.
+  float perlin_worley = clamp((low - (cells - 1.0)) / (2.0 - cells), 0.0, 1.0);
+  imageStore(shape, ivec3(t), vec4(perlin_worley, cells, worley_fbm(p, 8.0), worley_fbm(p, 16.0)));
+  if (all(lessThan(t, uvec3(32u)))) {
+    vec3 q = (vec3(t) + 0.5) / 32.0;
+    imageStore(detail, ivec3(t), vec4(worley_fbm(q, 2.0), worley_fbm(q, 4.0), worley_fbm(q, 8.0), 1.0));
+  }
+}

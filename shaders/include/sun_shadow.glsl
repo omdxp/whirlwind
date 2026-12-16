@@ -1,9 +1,10 @@
-// The sun's shadow. Built with RAY_QUERY, rays are traced to the sun through
-// the scene's acceleration structure; otherwise three cascaded shadow maps
-// sit side by side in one atlas, one for what moves, drawn every frame, and
-// one kept for what doesn't.
+// The sun's shadow, the clouds' as well as the world's. Built with
+// RAY_QUERY, rays are traced to the sun through the scene's acceleration
+// structure; otherwise three cascaded shadow maps sit side by side in one
+// atlas, one for what moves, drawn every frame, and one kept for what
+// doesn't.
 //
-// Include after frame.glsl. A shader shading surfaces defines
+// Include after frame.glsl and sky.glsl. A shader shading surfaces defines
 // SUN_SHADOW_SURFACES first for `sunlight`; `sun_reaches` is always there.
 
 #ifdef RAY_QUERY
@@ -38,7 +39,7 @@ vec3 toward_sun() {
 // Whether the sun reaches the point `world` in the air, 0 or 1, toward its
 // middle.
 float sun_reaches(vec3 world) {
-  return sky_visible(world, toward_sun(), 0.0);
+  return sky_visible(world, toward_sun(), 0.0) * cloud_shadow(world);
 }
 
 // `p` moved off a surface with normal `n` by a few units in the last place
@@ -96,7 +97,7 @@ float sunlight(vec3 world, vec3 n, float nl) {
   float pixel_size = length(world - frame.eye.xyz) * 2.0 * frame.inv_proj[1][1] / frame.screen.y;
   vec3 facing = dot(n, toward) >= 0.0 ? n : -n;
   vec3 origin = off_surface(world + facing * pixel_size, facing);
-  return sky_visible(origin, toward, pixel_size);
+  return sky_visible(origin, toward, pixel_size) * cloud_shadow(world);
 }
 
 #endif
@@ -152,7 +153,7 @@ float sunlight(vec3 world, vec3 n, float nl) {
   vec2 uv;
   float depth;
   if (!sun_shadow_at(world, n, 1.5 * (1.0 - nl * 0.5), uv, depth)) {
-    return 1.0;
+    return cloud_shadow(world);
   }
   vec2 texel = 1.0 / vec2(textureSize(shadow_map, 0));
   float lit = 0.0;
@@ -161,7 +162,7 @@ float sunlight(vec3 world, vec3 n, float nl) {
       lit += sun_lit_at(uv + vec2(x, y) * texel, depth);
     }
   }
-  return lit / 9.0;
+  return lit / 9.0 * cloud_shadow(world);
 }
 
 #endif
@@ -172,9 +173,9 @@ float sun_reaches(vec3 world) {
   vec2 uv;
   float depth;
   if (!sun_shadow_at(world, vec3(0.0), 0.0, uv, depth)) {
-    return 1.0;
+    return cloud_shadow(world);
   }
-  return sun_lit_at(uv, depth);
+  return sun_lit_at(uv, depth) * cloud_shadow(world);
 }
 
 #endif

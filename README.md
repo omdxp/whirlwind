@@ -302,6 +302,11 @@ The sky can be drawn from Earth's atmosphere (`Scene3D.atmosphere`, `ww
 world -time HOUR`): air, haze and ozone worked out into tables after
 Hillaire's method, so the sky is blue by day and reddens round a low sun,
 and the sun's light reaching the ground is what the air lets through.
+Clouds fill a layer of that sky (`Scene3D.clouds`, `ww world -clouds C`):
+shaped from tiling Perlin-Worley noise, marched for the camera at half
+the frame's size, lit by the sun through the cloud in its way with light
+scattered many times approximated in octaves, and drifting with the wind.
+They shade the ground, and everything lit by the sky sees them.
 Where rays are traced, the world can also be path traced as a reference
 to check the drawn picture against (`Scene3D.path_trace`, `ww world
 -reference`, `ww gi -reference`): `reference_vk` adds one path a pixel each

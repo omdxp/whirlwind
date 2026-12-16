@@ -1,0 +1,65 @@
+#version 450
+#extension GL_GOOGLE_include_directive : require
+// The sky with its clouds, per unit of sunlight above the air, for what's
+// lit by the sky or reflects it: the sky the camera sees, gathered by
+// `sky_view.comp`, behind the clouds along each direction above the
+// horizon, how much of the sun's disk gets through them kept in w; and,
+// after it, how much of the sun's light the clouds let through to the
+// ground round the camera. One texel an invocation, the sky's texels
+// first.
+layout(local_size_x = 64) in;
+
+#include "atmosphere.glsl"
+#include "sky_tables.glsl"
+
+layout(std430, set = 0, binding = 2) buffer SkyView {
+  vec4 sky_view_texels[];
+};
+
+layout(set = 0, binding = 3) uniform sampler3D cloud_shape;
+layout(set = 0, binding = 4) uniform sampler3D cloud_detail;
+
+#include "clouds.glsl"
+
+layout(push_constant) uniform Push {
+  // The way to the sun, and in w the camera's height in kilometres; the
+  // land's colour, linear; and the clouds: how much of the sky they
+  // cover, where the camera is across the world in kilometres, wind
+  // included, and 1 in w when they're on.
+  vec4 sun_eye;
+  vec4 land;
+  vec4 clouds;
+} pc;
+
+void main() {
+  uint i = gl_GlobalInvocationID.x;
+  uint sky_texels = SKY_VIEW_W * SKY_VIEW_H;
+  vec3 sun = normalize(pc.sun_eye.xyz);
+  float eye_km = max(pc.sun_eye.w, 0.001);
+  // The sun's light at the camera, per unit above the air.
+  vec3 sun_light = transmittance_at(GROUND_KM + eye_km, sun.y);
+  if (i < sky_texels) {
+    vec4 clear = sky_view_texels[i];
+    uvec2 p = uvec2(i % SKY_VIEW_W, i / SKY_VIEW_W);
+    vec3 dir = sky_view_direction((vec2(p) + 0.5) / vec2(SKY_VIEW_W, SKY_VIEW_H));
+    vec4 cloudy = clear;
+    if (dir.y >= 0.0) {
+      vec3 above = sky_view_texels[sky_texels].rgb;
+      float through;
+      vec4 seen = clouds_along(eye_km, pc.clouds.yz, dir, sun, sun_light, above, pc.clouds.x, 0.5, 24, through);
+      cloudy = vec4(clear.rgb * seen.a + seen.rgb, through);
+    }
+    sky_view_texels[SKY_CLOUDY_AT + i] = cloudy;
+    return;
+  }
+  uint s = i - sky_texels;
+  if (s >= CLOUD_SHADOW_SIZE * CLOUD_SHADOW_SIZE) {
+    return;
+  }
+  // The world beneath the texel, the wind's shift taken back off the
+  // camera's place to find it.
+  vec2 corner = cloud_shadow_corner(pc.clouds.yz);
+  vec2 xz = corner + (vec2(s % CLOUD_SHADOW_SIZE, s / CLOUD_SHADOW_SIZE) + 0.5) *
+    (CLOUD_SHADOW_KM / float(CLOUD_SHADOW_SIZE));
+  sky_view_texels[SKY_SHADOW_AT + s] = vec4(cloud_shadow_at(xz, sun, pc.clouds.x));
+}
