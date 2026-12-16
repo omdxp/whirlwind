@@ -76,7 +76,10 @@ pub fun load_model(str path) Result<Model, Error> {
 // -1 for the plain sky; `clouds`, 0 to 1, covers that much of the
 // atmosphere's sky with clouds the wind drifts; `rain`, 0 to 1, rains that
 // hard and wets the ground as much; `river` winds a river across the field;
-// `still` holds the camera
+// `aperture`, an f-number, sees through a physical camera, focused
+// `focus` metres away, with `shutter` and `iso` setting its exposure, 0
+// for none; `focal`, millimetres, zooms the view to what a full-frame lens
+// that long sees, 0 for the usual wide view; `still` holds the camera
 // and everything in the world where they start; and `reference` path
 // traces the world, held still, rather than drawing it.
 pub compound WorldOptions {
@@ -91,6 +94,11 @@ pub compound WorldOptions {
   f32 clouds;
   f32 rain;
   flag river;
+  f32 aperture;
+  f32 shutter;
+  f32 iso;
+  f32 focus;
+  f32 focal;
   flag still;
   flag reference;
 }
@@ -108,6 +116,11 @@ pub fun world_options() WorldOptions {
     clouds = 0,
     rain = 0,
     river = false,
+    aperture = 0,
+    shutter = 0.01,
+    iso = 100,
+    focus = 12,
+    focal = 0,
     still = false,
     reference = false
   };
@@ -375,9 +388,12 @@ pub fun run_world(WorldOptions o) WorldStats {
         asin_f32(ahead.y())
       );
     }
+    // A full-frame lens `focal` millimetres long sees a sensor 24 mm tall
+    // across that angle.
+    f32 fov = o.focal > 0 ? 2 * (atan2_f32(12, o.focal)) : 0.9;
     r.look(
       cam.view(),
-      0.9,
+      fov,
       gfx.width() / gfx.height(),
       0.1,
       160,
@@ -387,6 +403,7 @@ pub fun run_world(WorldOptions o) WorldStats {
     // little south.
     r.clouds(o.clouds, vec3(12, 0, 5).scale(time));
     r.rain(o.rain, o.rain, time);
+    r.physical_camera(o.aperture, o.shutter, o.iso, o.focus);
     if o.river {
       r.draw_water(river, mat4_identity(), 6, 1.4, time);
     }
