@@ -99,156 +99,64 @@ jobs:
       - name: Test
         run: fun test .
 
-      - name: Run the demo for 60 frames
+      # The 2D scenes and Whirlwind's own GPU layers, each frame checked to be
+      # a picture. Hosted macOS runners have no GPU OpenGL can use, so the
+      # OpenGL scenes are skipped there.
+      - name: Draw the 2D scenes and check their frames
         run: |
-          bash scripts/run-scene.sh demo -frames 60 -shot frame.png
-          [ "$RUNNER_OS" = "macOS" ] || test -s frame.png
-
-      # 10,000 critters, the whole map on screen.
-      - name: Run the swarm with 10,000 critters
-        run: |
-          bash scripts/run-scene.sh swarm -count 10000 -zoom 0.19 -frames 120 -shot swarm.png
-          [ "$RUNNER_OS" = "macOS" ] || test -s swarm.png
-
-      # Whirlwind's own window and OpenGL loader.
-      - name: Draw through Whirlwind's own OpenGL layer
-        run: |
-          bash scripts/run-scene.sh gl -frames 60 -shot gl.png
-          [ "$RUNNER_OS" = "macOS" ] || test -s gl.png
-
-      - name: Bounce sprites through Whirlwind's own batcher
-        run: |
-          bash scripts/run-scene.sh batch -count 20000 -frames 60 -shot batch.png
-          [ "$RUNNER_OS" = "macOS" ] || test -s batch.png
-
-      # Whirlwind's own Vulkan layer.
-      - name: Spin the triangle through Vulkan
-        run: |
-          bash scripts/run-scene.sh vk -frames 60 -shot vk.png
-          test -s vk.png
+          bash scripts/run-scene.sh demo -frames 30 -shot frame.png
+          bash scripts/run-scene.sh swarm -count 10000 -zoom 0.19 -frames 60 -shot swarm.png
+          bash scripts/run-scene.sh gl -frames 30 -shot gl.png
+          bash scripts/run-scene.sh batch -count 20000 -frames 30 -shot batch.png
+          bash scripts/run-scene.sh vk -frames 30 -shot vk.png
+          bash scripts/run-scene.sh swarm -gpu vulkan -count 10000 -zoom 0.19 -frames 60 -shot swarm-vk.png
+          bash scripts/run-scene.sh particles -count 200000 -frames 60 -shot particles.png
+          ls *.png
+          ./fun-out/bin/ww check picture *.png
 
       # What the GPU offers past the baseline and the path each feature
-      # takes, then a scene with every fallback forced.
-      - name: Report the GPU's capabilities and force the fallbacks
+      # takes, with every fallback forced at once on the lit room.
+      - name: Report the GPU's capabilities and force every fallback
         run: |
           bash scripts/run-scene.sh caps
-          bash scripts/run-scene.sh gi -frames 30 -paths draw-count=fallback,visibility-buffer=fallback,compute-raster=fallback,ray-query=fallback,mesh-shaders=fallback
-          bash scripts/run-scene.sh dense -side 12 -rings 96 -frames 30 -paths visibility-buffer=fallback
+          bash scripts/run-scene.sh gi -frames 30 -size 640x360 -paths draw-count=fallback,visibility-buffer=fallback,compute-raster=fallback,ray-query=fallback,mesh-shaders=fallback
 
-      # The swarm, unchanged, on the Vulkan backend.
-      - name: Run the swarm on Vulkan
-        run: |
-          bash scripts/run-scene.sh swarm -gpu vulkan -count 10000 -zoom 0.19 -frames 120 -shot swarm-vk.png
-          test -s swarm-vk.png
-
-      # Compute and indirect drawing: particles the GPU moves and counts.
-      - name: Run GPU particles on Vulkan
-        run: |
-          bash scripts/run-scene.sh particles -count 200000 -frames 120 -shot particles.png
-          test -s particles.png
-
-      # A textured glTF model cooked, then drawn with
-      # physically based materials and depth.
+      # A textured glTF model cooked, for the world to stand in its middle.
       - name: Cook the lantern
         run: ./fun-out/bin/ww cook assets/models/lantern/Lantern.gltf fun-out/lantern.wwm
 
-      - name: Draw the 3D world on Vulkan
-        run: |
-          bash scripts/run-scene.sh world -model fun-out/lantern.wwm -frames 120 -shot world.png
-          test -s world.png
-
-      # Clustered point lights: the dusk lit by 300 of them.
-      - name: Light the dusk with point lights
-        run: |
-          bash scripts/run-scene.sh world -model fun-out/lantern.wwm -lights 300 -frames 60 -shot lights.png
-          test -s lights.png
-
-      # A polished steel ground, which mirrors what stands on it: traced
-      # where the GPU has ray queries, the sky's estimate elsewhere.
-      - name: Reflect the world in a polished floor
-        run: |
-          bash scripts/run-scene.sh world -polished -frames 60 -shot polished.png
-          test -s polished.png
-
-      # The sky drawn from Earth's atmosphere at golden hour, the sun low
-      # and red and the sky round it lit by it.
-      - name: Draw the sky at golden hour
-        run: |
-          bash scripts/run-scene.sh world -time 19.3 -frames 60 -shot golden.png
-          test -s golden.png
-
-      # Clouds over the world: broken cumulus in the afternoon, an overcast
-      # at golden hour, and the clouds on the fallback path too.
-      - name: Draw the world under clouds
-        run: |
-          bash scripts/run-scene.sh world -time 15 -clouds 0.45 -frames 60 -shot clouds.png
-          test -s clouds.png
-          bash scripts/run-scene.sh world -time 19.3 -clouds 0.95 -frames 60 -shot overcast.png
-          test -s overcast.png
-          bash scripts/run-scene.sh world -time 15 -clouds 0.45 -frames 30 -paths ray-query=fallback
-
-      # The world with the lantern path traced, the reference the drawn
-      # picture is checked against, its textures read by every path, and
-      # the drawn picture from the same still view; then the foggy room,
-      # the sun's shafts scattered by the fog itself. Skipped where the GPU
-      # doesn't trace rays.
-      - name: Path trace the world and the foggy room
-        run: |
-          bash scripts/run-scene.sh world -model fun-out/lantern.wwm -time 19.3 -reference -frames 24 -shot reference.png
-          bash scripts/run-scene.sh world -model fun-out/lantern.wwm -time 19.3 -still -frames 24 -shot still.png
-          bash scripts/run-scene.sh gi -fog -reference -frames 24 -shot gi-reference.png
-
-      # Virtual geometry, each boulder's detail picked on the
-      # GPU by its distance, its pages streamed from a cooked file within a
-      # 1 MB budget. Smaller than the default field, for software Vulkan.
-      - name: Draw a field of virtual boulders
-        run: |
-          bash scripts/run-scene.sh dense -side 12 -rings 96 -budget 1 -cooked fun-out/boulder.wwv -frames 60 -shot dense.png
-          test -s dense.png
-          # Where clusters are drawn by mesh shaders, the index expansion
-          # every other GPU uses is forced here.
-          bash scripts/run-scene.sh dense -side 12 -rings 96 -budget 1 -cooked fun-out/boulder.wwv -frames 30 -paths visibility-buffer=fallback,mesh-shaders=fallback
-
-      # A room lit by light bounced about by light probes.
-      - name: Light a room by bounced light
-        run: |
-          bash scripts/run-scene.sh gi -frames 300 -shot gi.png
-          test -s gi.png
-          # The same room in fog, the sun through the roof in shafts.
-          bash scripts/run-scene.sh gi -fog -frames 120 -shot gi-fog.png
-          test -s gi-fog.png
-
-      # Cells of ground and boulders streamed around a camera
-      # flying fast, so cells load and free within a short run.
-      - name: Fly over a streamed open world
-        run: |
-          bash scripts/run-scene.sh openworld -cooked fun-out/boulder.wwv -speed 600 -frames 90 -shot openworld.png
-          test -s openworld.png
-          bash scripts/run-scene.sh openworld -walk -cooked fun-out/boulder.wwv -speed 60 -frames 90 -shot openworld-walk.png
-          test -s openworld-walk.png
+      # Every 3D scene drawn on this GPU's fast paths and with the
+      # fallbacks forced, and path traced where rays are; the frames of each
+      # view drawn different ways must agree, the drawn ones with the
+      # reference too. See scripts/check-3d.sh.
+      - name: Draw the 3D scenes on every path and check they agree
+        run: bash scripts/check-3d.sh
 
       # Physics through the engine's port, Jolt underneath.
       - name: Rain balls on a pyramid of crates
         run: |
-          bash scripts/run-scene.sh physics -frames 240 -shot physics.png
-          test -s physics.png
+          bash scripts/run-scene.sh physics -frames 120 -size 640x360 -shot physics.png
+          ./fun-out/bin/ww check picture physics.png
 
       # A character walking a physics level, profiled as it goes, with the
-      # profile drawn over the frame and written as a trace.
+      # profile drawn over the frame and written as a trace; then on the
+      # fallback paths.
       - name: Walk the level in third person
         run: |
-          bash scripts/run-scene.sh walk -frames 600 -profile -trace walk-trace.json -shot walk.png
-          test -s walk.png
+          bash scripts/run-scene.sh walk -frames 300 -size 640x360 -profile -trace walk-trace.json -shot walk.png
+          ./fun-out/bin/ww check picture walk.png
           head -c 40 walk-trace.json | grep -q traceEvents
           tail -c 4 walk-trace.json | grep -q ']}'
           grep -q '"name":"physics"' walk-trace.json
+          bash scripts/run-scene.sh walk -frames 60 -size 640x360 -paths ray-query=fallback -shot walk-fallback.png
+          ./fun-out/bin/ww check picture walk-fallback.png
 
       # The scene editor on the walk's level, its lamp post selected and its handles
       # drawn.
       - name: Edit the walk's level
         run: |
-          bash scripts/run-scene.sh edit -select lamp -frames 60 -shot edit.png
-          test -s edit.png
+          bash scripts/run-scene.sh edit -select lamp -frames 30 -shot edit.png
+          ./fun-out/bin/ww check picture edit.png
 
       # A new game made, cooked, built against the engine as a Fun
       # dependency, and played.
@@ -256,11 +164,12 @@ jobs:
         run: |
           ./fun-out/bin/ww new hop -in fun-out
           cd fun-out/hop
-          WW="$GITHUB_WORKSPACE/fun-out/bin/ww" bash "$GITHUB_WORKSPACE/scripts/run-scene.sh" run -frames 120 -shot hop.png
-          [ "$RUNNER_OS" = "macOS" ] || test -s hop.png
+          WW="$GITHUB_WORKSPACE/fun-out/bin/ww" bash "$GITHUB_WORKSPACE/scripts/run-scene.sh" run -frames 120 -size 640x360 -shot hop.png
           test -s cooked/models/fox/Fox.wwm
           WW="$GITHUB_WORKSPACE/fun-out/bin/ww" bash "$GITHUB_WORKSPACE/scripts/run-scene.sh" edit -frames 30 -shot hop-edit.png
-          [ "$RUNNER_OS" = "macOS" ] || test -s hop-edit.png
+          if [ "$RUNNER_OS" != "macOS" ]; then
+            "$GITHUB_WORKSPACE/fun-out/bin/ww" check picture hop.png hop-edit.png
+          fi
 
       # The new game's dedicated server, with no window, joined by the game.
       # Hosted macOS runners can't open the game's window, so there only the
@@ -274,7 +183,7 @@ jobs:
           "$ww" serve -port 4071 -seconds 60 > server.log 2>&1 &
           for i in $(seq 1 120); do grep -q "serving" server.log && break; sleep 1; done
           cat server.log
-          WW="$ww" bash "$GITHUB_WORKSPACE/scripts/run-scene.sh" run -join 127.0.0.1:4071 -frames 300 -shot hop-joined.png
+          WW="$ww" bash "$GITHUB_WORKSPACE/scripts/run-scene.sh" run -join 127.0.0.1:4071 -frames 300 -size 640x360 -shot hop-joined.png
           wait
           cat server.log
           grep -q "served for" server.log
@@ -311,22 +220,10 @@ jobs:
           "$srv" -port 4072 -seconds 3
           mkdir -p elsewhere
           cd elsewhere
-          WW="$exe" bash "$GITHUB_WORKSPACE/scripts/run-scene.sh" -frames 120 -shot "$GITHUB_WORKSPACE/hop-packaged.png"
-          [ "$RUNNER_OS" = "macOS" ] || test -s "$GITHUB_WORKSPACE/hop-packaged.png"
-
-      # Where the GPU offers ray queries the scenes above trace the sun's
-      # shadows and smooth surfaces' reflections; the shadow maps and the
-      # sky's reflection every other GPU draws are forced here, over each
-      # kind of geometry, so both paths run on every system.
-      - name: Draw the same scenes through shadow maps
-        run: |
-          bash scripts/run-scene.sh world -model fun-out/lantern.wwm -frames 30 -paths ray-query=fallback
-          bash scripts/run-scene.sh world -polished -frames 30 -paths ray-query=fallback
-          bash scripts/run-scene.sh world -time 19.3 -frames 30 -paths ray-query=fallback
-          bash scripts/run-scene.sh dense -side 12 -rings 96 -budget 1 -cooked fun-out/boulder.wwv -frames 30 -paths ray-query=fallback
-          bash scripts/run-scene.sh gi -fog -frames 30 -paths ray-query=fallback
-          bash scripts/run-scene.sh openworld -cooked fun-out/boulder.wwv -speed 600 -frames 30 -paths ray-query=fallback
-          bash scripts/run-scene.sh walk -frames 60 -paths ray-query=fallback
+          WW="$exe" bash "$GITHUB_WORKSPACE/scripts/run-scene.sh" -frames 60 -size 640x360 -shot "$GITHUB_WORKSPACE/hop-packaged.png"
+          if [ "$RUNNER_OS" != "macOS" ]; then
+            "$ww" check picture "$GITHUB_WORKSPACE/hop-packaged.png"
+          fi
 
       # Players walking one level together through a server,
       # over a simulated 150 ms round trip losing 2% of packets. Exits
@@ -342,10 +239,9 @@ jobs:
 
       - name: Watch the walk together from the first player's side
         run: |
-          bash scripts/run-scene.sh netwalk -window -frames 420 -shot netwalk.png
-          test -s netwalk.png
-          bash scripts/run-scene.sh netwalk -window -frames 300 -scene assets/scenes/open.toml -shot netwalk-open.png
-          test -s netwalk-open.png
+          bash scripts/run-scene.sh netwalk -window -frames 420 -size 640x360 -shot netwalk.png
+          bash scripts/run-scene.sh netwalk -window -frames 300 -size 640x360 -scene assets/scenes/open.toml -shot netwalk-open.png
+          ./fun-out/bin/ww check picture netwalk.png netwalk-open.png
 
       - name: Upload the last frames
         if: always()
@@ -353,33 +249,6 @@ jobs:
         with:
           name: frames-${{ matrix.os }}
           path: |
-            frame.png
-            swarm.png
-            gl.png
-            batch.png
-            vk.png
-            swarm-vk.png
-            particles.png
-            world.png
-            lights.png
-            polished.png
-            golden.png
-            clouds.png
-            overcast.png
-            reference.png
-            still.png
-            gi-reference.png
-            dense.png
-            openworld.png
-            gi.png
-            gi-fog.png
-            openworld-walk.png
-            physics.png
-            walk.png
-            edit.png
-            netwalk.png
-            netwalk-open.png
-            fun-out/hop/hop.png
-            fun-out/hop/hop-joined.png
-            hop-packaged.png
+            *.png
+            fun-out/hop/*.png
           if-no-files-found: ignore
