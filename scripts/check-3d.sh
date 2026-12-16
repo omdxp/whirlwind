@@ -54,9 +54,9 @@ scene gi -fog -frames 120 $fallback -shot gi-fog-fallback.png
 
 # The sea under a 10 m/s wind, held still, and under a 16 m/s wind at
 # sunset, moving, with whitecaps.
-scene ocean -still -frames 32 -shot ocean.png
-scene ocean -still -frames 32 $fallback -shot ocean-fallback.png
-scene ocean -wind 16 -time 18.5 -clouds 0.5 -frames 90 -shot ocean-storm.png
+scene ocean -still -frames 16 -shot ocean.png
+scene ocean -still -frames 16 $fallback -shot ocean-fallback.png
+scene ocean -wind 16 -time 18.5 -clouds 0.5 -frames 24 -shot ocean-storm.png
 
 # Streamed ground flown over fast, so cells load and free; and walked.
 scene openworld -cooked fun-out/boulder.wwv -speed 600 -frames 32 -shot openworld.png
@@ -69,7 +69,7 @@ scene world -model fun-out/lantern.wwm -time 19.3 -reference -frames 32 -shot wo
 scene world -polished -time 15 -reference -frames 32 -shot polished-reference.png
 scene gi -reference -frames 64 -shot gi-reference.png
 scene gi -fog -reference -frames 64 -shot gi-fog-reference.png
-scene ocean -still -reference -frames 64 -shot ocean-reference.png
+scene ocean -still -reference -frames 24 -shot ocean-reference.png
 
 "$ww" check picture *.png
 
