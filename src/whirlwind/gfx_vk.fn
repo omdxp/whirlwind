@@ -667,7 +667,14 @@ impl VkGfx {
             shown_w = self.ctx.extent.width;
             shown_h = self.ctx.extent.height;
           }
-          self.record_lens(shown, shown_w, shown_h, scene);
+          // A physical camera's depth of field and motion blur, before the
+          // lens exposes the frame.
+          f32 frame_dt = self.last_frame > 0.1 ? 0.1 : self.last_frame;
+          CameraLens camera = self.world.camera_lens(frame_dt);
+          if camera.blurs() {
+            shown = self.record_camera(shown, depth, camera, shown_w, shown_h);
+          }
+          self.record_lens(shown, shown_w, shown_h, scene, camera);
           sprites_clear = false;
         }
       }
@@ -738,13 +745,41 @@ impl VkGfx {
     self.graph.draws_from(draw_pass, gathered);
     self.graph.writes(draw_pass, hdr, false, 0, 0, 0, 0);
     self.taa_history = false;
-    self.record_lens(hdr, width, height, scene);
+    // The path traced camera blurs through its own lens; only its exposure
+    // and vignetting are left to the lens.
+    self.record_lens(hdr, width, height, scene, self.world.camera_lens(0));
+  }
+
+  // Adds the pass blurring the frame in `shown`, `width` by `height`, as
+  // `camera` does, by the depth in `depth`, into an image of its own, which
+  // it returns.
+  record_camera(num shown, num depth, CameraLens camera, u32 width, u32 height) num {
+    let made = self.graph.color_target_sized("camera", HDR_FORMAT, width, height);
+    if made.is_err() {
+      ret shown;
+    }
+    num out = made.unwrap();
+    u64 shown_view = self.graph.vk_view(shown);
+    u64 depth_view = self.graph.vk_view(depth);
+    Lens* lens = self.lens;
+    Mat4 reproject = self.world.reprojection();
+    f32 near = 0;
+    f32 far = 0;
+    self.world.near_far(&near, &far);
+    let blur = fun() {
+      lens.record_camera(shown_view, depth_view, camera, reproject, near, far, width, height);
+    };
+    num pass = self.graph.pass("camera", blur);
+    self.graph.reads(pass, shown);
+    self.graph.reads(pass, depth);
+    self.graph.writes(pass, out, false, 0, 0, 0, 0);
+    ret out;
   }
 
   // Adds the passes from the world's linear light in `shown`, `width` by
   // `height`, to what the window shows in `scene`: the bloom chain down,
   // the exposure measured from it, the chain back up, and tone mapping.
-  record_lens(num shown, u32 width, u32 height, num scene) {
+  record_lens(num shown, u32 width, u32 height, num scene, CameraLens camera) {
     str[6] names = ["bloom 0", "bloom 1", "bloom 2", "bloom 3", "bloom 4", "bloom 5"];
     num[6] levels;
     u32[6] widths;
@@ -785,7 +820,7 @@ impl VkGfx {
     u64 shown_view = self.graph.vk_view(shown);
     u64 bloom_view = self.graph.vk_view(levels[0]);
     let map_tones = fun() {
-      lens.record_tone(shown_view, bloom_view);
+      lens.record_tone(shown_view, bloom_view, camera);
     };
     num tone_pass = self.graph.pass("tone mapping", map_tones);
     self.graph.reads(tone_pass, shown);
