@@ -19,6 +19,7 @@ use vgeometry_vk;
 use fog_vk;
 use sky_vk;
 use accel_vk;
+use reference_vk;
 use ..vulkan.vk;
 use ..whirlwind.vmath;
 use ..whirlwind.mesh;
@@ -33,6 +34,7 @@ use ..whirlwind.types;
 use ..whirlwind.atmosphere;
 use std.math;
 use std.c.mem;
+use std.c.string;
 use std.result;
 use std.vec;
 
@@ -300,6 +302,13 @@ pub compound Render3D {
   flag physical_sky;
   // The colour of the land under the sky beyond what's drawn, linear.
   Vec3 land;
+  // The world path traced rather than drawn, as a reference, where rays
+  // are traced; what it was last frame, byte for byte, to start gathering
+  // again when anything changes; and its length.
+  Reference* reference;
+  flag path_traced;
+  u8* last_scene;
+  num last_scene_len;
   // Light probes: what each holds, the uniform buffer and set each face
   // captured this frame draws with (frame slot by face), the grid saying
   // where they are, the ones picked to capture this frame, and the
@@ -847,11 +856,11 @@ fun trace_probe_descriptors(VkContext* c, Render3D* r) flag {
 }
 
 // What a ray meeting a copy drawn with `data` sees of its surface: its
-// colour and metallic factor, and what it glows with.
+// colour and metallic factor, and what it glows with and its roughness.
 fun trace_surface(InstanceData* data) TraceSurface {
   ret TraceSurface{
     color = [data.base[0], data.base[1], data.base[2], data.params[0]],
-    emissive = [data.emissive[0], data.emissive[1], data.emissive[2], 0],
+    emissive = [data.emissive[0], data.emissive[1], data.emissive[2], data.params[1]],
   };
 }
 
@@ -1505,7 +1514,7 @@ impl Render3D {
     self.view_proj = view_proj;
     Mat4 drawn = view_proj;
     self.jitter = Vector2{x = 0, y = 0};
-    if self.taa {
+    if self.temporal() {
       self.taa_frame += 1;
       u32 w = 0;
       u32 h = 0;
@@ -1523,7 +1532,7 @@ impl Render3D {
     self.reproject = before * back;
     before.store(&self.block.prev_view_proj[0]);
     self.prev_view_proj = view_proj;
-    self.has_prev = self.taa;
+    self.has_prev = self.temporal();
     drawn.store(&self.block.view_proj[0]);
     back.store(&self.block.inv_view_proj[0]);
   }
@@ -1532,8 +1541,9 @@ impl Render3D {
   // scale.
   pub render_size(u32* width, u32* height) {
     VkContext* c = self.ctx;
-    *width = max(((c.extent.width as f32) * self.render_scale) as u32, 1);
-    *height = max(((c.extent.height as f32) * self.render_scale) as u32, 1);
+    f32 scale = self.path_traced ? 1 : self.render_scale;
+    *width = max(((c.extent.width as f32) * scale) as u32, 1);
+    *height = max(((c.extent.height as f32) * scale) as u32, 1);
   }
 
   // This frame's nudge of the camera, in clip space.
@@ -1544,7 +1554,7 @@ impl Render3D {
   // Whether the world is anti-aliased over time, and from this frame's
   // clip space to the last's for that.
   pub temporal() flag {
-    ret self.taa;
+    ret self.taa && !self.path_traced;
   }
 
   pub reprojection() Mat4 {
@@ -2101,6 +2111,70 @@ impl Render3D {
       self.block.eye[1],
       self.land
     );
+  }
+
+  // Whether the world is path traced this frame rather than drawn.
+  pub tracing_reference() flag {
+    ret self.path_traced && self.reference != nil && self.accel != nil;
+  }
+
+  // The light path tracing gathers at each pixel, for the render graph to
+  // order its passes by, or 0 when there's no memory for it.
+  pub reference_buffer() u64 {
+    u32 w = 0;
+    u32 h = 0;
+    self.render_size(&w, &h);
+    ret self.reference.buffer(w, h);
+  }
+
+  // Whether the scene, the camera or the light differ from last frame's,
+  // keeping this frame's to compare the next with.
+  scene_changed() flag {
+    FrameBlock block = self.block;
+    // The frame's number and last frame's camera change every frame
+    // without changing what's seen.
+    block.trace[1] = 0;
+    memset(&block.prev_view_proj[0], 0, 64);
+    num draw_bytes = (self.draws.len() + self.virtual_draws.len()) * sizeof(InstanceData);
+    num light_bytes = self.lights.len() * sizeof(PointLightData);
+    num n = sizeof(FrameBlock) + sizeof(Vec3) + draw_bytes + light_bytes;
+    u8* now = malloc(n);
+    memcpy(now, &block, sizeof(FrameBlock));
+    num at = sizeof(FrameBlock);
+    memcpy(&now[at], &self.land, sizeof(Vec3));
+    at += sizeof(Vec3);
+    for d : self.draws {
+      memcpy(&now[at], &d.data, sizeof(InstanceData));
+      at += sizeof(InstanceData);
+    }
+    for v : self.virtual_draws {
+      memcpy(&now[at], &v.data, sizeof(InstanceData));
+      at += sizeof(InstanceData);
+    }
+    if light_bytes > 0 {
+      memcpy(&now[at], self.lights.data, light_bytes);
+    }
+    flag changed = self.last_scene == nil || n != self.last_scene_len ||
+      memcmp(now, self.last_scene, n) != 0;
+    free(self.last_scene);
+    self.last_scene = now;
+    self.last_scene_len = n;
+    ret changed;
+  }
+
+  // Records, in the compute pass being recorded, one more path a pixel,
+  // started again when anything seen changed since last frame.
+  pub record_reference_trace() {
+    self.upload_frame();
+    VkContext* c = self.ctx;
+    self.reference.record_trace(self.frame_sets[c.slot()], self.scene_changed());
+  }
+
+  // Records, in the pass being recorded, the light path tracing gathered,
+  // averaged, over the world's image.
+  pub record_reference() {
+    VkContext* c = self.ctx;
+    self.reference.record_draw(self.frame_sets[c.slot()]);
   }
 
   // Whether there's fog to draw through the volume this frame, and its
@@ -2831,6 +2905,10 @@ impl Render3D {
     if self.sky != nil {
       self.sky.free();
     }
+    if self.reference != nil {
+      self.reference.free();
+    }
+    free(self.last_scene);
     c.free_buffer(&self.cluster_counts);
     c.free_buffer(&self.cluster_lists);
     c.free_buffer(&self.probe_buffer);
@@ -3016,6 +3094,26 @@ impl Render3D as Scene3D {
   pub antialiasing(flag on) {
     self.taa = on;
     self.has_prev = false;
+  }
+
+  pub path_trace(flag on) flag {
+    if on && self.accel == nil {
+      ret false;
+    }
+    if on && self.reference == nil {
+      let made = reference_new(self.ctx, self.frame_layout, HDR_FORMAT);
+      if made.is_err() {
+        ret false;
+      }
+      self.reference = made.unwrap();
+    }
+    self.path_traced = on;
+    self.has_prev = false;
+    ret true;
+  }
+
+  pub reference_paths() num {
+    ret self.tracing_reference() ? self.reference.gathered_paths() : 0;
   }
 
   pub shadow_distance(f32 metres) {

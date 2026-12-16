@@ -53,15 +53,17 @@ vec3 atmosphere_ground() {
   return sky_view_table[SKY_VIEW_W * SKY_VIEW_H + 1u].rgb * frame.atmosphere.rgb;
 }
 
-vec3 sky_color(vec3 d) {
+// The sky's own light along `d`, without the sun's disk: what a path
+// traced from a surface meets, the sun's light reaching it by rays sent to
+// the sun instead.
+vec3 sky_light(vec3 d) {
   if (frame.atmosphere.w > 0.5) {
     // Below the horizon, the haze in front of the ground and as much of
     // the ground's own light as gets through it: little close to the
     // horizon, where the ground is kilometres off, so the two meet
     // without an edge.
     vec4 seen = atmosphere_texel(d);
-    vec3 light = seen.rgb * frame.atmosphere.rgb + atmosphere_ground() * seen.a;
-    return d.y >= 0.0 ? light + sun_disk(d) : light;
+    return seen.rgb * frame.atmosphere.rgb + atmosphere_ground() * seen.a;
   }
   vec3 c;
   if (d.y >= 0.0) {
@@ -69,9 +71,19 @@ vec3 sky_color(vec3 d) {
   } else {
     c = mix(frame.horizon.rgb, frame.ground.rgb, pow(-d.y, 0.35));
   }
+  // The glow round the sun.
   vec3 to_sun = normalize(-frame.light_dir.xyz);
   float s = max(dot(d, to_sun), 0.0);
-  c += frame.light_color.rgb * (pow(s, 900.0) * 25.0 + pow(s, 12.0) * 0.12);
+  return c + frame.light_color.rgb * pow(s, 12.0) * 0.12;
+}
+
+// The sky along `d` with the sun's disk, which the ground hides from the
+// atmosphere's sky.
+vec3 sky_color(vec3 d) {
+  vec3 c = sky_light(d);
+  if (frame.atmosphere.w <= 0.5 || d.y >= 0.0) {
+    c += sun_disk(d);
+  }
   return c;
 }
 

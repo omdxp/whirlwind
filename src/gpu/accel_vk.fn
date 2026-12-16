@@ -37,7 +37,8 @@ pub compound BlasInput {
 }
 
 // What a ray meeting a copy sees of its surface: its diffuse colour with,
-// in the fourth, how metallic it is, and what it glows with, both linear.
+// in the fourth, how metallic it is, and what it glows with, both linear,
+// with its roughness in the fourth.
 pub compound TraceSurface {
   f32[4] color;
   f32[4] emissive;
@@ -64,6 +65,11 @@ fun trace_instance(TraceSurface surface, BlasInput input) TraceInstance {
     ],
   };
 }
+
+// The instance masks: what glows, and everything else. Rays meant to meet
+// anything pass both.
+const u32 SOLID = 0x01;
+const u32 GLOWING = 0x02;
 
 // An acceleration structure and the buffer holding it.
 compound Accel {
@@ -427,8 +433,10 @@ impl SceneAccel {
     VkAccelerationStructureInstanceKHR inst;
     instance_transform(model, &inst.transform[0]);
     // Rays find what they meet by the instance's place in the list, so its
-    // custom index is unused.
-    inst.custom_index_mask = (0xFF as u32) << 24;
+    // custom index is unused. Its mask is `GLOWING` when it glows, `SOLID`
+    // otherwise, so rays to a point light can pass what shows the light.
+    flag glows = surface.emissive[0] > 0 || surface.emissive[1] > 0 || surface.emissive[2] > 0;
+    inst.custom_index_mask = (glows ? GLOWING : SOLID) << 24;
     u32 flags = VK_GEOMETRY_INSTANCE_TRIANGLE_FACING_CULL_DISABLE_BIT_KHR | VK_GEOMETRY_INSTANCE_FORCE_OPAQUE_BIT_KHR;
     inst.offset_flags = flags << 24;
     inst.accelerationStructureReference = address;

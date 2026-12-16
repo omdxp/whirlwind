@@ -1,0 +1,258 @@
+// The world path traced, as a reference for the raster paths to be checked
+// against: `pathtrace.comp` adds one path a pixel each frame to the light
+// gathered so far, and `reference.frag` draws the average into the world's
+// image. What was gathered is kept while the scene and camera hold still,
+// and dropped the moment anything changes.
+
+use vkcontext;
+use vkpipeline;
+use shaders;
+use fog_vk;
+use ..vulkan.vk;
+use std.result;
+use std.c.mem;
+
+// The most bounces a path takes, Russian roulette ending most well before.
+const u32 MOST_BOUNCES = 12;
+// Paths a pixel gathers before tracing stops, the picture as good as it
+// gets for a still scene.
+pub const num MOST_PATHS = 65536;
+// Bytes a pixel's gathered light takes: four floats.
+const num PIXEL_BYTES = 16;
+
+compound ReferencePush {
+  u32[4] info;
+  f32[4] params;
+}
+
+pub compound Reference {
+  VkContext* ctx;
+  // A set a frame slot pointing at the gathered light, for the tracer and
+  // the pass drawing it.
+  u64 layout;
+  u64 pool;
+  u64[2] sets;
+  u64[2] set_buffers;
+  GpuPipeline trace_pipe;
+  GpuPipeline draw_pipe;
+  GpuBuffer gathered;
+  u32 width;
+  u32 height;
+  // Paths gathered a pixel since the scene last changed.
+  num paths;
+}
+
+fun reference_descriptors(VkContext* c, Reference* r) flag {
+  VkDescriptorSetLayoutBinding binding = VkDescriptorSetLayoutBinding{
+    binding = 0,
+    descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER,
+    descriptorCount = 1,
+    stageFlags = VK_SHADER_STAGE_COMPUTE_BIT | VK_SHADER_STAGE_FRAGMENT_BIT,
+  };
+  VkDescriptorSetLayoutCreateInfo info = VkDescriptorSetLayoutCreateInfo{
+    sType = VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO,
+    bindingCount = 1,
+    pBindings = &binding,
+  };
+  if c.vk.CreateDescriptorSetLayout(c.device, &info, nil, &r.layout) != 0 {
+    ret false;
+  }
+  VkDescriptorPoolSize size = VkDescriptorPoolSize{
+    kind = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER,
+    descriptorCount = FRAMES_IN_FLIGHT as u32,
+  };
+  VkDescriptorPoolCreateInfo pool_info = VkDescriptorPoolCreateInfo{
+    sType = VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO,
+    maxSets = FRAMES_IN_FLIGHT as u32,
+    poolSizeCount = 1,
+    pPoolSizes = &size,
+  };
+  if c.vk.CreateDescriptorPool(c.device, &pool_info, nil, &r.pool) != 0 {
+    ret false;
+  }
+  u64[2] layouts = [r.layout, r.layout];
+  VkDescriptorSetAllocateInfo alloc = VkDescriptorSetAllocateInfo{
+    sType = VK_STRUCTURE_TYPE_DESCRIPTOR_SET_ALLOCATE_INFO,
+    descriptorPool = r.pool,
+    descriptorSetCount = FRAMES_IN_FLIGHT as u32,
+    pSetLayouts = &layouts[0],
+  };
+  ret c.vk.AllocateDescriptorSets(c.device, &alloc, &r.sets[0]) == 0;
+}
+
+// Sets up path tracing on `c`, its passes reading the frame's set through
+// `frame_layout` and drawing into an image of format `color_format`.
+pub fun reference_new(VkContext* c, u64 frame_layout, u32 color_format) Result<Reference*, str> {
+  Reference* r = malloc(sizeof(Reference));
+  memset(r, 0, sizeof(Reference));
+  r.ctx = c;
+  if !reference_descriptors(c, r) {
+    r.free();
+    ret .Err("could not set up path tracing's descriptors");
+  }
+  u64[2] layouts = [frame_layout, r.layout];
+  let trace = gpu_compute_new(
+    c,
+    &PATHTRACE_COMP_SPV[0],
+    PATHTRACE_COMP_SPV_WORDS,
+    sizeof(ReferencePush) as u32,
+    &layouts[0],
+    2
+  );
+  PipelineDesc d = PipelineDesc{
+    vert = &SKY_VERT_SPV[0],
+    vert_words = SKY_VERT_SPV_WORDS,
+    frag = &REFERENCE_FRAG_SPV[0],
+    frag_words = REFERENCE_FRAG_SPV_WORDS,
+    push_size = sizeof(ReferencePush) as u32,
+    set_layouts = [frame_layout, r.layout, 0, 0],
+    set_count = 2,
+    color_format = color_format,
+  };
+  let draw = gpu_pipeline_build(c, &d);
+  if trace.is_err() || draw.is_err() {
+    if trace.is_ok() {
+      r.trace_pipe = trace.unwrap();
+    }
+    if draw.is_ok() {
+      r.draw_pipe = draw.unwrap();
+    }
+    r.free();
+    ret .Err("could not build path tracing's passes");
+  }
+  r.trace_pipe = trace.unwrap();
+  r.draw_pipe = draw.unwrap();
+  ret .Ok(r);
+}
+
+impl Reference {
+  // Makes the gathered light `width` by `height` pixels, dropping what was
+  // gathered at another size. False when there's no memory for it.
+  fit_to(u32 width, u32 height) flag {
+    if self.gathered.buffer != 0 && width == self.width && height == self.height {
+      ret true;
+    }
+    VkContext* c = self.ctx;
+    if self.gathered.buffer != 0 {
+      GpuBuffer gone = self.gathered;
+      c.later(fun() {
+        GpuBuffer old = gone;
+        c.free_buffer(&old);
+      });
+      self.gathered = GpuBuffer{buffer = 0};
+    }
+    let made = c.device_buffer(
+      ((width as num) * (height as num) * PIXEL_BYTES) as u64,
+      VK_BUFFER_USAGE_STORAGE_BUFFER_BIT
+    );
+    if made.is_err() {
+      ret false;
+    }
+    self.gathered = made.unwrap();
+    self.width = width;
+    self.height = height;
+    self.paths = 0;
+    ret true;
+  }
+
+  // The gathered light, `width` by `height`, for the render graph to order
+  // the passes by; 0 when there's no memory for it.
+  pub buffer(u32 width, u32 height) u64 {
+    if !self.fit_to(width, height) {
+      ret 0;
+    }
+    ret self.gathered.buffer;
+  }
+
+  // This frame slot's set, pointed at the gathered light.
+  slot_set() u64 {
+    VkContext* c = self.ctx;
+    num slot = c.slot();
+    if self.set_buffers[slot] != self.gathered.buffer {
+      VkDescriptorBufferInfo info = VkDescriptorBufferInfo{
+        buffer = self.gathered.buffer,
+        offset = 0,
+        range = VK_WHOLE_SIZE,
+      };
+      VkWriteDescriptorSet w = VkWriteDescriptorSet{
+        sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET,
+        dstSet = self.sets[slot],
+        dstBinding = 0,
+        descriptorCount = 1,
+        descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER,
+        pBufferInfo = &info,
+      };
+      c.vk.UpdateDescriptorSets(c.device, 1, &w, 0, nil);
+      self.set_buffers[slot] = self.gathered.buffer;
+    }
+    ret self.sets[slot];
+  }
+
+  // Records, in the compute pass being recorded, one more path a pixel
+  // through frame set `frame_set`, starting again when the scene or camera
+  // `changed` since last frame. Nothing once every pixel has gathered
+  // `MOST_PATHS`.
+  pub record_trace(u64 frame_set, flag changed) {
+    if changed {
+      self.paths = 0;
+    }
+    if self.gathered.buffer == 0 || self.paths >= MOST_PATHS {
+      ret;
+    }
+    VkContext* c = self.ctx;
+    ReferencePush push = ReferencePush{
+      info = [self.width, self.height, self.paths as u32, MOST_BOUNCES],
+      params = [FOG_FORWARD, 0, 0, 0]
+    };
+    self.trace_pipe.bind(c);
+    self.trace_pipe.bind_set_at(c, 0, frame_set);
+    self.trace_pipe.bind_set_at(c, 1, self.slot_set());
+    self.trace_pipe.push(c, &push);
+    c.vk.CmdDispatch(c.cmd(), (self.width + 7) / 8, (self.height + 7) / 8, 1);
+    self.paths += 1;
+  }
+
+  // Records, in the pass being recorded, the average of what each pixel
+  // gathered, drawn over the whole image.
+  pub record_draw(u64 frame_set) {
+    if self.gathered.buffer == 0 {
+      ret;
+    }
+    VkContext* c = self.ctx;
+    ReferencePush push = ReferencePush{
+      info = [self.width, self.height, 0, 0],
+      params = [0, 0, 0, 0]
+    };
+    self.draw_pipe.bind(c);
+    self.draw_pipe.bind_set_at(c, 0, frame_set);
+    self.draw_pipe.bind_set_at(c, 1, self.slot_set());
+    self.draw_pipe.push(c, &push);
+    c.vk.CmdDraw(c.cmd(), 3, 1, 0, 0);
+  }
+
+  // Paths each pixel has gathered since the scene last changed.
+  pub gathered_paths() num {
+    ret self.paths;
+  }
+
+  // Frees everything, once the GPU is done with it.
+  pub free() {
+    VkContext* c = self.ctx;
+    c.drain();
+    for pipe : [self.trace_pipe, self.draw_pipe] {
+      if pipe.pipeline != 0 {
+        pipe.free(c);
+      }
+    }
+    if self.gathered.buffer != 0 {
+      c.free_buffer(&self.gathered);
+    }
+    if self.pool != 0 {
+      c.vk.DestroyDescriptorPool(c.device, self.pool, nil);
+    }
+    if self.layout != 0 {
+      c.vk.DestroyDescriptorSetLayout(c.device, self.layout, nil);
+    }
+    free(self);
+  }
+}

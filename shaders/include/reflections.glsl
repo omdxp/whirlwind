@@ -12,9 +12,9 @@
 
 // What a ray needs of each instance of the top level, in its order, as
 // the light probes' rays read it: its diffuse colour with, in w, how
-// metallic it is; what it glows with; and where its vertices (eight floats
-// each, position first) and 32-bit indices are, as device addresses split
-// in two.
+// metallic it is; what it glows with, with its roughness in w; and where
+// its vertices (eight floats each, position first) and 32-bit indices are,
+// as device addresses split in two.
 struct TracedSurface {
   vec4 color;
   vec4 emissive;
