@@ -216,9 +216,11 @@ compound MotionPush {
 // Skinned draws a frame may bend.
 const num MAX_BENT_DRAWS = 128;
 
-// A material's textures, as a descriptor set, and its factors.
+// A material's textures, as a descriptor set and as the first of their
+// four in the array path tracing reads, and its factors.
 pub compound GpuMaterial {
   u64 set;
+  num traced;
   f32[4] base;
   f32[4] emissive;
   f32[4] params;
@@ -246,6 +248,10 @@ compound VirtualDraw {
 compound MeshDraw {
   GpuMesh* mesh;
   u64 set;
+  // Its material's textures as rays read them: the first of the four in
+  // the array path tracing reads, its normal map's scale, and 1 when it
+  // has one; all 0 for the plain textures.
+  f32[4] textures;
   InstanceData data;
   Vec3 center;
   f32 radius;
@@ -362,6 +368,13 @@ pub compound Render3D {
   // factors, and a normal pointing straight out.
   GpuImage white;
   GpuImage flat;
+  // Every material's four textures as path tracing reads them, the plain
+  // ones first; the first slots of groups freed with their models, to use
+  // again; and how many times they changed, for each frame slot's set to
+  // catch up with.
+  Vec<u64> traced_views;
+  Vec<num> traced_free;
+  num traced_version;
   u64 plain_set;
   // Draws depth alone, from the light, into the shadow map.
   GpuPipeline shadow_pipe;
@@ -855,12 +868,14 @@ fun trace_probe_descriptors(VkContext* c, Render3D* r) flag {
   ret true;
 }
 
-// What a ray meeting a copy drawn with `data` sees of its surface: its
-// colour and metallic factor, and what it glows with and its roughness.
-fun trace_surface(InstanceData* data) TraceSurface {
+// What a ray meeting a copy drawn with `data` and its material's
+// `textures` sees of its surface: its colour and metallic factor, what it
+// glows with and its roughness, and its textures.
+fun trace_surface(InstanceData* data, f32[4] textures) TraceSurface {
   ret TraceSurface{
     color = [data.base[0], data.base[1], data.base[2], data.params[0]],
     emissive = [data.emissive[0], data.emissive[1], data.emissive[2], data.params[1]],
+    material = textures,
   };
 }
 
@@ -1094,6 +1109,12 @@ pub fun render3d_new(VkContext* c) Result<Render3D*, str> {
   }
   r.white = w.unwrap();
   r.flat = f.unwrap();
+  r.traced_views.init(64);
+  r.traced_free.init(8);
+  for view : [r.white.view, r.white.view, r.flat.view, r.white.view] {
+    r.traced_views.push(view);
+  }
+  r.traced_version = 1;
   r.plain_set = r.material_set(
     r.white.view,
     r.white.view,
@@ -1470,6 +1491,7 @@ impl Render3D {
       g.materials.push(
         GpuMaterial{
           set = set,
+          traced = self.trace_textures(base, mr, normal, emissive),
           base = mm.color,
           emissive = [mm.emissive[0], mm.emissive[1], mm.emissive[2], 0],
           params = [mm.metallic, mm.roughness, mm.normal_scale, normal != self.flat.view ? 1 : 0],
@@ -1482,10 +1504,56 @@ impl Render3D {
     ret .Ok(g);
   }
 
+  // The first of four slots holding a material's textures, `base`,
+  // `metal_rough`, `normal` and `emissive`, in the array path tracing
+  // reads, or 0, the plain textures, when it's full.
+  trace_textures(u64 base, u64 metal_rough, u64 normal, u64 emissive) num {
+    num first = 0;
+    if self.traced_free.len() > 0 {
+      first = self.traced_free.pop();
+    } elif self.traced_views.len() + 4 <= MAX_TRACED_TEXTURES {
+      first = self.traced_views.len();
+      num k = 0;
+      for k < 4 {
+        self.traced_views.push(0);
+        k += 1;
+      }
+    } else {
+      ret 0;
+    }
+    u64[4] views = [base, metal_rough, normal, emissive];
+    num k = 0;
+    for k < 4 {
+      self.traced_views.set(first + k, views[k]);
+      k += 1;
+    }
+    self.traced_version += 1;
+    ret first;
+  }
+
+  // Gives the four slots from `first` back, pointing them at the plain
+  // textures until they're used again.
+  untrace_textures(num first) {
+    if first <= 0 {
+      ret;
+    }
+    u64[4] plain = [self.white.view, self.white.view, self.flat.view, self.white.view];
+    num k = 0;
+    for k < 4 {
+      self.traced_views.set(first + k, plain[k]);
+      k += 1;
+    }
+    self.traced_free.push(first);
+    self.traced_version += 1;
+  }
+
   // Frees model `g` once the GPU is done with the frames drawing it.
   unload_gpu_model(GpuModel* g) {
     for mesh : g.meshes {
       self.unload_gpu(mesh);
+    }
+    for mat : g.materials {
+      self.untrace_textures(mat.traced);
     }
     VkContext* c = self.ctx;
     Render3D* me = self;
@@ -2167,7 +2235,16 @@ impl Render3D {
   pub record_reference_trace() {
     self.upload_frame();
     VkContext* c = self.ctx;
-    self.reference.record_trace(self.frame_sets[c.slot()], self.scene_changed());
+    self.reference.record_trace(
+      self.frame_sets[c.slot()],
+      self.scene_changed(),
+      TracedTextures{
+        views = self.traced_views.data,
+        count = self.traced_views.len(),
+        sampler = self.sampler,
+        version = self.traced_version,
+      }
+    );
   }
 
   // Records, in the pass being recorded, the light path tracing gathered,
@@ -2384,6 +2461,7 @@ impl Render3D {
     if part.material >= 0 {
       GpuMaterial mat = g.materials.get(part.material);
       d.set = mat.set;
+      d.textures = [mat.traced as f32, mat.params[2], mat.params[3], 0];
       d.data.base = mat.base;
       d.data.emissive = mat.emissive;
       d.data.params = mat.params;
@@ -2516,15 +2594,15 @@ impl Render3D {
             triangle_count = m.index_count / 3,
           },
           &d.data.model[0],
-          trace_surface(&d.data)
+          trace_surface(&d.data, d.textures)
         );
         bent_slot += 1;
       } else {
-        self.accel.instance(m.blas, &d.data.model[0], trace_surface(&d.data));
+        self.accel.instance(m.blas, &d.data.model[0], trace_surface(&d.data, d.textures));
       }
     }
     for v : self.virtual_draws {
-      self.accel.instance(v.mesh.blas, &v.data.model[0], trace_surface(&v.data));
+      self.accel.instance(v.mesh.blas, &v.data.model[0], trace_surface(&v.data, [0, 0, 0, 0]));
     }
     u64 top = self.accel.prepare();
     if top == 0 {
@@ -2909,6 +2987,8 @@ impl Render3D {
       self.reference.free();
     }
     free(self.last_scene);
+    self.traced_views.free();
+    self.traced_free.free();
     c.free_buffer(&self.cluster_counts);
     c.free_buffer(&self.cluster_lists);
     c.free_buffer(&self.probe_buffer);
@@ -3097,7 +3177,7 @@ impl Render3D as Scene3D {
   }
 
   pub path_trace(flag on) flag {
-    if on && self.accel == nil {
+    if on && (self.accel == nil || !self.ctx.caps.texture_arrays) {
       ret false;
     }
     if on && self.reference == nil {

@@ -19,6 +19,18 @@ const u32 MOST_BOUNCES = 12;
 pub const num MOST_PATHS = 65536;
 // Bytes a pixel's gathered light takes: four floats.
 const num PIXEL_BYTES = 16;
+// Textures path tracing reads at most, four a material, as
+// `pathtrace.comp` has them.
+pub const num MAX_TRACED_TEXTURES = 1024;
+
+// Every material's textures as path tracing reads them: `count` image
+// views, all read through `sampler`, and how many times they changed.
+pub compound TracedTextures {
+  u64* views;
+  num count;
+  u64 sampler;
+  num version;
+}
 
 compound ReferencePush {
   u32[4] info;
@@ -28,11 +40,13 @@ compound ReferencePush {
 pub compound Reference {
   VkContext* ctx;
   // A set a frame slot pointing at the gathered light, for the tracer and
-  // the pass drawing it.
+  // the pass drawing it, and at every material's textures, for the
+  // tracer; and what each slot's set was last pointed at.
   u64 layout;
   u64 pool;
   u64[2] sets;
   u64[2] set_buffers;
+  num[2] set_versions;
   GpuPipeline trace_pipe;
   GpuPipeline draw_pipe;
   GpuBuffer gathered;
@@ -43,29 +57,43 @@ pub compound Reference {
 }
 
 fun reference_descriptors(VkContext* c, Reference* r) flag {
-  VkDescriptorSetLayoutBinding binding = VkDescriptorSetLayoutBinding{
-    binding = 0,
-    descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER,
-    descriptorCount = 1,
-    stageFlags = VK_SHADER_STAGE_COMPUTE_BIT | VK_SHADER_STAGE_FRAGMENT_BIT,
-  };
+  VkDescriptorSetLayoutBinding[2] bindings = [
+    VkDescriptorSetLayoutBinding{
+      binding = 0,
+      descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER,
+      descriptorCount = 1,
+      stageFlags = VK_SHADER_STAGE_COMPUTE_BIT | VK_SHADER_STAGE_FRAGMENT_BIT,
+    },
+    VkDescriptorSetLayoutBinding{
+      binding = 1,
+      descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER,
+      descriptorCount = MAX_TRACED_TEXTURES as u32,
+      stageFlags = VK_SHADER_STAGE_COMPUTE_BIT,
+    }
+  ];
   VkDescriptorSetLayoutCreateInfo info = VkDescriptorSetLayoutCreateInfo{
     sType = VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO,
-    bindingCount = 1,
-    pBindings = &binding,
+    bindingCount = 2,
+    pBindings = &bindings[0],
   };
   if c.vk.CreateDescriptorSetLayout(c.device, &info, nil, &r.layout) != 0 {
     ret false;
   }
-  VkDescriptorPoolSize size = VkDescriptorPoolSize{
-    kind = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER,
-    descriptorCount = FRAMES_IN_FLIGHT as u32,
-  };
+  VkDescriptorPoolSize[2] sizes = [
+    VkDescriptorPoolSize{
+      kind = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER,
+      descriptorCount = FRAMES_IN_FLIGHT as u32,
+    },
+    VkDescriptorPoolSize{
+      kind = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER,
+      descriptorCount = (FRAMES_IN_FLIGHT* MAX_TRACED_TEXTURES) as u32,
+    }
+  ];
   VkDescriptorPoolCreateInfo pool_info = VkDescriptorPoolCreateInfo{
     sType = VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO,
     maxSets = FRAMES_IN_FLIGHT as u32,
-    poolSizeCount = 1,
-    pPoolSizes = &size,
+    poolSizeCount = 2,
+    pPoolSizes = &sizes[0],
   };
   if c.vk.CreateDescriptorPool(c.device, &pool_info, nil, &r.pool) != 0 {
     ret false;
@@ -164,6 +192,38 @@ impl Reference {
     ret self.gathered.buffer;
   }
 
+  // Points this frame slot's set at `textures` when they changed since it
+  // last was, every slot past them at the first. The slot's set is free to
+  // change: the frames that used it before are done.
+  use_textures(TracedTextures textures) {
+    VkContext* c = self.ctx;
+    num slot = c.slot();
+    if self.set_versions[slot] == textures.version || textures.count == 0 {
+      ret;
+    }
+    VkDescriptorImageInfo* infos = malloc(MAX_TRACED_TEXTURES * sizeof(VkDescriptorImageInfo));
+    defer free(infos);
+    num i = 0;
+    for i < MAX_TRACED_TEXTURES {
+      infos[i] = VkDescriptorImageInfo{
+        sampler = textures.sampler,
+        imageView = textures.views[i < textures.count ? i : 0],
+        imageLayout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL,
+      };
+      i += 1;
+    }
+    VkWriteDescriptorSet w = VkWriteDescriptorSet{
+      sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET,
+      dstSet = self.sets[slot],
+      dstBinding = 1,
+      descriptorCount = MAX_TRACED_TEXTURES as u32,
+      descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER,
+      pImageInfo = infos,
+    };
+    c.vk.UpdateDescriptorSets(c.device, 1, &w, 0, nil);
+    self.set_versions[slot] = textures.version;
+  }
+
   // This frame slot's set, pointed at the gathered light.
   slot_set() u64 {
     VkContext* c = self.ctx;
@@ -189,10 +249,10 @@ impl Reference {
   }
 
   // Records, in the compute pass being recorded, one more path a pixel
-  // through frame set `frame_set`, starting again when the scene or camera
-  // `changed` since last frame. Nothing once every pixel has gathered
-  // `MOST_PATHS`.
-  pub record_trace(u64 frame_set, flag changed) {
+  // through frame set `frame_set`, materials reading `textures`, starting
+  // again when the scene or camera `changed` since last frame. Nothing once
+  // every pixel has gathered `MOST_PATHS`.
+  pub record_trace(u64 frame_set, flag changed, TracedTextures textures) {
     if changed {
       self.paths = 0;
     }
@@ -200,6 +260,7 @@ impl Reference {
       ret;
     }
     VkContext* c = self.ctx;
+    self.use_textures(textures);
     ReferencePush push = ReferencePush{
       info = [self.width, self.height, self.paths as u32, MOST_BOUNCES],
       params = [FOG_FORWARD, 0, 0, 0]

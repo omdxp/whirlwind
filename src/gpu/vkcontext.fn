@@ -280,6 +280,8 @@ fun query_caps(VkContext* c) {
     v12.features[VK12_FEATURE_BUFFER_DEVICE_ADDRESS] == VK_TRUE;
   // Clusters are drawn by mesh shaders alone, with no task shader.
   c.caps.mesh_shader = has_mesh && mesh.meshShader == VK_TRUE;
+  c.caps.texture_arrays = features.features[VK_FEATURE_SHADER_SAMPLED_IMAGE_ARRAY_DYNAMIC_INDEXING] == VK_TRUE &&
+    v12.features[VK12_FEATURE_SHADER_SAMPLED_IMAGE_ARRAY_NON_UNIFORM_INDEXING] == VK_TRUE;
   if c.caps.mesh_shader {
     VkPhysicalDeviceMeshShaderPropertiesEXT limits = VkPhysicalDeviceMeshShaderPropertiesEXT{
       sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_MESH_SHADER_PROPERTIES_EXT,
@@ -360,6 +362,12 @@ fun create_device(VkContext* c) Result<flag, str> {
   if meshes {
     mesh.pNext = v12.pNext;
     v12.pNext = &mesh;
+  }
+  // Path tracing, on the ray query path, reads each hit's textures from
+  // one array.
+  if ray && c.caps.texture_arrays {
+    features.features[VK_FEATURE_SHADER_SAMPLED_IMAGE_ARRAY_DYNAMIC_INDEXING] = VK_TRUE;
+    v12.features[VK12_FEATURE_SHADER_SAMPLED_IMAGE_ARRAY_NON_UNIFORM_INDEXING] = VK_TRUE;
   }
   if ray {
     v12.features[VK12_FEATURE_BUFFER_DEVICE_ADDRESS] = VK_TRUE;
