@@ -307,6 +307,12 @@ shaped from tiling Perlin-Worley noise, marched for the camera at half
 the frame's size, lit by the sun through the cloud in its way with light
 scattered many times approximated in octaves, and drifting with the wind.
 They shade the ground, and everything lit by the sky sees them.
+The sea (`Scene3D.draw_ocean`, `ww ocean`) is waves simulated on the GPU
+every frame after Tessendorf, a Phillips spectrum for the wind summed by
+FFTs, as tall as a sea that wind raises, choppy, and foaming on as much of
+it as whitecaps cover at sea in that wind. A grid round the camera moved
+by them is drawn as any surface, with each pixel's slopes and their spread
+for roughness far off, and traced by rays, so the reference sees it too.
 Where rays are traced, the world can also be path traced as a reference
 to check the drawn picture against (`Scene3D.path_trace`, `ww world
 -reference`, `ww gi -reference`): `reference_vk` adds one path a pixel each

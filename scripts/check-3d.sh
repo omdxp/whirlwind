@@ -52,6 +52,12 @@ scene gi -frames 120 $fallback -shot gi-fallback.png
 scene gi -fog -frames 120 -shot gi-fog.png
 scene gi -fog -frames 120 $fallback -shot gi-fog-fallback.png
 
+# The sea under a 10 m/s wind, held still, and under a 16 m/s wind at
+# sunset, moving, with whitecaps.
+scene ocean -still -frames 16 -shot ocean.png
+scene ocean -still -frames 16 $fallback -shot ocean-fallback.png
+scene ocean -wind 16 -time 18.5 -clouds 0.5 -frames 24 -shot ocean-storm.png
+
 # Streamed ground flown over fast, so cells load and free; and walked.
 scene openworld -cooked fun-out/boulder.wwv -speed 600 -frames 32 -shot openworld.png
 scene openworld -cooked fun-out/boulder.wwv -speed 600 -frames 32 $fallback -shot openworld-fallback.png
@@ -63,6 +69,7 @@ scene world -model fun-out/lantern.wwm -time 19.3 -reference -frames 32 -shot wo
 scene world -polished -time 15 -reference -frames 32 -shot polished-reference.png
 scene gi -reference -frames 64 -shot gi-reference.png
 scene gi -fog -reference -frames 64 -shot gi-fog-reference.png
+scene ocean -still -reference -frames 24 -shot ocean-reference.png
 
 "$ww" check picture *.png
 
@@ -77,6 +84,7 @@ same lights.png lights-fallback.png 0.01
 same dense.png dense-expanded.png 0.01
 same dense.png dense-fallback.png 0.01
 same openworld.png openworld-fallback.png 0.01
+same ocean.png ocean-fallback.png 0.02
 same gi.png gi-fallback.png 0.08
 same gi-fog.png gi-fog-fallback.png 0.08
 
@@ -87,6 +95,7 @@ same world.png world-reference.png 0.1
 same polished.png polished-reference.png 0.1
 same gi.png gi-reference.png 0.1
 same gi-fog.png gi-fog-reference.png 0.1
+same ocean.png ocean-reference.png 0.1
 if "$ww" check same world.png noon.png -within 0.1 > /dev/null; then
   echo "golden hour and noon passed for the same picture"
   exit 1

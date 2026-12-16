@@ -1,0 +1,720 @@
+// The sea: waves simulated on the GPU every frame as `ocean.glsl`
+// describes, FFTs over a tile that repeats, its results written to two
+// images with every smaller level made from the one above, then a grid of
+// vertices round the camera moved by them, which the sea is drawn with and
+// rays trace.
+
+use vkcontext;
+use vkpipeline;
+use shaders;
+use ..vulkan.vk;
+use std.result;
+use std.c.mem;
+use std.math;
+
+// As `ocean.glsl` has them: waves along the tile's side, and vertices
+// along the grid's.
+const num OCEAN_N = 256;
+const num OCEAN_GRID = 257;
+// The tile's size, in metres, and its levels of detail down to a texel.
+const f32 OCEAN_TILE = 256;
+const num OCEAN_LEVELS = 9;
+// How far the grid reaches from the camera each way, in metres.
+const f32 OCEAN_REACH = 6000;
+// How choppy crests are, how tall the waves stand against the spectrum's
+// own, and how fast foam fades, a share a second.
+const f32 OCEAN_CHOP = 1.3;
+// How far the surface's stretching spreads, per unit of choppiness, for a
+// spectrum this tall: about the same whatever the wind, as worked out
+// from the spectrum.
+const f32 OCEAN_STRETCH_SPREAD = 0.13;
+const f32 OCEAN_TALL = 0.001;
+const f32 OCEAN_FOAM_FADE = 0.6;
+// The light deep water gives back, linear, and its roughness, as
+// `ocean.frag` shades it, for rays meeting it.
+pub const f32[4] OCEAN_WATER = [0.012, 0.045, 0.06, 0.07];
+
+// What every pass takes, as `OceanPush` in `ocean.glsl`, and the grid's
+// place.
+compound OceanPush {
+  f32[4] wind;
+  f32[4] params;
+  f32[4] extra;
+  f32[4] grid;
+}
+
+pub compound Ocean {
+  VkContext* ctx;
+  // The simulation's set: the spectrum, two images to write, the same
+  // sampled, the grid's vertices and the third image to write; and the set
+  // the sea is drawn with, the three images sampled.
+  u64 layout;
+  u64 draw_layout;
+  u64 pool;
+  u64 set;
+  u64 draw_set;
+  GpuPipeline update_pipe;
+  GpuPipeline fft_pipe;
+  GpuPipeline finish_pipe;
+  GpuPipeline grid_pipe;
+  GpuPipeline draw_pipe;
+  GpuBuffer spectrum;
+  // How far each point moves with the foam in w, the slopes and
+  // stretches, and the slopes' squares and product, each with a view of
+  // its top level alone for writing.
+  GpuImage waves;
+  GpuImage slopes;
+  GpuImage moments;
+  u64 waves_top;
+  u64 slopes_top;
+  u64 moments_top;
+  u64 sampler;
+  GpuBuffer vertices;
+  GpuBuffer indices;
+  u32 index_count;
+  // This frame's sea: its height, the wind, the time, and the time last
+  // frame, for the foam to fade by.
+  f32 level;
+  f32 wind_x;
+  f32 wind_z;
+  f32 seconds;
+  f32 last_seconds;
+}
+
+// The share of the sea whitecaps cover in a wind of `speed` metres a
+// second, by Monahan and O'Muircheartaigh's fit to what's measured at sea
+// ("Optimal Power-Law Description of Oceanic Whitecap Coverage", 1980):
+// a hundredth at 10 m/s, five at 16. Held to a third.
+pub fun whitecap_cover(f32 speed) f32 {
+  if speed <= 0 {
+    ret 0;
+  }
+  ret min(3.84e-6 * (pow(speed as f64, 3.41) as f32), 0.33);
+}
+
+// The value a normally distributed number falls below with chance `p`,
+// in standard deviations, by Abramowitz and Stegun's rational fit (26.2.23),
+// good to under a thousandth.
+pub fun normal_quantile(f32 p) f32 {
+  f32 q = clamp(p, 1e-6, 1 - 1e-6);
+  flag low = q < 0.5;
+  f32 tail = low ? q : 1 - q;
+  f32 t = sqrt(-2 * (log(tail as f64) as f32));
+  f32 z = t -
+    (2.515517 + 0.802853 * t + 0.010328 * t * t) / (1 + 1.432788 * t + 0.189269 * t * t +
+    0.001308 * t * t * t);
+  ret low ? 0 - z : z;
+}
+
+// The stretching below which the surface foams, so whitecaps cover the
+// share of the sea a wind of `speed` gives: that far below 1 in the
+// stretching's spread. Nothing foams in a calm.
+pub fun foam_threshold(f32 speed) f32 {
+  f32 cover = whitecap_cover(speed);
+  if cover <= 0 {
+    ret -1;
+  }
+  ret 1 + OCEAN_CHOP * OCEAN_STRETCH_SPREAD * normal_quantile(cover);
+}
+
+// A view of `image`'s top level alone.
+fun top_view(VkContext* c, u64 image, u32 format) u64 {
+  VkImageSubresourceRange top = color_range();
+  top.levelCount = 1;
+  VkImageViewCreateInfo info = VkImageViewCreateInfo{
+    sType = VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO,
+    image = image,
+    viewType = VK_IMAGE_VIEW_TYPE_2D,
+    format = format,
+    subresourceRange = top,
+  };
+  u64 view = 0;
+  if c.vk.CreateImageView(c.device, &info, nil, &view) != 0 {
+    ret 0;
+  }
+  ret view;
+}
+
+fun ocean_descriptors(VkContext* c, Ocean* o) flag {
+  u32[7] kinds = [
+    VK_DESCRIPTOR_TYPE_STORAGE_BUFFER,
+    VK_DESCRIPTOR_TYPE_STORAGE_IMAGE,
+    VK_DESCRIPTOR_TYPE_STORAGE_IMAGE,
+    VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER,
+    VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER,
+    VK_DESCRIPTOR_TYPE_STORAGE_BUFFER,
+    VK_DESCRIPTOR_TYPE_STORAGE_IMAGE
+  ];
+  VkDescriptorSetLayoutBinding[7] bindings;
+  num b = 0;
+  for b < 7 {
+    bindings[b] = VkDescriptorSetLayoutBinding{
+      binding = b as u32,
+      descriptorType = kinds[b],
+      descriptorCount = 1,
+      stageFlags = VK_SHADER_STAGE_COMPUTE_BIT,
+    };
+    b += 1;
+  }
+  VkDescriptorSetLayoutCreateInfo info = VkDescriptorSetLayoutCreateInfo{
+    sType = VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO,
+    bindingCount = 7,
+    pBindings = &bindings[0],
+  };
+  VkDescriptorSetLayoutBinding[3] drawn;
+  b = 0;
+  for b < 3 {
+    drawn[b] = VkDescriptorSetLayoutBinding{
+      binding = b as u32,
+      descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER,
+      descriptorCount = 1,
+      stageFlags = VK_SHADER_STAGE_FRAGMENT_BIT,
+    };
+    b += 1;
+  }
+  VkDescriptorSetLayoutCreateInfo draw_info = VkDescriptorSetLayoutCreateInfo{
+    sType = VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO,
+    bindingCount = 3,
+    pBindings = &drawn[0],
+  };
+  if c.vk.CreateDescriptorSetLayout(c.device, &info, nil, &o.layout) != 0 ||
+    c.vk.CreateDescriptorSetLayout(c.device, &draw_info, nil, &o.draw_layout) != 0 {
+    ret false;
+  }
+  VkDescriptorPoolSize[3] sizes = [
+    VkDescriptorPoolSize{kind = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, descriptorCount = 2},
+    VkDescriptorPoolSize{kind = VK_DESCRIPTOR_TYPE_STORAGE_IMAGE, descriptorCount = 3},
+    VkDescriptorPoolSize{kind = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, descriptorCount = 5}
+  ];
+  VkDescriptorPoolCreateInfo pool_info = VkDescriptorPoolCreateInfo{
+    sType = VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO,
+    maxSets = 2,
+    poolSizeCount = 3,
+    pPoolSizes = &sizes[0],
+  };
+  if c.vk.CreateDescriptorPool(c.device, &pool_info, nil, &o.pool) != 0 {
+    ret false;
+  }
+  u64[2] layouts = [o.layout, o.draw_layout];
+  u64[2] sets = [0, 0];
+  VkDescriptorSetAllocateInfo alloc = VkDescriptorSetAllocateInfo{
+    sType = VK_STRUCTURE_TYPE_DESCRIPTOR_SET_ALLOCATE_INFO,
+    descriptorPool = o.pool,
+    descriptorSetCount = 2,
+    pSetLayouts = &layouts[0],
+  };
+  if c.vk.AllocateDescriptorSets(c.device, &alloc, &sets[0]) != 0 {
+    ret false;
+  }
+  o.set = sets[0];
+  o.draw_set = sets[1];
+  VkDescriptorBufferInfo[2] buffers = [
+    VkDescriptorBufferInfo{buffer = o.spectrum.buffer, offset = 0, range = VK_WHOLE_SIZE},
+    VkDescriptorBufferInfo{buffer = o.vertices.buffer, offset = 0, range = VK_WHOLE_SIZE}
+  ];
+  VkDescriptorImageInfo[6] images = [
+    VkDescriptorImageInfo{imageView = o.waves_top, imageLayout = VK_IMAGE_LAYOUT_GENERAL},
+    VkDescriptorImageInfo{imageView = o.slopes_top, imageLayout = VK_IMAGE_LAYOUT_GENERAL},
+    VkDescriptorImageInfo{
+      sampler = o.sampler,
+      imageView = o.waves.view,
+      imageLayout = VK_IMAGE_LAYOUT_GENERAL,
+    },
+    VkDescriptorImageInfo{
+      sampler = o.sampler,
+      imageView = o.slopes.view,
+      imageLayout = VK_IMAGE_LAYOUT_GENERAL,
+    },
+    VkDescriptorImageInfo{imageView = o.moments_top, imageLayout = VK_IMAGE_LAYOUT_GENERAL},
+    VkDescriptorImageInfo{
+      sampler = o.sampler,
+      imageView = o.moments.view,
+      imageLayout = VK_IMAGE_LAYOUT_GENERAL,
+    }
+  ];
+  // The simulation's bindings, then the drawn set's: waves, slopes and
+  // moments, sampled.
+  num[3] drawn_images = [2, 3, 5];
+  VkWriteDescriptorSet[10] writes;
+  num w = 0;
+  for w < 7 {
+    writes[w] = VkWriteDescriptorSet{
+      sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET,
+      dstSet = o.set,
+      dstBinding = w as u32,
+      descriptorCount = 1,
+      descriptorType = kinds[w],
+    };
+    if w == 0 || w == 5 {
+      writes[w].pBufferInfo = &buffers[w == 0 ? 0 : 1];
+    } elif w == 6 {
+      writes[w].pImageInfo = &images[4];
+    } else {
+      writes[w].pImageInfo = &images[w - 1];
+    }
+    w += 1;
+  }
+  for w < 10 {
+    writes[w] = VkWriteDescriptorSet{
+      sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET,
+      dstSet = o.draw_set,
+      dstBinding = (w - 7) as u32,
+      descriptorCount = 1,
+      descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER,
+      pImageInfo = &images[drawn_images[w - 7]],
+    };
+    w += 1;
+  }
+  c.vk.UpdateDescriptorSets(c.device, 10, &writes[0], 0, nil);
+  ret true;
+}
+
+// The grid's triangles, two a cell, the same every frame.
+fun grid_indices(VkContext* c, Ocean* o) flag {
+  num cells = OCEAN_GRID - 1;
+  num count = cells * cells * 6;
+  u32* idx = malloc(count * 4);
+  defer free(idx);
+  num at = 0;
+  num z = 0;
+  for z < cells {
+    num x = 0;
+    for x < cells {
+      u32 a = (z * OCEAN_GRID + x) as u32;
+      u32 b = a + 1;
+      u32 d = a + OCEAN_GRID as u32;
+      u32 e = d + 1;
+      for v : [a, d, b, b, d, e] {
+        idx[at] = v;
+        at += 1;
+      }
+      x += 1;
+    }
+    z += 1;
+  }
+  let made = c.upload_buffer(
+    idx as raw*,
+    (count * 4) as u64,
+    c.build_input_usage(VK_BUFFER_USAGE_INDEX_BUFFER_BIT)
+  );
+  if made.is_err() {
+    ret false;
+  }
+  o.indices = made.unwrap();
+  o.index_count = count as u32;
+  ret true;
+}
+
+// The two images, cleared, left in the general layout, written by compute
+// and blits and sampled; and the sampler wrapping round the tile.
+fun ocean_images(VkContext* c, Ocean* o) flag {
+  u32 usage = VK_IMAGE_USAGE_STORAGE_BIT | VK_IMAGE_USAGE_SAMPLED_BIT |
+    VK_IMAGE_USAGE_TRANSFER_SRC_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT;
+  let waves = c.create_image(
+    OCEAN_N as u32,
+    OCEAN_N as u32,
+    VK_FORMAT_R16G16B16A16_SFLOAT,
+    OCEAN_LEVELS as u32,
+    usage,
+    VK_IMAGE_ASPECT_COLOR_BIT
+  );
+  let slopes = c.create_image(
+    OCEAN_N as u32,
+    OCEAN_N as u32,
+    VK_FORMAT_R16G16B16A16_SFLOAT,
+    OCEAN_LEVELS as u32,
+    usage,
+    VK_IMAGE_ASPECT_COLOR_BIT
+  );
+  let moments = c.create_image(
+    OCEAN_N as u32,
+    OCEAN_N as u32,
+    VK_FORMAT_R16G16B16A16_SFLOAT,
+    OCEAN_LEVELS as u32,
+    usage,
+    VK_IMAGE_ASPECT_COLOR_BIT
+  );
+  if waves.is_ok() {
+    o.waves = waves.unwrap();
+  }
+  if slopes.is_ok() {
+    o.slopes = slopes.unwrap();
+  }
+  if moments.is_ok() {
+    o.moments = moments.unwrap();
+  }
+  if waves.is_err() || slopes.is_err() || moments.is_err() {
+    ret false;
+  }
+  o.waves_top = top_view(c, o.waves.image, VK_FORMAT_R16G16B16A16_SFLOAT);
+  o.slopes_top = top_view(c, o.slopes.image, VK_FORMAT_R16G16B16A16_SFLOAT);
+  o.moments_top = top_view(c, o.moments.image, VK_FORMAT_R16G16B16A16_SFLOAT);
+  if o.waves_top == 0 || o.slopes_top == 0 || o.moments_top == 0 {
+    ret false;
+  }
+  raw* cmd = c.run_once_begin();
+  VkImageSubresourceRange all = color_range();
+  all.levelCount = OCEAN_LEVELS as u32;
+  f32[4] none = [0, 0, 0, 0];
+  for image : [o.waves.image, o.slopes.image, o.moments.image] {
+    c.image_barrier(
+      cmd,
+      image,
+      all,
+      VK_IMAGE_LAYOUT_UNDEFINED,
+      VK_IMAGE_LAYOUT_GENERAL,
+      0,
+      VK_ACCESS_TRANSFER_WRITE_BIT,
+      VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT,
+      VK_PIPELINE_STAGE_TRANSFER_BIT
+    );
+    c.vk.CmdClearColorImage(cmd, image, VK_IMAGE_LAYOUT_GENERAL, &none[0], 1, &all);
+  }
+  c.memory_barrier(
+    cmd,
+    VK_ACCESS_TRANSFER_WRITE_BIT,
+    VK_ACCESS_SHADER_READ_BIT | VK_ACCESS_SHADER_WRITE_BIT,
+    VK_PIPELINE_STAGE_TRANSFER_BIT,
+    VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT | VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT
+  );
+  c.run_once_end(cmd);
+  VkSamplerCreateInfo info = VkSamplerCreateInfo{
+    sType = VK_STRUCTURE_TYPE_SAMPLER_CREATE_INFO,
+    magFilter = VK_FILTER_LINEAR,
+    minFilter = VK_FILTER_LINEAR,
+    mipmapMode = VK_SAMPLER_MIPMAP_MODE_LINEAR,
+    addressModeU = VK_SAMPLER_ADDRESS_MODE_REPEAT,
+    addressModeV = VK_SAMPLER_ADDRESS_MODE_REPEAT,
+    addressModeW = VK_SAMPLER_ADDRESS_MODE_REPEAT,
+    maxAnisotropy = 1,
+    maxLod = OCEAN_LEVELS as f32,
+  };
+  ret c.vk.CreateSampler(c.device, &info, nil, &o.sampler) == 0;
+}
+
+// Sets up the sea on `c`, drawn after the frame's set (`frame_layout`)
+// and a material's (`material_layout`), tracing reflections and shadows
+// when `traced`.
+pub fun ocean_new(VkContext* c, u64 frame_layout, u64 material_layout, flag traced) Result<Ocean*, str> {
+  Ocean* o = malloc(sizeof(Ocean));
+  memset(o, 0, sizeof(Ocean));
+  o.ctx = c;
+  let spectrum = c.device_buffer(
+    (OCEAN_N * OCEAN_N * 2 * 16) as u64,
+    VK_BUFFER_USAGE_STORAGE_BUFFER_BIT
+  );
+  let vertices = c.device_buffer(
+    (OCEAN_GRID * OCEAN_GRID * 8 * 4) as u64,
+    c.build_input_usage(VK_BUFFER_USAGE_STORAGE_BUFFER_BIT | VK_BUFFER_USAGE_VERTEX_BUFFER_BIT)
+  );
+  if spectrum.is_ok() {
+    o.spectrum = spectrum.unwrap();
+  }
+  if vertices.is_ok() {
+    o.vertices = vertices.unwrap();
+  }
+  if spectrum.is_err() || vertices.is_err() || !ocean_images(c, o) || !grid_indices(c, o) {
+    o.free();
+    ret .Err("no GPU memory for the sea");
+  }
+  if !ocean_descriptors(c, o) {
+    o.free();
+    ret .Err("could not set up the sea's descriptors");
+  }
+  u64[1] layouts = [o.layout];
+  u32 push = sizeof(OceanPush) as u32;
+  let up = gpu_compute_new(
+    c,
+    &OCEAN_UPDATE_COMP_SPV[0],
+    OCEAN_UPDATE_COMP_SPV_WORDS,
+    push,
+    &layouts[0],
+    1
+  );
+  let fp = gpu_compute_new(
+    c,
+    &OCEAN_FFT_COMP_SPV[0],
+    OCEAN_FFT_COMP_SPV_WORDS,
+    push,
+    &layouts[0],
+    1
+  );
+  let np = gpu_compute_new(
+    c,
+    &OCEAN_FINISH_COMP_SPV[0],
+    OCEAN_FINISH_COMP_SPV_WORDS,
+    push,
+    &layouts[0],
+    1
+  );
+  let gp = gpu_compute_new(
+    c,
+    &OCEAN_GRID_COMP_SPV[0],
+    OCEAN_GRID_COMP_SPV_WORDS,
+    push,
+    &layouts[0],
+    1
+  );
+  VkVertexInputAttributeDescription[3] attrs = [
+    vertex_attr(0, VK_FORMAT_R32G32B32_SFLOAT, 0),
+    vertex_attr(1, VK_FORMAT_R32G32B32_SFLOAT, 12),
+    vertex_attr(2, VK_FORMAT_R32G32_SFLOAT, 24)
+  ];
+  PipelineDesc d = PipelineDesc{
+    vert = &OCEAN_VERT_SPV[0],
+    vert_words = OCEAN_VERT_SPV_WORDS,
+    frag = traced ? &OCEAN_FRAG_RQ_SPV[0] : &OCEAN_FRAG_SPV[0],
+    frag_words = traced ? OCEAN_FRAG_RQ_SPV_WORDS : OCEAN_FRAG_SPV_WORDS,
+    stride = 32,
+    attrs = &attrs[0],
+    attr_count = 3,
+    set_layouts = [frame_layout, material_layout, o.draw_layout, 0],
+    set_count = 3,
+    depth = true,
+    color_format = HDR_FORMAT,
+  };
+  let dp = gpu_pipeline_build(c, &d);
+  if up.is_ok() {
+    o.update_pipe = up.unwrap();
+  }
+  if fp.is_ok() {
+    o.fft_pipe = fp.unwrap();
+  }
+  if np.is_ok() {
+    o.finish_pipe = np.unwrap();
+  }
+  if gp.is_ok() {
+    o.grid_pipe = gp.unwrap();
+  }
+  if dp.is_ok() {
+    o.draw_pipe = dp.unwrap();
+  }
+  if up.is_err() || fp.is_err() || np.is_err() || gp.is_err() || dp.is_err() {
+    o.free();
+    ret .Err("could not build the sea's passes");
+  }
+  ret .Ok(o);
+}
+
+impl Ocean {
+  // This frame's sea: at height `level`, waves raised by `wind` (x and z,
+  // metres a second), `seconds` into their motion.
+  pub set(f32 level, f32 wind_x, f32 wind_z, f32 seconds) {
+    self.level = level;
+    self.wind_x = wind_x;
+    self.wind_z = wind_z;
+    self.seconds = seconds;
+  }
+
+  // The images with every level, sampled: the slopes, the waves with the
+  // foam in w, and the slopes' moments, for rays meeting the sea to read.
+  pub slopes_view() u64 {
+    ret self.slopes.view;
+  }
+
+  pub waves_view() u64 {
+    ret self.waves.view;
+  }
+
+  pub moments_view() u64 {
+    ret self.moments.view;
+  }
+
+  // The grid's vertices, for the render graph and the traced scene.
+  pub vertex_buffer() u64 {
+    ret self.vertices.buffer;
+  }
+
+  // What rays trace of the sea: its vertices and triangles.
+  pub vertex_address() u64 {
+    ret self.ctx.address(&self.vertices);
+  }
+
+  pub index_address() u64 {
+    ret self.ctx.address(&self.indices);
+  }
+
+  pub vertex_count() u32 {
+    ret (OCEAN_GRID* OCEAN_GRID) as u32;
+  }
+
+  pub triangle_count() u32 {
+    ret self.index_count / 3;
+  }
+
+  push_for(f32 eye_x, f32 eye_z, f32 pass) OceanPush {
+    f32 since = self.seconds - self.last_seconds;
+    ret OceanPush{
+      wind = [self.wind_x, self.wind_z, OCEAN_TILE, self.seconds],
+      params = [OCEAN_CHOP, OCEAN_TALL, OCEAN_FOAM_FADE, pass],
+      extra = [clamp(since, 0, 1), foam_threshold(
+        sqrt(self.wind_x * self.wind_x + self.wind_z * self.wind_z)
+        ), 0, 0],
+      grid = [eye_x, eye_z, self.level, OCEAN_REACH]
+    };
+  }
+
+  // Every level of `image` below the top made from the one above it.
+  smaller_levels(raw* cmd, u64 image) {
+    VkContext* c = self.ctx;
+    i32 size = OCEAN_N as i32;
+    num level = 1;
+    for level < OCEAN_LEVELS {
+      VkImageBlit blit = VkImageBlit{
+        srcSubresource = VkImageSubresourceLayers{
+          aspectMask = VK_IMAGE_ASPECT_COLOR_BIT,
+          mipLevel = (level - 1) as u32,
+          baseArrayLayer = 0,
+          layerCount = 1,
+        },
+        dstSubresource = VkImageSubresourceLayers{
+          aspectMask = VK_IMAGE_ASPECT_COLOR_BIT,
+          mipLevel = level as u32,
+          baseArrayLayer = 0,
+          layerCount = 1,
+        },
+      };
+      blit.srcOffsets[1] = VkOffset3D{x = size, y = size, z = 1};
+      blit.dstOffsets[1] = VkOffset3D{x = size / 2, y = size / 2, z = 1};
+      c.vk.CmdBlitImage(
+        cmd,
+        image,
+        VK_IMAGE_LAYOUT_GENERAL,
+        image,
+        VK_IMAGE_LAYOUT_GENERAL,
+        1,
+        &blit,
+        VK_FILTER_LINEAR
+      );
+      c.memory_barrier(
+        cmd,
+        VK_ACCESS_TRANSFER_WRITE_BIT,
+        VK_ACCESS_TRANSFER_READ_BIT,
+        VK_PIPELINE_STAGE_TRANSFER_BIT,
+        VK_PIPELINE_STAGE_TRANSFER_BIT
+      );
+      size = size / 2;
+      level += 1;
+    }
+  }
+
+  // Records, in the compute pass being recorded, this frame's waves round
+  // a camera at `eye_x`, `eye_z`: the spectrum moved on, its FFTs along
+  // rows then down columns, the images written and their smaller levels
+  // made, then the grid of vertices moved by them.
+  pub record_simulate(f32 eye_x, f32 eye_z) {
+    VkContext* c = self.ctx;
+    raw* cmd = c.cmd();
+    u32 groups = (OCEAN_N / 8) as u32;
+    OceanPush push = self.push_for(eye_x, eye_z, 0);
+    self.update_pipe.bind(c);
+    self.update_pipe.bind_set_at(c, 0, self.set);
+    self.update_pipe.push(c, &push);
+    c.vk.CmdDispatch(cmd, groups, groups, 1);
+    u32 rw = VK_ACCESS_SHADER_WRITE_BIT;
+    u32 rr = VK_ACCESS_SHADER_READ_BIT | VK_ACCESS_SHADER_WRITE_BIT;
+    u32 cs = VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT;
+    c.memory_barrier(cmd, rw, rr, cs, cs);
+    for pass : [0, 1] {
+      OceanPush along = self.push_for(eye_x, eye_z, pass as f32);
+      self.fft_pipe.bind(c);
+      self.fft_pipe.bind_set_at(c, 0, self.set);
+      self.fft_pipe.push(c, &along);
+      c.vk.CmdDispatch(cmd, OCEAN_N as u32, 1, 1);
+      c.memory_barrier(cmd, rw, rr, cs, cs);
+    }
+    self.finish_pipe.bind(c);
+    self.finish_pipe.bind_set_at(c, 0, self.set);
+    self.finish_pipe.push(c, &push);
+    c.vk.CmdDispatch(cmd, groups, groups, 1);
+    c.memory_barrier(
+      cmd,
+      rw,
+      VK_ACCESS_TRANSFER_READ_BIT | VK_ACCESS_TRANSFER_WRITE_BIT,
+      cs,
+      VK_PIPELINE_STAGE_TRANSFER_BIT
+    );
+    self.smaller_levels(cmd, self.waves.image);
+    self.smaller_levels(cmd, self.slopes.image);
+    self.smaller_levels(cmd, self.moments.image);
+    c.memory_barrier(
+      cmd,
+      VK_ACCESS_TRANSFER_WRITE_BIT,
+      VK_ACCESS_SHADER_READ_BIT,
+      VK_PIPELINE_STAGE_TRANSFER_BIT,
+      cs | VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT
+    );
+    u32 grid_groups = ((OCEAN_GRID + 7) / 8) as u32;
+    self.grid_pipe.bind(c);
+    self.grid_pipe.bind_set_at(c, 0, self.set);
+    self.grid_pipe.push(c, &push);
+    c.vk.CmdDispatch(cmd, grid_groups, grid_groups, 1);
+    self.last_seconds = self.seconds;
+  }
+
+  // Records, in the pass being recorded, the sea drawn through frame set
+  // `frame_set` with material set `material_set`.
+  pub record_draw(u64 frame_set, u64 material_set) {
+    VkContext* c = self.ctx;
+    raw* cmd = c.cmd();
+    self.draw_pipe.bind(c);
+    self.draw_pipe.bind_set_at(c, 0, frame_set);
+    self.draw_pipe.bind_set_at(c, 1, material_set);
+    self.draw_pipe.bind_set_at(c, 2, self.draw_set);
+    u64 offset = 0;
+    c.vk.CmdBindVertexBuffers(cmd, 0, 1, &self.vertices.buffer, &offset);
+    c.vk.CmdBindIndexBuffer(cmd, self.indices.buffer, 0, VK_INDEX_TYPE_UINT32);
+    c.vk.CmdDrawIndexed(cmd, self.index_count, 1, 0, 0, 0);
+  }
+
+  // Frees everything, once the GPU is done with it.
+  pub free() {
+    VkContext* c = self.ctx;
+    c.drain();
+    for pipe : [self.update_pipe, self.fft_pipe, self.finish_pipe, self.grid_pipe, self.draw_pipe] {
+      if pipe.pipeline != 0 {
+        pipe.free(c);
+      }
+    }
+    for buf : [&self.spectrum, &self.vertices, &self.indices] {
+      if buf.buffer != 0 {
+        c.free_buffer(buf);
+      }
+    }
+    for view : [self.waves_top, self.slopes_top, self.moments_top] {
+      if view != 0 {
+        c.vk.DestroyImageView(c.device, view, nil);
+      }
+    }
+    for image : [&self.waves, &self.slopes, &self.moments] {
+      if image.image != 0 {
+        c.free_image(image);
+      }
+    }
+    if self.sampler != 0 {
+      c.vk.DestroySampler(c.device, self.sampler, nil);
+    }
+    if self.pool != 0 {
+      c.vk.DestroyDescriptorPool(c.device, self.pool, nil);
+    }
+    for layout : [self.layout, self.draw_layout] {
+      if layout != 0 {
+        c.vk.DestroyDescriptorSetLayout(c.device, layout, nil);
+      }
+    }
+    free(self);
+  }
+}
+
+test "whitecaps cover a hundredth of the sea at 10 m/s and five at 16, none in a calm" {
+  assert abs(whitecap_cover(10) - 0.0098) < 0.0005, "expected about a hundredth at 10 m/s";
+  assert abs(whitecap_cover(16) - 0.0485) < 0.002, "expected about five hundredths at 16 m/s";
+  assert whitecap_cover(0) == 0 && foam_threshold(0) < 0, "expected no foam in a calm";
+}
+
+test "the normal quantile matches the table" {
+  assert abs(normal_quantile(0.5)) < 0.001, "expected the middle at 0";
+  assert abs(normal_quantile(0.01) + 2.326) < 0.002, "expected a hundredth 2.326 below";
+  assert abs(normal_quantile(0.975) - 1.96) < 0.002, "expected 1.96 above for 0.975";
+  assert foam_threshold(16) > foam_threshold(10), "expected a stronger wind to foam more";
+}

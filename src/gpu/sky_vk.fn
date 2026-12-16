@@ -64,6 +64,9 @@ pub compound Sky {
   GpuImage shape_noise;
   GpuImage detail_noise;
   u64 sampler;
+  // Whether the noise is made: only once there are clouds, the first
+  // frame they're marched.
+  flag noise_made;
 }
 
 fun sky_descriptors(VkContext* c, Sky* s) flag {
@@ -304,7 +307,8 @@ pub fun sky_new(VkContext* c) Result<Sky*, str> {
 
 impl Sky {
   // Works out what gets through, then from it the light scattered more
-  // than once, and the clouds' noise, and waits for them.
+  // than once, and waits for them; the noise volumes are made ready to be
+  // written, the noise itself waiting for the first clouds.
   build_tables() {
     VkContext* c = self.ctx;
     raw* cmd = c.run_once_begin();
@@ -322,19 +326,6 @@ impl Sky {
         VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT
       );
     }
-    c.vk.CmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, self.noise_pipe.pipeline);
-    c.vk.CmdBindDescriptorSets(
-      cmd,
-      VK_PIPELINE_BIND_POINT_COMPUTE,
-      self.noise_pipe.layout,
-      0,
-      1,
-      &self.noise_set,
-      0,
-      nil
-    );
-    u32 groups = (CLOUD_SHAPE_SIZE / 4) as u32;
-    c.vk.CmdDispatch(cmd, groups, groups, groups);
     c.vk.CmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, self.transmittance_pipe.pipeline);
     c.vk.CmdBindDescriptorSets(
       cmd,
@@ -425,6 +416,22 @@ impl Sky {
       VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,
       VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT
     );
+    if clouds[3] > 0.5 && !self.noise_made {
+      // The clouds' noise, made the first frame there are clouds, before
+      // anything reads it.
+      self.noise_pipe.bind(c);
+      self.noise_pipe.bind_set_at(c, 0, self.noise_set);
+      u32 groups = (CLOUD_SHAPE_SIZE / 4) as u32;
+      c.vk.CmdDispatch(c.cmd(), groups, groups, groups);
+      c.memory_barrier(
+        c.cmd(),
+        VK_ACCESS_SHADER_WRITE_BIT,
+        VK_ACCESS_SHADER_READ_BIT,
+        VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,
+        VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT | VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT
+      );
+      self.noise_made = true;
+    }
     if clouds[3] > 0.5 {
       num texels = SKY_VIEW_W * SKY_VIEW_H + CLOUD_SHADOW_SIZE * CLOUD_SHADOW_SIZE;
       self.clouds_pipe.bind(c);

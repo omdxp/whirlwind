@@ -350,6 +350,17 @@ impl VkGfx {
         };
         num skin_pass = self.graph.pass("skinning", bend_meshes);
         self.graph.computes(skin_pass, bent);
+        // The sea's waves, and its surface round the camera moved by them,
+        // for drawing and for the traced scene.
+        num sea = -1;
+        if self.world.ocean_on() {
+          sea = self.graph.buffer("sea", self.world.ocean_vertices());
+          let move_sea = fun() {
+            me.world.record_ocean();
+          };
+          num sea_pass = self.graph.pass("sea", move_sea);
+          self.graph.computes(sea_pass, sea);
+        }
         // The sky the camera sees, gathered from the atmosphere before
         // anything lit by it or showing it.
         self.sky_view = -1;
@@ -386,6 +397,9 @@ impl VkGfx {
             };
             num build_pass = self.graph.pass("acceleration structures", build_structures);
             self.graph.builds_from(build_pass, bent);
+            if sea >= 0 {
+              self.graph.builds_from(build_pass, sea);
+            }
             self.graph.builds(build_pass, scene_structure);
           }
         }
@@ -393,7 +407,7 @@ impl VkGfx {
         // probes or fog volume, and no anti-aliasing, the paths gathered
         // smoothing it instead.
         if self.world.tracing_reference() && scene_structure >= 0 {
-          self.record_reference(hdr, bent, scene_structure, render_w, render_h, scene);
+          self.record_reference(hdr, bent, sea, scene_structure, render_w, render_h, scene);
           sprites_clear = false;
         } else {
           // The clusters of virtual meshes each shadow cascade draws,
@@ -545,6 +559,9 @@ impl VkGfx {
           self.lit_by_sun(world_pass, shadow, kept, scene_structure, false);
           self.graph.draws_from(world_pass, counts);
           self.graph.draws_from(world_pass, bent);
+          if sea >= 0 {
+            self.graph.draws_from(world_pass, sea);
+          }
           self.graph.draws_from(world_pass, lists);
           self.graph.draws_from(world_pass, probe_store);
           self.graph.writes(
@@ -690,9 +707,10 @@ impl VkGfx {
 impl VkGfx {
   // Adds the passes path tracing the world into `hdr`, `width` by
   // `height`: one more path a pixel through the acceleration structure in
-  // `structure`, reading skinned copies as bent into `bent`, then the
-  // average of what each pixel gathered, then the lens into `scene`.
-  record_reference(num hdr, num bent, num structure, u32 width, u32 height, num scene) {
+  // `structure`, reading skinned copies as bent into `bent` and the sea's
+  // surface in `sea` (-1 without one), then the average of what each pixel
+  // gathered, then the lens into `scene`.
+  record_reference(num hdr, num bent, num sea, num structure, u32 width, u32 height, num scene) {
     u64 buffer = self.world.reference_buffer();
     if buffer == 0 {
       ret;
@@ -705,6 +723,9 @@ impl VkGfx {
     num trace_pass = self.graph.pass("path tracing", trace_paths);
     self.lit_by_sun(trace_pass, -1, -1, structure, true);
     self.graph.compute_reads(trace_pass, bent);
+    if sea >= 0 {
+      self.graph.compute_reads(trace_pass, sea);
+    }
     self.graph.computes(trace_pass, gathered);
     let draw_paths = fun() {
       me.world.record_reference();

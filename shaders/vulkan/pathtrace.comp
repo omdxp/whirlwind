@@ -33,6 +33,7 @@ layout(set = 0, binding = 11) uniform sampler3D cloud_shape;
 layout(set = 0, binding = 12) uniform sampler3D cloud_detail;
 
 #include "clouds.glsl"
+#include "ocean_surface.glsl"
 
 #include "traced.glsl"
 
@@ -280,6 +281,28 @@ bool trace(vec3 origin, vec3 dir, out float dist, out Hit h) {
   h.metallic = clamp(s.color.a * mr.b, 0.0, 1.0);
   h.rough = clamp(s.emissive.a * mr.g, 0.04, 1.0);
   h.emitted = s.emissive.rgb * glow;
+  if (s.material.w > 0.5) {
+    // The sea: its slopes and foam where it was met, in its first two
+    // texture slots, as it's drawn.
+    vec3 sea_n;
+    float sea_rough;
+    // At full detail the slopes are what they are, with no spread to
+    // stand in for: the paths gathered at a pixel average over them.
+    vec4 slope = material_texture(first, 0u, uv);
+    vec2 sm = vec2(slope.x / (1.0 + slope.z), slope.y / (1.0 + slope.w));
+    ocean_surface(
+      h.p,
+      slope,
+      material_texture(first, 1u, uv).w,
+      vec4(sm.x * sm.x, sm.y * sm.y, sm.x * sm.y, 0.0),
+      sea_n,
+      h.base,
+      sea_rough
+    );
+    h.rough = sea_rough;
+    h.metallic = 0.0;
+    h.n = dot(sea_n, geometric) > 0.0 ? sea_n : -sea_n;
+  }
   return true;
 }
 
