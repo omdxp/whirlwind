@@ -6,7 +6,7 @@
 // array path tracing reads (base colour, metal and roughness, normal,
 // emission), with its normal map's scale and 1 when it has one, and in w 1
 // for the sea, whose first three slots hold its slopes, its waves and its
-// slopes' moments.
+// slopes' moments, or 2 for flowing water, its speed in y and width in z.
 #ifndef TRACED_GLSL
 #define TRACED_GLSL
 

@@ -317,6 +317,10 @@ Rain (`Scene3D.rain`, `ww world -rain R`) falls in streaks round the
 camera and wets what it falls on after Lagarde: porous surfaces darken,
 every surface takes a smooth film of water, and puddles gather where the
 ground dips, mirrors stirred by rings where drops land.
+Rivers are ribbons `river_mesh` lays along a path, drawn with
+`Scene3D.draw_water` (`ww world -river`): ripples drifting downstream at
+the flow's speed and foam along the banks, shaded and traced like any
+surface.
 Where rays are traced, the world can also be path traced as a reference
 to check the drawn picture against (`Scene3D.path_trace`, `ww world
 -reference`, `ww gi -reference`): `reference_vk` adds one path a pixel each

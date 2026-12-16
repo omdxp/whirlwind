@@ -35,6 +35,7 @@ layout(set = 0, binding = 12) uniform sampler3D cloud_detail;
 #include "clouds.glsl"
 #include "ocean_surface.glsl"
 #include "weather.glsl"
+#include "water_flow.glsl"
 
 #include "traced.glsl"
 
@@ -282,10 +283,18 @@ bool trace(vec3 origin, vec3 dir, out float dist, out Hit h) {
   h.metallic = clamp(s.color.a * mr.b, 0.0, 1.0);
   h.rough = clamp(s.emissive.a * mr.g, 0.04, 1.0);
   h.emitted = s.emissive.rgb * glow;
+  if (s.material.w > 1.5) {
+    // Flowing water: its width and speed in the material's y and z.
+    vec3 flow_n;
+    flowing_water(uv, s.material.z, s.material.y, flow_n, h.base, h.rough);
+    h.metallic = 0.0;
+    h.emitted = vec3(0.0);
+    h.n = dot(flow_n, geometric) > 0.0 ? flow_n : -flow_n;
+  }
   if (s.material.w < 0.5) {
     wet_surface(h.p, geometric, h.n, h.base, h.rough, h.metallic);
   }
-  if (s.material.w > 0.5) {
+  if (s.material.w > 0.5 && s.material.w < 1.5) {
     // The sea: its slopes and foam where it was met, in its first two
     // texture slots, as it's drawn.
     vec3 sea_n;

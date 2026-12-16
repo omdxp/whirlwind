@@ -48,4 +48,6 @@ layout(set = 0, binding = 0) uniform Frame {
   // Rain: how hard it falls, 0 to 1, how wet what it falls on is, 0 to 1,
   // and the seconds it has fallen, for drops and ripples.
   vec4 weather;
+  // Flowing water: the seconds it has flowed.
+  vec4 water;
 } frame;
