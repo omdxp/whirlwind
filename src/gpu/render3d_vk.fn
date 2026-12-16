@@ -21,6 +21,7 @@ use sky_vk;
 use accel_vk;
 use reference_vk;
 use ocean_vk;
+use lens_vk;
 use ..vulkan.vk;
 use ..whirlwind.vmath;
 use ..whirlwind.mesh;
@@ -122,6 +123,15 @@ compound FrameBlock {
   // Flowing water: the seconds it has flowed.
   f32[4] water;
 }
+
+// The light a sky's sun gives at noon in lux against what scenes give it,
+// about 3.6: what turns a physical camera's exposure into the scene's.
+const f32 LUX_PER_UNIT = 27800;
+// A full-frame camera's sensor height, millimetres, against which the field
+// of view gives the focal length.
+const f32 SENSOR_MM = 24;
+// The widest a pixel blurs out of focus, in pixels.
+const f32 BLUR_MOST = 24;
 
 // What one drawn copy of a mesh has of its own, as the shaders read it
 // from the instance buffer: where it is, and its material's base color,
@@ -326,6 +336,12 @@ pub compound Render3D {
   // frame slot's sets point at.
   f32 cloud_cover;
   Vec3 cloud_drift;
+  // A physical camera, when its f-number isn't 0: its shutter, seconds,
+  // its film speed, and the distance it focuses at, metres.
+  f32 f_number;
+  f32 shutter;
+  f32 iso;
+  f32 focus;
   // The sea, set up the first time it's drawn, whether it's drawn this
   // frame, and how: its height, the wind's x and z, and the time.
   Ocean* ocean;
@@ -2301,6 +2317,54 @@ impl Render3D {
     );
   }
 
+  // What the camera does to the frame, `frame_seconds` long: its own
+  // exposure, vignetting, depth of field and motion blur when it's a
+  // physical camera, nothing otherwise.
+  pub camera_lens(f32 frame_seconds) CameraLens {
+    if self.f_number <= 0 {
+      ret camera_lens_none();
+    }
+    u32 w = 0;
+    u32 h = 0;
+    self.render_size(&w, &h);
+    // Exposure from the exposure value at ISO 100, as a light meter
+    // reading 18% grey would set it, after Lagarde and de Rousiers,
+    // "Moving Frostbite to Physically Based Rendering" (2014).
+    // Two to the exposure value at ISO 100.
+    f32 ev100_power = self.f_number * self.f_number / self.shutter * 100 / self.iso;
+    f32 exposure = LUX_PER_UNIT / (1.2 * ev100_power);
+    // The focal length the field of view gives on the sensor, and the
+    // thin lens's circle of confusion, as a radius in pixels.
+    f32 focal_mm = SENSOR_MM * 0.5 * self.focal;
+    f32 focus_mm = self.focus * 1000;
+    f32 coc = focal_mm / self.f_number * focal_mm / max(focus_mm - focal_mm, 1);
+    f32 tan_y = 1 / self.focal;
+    ret CameraLens{
+      exposure = exposure,
+      tan_x = tan_y * (w as f32) / (h as f32),
+      tan_y = tan_y,
+      blur_scale = coc / SENSOR_MM * 0.5 * (h as f32),
+      focus = self.focus,
+      blur_most = BLUR_MOST,
+      shutter_share = frame_seconds > 0 ? clamp(self.shutter / frame_seconds, 0, 1) : 0
+    };
+  }
+
+  // The camera's near and far planes, metres.
+  pub near_far(f32* near, f32* far) {
+    *near = self.block.screen[2];
+    *far = self.block.screen[3];
+  }
+
+  // The radius of a physical camera's aperture and the distance it
+  // focuses at, metres, for the path tracer's thin lens; 0 for a pinhole.
+  aperture_metres() f32 {
+    if self.f_number <= 0 {
+      ret 0;
+    }
+    ret SENSOR_MM * 0.5 * self.focal / self.f_number * 0.5 / 1000;
+  }
+
   // Whether the sea is drawn this frame, and its vertices, which its pass
   // moves and the world's pass and the traced scene read.
   pub ocean_on() flag {
@@ -2467,7 +2531,9 @@ impl Render3D {
         count = self.traced_views.len(),
         sampler = self.sampler,
         version = self.traced_version,
-      }
+      },
+      self.aperture_metres(),
+      self.focus
     );
   }
 
@@ -3441,6 +3507,13 @@ impl Render3D as Scene3D {
 
   pub rain(f32 falling, f32 wet, f32 seconds) {
     self.block.weather = [clamp(falling, 0, 1), clamp(wet, 0, 1), seconds, 0];
+  }
+
+  pub physical_camera(f32 f_number, f32 shutter, f32 iso, f32 focus) {
+    self.f_number = max(f_number, 0);
+    self.shutter = max(shutter, 1e-5);
+    self.iso = max(iso, 1);
+    self.focus = max(focus, 0.05);
   }
 
   pub draw_ocean(f32 level, Vec3 wind, f32 seconds) {

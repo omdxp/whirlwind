@@ -13,6 +13,7 @@ use vkcontext;
 use vkpipeline;
 use shaders;
 use ..vulkan.vk;
+use ..whirlwind.vmath;
 use std.result;
 use std.c.mem;
 
@@ -54,6 +55,52 @@ compound ExposurePush {
 
 compound TonePush {
   f32 strength;
+  f32 manual;
+  f32 tan_x;
+  f32 tan_y;
+}
+
+// What a physical camera does to the frame, worked out from its settings:
+// its exposure, or 0 to leave it to the frame's brightness; the tangent of
+// half the view's width and height, for vignetting, or 0 for none; how far
+// out of focus is blurred, as the blur's radius in pixels for each unit
+// of |distance - focus| over distance, the focus distance and the largest
+// radius; and the share of a frame's motion the shutter is open for.
+pub compound CameraLens {
+  f32 exposure;
+  f32 tan_x;
+  f32 tan_y;
+  f32 blur_scale;
+  f32 focus;
+  f32 blur_most;
+  f32 shutter_share;
+}
+
+// No camera of its own: exposure from the frame, no blur or vignetting.
+pub fun camera_lens_none() CameraLens {
+  ret CameraLens{
+    exposure = 0,
+    tan_x = 0,
+    tan_y = 0,
+    blur_scale = 0,
+    focus = 1,
+    blur_most = 0,
+    shutter_share = 0
+  };
+}
+
+impl CameraLens {
+  // Whether the camera pass has anything to do: depth of field or motion
+  // blur.
+  pub blurs() flag {
+    ret self.blur_most > 0.5 || self.shutter_share > 0;
+  }
+}
+
+compound CameraPush {
+  f32[16] reproject;
+  f32[4] lens;
+  f32[4] clip;
 }
 
 pub compound Lens {
@@ -68,6 +115,10 @@ pub compound Lens {
   GpuPipeline exposure_pipe;
   u64 tone_layout;
   GpuPipeline tone_pipe;
+  // The camera's depth of field and motion blur, a set per frame slot.
+  u64 camera_layout;
+  GpuPipeline camera_pipe;
+  u64[2] camera_sets;
   u64 pool;
   u64[2] exposure_sets;
   u64[2] tone_sets;
@@ -111,10 +162,22 @@ fun lens_layouts(VkContext* c, Lens* l) flag {
   if c.vk.CreateDescriptorSetLayout(c.device, &tone_info, nil, &l.tone_layout) != 0 {
     ret false;
   }
+  VkDescriptorSetLayoutBinding[2] camera = [
+    lens_binding(0, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, VK_SHADER_STAGE_FRAGMENT_BIT),
+    lens_binding(1, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, VK_SHADER_STAGE_FRAGMENT_BIT)
+  ];
+  VkDescriptorSetLayoutCreateInfo camera_info = VkDescriptorSetLayoutCreateInfo{
+    sType = VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO,
+    bindingCount = 2,
+    pBindings = &camera[0],
+  };
+  if c.vk.CreateDescriptorSetLayout(c.device, &camera_info, nil, &l.camera_layout) != 0 {
+    ret false;
+  }
   VkDescriptorPoolSize[2] sizes = [
     VkDescriptorPoolSize{
       kind = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER,
-      descriptorCount = (3 * FRAMES_IN_FLIGHT) as u32,
+      descriptorCount = (5 * FRAMES_IN_FLIGHT) as u32,
     },
     VkDescriptorPoolSize{
       kind = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER,
@@ -123,7 +186,7 @@ fun lens_layouts(VkContext* c, Lens* l) flag {
   ];
   VkDescriptorPoolCreateInfo pool_info = VkDescriptorPoolCreateInfo{
     sType = VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO,
-    maxSets = (2 * FRAMES_IN_FLIGHT) as u32,
+    maxSets = (3 * FRAMES_IN_FLIGHT) as u32,
     poolSizeCount = 2,
     pPoolSizes = &sizes[0],
   };
@@ -144,8 +207,15 @@ fun lens_layouts(VkContext* c, Lens* l) flag {
       descriptorSetCount = 1,
       pSetLayouts = &l.tone_layout,
     };
+    VkDescriptorSetAllocateInfo camera_alloc = VkDescriptorSetAllocateInfo{
+      sType = VK_STRUCTURE_TYPE_DESCRIPTOR_SET_ALLOCATE_INFO,
+      descriptorPool = l.pool,
+      descriptorSetCount = 1,
+      pSetLayouts = &l.camera_layout,
+    };
     if c.vk.AllocateDescriptorSets(c.device, &measure_alloc, &l.exposure_sets[f]) != 0 ||
-      c.vk.AllocateDescriptorSets(c.device, &tone_alloc, &l.tone_sets[f]) != 0 {
+      c.vk.AllocateDescriptorSets(c.device, &tone_alloc, &l.tone_sets[f]) != 0 ||
+      c.vk.AllocateDescriptorSets(c.device, &camera_alloc, &l.camera_sets[f]) != 0 {
       ret false;
     }
     f += 1;
@@ -237,6 +307,21 @@ pub fun lens_new(VkContext* c, u64 texture_layout) Result<Lens*, str> {
     ret .Err(tone_pipe.unwrap_err());
   }
   l.tone_pipe = tone_pipe.unwrap();
+  PipelineDesc cam = PipelineDesc{
+    vert = &POST_VERT_SPV[0],
+    vert_words = POST_VERT_SPV_WORDS,
+    frag = &CAMERA_FRAG_SPV[0],
+    frag_words = CAMERA_FRAG_SPV_WORDS,
+    push_size = sizeof(CameraPush) as u32,
+    set_layout = l.camera_layout,
+    color_format = HDR_FORMAT,
+  };
+  let camera_pipe = gpu_pipeline_build(c, &cam);
+  if camera_pipe.is_err() {
+    l.free();
+    ret .Err(camera_pipe.unwrap_err());
+  }
+  l.camera_pipe = camera_pipe.unwrap();
   ret .Ok(l);
 }
 
@@ -306,9 +391,68 @@ impl Lens {
     c.vk.CmdDispatch(c.cmd(), 1, 1, 1);
   }
 
+  // Records, in the pass drawing into its own image, the frame `scene`
+  // seen through `camera`: depth of field from `depth`, the camera's near
+  // and far planes `near` and `far`, and motion blur by `reproject`, from
+  // this frame's clip space to the last's, `width` by `height` pixels.
+  pub record_camera(
+    u64 scene,
+    u64 depth,
+    CameraLens camera,
+    Mat4 reproject,
+    f32 near,
+    f32 far,
+    u32 width,
+    u32 height
+  ) {
+    VkContext* c = self.ctx;
+    u64 set = self.camera_sets[c.slot()];
+    VkDescriptorImageInfo[2] images = [
+      VkDescriptorImageInfo{
+        sampler = self.sampler,
+        imageView = scene,
+        imageLayout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL,
+      },
+      VkDescriptorImageInfo{
+        sampler = self.sampler,
+        imageView = depth,
+        imageLayout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL,
+      }
+    ];
+    VkWriteDescriptorSet[2] writes = [
+      VkWriteDescriptorSet{
+        sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET,
+        dstSet = set,
+        dstBinding = 0,
+        descriptorCount = 1,
+        descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER,
+        pImageInfo = &images[0],
+      },
+      VkWriteDescriptorSet{
+        sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET,
+        dstSet = set,
+        dstBinding = 1,
+        descriptorCount = 1,
+        descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER,
+        pImageInfo = &images[1],
+      }
+    ];
+    c.vk.UpdateDescriptorSets(c.device, 2, &writes[0], 0, nil);
+    CameraPush push = CameraPush{
+      lens = [camera.blur_scale, camera.focus, camera.blur_most, camera.shutter_share],
+      clip = [near, far, width as f32, height as f32]
+    };
+    reproject.store(&push.reproject[0]);
+    self.camera_pipe.bind(c);
+    self.camera_pipe.bind_set(c, set);
+    self.camera_pipe.push(c, &push);
+    c.vk.CmdDraw(c.cmd(), 3, 1, 0, 0);
+  }
+
   // Records, in the pass drawing into what the window shows, the frame
-  // `scene` with bloom `bloom` mixed in, exposed and tone mapped.
-  pub record_tone(u64 scene, u64 bloom) {
+  // `scene` with bloom `bloom` mixed in, exposed and tone mapped, through
+  // `camera`'s exposure and vignetting when it has its own.
+  pub record_tone(u64 scene, u64 bloom, CameraLens camera) {
     VkContext* c = self.ctx;
     u64 set = self.tone_sets[c.slot()];
     VkDescriptorImageInfo[2] images = [
@@ -355,7 +499,12 @@ impl Lens {
       }
     ];
     c.vk.UpdateDescriptorSets(c.device, 3, &writes[0], 0, nil);
-    TonePush push = TonePush{strength = BLOOM_STRENGTH};
+    TonePush push = TonePush{
+      strength = BLOOM_STRENGTH,
+      manual = camera.exposure,
+      tan_x = camera.tan_x,
+      tan_y = camera.tan_y
+    };
     self.tone_pipe.bind(c);
     self.tone_pipe.bind_set(c, set);
     self.tone_pipe.push(c, &push);
@@ -376,7 +525,7 @@ impl Lens {
   pub free() {
     VkContext* c = self.ctx;
     c.drain();
-    for pipe : [self.down_pipe, self.up_pipe, self.exposure_pipe, self.tone_pipe] {
+    for pipe : [self.down_pipe, self.up_pipe, self.exposure_pipe, self.tone_pipe, self.camera_pipe] {
       if pipe.pipeline != 0 {
         pipe.free(c);
       }
@@ -395,6 +544,9 @@ impl Lens {
     }
     if self.tone_layout != 0 {
       c.vk.DestroyDescriptorSetLayout(c.device, self.tone_layout, nil);
+    }
+    if self.camera_layout != 0 {
+      c.vk.DestroyDescriptorSetLayout(c.device, self.camera_layout, nil);
     }
     free(self);
   }

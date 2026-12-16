@@ -37,6 +37,8 @@ scene world -lights 300 -still -frames 32 -shot lights.png
 scene world -lights 300 -still -frames 32 $fallback -shot lights-fallback.png
 scene world -time 15 -clouds 0.9 -rain 0.8 -river -still -frames 32 -shot rain.png
 scene world -time 15 -clouds 0.9 -rain 0.8 -river -still -frames 32 $fallback -shot rain-fallback.png
+lens="-model fun-out/lantern.wwm -time 15 -aperture 1.8 -shutter 0.0002 -focus 10 -focal 85"
+scene world $lens -still -frames 32 -shot camera.png
 scene world -polished -time 15 -still -frames 32 -shot polished.png
 scene world -polished -time 15 -still -frames 32 $fallback -shot polished-fallback.png
 
@@ -72,6 +74,7 @@ scene world -polished -time 15 -reference -frames 32 -shot polished-reference.pn
 scene gi -reference -frames 64 -shot gi-reference.png
 scene gi -fog -reference -frames 64 -shot gi-fog-reference.png
 scene ocean -still -reference -frames 24 -shot ocean-reference.png
+scene world $lens -reference -frames 32 -shot camera-reference.png
 scene world -time 15 -clouds 0.9 -rain 0.8 -river -reference -frames 32 -shot rain-reference.png
 
 "$ww" check picture *.png
@@ -102,6 +105,9 @@ same polished.png polished-reference.png 0.1
 same gi.png gi-reference.png 0.1
 same gi-fog.png gi-fog-reference.png 0.1
 same ocean.png ocean-reference.png 0.1
+# An 85 mm lens at f/1.8 focused at 10 m: depth of field drawn by the
+# camera pass against the path tracer's thin lens.
+same camera.png camera-reference.png 0.05
 same rain.png rain-reference.png 0.1
 if "$ww" check same world.png noon.png -within 0.1 > /dev/null; then
   echo "golden hour and noon passed for the same picture"

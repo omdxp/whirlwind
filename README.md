@@ -321,6 +321,11 @@ Rivers are ribbons `river_mesh` lays along a path, drawn with
 `Scene3D.draw_water` (`ww world -river`): ripples drifting downstream at
 the flow's speed and foam along the banks, shaded and traced like any
 surface.
+A physical camera (`Scene3D.physical_camera`, `ww world -aperture F`)
+exposes by aperture, shutter and film speed as a camera does, blurs what's
+out of focus by the circle of confusion its lens gives, smears what moves
+while the shutter is open, and darkens the corners; the path tracer sees
+through the same thin lens.
 Where rays are traced, the world can also be path traced as a reference
 to check the drawn picture against (`Scene3D.path_trace`, `ww world
 -reference`, `ww gi -reference`): `reference_vk` adds one path a pixel each
