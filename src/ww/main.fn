@@ -37,6 +37,8 @@ const str VERSION = "0.1.0";
 // The exit status when no window could be opened, so a headless run can
 // tell it apart from a failure.
 const num EXIT_NO_WINDOW = 3;
+// The exit status when the GPU lacks what the scene needs.
+const num EXIT_NO_FEATURE = 4;
 
 fun print_usage() {
   println(
@@ -60,14 +62,17 @@ fun print_usage() {
     `  particles [-count N] [-frames N] [-uncapped] [-shot FILE]
     `      particles moved by a Vulkan compute shader and drawn with a count the
     `      GPU writes
-    `  world [-model FILE] [-lights N] [-polished] [-time HOUR] [-profile] [-frames N]
-    `      [-uncapped] [-shot FILE]
+    `  world [-model FILE] [-lights N] [-polished] [-time HOUR] [-still] [-reference]
+    `      [-profile] [-frames N] [-uncapped] [-shot FILE]
     `      lit 3D meshes with depth, drawn through Vulkan; -model stands a glTF or
     `      cooked model in the middle, -lights sets the sun and lights the dusk
     `      with N point lights; -polished lays a polished steel ground, which
     `      mirrors what stands on it; -time draws the sky from Earth's atmosphere
     `      with the sun where it stands at that hour on midsummer's day, 40 degrees
-    `      north; -profile prints each render pass's average time on the GPU
+    `      north; -still holds the camera and everything in the world still;
+    `      -reference path traces the world, held still, gathering a path a pixel
+    `      each frame, to check the drawn picture against (on GPUs tracing rays);
+    `      -profile prints each render pass's average time on the GPU
     `  dense [-side N] [-rings N] [-no-occlusion] [-no-aa] [-scale S] [-budget MB]
     `      [-cooked FILE] [-profile] [-frames N] [-uncapped] [-shot FILE]
     `      a field of N by N boulders (40), each a copy of one virtual mesh of
@@ -88,12 +93,14 @@ fun print_usage() {
     `      each cell's ground in the physics world; -no-aa turns anti-aliasing off;
     `      -scale draws the world at that share of the window's size (1);
     `      -cooked streams the boulder from that cooked file
-    `  gi [-spacing M] [-no-gi] [-fog] [-profile] [-frames N] [-uncapped] [-shot FILE]
+    `  gi [-spacing M] [-no-gi] [-fog] [-reference] [-profile] [-frames N] [-uncapped]
+    `      [-shot FILE]
     `      a room lit through a gap in its roof, red wall and green wall, the
     `      sun's light bounced about by light probes -spacing metres apart (1.5);
     `      -no-gi lights it by the sky alone; -fog fills it with fog the sun
-    `      shines through; -profile prints each render pass's average time on
-    `      the GPU
+    `      shines through; -reference path traces the room instead, the light
+    `      the probes stand for; -profile prints each render pass's average time
+    `      on the GPU
     `  edit [-scene FILE] [-select NAME] [-frames N] [-shot FILE]
     `      the scene editor, on a game's scenes/main.toml in its directory and
     `      on the walk's level elsewhere: click to select, drag the handles to
@@ -395,7 +402,13 @@ fun main(str[] args) num {
     wo.profile = cli.has("profile");
     wo.polished = cli.has("polished");
     wo.hour = cli.has("time") ? parse_dec(cli.get_or("time", "12")) as f32 : -1;
+    wo.still = cli.has("still");
+    wo.reference = cli.has("reference");
     let stats = run_world(wo);
+    if stats.frames == NO_FEATURE {
+      println_fmt("ww: {str}", stats.error);
+      ret EXIT_NO_FEATURE;
+    }
     if stats.frames == NO_WINDOW {
       println_fmt("ww: could not start ({str})", stats.error);
       ret EXIT_NO_WINDOW;
@@ -447,8 +460,13 @@ fun main(str[] args) num {
       cli.get_or("shot", ""),
       spacing,
       cli.has("profile"),
-      cli.has("fog")
+      cli.has("fog"),
+      cli.has("reference")
     );
+    if stats.frames == NO_FEATURE {
+      println_fmt("ww: {str}", stats.error);
+      ret EXIT_NO_FEATURE;
+    }
     if stats.frames == NO_WINDOW {
       println_fmt("ww: could not start ({str})", stats.error);
       ret EXIT_NO_WINDOW;
