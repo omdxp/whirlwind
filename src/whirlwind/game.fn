@@ -46,6 +46,8 @@ use std.time;
 use std.vec;
 use std.math;
 use std.io;
+use std.log;
+use logs;
 use std.string;
 use std.cli;
 use std.c.mem;
@@ -939,23 +941,15 @@ pub fun game_play(GameDesc* d, Gameplay play, NetPlay net, RunOptions run) GameS
   ret stats;
 }
 
-// Says the formatted `line` at once, as a server's log must, wherever its
-// output goes, and frees it.
-fun say(str line) {
-  println(line);
-  Sink out = Sink.Stdout;
-  _ = out.flush();
-  free(line);
-}
-
 // Serves `d`'s scene with no window, as `net` says (its port, seats, and
 // the directory to list it in), for `seconds` (0 for ever), saying who
 // comes and goes. The exit code: 0 once it has served, 1 when it couldn't.
 pub fun game_serve(GameDesc* d, NetPlay net, f64 seconds) num {
+  Logger log = logs_for(d.title);
   str path = shipped_file(d.scene);
   let loaded = scene_load(path);
   if loaded.is_err() {
-    say(format("{str}: {str}", d.title, loaded.unwrap_err()));
+    log_now(log.error_r("could not load the scene").str_field("why", loaded.unwrap_err()));
     ret 1;
   }
   Scene scene = loaded.unwrap();
@@ -964,7 +958,7 @@ pub fun game_serve(GameDesc* d, NetPlay net, f64 seconds) num {
   defer free(world);
   str failed = physics_open(world, 4096);
   if len(failed) > 0 {
-    say(format("{str}: {str}", d.title, failed));
+    log_now(log.error_r("could not start physics").str_field("why", failed));
     ret 1;
   }
   defer physics_close(world);
@@ -979,25 +973,22 @@ pub fun game_serve(GameDesc* d, NetPlay net, f64 seconds) num {
   NetConditions direct = NetConditions{latency = 0, jitter = 0, loss = 0};
   str opened = game_server_open(server, world, &scene, net.port, seats, direct, 7);
   if len(opened) > 0 {
-    say(format("{str}: {str}", d.title, opened));
+    log_now(log.error_r("could not open the server").str_field("why", opened));
     ret 1;
   }
   defer server.close(world);
   if len(net.directory) > 0 {
     str listed = server.list(net.directory, len(net.name) > 0 ? net.name : d.title);
     if len(listed) > 0 {
-      say(format("{str}: {str}", d.title, listed));
+      log_now(log.error_r("could not list the game").str_field("why", listed));
       ret 1;
     }
   }
   ByteWriter wire = byte_writer(64);
   defer wire.free();
-  say(
-    format(
-      "{str}: serving {str} on port {num} for up to {num} players",
-      d.title,
-      scene.name,
-      server.net.port(),
+  log_now(
+    log.info_r("serving").str_field("scene", scene.name).num_field("port", server.net.port()).num_field(
+      "seats",
       seats
     )
   );
@@ -1010,7 +1001,7 @@ pub fun game_serve(GameDesc* d, NetPlay net, f64 seconds) num {
     if server.joined() != joined {
       joined = server.joined();
       most = max(most, joined);
-      say(format("{str}: {num} of {num} players", d.title, joined, seats));
+      log_now(log.info_r("players").num_field("joined", joined).num_field("seats", seats));
     }
     next += STEP_SECONDS;
     f64 wait = next - monotonic_seconds();
@@ -1018,14 +1009,11 @@ pub fun game_serve(GameDesc* d, NetPlay net, f64 seconds) num {
       sleep_ms((wait * 1000) as num);
     }
   }
-  say(
-    format(
-      "{str}: served for {num} seconds, at most {num} of {num} players at once",
-      d.title,
-      (monotonic_seconds() - started) as num,
-      most,
-      seats
-    )
+  log_now(
+    log.info_r("served").num_field("seconds", (monotonic_seconds() - started) as num).num_field(
+      "most",
+      most
+    ).num_field("seats", seats)
   );
   ret 0;
 }
@@ -1079,7 +1067,12 @@ pub fun game_main(GameDesc* d, Gameplay play, str[] args) num {
     str size = cli.get_or("size", "");
     num x = index_of_str(size, "x");
     if x <= 0 {
-      println_fmt("{str}: -size takes WIDTHxHEIGHT, as 1920x1080", d.title);
+      log_now(
+        logs_for(d.title).error_r("-size takes WIDTHxHEIGHT, as 1920x1080").str_field(
+          "given",
+          size
+        )
+      );
       ret 2;
     }
     gfx_force_window_size(
@@ -1106,17 +1099,17 @@ pub fun game_main(GameDesc* d, Gameplay play, str[] args) num {
   run.profile = cli.has("profile");
   GameStats stats = game_play(d, play, net, run);
   if stats.frames == NO_WINDOW {
-    println_fmt("{str}: could not start ({str})", d.title, stats.error);
+    log_now(logs_for(d.title).error_r("could not start").str_field("why", stats.error));
     ret 3;
   }
-  println_fmt(
-    "{str}: ran {num} frames in {f64} seconds, the player at {f32}, {f32}, {f32}",
-    d.title,
-    stats.frames,
-    stats.seconds,
-    stats.at.x(),
-    stats.at.y(),
-    stats.at.z()
+  log_now(
+    logs_for(d.title).info_r("ran").num_field("frames", stats.frames).dec_field(
+      "seconds",
+      stats.seconds as dec
+    ).dec_field(
+      "x",
+      stats.at.x() as dec
+    ).dec_field("y", stats.at.y() as dec).dec_field("z", stats.at.z() as dec)
   );
   if run.profile {
     str summary = profiler().summary();
@@ -1124,7 +1117,7 @@ pub fun game_main(GameDesc* d, Gameplay play, str[] args) num {
     print(summary);
   }
   if len(run.trace) > 0 {
-    println_fmt("{str}: wrote the trace to {str}", d.title, run.trace);
+    log_now(logs_for(d.title).info_r("wrote the trace").str_field("file", run.trace));
   }
   ret 0;
 }
