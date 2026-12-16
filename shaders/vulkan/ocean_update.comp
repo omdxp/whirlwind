@@ -1,0 +1,108 @@
+#version 450
+#extension GL_GOOGLE_include_directive : require
+// The ocean's waves at this moment, in the frequencies an inverse FFT
+// turns into the tile: each wave's starting height from a Phillips
+// spectrum for the wind, its phase moved on by how fast deep water carries
+// a wave that long; and from it, how far the surface moves sideways for
+// choppy crests, its slopes, and how those stretch, for normals and foam.
+// Eight fields that come out real, packed two to a complex number:
+// sideways x with height, sideways z with the slope along x, the slope
+// along z with x's stretch along x, and z's stretch along z with x's along
+// z. One texel an invocation.
+layout(local_size_x = 8, local_size_y = 8) in;
+
+#include "ocean.glsl"
+
+layout(std430, set = 0, binding = 0) writeonly buffer Spectrum {
+  vec4 spectrum[];
+};
+
+layout(push_constant) uniform Push {
+  OceanPush p;
+} pc;
+
+// Three numbers from 0 to 1 for a whole-number wave number, from Jarzynski
+// and Olano's pcg3d.
+vec3 hash3(ivec3 v) {
+  uvec3 u = uvec3(v) * 1664525u + 1013904223u;
+  u.x += u.y * u.z;
+  u.y += u.z * u.x;
+  u.z += u.x * u.y;
+  u ^= u >> 16u;
+  u.x += u.y * u.z;
+  u.y += u.z * u.x;
+  u.z += u.x * u.y;
+  return vec3(u) * (1.0 / 4294967295.0);
+}
+
+// The Phillips spectrum at wave number `k` for the wind: waves the wind's
+// speed favours, little across it and none against it, small ones damped.
+float phillips(vec2 k, vec2 wind) {
+  float k2 = dot(k, k);
+  float speed = length(wind);
+  if (k2 < 1e-8 || speed < 1e-3) {
+    return 0.0;
+  }
+  float big = speed * speed / OCEAN_G;
+  float along = dot(normalize(k), wind / speed);
+  float facing = along * along;
+  // Against the wind, much weaker.
+  if (along < 0.0) {
+    facing *= 0.07;
+  }
+  float small = big * 0.001;
+  return exp(-1.0 / (k2 * big * big)) / (k2 * k2) * facing * exp(-k2 * small * small);
+}
+
+// A wave's starting amplitude and phase at whole-number wave number
+// `whole`, drawn from a normal distribution by Box and Muller.
+vec2 starting(ivec2 whole, vec2 k, vec2 wind, float tall) {
+  vec3 r = hash3(ivec3(whole, 1777));
+  float radius = sqrt(-2.0 * log(max(r.x, 1e-7)));
+  float angle = 2.0 * OCEAN_PI * r.y;
+  vec2 gauss = radius * vec2(cos(angle), sin(angle));
+  return gauss * sqrt(phillips(k, wind) * 0.5) * tall;
+}
+
+vec2 cmul(vec2 a, vec2 b) {
+  return vec2(a.x * b.x - a.y * b.y, a.x * b.y + a.y * b.x);
+}
+
+void main() {
+  uvec2 mn = gl_GlobalInvocationID.xy;
+  if (mn.x >= OCEAN_N || mn.y >= OCEAN_N) {
+    return;
+  }
+  float tile = pc.p.wind.z;
+  vec2 k = ocean_k(mn, tile);
+  ivec2 whole = ivec2(mn) - ivec2(OCEAN_N / 2u);
+  vec2 wind = pc.p.wind.xy;
+  float tall = pc.p.params.y;
+  vec2 h0 = starting(whole, k, wind, tall);
+  vec2 h0_back = starting(-whole, -k, wind, tall);
+  float omega = sqrt(OCEAN_G * length(k));
+  float t = pc.p.wind.w;
+  vec2 turn = vec2(cos(omega * t), sin(omega * t));
+  // The wave and its twin going the other way, so the heights come out
+  // real.
+  vec2 h = cmul(h0, turn) + cmul(vec2(h0_back.x, -h0_back.y), vec2(turn.x, -turn.y));
+  float len = length(k);
+  vec2 kn = len > 1e-6 ? k / len : vec2(0.0);
+  // Multiplying by i turns (a, b) to (-b, a).
+  vec2 ih = vec2(-h.y, h.x);
+  vec2 dx = -ih * kn.x;
+  vec2 dz = -ih * kn.y;
+  vec2 dhdx = ih * k.x;
+  vec2 dhdz = ih * k.y;
+  vec2 dxdx = h * (len > 1e-6 ? k.x * k.x / len : 0.0);
+  vec2 dzdz = h * (len > 1e-6 ? k.y * k.y / len : 0.0);
+  vec2 dxdz = h * (len > 1e-6 ? k.x * k.y / len : 0.0);
+  // Two real fields to a complex number: a + i b.
+  vec2 c0 = dx + vec2(-h.y, h.x);
+  vec2 c1 = dz + vec2(-dhdx.y, dhdx.x);
+  vec2 c2 = dhdz + vec2(-dxdx.y, dxdx.x);
+  vec2 c3 = dzdz + vec2(-dxdz.y, dxdz.x);
+  uint i = mn.y * OCEAN_N + mn.x;
+  spectrum[i * 2u] = vec4(c0, c1);
+  spectrum[i * 2u + 1u] = vec4(c2, c3);
+}

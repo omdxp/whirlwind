@@ -1,0 +1,63 @@
+#version 450
+#extension GL_GOOGLE_include_directive : require
+// One direction of the ocean's inverse FFT, in place: a row of the tile a
+// workgroup, or a column, every texel's four complex numbers at once. The
+// row is read in bit-reversed order into shared memory, then combined in
+// pairs, then fours, up to the whole, Cooley and Tukey's way.
+layout(local_size_x = 256) in;
+
+#include "ocean.glsl"
+
+layout(std430, set = 0, binding = 0) buffer Spectrum {
+  vec4 spectrum[];
+};
+
+layout(push_constant) uniform Push {
+  OceanPush p;
+} pc;
+
+shared vec4 lo[OCEAN_N];
+shared vec4 hi[OCEAN_N];
+
+vec2 cmul(vec2 a, vec2 b) {
+  return vec2(a.x * b.x - a.y * b.y, a.x * b.y + a.y * b.x);
+}
+
+vec4 cmul2(vec4 a, vec2 w) {
+  return vec4(cmul(a.xy, w), cmul(a.zw, w));
+}
+
+uint place(uint line, uint j) {
+  return pc.p.params.w < 0.5 ? line * OCEAN_N + j : j * OCEAN_N + line;
+}
+
+void main() {
+  uint line = gl_WorkGroupID.x;
+  uint t = gl_LocalInvocationID.x;
+  uint at = place(line, t);
+  uint reversed = bitfieldReverse(t) >> (32u - uint(findMSB(OCEAN_N)));
+  lo[reversed] = spectrum[at * 2u];
+  hi[reversed] = spectrum[at * 2u + 1u];
+  barrier();
+  for (uint half_size = 1u; half_size < OCEAN_N; half_size *= 2u) {
+    if (t < OCEAN_N / 2u) {
+      uint pos = t % half_size;
+      uint i = (t / half_size) * half_size * 2u + pos;
+      uint j = i + half_size;
+      // The inverse transform turns the other way round the circle.
+      float angle = OCEAN_PI * float(pos) / float(half_size);
+      vec2 w = vec2(cos(angle), sin(angle));
+      vec4 a = lo[i];
+      vec4 b = cmul2(lo[j], w);
+      lo[i] = a + b;
+      lo[j] = a - b;
+      a = hi[i];
+      b = cmul2(hi[j], w);
+      hi[i] = a + b;
+      hi[j] = a - b;
+    }
+    barrier();
+  }
+  spectrum[at * 2u] = lo[t];
+  spectrum[at * 2u + 1u] = hi[t];
+}

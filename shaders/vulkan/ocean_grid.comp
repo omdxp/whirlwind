@@ -1,0 +1,58 @@
+#version 450
+#extension GL_GOOGLE_include_directive : require
+// The sea's surface round the camera, as vertices in the meshes' own
+// layout (position, normal, texture coordinates) for drawing and for rays
+// to trace: a square grid centred under the camera, its cells growing
+// with the square of the distance, from under half a metre beside it to
+// near a hundred at its edge, each vertex moved by the waves read at the
+// detail its cell can show. One vertex an invocation.
+layout(local_size_x = 8, local_size_y = 8) in;
+
+#include "ocean.glsl"
+
+layout(set = 0, binding = 3) uniform sampler2D waves;
+layout(set = 0, binding = 4) uniform sampler2D wave_slopes;
+
+layout(std430, set = 0, binding = 5) writeonly buffer Vertices {
+  float vertices[];
+};
+
+layout(push_constant) uniform Push {
+  OceanPush p;
+  // The camera's x and z and the sea's height, in metres, and how far the
+  // grid reaches each way.
+  vec4 grid;
+} pc;
+
+// From -1 to 1 across the grid to metres from its middle.
+float spread(float u) {
+  return sign(u) * u * u * pc.grid.w;
+}
+
+void main() {
+  uvec2 g = gl_GlobalInvocationID.xy;
+  if (g.x >= OCEAN_GRID || g.y >= OCEAN_GRID) {
+    return;
+  }
+  float last = float(OCEAN_GRID - 1u);
+  vec2 u = vec2(g) / last * 2.0 - 1.0;
+  vec2 at = pc.grid.xy + vec2(spread(u.x), spread(u.y));
+  // The cell's width here, against a texel's, picks the waves' detail.
+  float tile = pc.p.wind.z;
+  float cell = max(abs(spread(u.x + 2.0 / last) - spread(u.x)), abs(spread(u.y + 2.0 / last) - spread(u.y)));
+  float lod = max(log2(cell / (tile / float(OCEAN_N))), 0.0);
+  vec2 uv = at / tile;
+  vec4 moved = textureLod(waves, uv, lod);
+  vec4 slope = textureLod(wave_slopes, uv, lod);
+  vec3 p = vec3(at.x + moved.x, pc.grid.z + moved.y, at.y + moved.z);
+  vec3 n = normalize(vec3(-slope.x / (1.0 + slope.z), 1.0, -slope.y / (1.0 + slope.w)));
+  uint v = (g.y * OCEAN_GRID + g.x) * 8u;
+  vertices[v] = p.x;
+  vertices[v + 1u] = p.y;
+  vertices[v + 2u] = p.z;
+  vertices[v + 3u] = n.x;
+  vertices[v + 4u] = n.y;
+  vertices[v + 5u] = n.z;
+  vertices[v + 6u] = uv.x;
+  vertices[v + 7u] = uv.y;
+}

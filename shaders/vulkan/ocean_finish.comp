@@ -1,0 +1,52 @@
+#version 450
+#extension GL_GOOGLE_include_directive : require
+// The tile the FFTs gave, written where the sea reads it: how far each
+// point moves, sideways by the crests' choppiness and up, with in w the
+// foam where the surface folds over itself as crests break, fading over a
+// few seconds; the slopes and stretches, for normals; and the slopes'
+// squares and product, whose averages over the smaller levels give how
+// far slopes spread within a texel, as LEAN mapping keeps them (Olano and
+// Baker, "LEAN Mapping", 2010). Frequencies
+// counted from the tile's middle leave every other texel's sign flipped,
+// which this undoes. One texel an invocation.
+layout(local_size_x = 8, local_size_y = 8) in;
+
+#include "ocean.glsl"
+
+layout(std430, set = 0, binding = 0) readonly buffer Spectrum {
+  vec4 spectrum[];
+};
+
+layout(set = 0, binding = 1, rgba16f) uniform image2D displacement;
+layout(set = 0, binding = 2, rgba16f) uniform writeonly image2D slopes;
+layout(set = 0, binding = 6, rgba16f) uniform writeonly image2D moments;
+
+layout(push_constant) uniform Push {
+  OceanPush p;
+} pc;
+
+void main() {
+  uvec2 xz = gl_GlobalInvocationID.xy;
+  if (xz.x >= OCEAN_N || xz.y >= OCEAN_N) {
+    return;
+  }
+  uint i = xz.y * OCEAN_N + xz.x;
+  float sign_flip = ((xz.x + xz.y) & 1u) == 1u ? -1.0 : 1.0;
+  vec4 a = spectrum[i * 2u] * sign_flip;
+  vec4 b = spectrum[i * 2u + 1u] * sign_flip;
+  float chop = pc.p.params.x;
+  vec3 moved = vec3(a.x * chop, a.y, a.z * chop);
+  vec4 slope = vec4(a.w, b.x, b.y * chop, b.z * chop);
+  float stretch_xz = b.w * chop;
+  // Where the surface folds, its area shrinks below nothing.
+  float jacobian = (1.0 + slope.z) * (1.0 + slope.w) - stretch_xz * stretch_xz;
+  float kept = imageLoad(displacement, ivec2(xz)).w * exp(-pc.p.params.z * pc.p.extra.x);
+  // Below the wind's threshold the crest breaks; foam builds over a short
+  // stretch past it.
+  float foam = max(kept, clamp((pc.p.extra.y - jacobian) * 25.0, 0.0, 1.0));
+  imageStore(displacement, ivec2(xz), vec4(moved, foam));
+  imageStore(slopes, ivec2(xz), slope);
+  // The surface's slopes as its normal has them, choppiness taken in.
+  vec2 s = vec2(slope.x / (1.0 + slope.z), slope.y / (1.0 + slope.w));
+  imageStore(moments, ivec2(xz), vec4(s.x * s.x, s.y * s.y, s.x * s.y, 0.0));
+}

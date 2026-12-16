@@ -19,8 +19,12 @@ use std.result;
 use std.c.mem;
 use std.math;
 
-// Skinned copies a frame may trace: one for every copy it may bend.
+// Skinned copies a frame may trace: one for every copy it may bend. The
+// sea's surface takes the slot after theirs, its vertices moving every
+// frame as theirs do, told from them by a source no mesh has.
 pub const num MAX_TRACED_BENT = 128;
+const num SEA_SLOT = MAX_TRACED_BENT;
+const num SEA_SOURCE = 1 << 40;
 // Static bottom levels a frame may build, and so query the compacted sizes
 // of.
 const num MAX_BUILDS_A_FRAME = 256;
@@ -138,7 +142,7 @@ pub compound SceneAccel {
   // What `add` returns indexes, nil once removed.
   Vec<StaticBlas*> statics;
   Vec<num> waiting;
-  SkinnedBlas[128] skinned;
+  SkinnedBlas[129] skinned;
   Vec<SkinnedJob> jobs;
   CompactQueries[2] queries;
   // The top level, how many instances it has room for, and each frame
@@ -319,7 +323,7 @@ pub fun scene_accel_new(VkContext* c) Result<SceneAccel*, str> {
   s.instance_capacity = 0;
   s.scratch = GpuBuffer{buffer = 0};
   num k = 0;
-  for k < MAX_TRACED_BENT {
+  for k <= SEA_SLOT {
     s.skinned[k] = SkinnedBlas{
       accel = Accel{handle = 0, storage = GpuBuffer{buffer = 0}, address = 0},
       capacity = 0,
@@ -457,6 +461,19 @@ impl SceneAccel {
     if slot < 0 || slot >= MAX_TRACED_BENT {
       ret;
     }
+    self.moving_instance(slot, source, input, model, surface);
+  }
+
+  // Adds the sea's surface, its vertices moved this frame into `input`'s,
+  // placed by `model`, refitted from frame to frame.
+  pub instance_sea(BlasInput input, f32* model, TraceSurface surface) {
+    self.moving_instance(SEA_SLOT, SEA_SOURCE, input, model, surface);
+  }
+
+  // Adds a copy whose vertices moved this frame, in slot `slot`, refitted
+  // when the slot held the same `source` last frame, built afresh
+  // otherwise.
+  moving_instance(num slot, num source, BlasInput input, f32* model, TraceSurface surface) {
     SkinnedBlas* s = &self.skinned[slot];
     flag fits = s.source == source && s.vertex_count == input.vertex_count &&
       s.triangle_count == input.triangle_count && s.accel.handle != 0;
@@ -862,7 +879,7 @@ impl SceneAccel {
       i += 1;
     }
     num k = 0;
-    for k < MAX_TRACED_BENT {
+    for k <= SEA_SLOT {
       free_accel_later(c, self.skinned[k].accel);
       k += 1;
     }

@@ -20,6 +20,7 @@ use fog_vk;
 use sky_vk;
 use accel_vk;
 use reference_vk;
+use ocean_vk;
 use ..vulkan.vk;
 use ..whirlwind.vmath;
 use ..whirlwind.mesh;
@@ -317,6 +318,13 @@ pub compound Render3D {
   // frame slot's sets point at.
   f32 cloud_cover;
   Vec3 cloud_drift;
+  // The sea, set up the first time it's drawn, whether it's drawn this
+  // frame, and how: its height, the wind's x and z, and the time.
+  Ocean* ocean;
+  // The first of the sea's slots in the textures path tracing reads.
+  num sea_textures;
+  flag ocean_drawn;
+  f32[4] sea;
   GpuBuffer cloud_view;
   u32 cloud_view_w;
   u32 cloud_view_h;
@@ -387,6 +395,7 @@ pub compound Render3D {
   // again; and how many times they changed, for each frame slot's set to
   // catch up with.
   Vec<u64> traced_views;
+  Vec<u32> traced_layouts;
   Vec<num> traced_free;
   num traced_version;
   u64 plain_set;
@@ -1158,9 +1167,11 @@ pub fun render3d_new(VkContext* c) Result<Render3D*, str> {
   r.white = w.unwrap();
   r.flat = f.unwrap();
   r.traced_views.init(64);
+  r.traced_layouts.init(64);
   r.traced_free.init(8);
   for view : [r.white.view, r.white.view, r.flat.view, r.white.view] {
     r.traced_views.push(view);
+    r.traced_layouts.push(VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
   }
   r.traced_version = 1;
   r.plain_set = r.material_set(
@@ -1569,6 +1580,14 @@ impl Render3D {
   // `metal_rough`, `normal` and `emissive`, in the array path tracing
   // reads, or 0, the plain textures, when it's full.
   trace_textures(u64 base, u64 metal_rough, u64 normal, u64 emissive) num {
+    u64[4] views = [base, metal_rough, normal, emissive];
+    u32 sampled = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
+    ret self.trace_views(views, [sampled, sampled, sampled, sampled]);
+  }
+
+  // The first of four slots holding `views`, each in its layout in
+  // `layouts`, or 0, the plain textures, when the array is full.
+  trace_views(u64[4] views, u32[4] layouts) num {
     num first = 0;
     if self.traced_free.len() > 0 {
       first = self.traced_free.pop();
@@ -1577,15 +1596,16 @@ impl Render3D {
       num k = 0;
       for k < 4 {
         self.traced_views.push(0);
+        self.traced_layouts.push(0);
         k += 1;
       }
     } else {
       ret 0;
     }
-    u64[4] views = [base, metal_rough, normal, emissive];
     num k = 0;
     for k < 4 {
       self.traced_views.set(first + k, views[k]);
+      self.traced_layouts.set(first + k, layouts[k]);
       k += 1;
     }
     self.traced_version += 1;
@@ -1602,6 +1622,7 @@ impl Render3D {
     num k = 0;
     for k < 4 {
       self.traced_views.set(first + k, plain[k]);
+      self.traced_layouts.set(first + k, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
       k += 1;
     }
     self.traced_free.push(first);
@@ -2175,6 +2196,7 @@ impl Render3D {
     self.virtual_geometry.begin_frame();
     self.instance_count = 0;
     self.lights.clear();
+    self.ocean_drawn = false;
   }
 
   // Adds a point light this frame at `pos`, its linear `color` times its
@@ -2243,6 +2265,22 @@ impl Render3D {
       self.land,
       self.block.clouds
     );
+  }
+
+  // Whether the sea is drawn this frame, and its vertices, which its pass
+  // moves and the world's pass and the traced scene read.
+  pub ocean_on() flag {
+    ret self.ocean_drawn;
+  }
+
+  pub ocean_vertices() u64 {
+    ret self.ocean.vertex_buffer();
+  }
+
+  // Records, in the compute pass being recorded, this frame's waves and the
+  // sea's surface round the camera.
+  pub record_ocean() {
+    self.ocean.record_simulate(self.block.eye[0], self.block.eye[2]);
   }
 
   // Whether clouds are marched for the camera this frame, and the buffer
@@ -2352,12 +2390,16 @@ impl Render3D {
     memset(&block.prev_view_proj[0], 0, 64);
     num draw_bytes = (self.draws.len() + self.virtual_draws.len()) * sizeof(InstanceData);
     num light_bytes = self.lights.len() * sizeof(PointLightData);
-    num n = sizeof(FrameBlock) + sizeof(Vec3) + draw_bytes + light_bytes;
+    num n = sizeof(FrameBlock) + sizeof(Vec3) + 16 + draw_bytes + light_bytes;
     u8* now = malloc(n);
     memcpy(now, &block, sizeof(FrameBlock));
     num at = sizeof(FrameBlock);
     memcpy(&now[at], &self.land, sizeof(Vec3));
     at += sizeof(Vec3);
+    // The sea, all zero when it isn't drawn.
+    f32[4] sea = self.ocean_drawn ? self.sea : [0, 0, 0, 0];
+    memcpy(&now[at], &sea[0], 16);
+    at += 16;
     for d : self.draws {
       memcpy(&now[at], &d.data, sizeof(InstanceData));
       at += sizeof(InstanceData);
@@ -2387,6 +2429,7 @@ impl Render3D {
       self.scene_changed(),
       TracedTextures{
         views = self.traced_views.data,
+        layouts = self.traced_layouts.data,
         count = self.traced_views.len(),
         sampler = self.sampler,
         version = self.traced_version,
@@ -2751,6 +2794,25 @@ impl Render3D {
     for v : self.virtual_draws {
       self.accel.instance(v.mesh.blas, &v.data.model[0], trace_surface(&v.data, [0, 0, 0, 0]));
     }
+    if self.ocean_drawn {
+      f32[16] placed;
+      mat4_identity().store(&placed[0]);
+      self.accel.instance_sea(
+        BlasInput{
+          vertices = self.ocean.vertex_address(),
+          stride = 32,
+          vertex_count = self.ocean.vertex_count(),
+          indices = self.ocean.index_address(),
+          triangle_count = self.ocean.triangle_count(),
+        },
+        &placed[0],
+        TraceSurface{
+          color = [OCEAN_WATER[0], OCEAN_WATER[1], OCEAN_WATER[2], 0],
+          emissive = [0, 0, 0, OCEAN_WATER[3]],
+          material = [self.sea_textures as f32, 0, 0, 1],
+        }
+      );
+    }
     u64 top = self.accel.prepare();
     if top == 0 {
       ret 0;
@@ -2963,6 +3025,9 @@ impl Render3D {
     self.calls = runs.len();
     self.drawn = self.draw_runs(&self.pipe, &runs);
     self.virtual_geometry.record_draw(self.frame_sets[slot], self.plain_set, 0);
+    if self.ocean_drawn {
+      self.ocean.record_draw(self.frame_sets[slot], self.plain_set);
+    }
   }
 
   // Records `runs` with mesh pipeline `pipe` bound, each run's material
@@ -3136,9 +3201,13 @@ impl Render3D {
     if self.clouds_pipe.pipeline != 0 {
       self.clouds_pipe.free(c);
     }
+    if self.ocean != nil {
+      self.ocean.free();
+    }
     c.free_buffer(&self.cloud_view);
     free(self.last_scene);
     self.traced_views.free();
+    self.traced_layouts.free();
     self.traced_free.free();
     c.free_buffer(&self.cluster_counts);
     c.free_buffer(&self.cluster_lists);
@@ -3302,6 +3371,28 @@ impl Render3D as Scene3D {
     self.physical_sky = on;
     self.land = vec3(srgb_to_linear(land.x()), srgb_to_linear(land.y()), srgb_to_linear(land.z()));
     self.sun_light(self.sun, self.sun_color);
+  }
+
+  pub draw_ocean(f32 level, Vec3 wind, f32 seconds) {
+    if self.ocean == nil {
+      let made = ocean_new(self.ctx, self.frame_layout, self.material_layout, self.accel != nil);
+      if made.is_err() {
+        ret;
+      }
+      self.ocean = made.unwrap();
+      // Its slopes and waves, written by compute, stay in the general
+      // layout.
+      u64 plain = self.white.view;
+      u32 general = VK_IMAGE_LAYOUT_GENERAL;
+      u32 sampled = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
+      self.sea_textures = self.trace_views(
+        [self.ocean.slopes_view(), self.ocean.waves_view(), self.ocean.moments_view(), plain],
+        [general, general, general, sampled]
+      );
+    }
+    self.ocean.set(level, wind.x(), wind.z(), seconds);
+    self.ocean_drawn = true;
+    self.sea = [level, wind.x(), wind.z(), seconds];
   }
 
   pub clouds(f32 coverage, Vec3 drift) {
