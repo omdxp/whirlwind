@@ -76,7 +76,8 @@ void main() {
   s.uv_dx = dFdx(v_uv);
   s.uv_dy = dFdy(v_uv);
   s.base = vec4(base, 1.0);
-  s.emissive = vec4(0.0);
+  // Water already: rain doesn't wet it again.
+  s.emissive = vec4(0.0, 0.0, 0.0, 1.0);
   s.params = vec4(0.0, rough, 1.0, 0.0);
   s.pixel = gl_FragCoord.xy;
   frag = shade_surface(s);

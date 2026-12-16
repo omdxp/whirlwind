@@ -39,6 +39,9 @@ use std.c.string;
 use std.result;
 use std.vec;
 
+// Drops of rain drawn when it pours.
+const num MAX_RAIN_DROPS = 24000;
+
 // Material descriptor sets alive at once.
 const num MAX_MATERIALS = 256;
 
@@ -113,6 +116,9 @@ compound FrameBlock {
   // Clouds: their coverage, the camera's place under them in kilometres,
   // their drift added, and 1 in w when they're on.
   f32[4] clouds;
+  // Rain: how hard it falls, how wet things are, and the seconds it has
+  // fallen.
+  f32[4] weather;
 }
 
 // What one drawn copy of a mesh has of its own, as the shaders read it
@@ -403,6 +409,8 @@ pub compound Render3D {
   GpuPipeline shadow_pipe;
   // Draws the sky behind everything else.
   GpuPipeline sky_pipe;
+  // Streaks of falling rain, added over the frame.
+  GpuPipeline rain_pipe;
   u64 shadow_sampler;
   // The shadow maps each frame slot's descriptor set samples: the one
   // drawn every frame, and the one kept.
@@ -1286,6 +1294,23 @@ pub fun render3d_new(VkContext* c) Result<Render3D*, str> {
     ret .Err(sky_pipe.unwrap_err());
   }
   r.sky_pipe = sky_pipe.unwrap();
+  PipelineDesc raind = PipelineDesc{
+    vert = &RAIN_VERT_SPV[0],
+    vert_words = RAIN_VERT_SPV_WORDS,
+    frag = &RAIN_FRAG_SPV[0],
+    frag_words = RAIN_FRAG_SPV_WORDS,
+    set_layout = r.frame_layout,
+    additive = true,
+    depth = true,
+    depth_behind = true,
+    color_format = HDR_FORMAT,
+  };
+  let rain_pipe = gpu_pipeline_build(c, &raind);
+  if rain_pipe.is_err() {
+    r.free();
+    ret .Err(rain_pipe.unwrap_err());
+  }
+  r.rain_pipe = rain_pipe.unwrap();
   let cluster_pipe = gpu_compute_new(
     c,
     &CLUSTER_COMP_SPV[0],
@@ -3061,7 +3086,20 @@ impl Render3D {
     self.virtual_geometry.record_draw(self.frame_sets[slot], self.plain_set, 1);
     if !self.visibility() {
       self.record_sky();
+      self.record_rain();
     }
+  }
+
+  // Streaks of falling rain over what's drawn, when it rains.
+  record_rain() {
+    num drops = (self.block.weather[0] * (MAX_RAIN_DROPS as f32)) as num;
+    if drops <= 0 {
+      ret;
+    }
+    VkContext* c = self.ctx;
+    self.rain_pipe.bind(c);
+    self.rain_pipe.bind_set_at(c, 0, self.frame_sets[c.slot()]);
+    c.vk.CmdDraw(c.cmd(), 6, drops as u32, 0, 0);
   }
 
   // Whether virtual meshes are drawn into a visibility buffer and shaded
@@ -3120,6 +3158,7 @@ impl Render3D {
     VkContext* c = self.ctx;
     self.virtual_geometry.record_shade(self.frame_sets[c.slot()], self.plain_set);
     self.record_sky();
+    self.record_rain();
   }
 
   // The sky, where nothing in front of it was drawn.
@@ -3182,6 +3221,9 @@ impl Render3D {
     c.free_image(&self.flat);
     if self.shadow_pipe.pipeline != 0 {
       self.shadow_pipe.free(c);
+    }
+    if self.rain_pipe.pipeline != 0 {
+      self.rain_pipe.free(c);
     }
     if self.sky_pipe.pipeline != 0 {
       self.sky_pipe.free(c);
@@ -3371,6 +3413,10 @@ impl Render3D as Scene3D {
     self.physical_sky = on;
     self.land = vec3(srgb_to_linear(land.x()), srgb_to_linear(land.y()), srgb_to_linear(land.z()));
     self.sun_light(self.sun, self.sun_color);
+  }
+
+  pub rain(f32 falling, f32 wet, f32 seconds) {
+    self.block.weather = [clamp(falling, 0, 1), clamp(wet, 0, 1), seconds, 0];
   }
 
   pub draw_ocean(f32 level, Vec3 wind, f32 seconds) {

@@ -18,6 +18,7 @@
 
 #define SUN_SHADOW_SURFACES
 #include "sun_shadow.glsl"
+#include "weather.glsl"
 #ifdef RAY_QUERY
 #include "reflections.glsl"
 #endif
@@ -110,6 +111,12 @@ vec4 shade_surface(Surface s) {
   vec3 n = geometric;
   if (s.params.w > 0.5) {
     n = mapped_normal(s, n);
+  }
+  // Rain wets what isn't water already, as the sea is.
+  if (s.emissive.w < 0.5) {
+    vec3 wetted = base.rgb;
+    wet_surface(s.world, geometric, n, wetted, rough, metallic);
+    base.rgb = wetted;
   }
   vec3 v = normalize(frame.eye.xyz - s.world);
   vec3 l = normalize(-frame.light_dir.xyz);
