@@ -313,6 +313,10 @@ FFTs, as tall as a sea that wind raises, choppy, and foaming on as much of
 it as whitecaps cover at sea in that wind. A grid round the camera moved
 by them is drawn as any surface, with each pixel's slopes and their spread
 for roughness far off, and traced by rays, so the reference sees it too.
+Rain (`Scene3D.rain`, `ww world -rain R`) falls in streaks round the
+camera and wets what it falls on after Lagarde: porous surfaces darken,
+every surface takes a smooth film of water, and puddles gather where the
+ground dips, mirrors stirred by rings where drops land.
 Where rays are traced, the world can also be path traced as a reference
 to check the drawn picture against (`Scene3D.path_trace`, `ww world
 -reference`, `ww gi -reference`): `reference_vk` adds one path a pixel each
