@@ -301,7 +301,13 @@ a pass of their own, and reflects the sky.
 The sky can be drawn from Earth's atmosphere (`Scene3D.atmosphere`, `ww
 world -time HOUR`): air, haze and ozone worked out into tables after
 Hillaire's method, so the sky is blue by day and reddens round a low sun,
-and the sun's light reaching the ground is what the air lets through. Point lights are clustered: a compute pass cuts the view
+and the sun's light reaching the ground is what the air lets through.
+Where rays are traced, the world can also be path traced as a reference
+to check the drawn picture against (`Scene3D.path_trace`, `ww world
+-reference`, `ww gi -reference`): `reference_vk` adds one path a pixel each
+frame while nothing moves, bouncing with the same materials, the sun and
+point lights sampled at every bounce, fog scattering the light between
+surfaces. Point lights are clustered: a compute pass cuts the view
 into tiles by slices of depth and lists the lights reaching each, and
 shading reads only its own cluster's list. Skinned meshes are bent by
 `skin_vk`, a compute pass ahead of the shadows writing each one's posed
