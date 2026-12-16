@@ -75,7 +75,8 @@ pub fun load_model(str path) Result<Model, Error> {
 // draws the sky from the atmosphere with the sun where it stands then, or
 // -1 for the plain sky; `clouds`, 0 to 1, covers that much of the
 // atmosphere's sky with clouds the wind drifts; `rain`, 0 to 1, rains that
-// hard and wets the ground as much; `still` holds the camera
+// hard and wets the ground as much; `river` winds a river across the field;
+// `still` holds the camera
 // and everything in the world where they start; and `reference` path
 // traces the world, held still, rather than drawing it.
 pub compound WorldOptions {
@@ -89,6 +90,7 @@ pub compound WorldOptions {
   f32 hour;
   f32 clouds;
   f32 rain;
+  flag river;
   flag still;
   flag reference;
 }
@@ -105,6 +107,7 @@ pub fun world_options() WorldOptions {
     hour = -1,
     clouds = 0,
     rain = 0,
+    river = false,
     still = false,
     reference = false
   };
@@ -157,6 +160,24 @@ pub fun run_world(WorldOptions o) WorldStats {
   cube = c.unwrap();
   sphere = s.unwrap();
   ground = gr.unwrap();
+  // A river winding across the field, six metres wide, just over the
+  // ground.
+  Vec3[24] bends;
+  num b = 0;
+  for b < 24 {
+    f32 z = -90 + (b as f32) * 8;
+    bends[b] = vec3((sin((z * 0.035) as f64) as f32) * 14 - 22, 0.03, z);
+    b += 1;
+  }
+  MeshData river_data = river_mesh(&bends[0], 24, 6);
+  defer river_data.free();
+  MeshId river = MeshId{id = 0};
+  if o.river {
+    let up = r.upload_mesh(&river_data);
+    if up.is_ok() {
+      river = up.unwrap();
+    }
+  }
   // A ring of props, alternating cubes and spheres, warm to cool.
   num count = 24;
   Prop* props = malloc(count * sizeof(Prop));
@@ -366,6 +387,9 @@ pub fun run_world(WorldOptions o) WorldStats {
     // little south.
     r.clouds(o.clouds, vec3(12, 0, 5).scale(time));
     r.rain(o.rain, o.rain, time);
+    if o.river {
+      r.draw_water(river, mat4_identity(), 6, 1.4, time);
+    }
     // Polished, the ground is steel plate, which mirrors what stands on it.
     if polished {
       r.draw_surface(ground, mat4_identity(), vec3(0.62, 0.63, 0.65), 1, 0.12);
