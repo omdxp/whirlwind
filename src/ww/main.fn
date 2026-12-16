@@ -29,6 +29,7 @@ use std.cli;
 use std.vec;
 use std.string;
 use project;
+use check;
 use std.fs;
 use std.process;
 
@@ -159,6 +160,11 @@ fun print_usage() {
     `      cook the glTF or glb model IN into OUT, a file that loads with no
     `      parsing; with neither, in a game's directory, cook every model under
     `      assets/ that changed into cooked/
+    `  check picture FILE... | check same A B [-within T]
+    `      check frames scenes saved: each a picture, not blank, black or
+    `      washed out; or two of the same view drawn different ways agreeing,
+    `      their colours over a grid of blocks, each frame scaled to the same
+    `      mean brightness, within T (0.05) on average
     `  version
     `      print the Whirlwind version
     `  help
@@ -166,8 +172,8 @@ fun print_usage() {
     `
     `every command takes -paths FEATURE=PATH,... to force a feature's path,
     `fast, fallback or auto, for draw-count, visibility-buffer, compute-raster,
-    `ray-query or mesh-shaders, and -size WIDTHxHEIGHT to open its window at
-    `that size`
+    `ray-query or mesh-shaders, -size WIDTHxHEIGHT to open its window at that
+    `size, and -no-hud to leave the panel in the corner out of its frames`
   );
 }
 
@@ -226,6 +232,7 @@ fun main(str[] args) num {
   value_flags.push("select");
   value_flags.push("time");
   value_flags.push("clouds");
+  value_flags.push("within");
   let cli = cli_parse_flags(args, &value_flags);
   value_flags.free();
   str command = cli.at_positional(0).unwrap_or("help");
@@ -254,6 +261,24 @@ fun main(str[] args) num {
       ret 2;
     }
     gfx_force_window_size(width as i32, height as i32);
+  }
+  if cli.has("no-hud") {
+    hud_hide();
+  }
+  if equals(command, "check") {
+    Vec<str> files;
+    files.init(4);
+    defer files.free();
+    num k = 2;
+    for k < cli.positionals.len() {
+      files.push(cli.positionals.get(k));
+      k += 1;
+    }
+    ret run_check(
+      cli.at_positional(1).unwrap_or(""),
+      &files,
+      parse_dec(cli.get_or("within", "0.05")) as f32
+    );
   }
   if equals(command, "caps") {
     GpuCaps caps = GpuCaps{device = nil};

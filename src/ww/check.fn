@@ -1,0 +1,260 @@
+// `ww check`: what CI asks of the frames scenes save. A frame must be a
+// picture, not blank, black or washed out; and two frames of the same view
+// drawn different ways, by a fast path and its fallback or by the raster
+// paths and the path-traced reference, must agree. They're compared over a
+// grid of blocks, so noise, anti-aliasing and a pixel's shift even out, each
+// scaled to the same mean brightness first, so how far exposure has adapted
+// doesn't count, only where the light falls and its colour.
+
+use ..whirlwind.png;
+use std.io;
+use std.math;
+use std.vec;
+use std.string;
+use std.result;
+
+// The grid frames are compared over.
+const num CHECK_COLS = 32;
+const num CHECK_ROWS = 18;
+
+// How bright the pixel at `i` is, 0 to 1, from its sRGB values.
+fun pixel_luma(u8* rgba, num i) f32 {
+  f32 r = (rgba[i * 4] as f32) / 255;
+  f32 g = (rgba[i * 4 + 1] as f32) / 255;
+  f32 b = (rgba[i * 4 + 2] as f32) / 255;
+  ret 0.2126 * r + 0.7152 * g + 0.0722 * b;
+}
+
+// Why `p` isn't a picture: its brightness barely varies, or it's all but
+// black or white; "" when it is one.
+pub fun picture_flaw(PngImage* p) str {
+  num n = p.width * p.height;
+  if n == 0 {
+    ret "it has no pixels";
+  }
+  u8* rgba = p.rgba.data;
+  f64 sum = 0;
+  f64 sum2 = 0;
+  num i = 0;
+  for i < n {
+    f64 l = pixel_luma(rgba, i) as f64;
+    sum += l;
+    sum2 += l * l;
+    i += 1;
+  }
+  f64 mean = sum / (n as f64);
+  f64 spread = sqrt(max(sum2 / (n as f64) - mean * mean, 0));
+  if mean < 0.02 {
+    ret format("it's black, its mean brightness {dec}", mean);
+  }
+  if mean > 0.98 {
+    ret format("it's white, its mean brightness {dec}", mean);
+  }
+  if spread < 0.02 {
+    ret format("it's blank, its brightness varying by {dec}", spread);
+  }
+  ret "";
+}
+
+// Each block's mean red, green and blue over the grid, scaled so the whole
+// frame's mean brightness is a half.
+fun block_colors(PngImage* p) Vec<f32> {
+  Vec<f32> blocks;
+  blocks.init(CHECK_COLS * CHECK_ROWS * 3);
+  u8* rgba = p.rgba.data;
+  f64 total = 0;
+  num i = 0;
+  for i < p.width * p.height {
+    total += pixel_luma(rgba, i) as f64;
+    i += 1;
+  }
+  f64 mean = max(total / ((p.width * p.height) as f64), 1e-4);
+  f64 scale = 0.5 / mean;
+  num row = 0;
+  for row < CHECK_ROWS {
+    num y0 = row * p.height / CHECK_ROWS;
+    num y1 = (row + 1) * p.height / CHECK_ROWS;
+    num col = 0;
+    for col < CHECK_COLS {
+      num x0 = col * p.width / CHECK_COLS;
+      num x1 = (col + 1) * p.width / CHECK_COLS;
+      f64[3] sums = [0, 0, 0];
+      num y = y0;
+      for y < y1 {
+        num x = x0;
+        for x < x1 {
+          num at = (y * p.width + x) * 4;
+          sums[0] += (rgba[at] as f64) / 255;
+          sums[1] += (rgba[at + 1] as f64) / 255;
+          sums[2] += (rgba[at + 2] as f64) / 255;
+          x += 1;
+        }
+        y += 1;
+      }
+      f64 count = max(((y1 - y0) * (x1 - x0)) as f64, 1);
+      num c = 0;
+      for c < 3 {
+        blocks.push((sums[c] / count * scale) as f32);
+        c += 1;
+      }
+      col += 1;
+    }
+    row += 1;
+  }
+  ret blocks;
+}
+
+// How far `a` and `b` are apart: the mean difference of their blocks'
+// colours, each frame scaled to a mean brightness of a half, so 0 is the
+// same picture and 0.1 a tenth of that brightness off on average. An
+// error when they aren't the same size.
+pub fun picture_difference(PngImage* a, PngImage* b) Result<f32, str> {
+  if a.width != b.width || a.height != b.height {
+    ret .Err(
+      format("one is {num}x{num}, the other {num}x{num}", a.width, a.height, b.width, b.height)
+    );
+  }
+  Vec<f32> ca = block_colors(a);
+  Vec<f32> cb = block_colors(b);
+  defer ca.free();
+  defer cb.free();
+  f64 sum = 0;
+  num i = 0;
+  for i < ca.len() {
+    sum += abs(ca.get(i) - cb.get(i)) as f64;
+    i += 1;
+  }
+  ret .Ok((sum / (ca.len() as f64)) as f32);
+}
+
+// Runs `ww check picture FILE...` or `ww check same A B -within T`.
+// Returns the exit status: 0 when every check passed.
+pub fun run_check(str what, Vec<str>* files, f32 within) num {
+  if equals(what, "picture") {
+    num failed = 0;
+    for path : *files {
+      let read = png_read(path);
+      if read.is_err() {
+        println_fmt("{str}: can't read it: {str}", path, read.unwrap_err());
+        failed += 1;
+        continue;
+      }
+      PngImage p = read.unwrap();
+      str flaw = picture_flaw(&p);
+      p.free();
+      if len(flaw) > 0 {
+        println_fmt("{str}: not a picture: {str}", path, flaw);
+        failed += 1;
+      } else {
+        println_fmt("{str}: a picture", path);
+      }
+    }
+    ret failed > 0 ? 1 : 0;
+  }
+  if equals(what, "same") && files.len() == 2 {
+    str pa = files.get(0);
+    str pb = files.get(1);
+    let ra = png_read(pa);
+    let rb = png_read(pb);
+    if ra.is_err() || rb.is_err() {
+      println_fmt("can't read {str}", ra.is_err() ? pa : pb);
+      ret 1;
+    }
+    PngImage a = ra.unwrap();
+    PngImage b = rb.unwrap();
+    defer a.free();
+    defer b.free();
+    let diff = picture_difference(&a, &b);
+    if diff.is_err() {
+      println_fmt("{str} and {str} differ in size: {str}", pa, pb, diff.unwrap_err());
+      ret 1;
+    }
+    f32 d = diff.unwrap();
+    if d > within {
+      println_fmt("{str} and {str} differ by {f32}, more than {f32}", pa, pb, d, within);
+      ret 1;
+    }
+    println_fmt("{str} and {str} differ by {f32}, within {f32}", pa, pb, d, within);
+    ret 0;
+  }
+  println("usage: ww check picture FILE... | ww check same A B [-within T]");
+  ret 2;
+}
+
+// A `w` by `h` image filled by `shade` from each pixel's place, 0 to 255.
+fun test_image(num w, num h, closure(num, num) num shade) PngImage {
+  PngImage p = PngImage{width = w, height = h};
+  p.rgba.init(w * h * 4);
+  num y = 0;
+  for y < h {
+    num x = 0;
+    for x < w {
+      num v = shade(x, y);
+      p.rgba.push(v as u8);
+      p.rgba.push(v as u8);
+      p.rgba.push(v as u8);
+      p.rgba.push(255);
+      x += 1;
+    }
+    y += 1;
+  }
+  ret p;
+}
+
+test "a blank, black or white frame isn't a picture, a gradient is" {
+  let flat = fun(num x, num y) num {
+    _ = x;
+    _ = y;
+    ret 128;
+  };
+  let dark = fun(num x, num y) num {
+    _ = y;
+    ret x % 2;
+  };
+  let ramp = fun(num x, num y) num {
+    _ = y;
+    ret x * 4;
+  };
+  PngImage blank = test_image(64, 36, flat);
+  PngImage black = test_image(64, 36, dark);
+  PngImage gradient = test_image(64, 36, ramp);
+  defer blank.free();
+  defer black.free();
+  defer gradient.free();
+  assert contains(picture_flaw(&blank), "blank"), "expected a flat frame blank";
+  assert contains(picture_flaw(&black), "black"), "expected a near-black frame black";
+  assert len(picture_flaw(&gradient)) == 0, "expected a gradient a picture";
+  flat.free();
+  dark.free();
+  ramp.free();
+}
+
+test "frames agree however bright, and differ when the light falls elsewhere" {
+  let ramp = fun(num x, num y) num {
+    _ = y;
+    ret 40 + x * 2;
+  };
+  let brighter = fun(num x, num y) num {
+    _ = y;
+    ret (40 + x * 2) * 3 / 2;
+  };
+  let reversed = fun(num x, num y) num {
+    _ = y;
+    ret 40 + (63 - x) * 2;
+  };
+  PngImage a = test_image(64, 36, ramp);
+  PngImage b = test_image(64, 36, brighter);
+  PngImage c = test_image(64, 36, reversed);
+  PngImage small = test_image(32, 18, ramp);
+  defer a.free();
+  defer b.free();
+  defer c.free();
+  defer small.free();
+  assert picture_difference(&a, &a).unwrap() == 0, "expected a frame to match itself";
+  assert picture_difference(&a, &b).unwrap() < 0.01, "expected exposure not to count";
+  assert picture_difference(&a, &c).unwrap() > 0.2, "expected light falling the other way to count";
+  assert picture_difference(&a, &small).is_err(), "expected frames of different sizes refused";
+  ramp.free();
+  brighter.free();
+  reversed.free();
+}
