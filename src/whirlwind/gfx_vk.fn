@@ -370,258 +370,266 @@ impl VkGfx {
             self.graph.builds(build_pass, scene_structure);
           }
         }
-        // The clusters of virtual meshes each shadow cascade draws,
-        // picked first.
-        u64 picked_buffer = 0;
-        u64 draw_buffer = 0;
-        u64 seen_buffer = 0;
-        u64 indices_buffer = 0;
-        u64 indexed_buffer = 0;
-        self.world.virtual_buffers(
-          &picked_buffer,
-          &draw_buffer,
-          &seen_buffer,
-          &indices_buffer,
-          &indexed_buffer
-        );
-        // The picked clusters' expanded indices, and the indexed draws.
-        num expanded = self.graph.buffer("expanded indices", indices_buffer);
-        num expanded_draws = self.graph.buffer("expanded draws", indexed_buffer);
-        num picked = self.graph.buffer("picked clusters", picked_buffer);
-        num picked_draw = self.graph.buffer("picked cluster draws", draw_buffer);
-        num seen = self.graph.buffer("seen clusters", seen_buffer);
-        // Where virtual meshes keep the nearest triangle at each pixel,
-        // when they're shaded from a visibility buffer.
-        u64 vis_buffer = self.world.visibility_buffer();
-        flag visibility = vis_buffer != 0;
-        num vis = visibility ? self.graph.buffer("visibility", vis_buffer) : -1;
-        let pick_shadow_clusters = fun() {
-          str failed = me.world.record_virtual_shadow_culling();
-          if len(failed) > 0 {
-            println_fmt("whirlwind: virtual geometry: {str}", failed);
-          }
-        };
-        // Where shadows are traced, this pass only sets up the frame's
-        // virtual geometry, with no cascade to cull for.
-        num shadow_cull_pass = self.graph.pass(
-          traced ? "virtual geometry" : "virtual shadow culling",
-          pick_shadow_clusters
-        );
-        self.graph.computes(shadow_cull_pass, picked);
-        self.graph.computes(shadow_cull_pass, picked_draw);
-        self.graph.computes(shadow_cull_pass, expanded);
-        self.graph.computes(shadow_cull_pass, expanded_draws);
-        if !traced {
-          // The sun's shadow map next, then the world sampling it.
-          let draw_shadows = fun() {
-            me.world.record_shadows();
-          };
-          num shadow_pass = self.graph.pass("shadows", draw_shadows);
-          self.graph.writes_depth(shadow_pass, shadow, true);
-          self.graph.draws_from(shadow_pass, bent);
-          // The kept map, loaded as it was: only the cascades that changed
-          // are cleared and drawn again.
-          let draw_kept = fun() {
-            me.world.record_kept_shadows();
-          };
-          num kept_pass = self.graph.pass("kept shadows", draw_kept);
-          self.graph.writes_depth(kept_pass, kept, false);
-          self.graph.draws_from(kept_pass, picked);
-          self.graph.draws_from(kept_pass, picked_draw);
-          self.graph.draws_from(kept_pass, expanded);
-          self.graph.draws_from(kept_pass, expanded_draws);
-          self.world.use_shadow_maps(self.graph.vk_view(shadow), self.graph.vk_view(kept));
-        }
-        // Then each cluster's point lights, listed by a compute pass.
-        u64 counts_buffer = 0;
-        u64 lists_buffer = 0;
-        self.world.cluster_buffers(&counts_buffer, &lists_buffer);
-        num counts = self.graph.buffer("cluster counts", counts_buffer);
-        num lists = self.graph.buffer("cluster lights", lists_buffer);
-        let list_lights = fun() {
-          me.world.record_clusters();
-        };
-        num cluster_pass = self.graph.pass("clusters", list_lights);
-        self.graph.computes(cluster_pass, counts);
-        self.graph.computes(cluster_pass, lists);
-        // Then the clusters of virtual meshes seen last frame, picked to
-        // be drawn with everything else.
-        let pick_clusters = fun() {
-          me.world.record_virtual_culling();
-        };
-        num cull_pass = self.graph.pass("virtual culling", pick_clusters);
-        self.graph.computes(cull_pass, picked);
-        self.graph.computes(cull_pass, picked_draw);
-        self.graph.computes(cull_pass, expanded);
-        self.graph.computes(cull_pass, expanded_draws);
-        self.graph.computes(cull_pass, seen);
-        if visibility {
-          self.graph.computes(cull_pass, vis);
-        }
-        // Light probes, when on: a few captured, then folded into what
-        // they hold, before the world draws with them.
-        num probe_store = self.graph.buffer("light probes", self.world.probe_storage());
-        if self.world.probes_on() && scene_structure >= 0 {
-          // Where rays are traced, the probes picked gather light by them,
-          // through the scene's acceleration structure.
-          let gather = fun() {
-            me.world.record_probe_rays();
-          };
-          num rays_pass = self.graph.pass("probe rays", gather);
-          self.graph.traces(rays_pass, scene_structure);
-          if self.sky_view >= 0 {
-            self.graph.compute_reads(rays_pass, self.sky_view);
-          }
-          self.graph.computes(rays_pass, probe_store);
-        } elif self.world.probes_on() {
-          u32 strip = (PROBE_FACE * 24) as u32;
-          let faces_made = self.graph.color_target_sized(
-            "probe faces",
-            HDR_FORMAT,
-            strip,
-            PROBE_FACE as u32
-          );
-          let face_depth_made = self.graph.depth_target_sized(
-            "probe depth",
-            strip,
-            PROBE_FACE as u32
-          );
-          if faces_made.is_ok() && face_depth_made.is_ok() {
-            num faces = faces_made.unwrap();
-            let capture = fun() {
-              me.world.record_probes();
-            };
-            num capture_pass = self.graph.pass("probe capture", capture);
-            self.graph.writes(capture_pass, faces, true, 0, 0, 0, 1);
-            self.graph.writes_depth(capture_pass, face_depth_made.unwrap(), true);
-            self.lit_by_sun(capture_pass, shadow, kept, scene_structure, false);
-            self.graph.draws_from(capture_pass, bent);
-            self.graph.draws_from(capture_pass, counts);
-            self.graph.draws_from(capture_pass, lists);
-            self.graph.draws_from(capture_pass, probe_store);
-            u64 faces_view = self.graph.vk_view(faces);
-            let fold = fun() {
-              me.world.record_probe_light(faces_view);
-            };
-            num fold_pass = self.graph.pass("probe light", fold);
-            self.graph.compute_reads(fold_pass, faces);
-            self.graph.computes(fold_pass, probe_store);
-          }
-        }
-        let draw_world = fun() {
-          me.world.record();
-        };
-        num world_pass = self.graph.pass("world", draw_world);
-        self.graph.draws_from(world_pass, picked);
-        self.graph.draws_from(world_pass, picked_draw);
-        self.graph.draws_from(world_pass, expanded);
-        self.graph.draws_from(world_pass, expanded_draws);
-        self.lit_by_sun(world_pass, shadow, kept, scene_structure, false);
-        self.graph.draws_from(world_pass, counts);
-        self.graph.draws_from(world_pass, bent);
-        self.graph.draws_from(world_pass, lists);
-        self.graph.draws_from(world_pass, probe_store);
-        self.graph.writes(
-          world_pass,
-          hdr,
-          true,
-          (self.clear.r as f32) / 255,
-          (self.clear.g as f32) / 255,
-          (self.clear.b as f32) / 255,
-          (self.clear.a as f32) / 255
-        );
-        num depth = depth_made.unwrap();
-        self.graph.writes_depth(world_pass, depth, true);
-        if visibility {
-          self.graph.draws_into(world_pass, vis);
-        }
-        // The depth drawn so far hides what's behind it: every cluster
-        // is tested against it, and those it doesn't hide that weren't
-        // drawn are, with the sky after them.
-        u64 depth_view = self.graph.vk_view(depth);
-        let test_clusters = fun() {
-          me.world.record_virtual_occlusion(depth_view);
-        };
-        num occlusion_pass = self.graph.pass("occlusion culling", test_clusters);
-        self.graph.compute_reads(occlusion_pass, depth);
-        self.graph.computes(occlusion_pass, picked);
-        self.graph.computes(occlusion_pass, picked_draw);
-        self.graph.computes(occlusion_pass, expanded);
-        self.graph.computes(occlusion_pass, expanded_draws);
-        self.graph.computes(occlusion_pass, seen);
-        // The second phase's small clusters are rasterized into it here.
-        if visibility {
-          self.graph.computes(occlusion_pass, vis);
-        }
-        let draw_rest = fun() {
-          me.world.record_late();
-        };
-        num late_pass = self.graph.pass("world, late", draw_rest);
-        self.graph.draws_from(late_pass, picked);
-        self.graph.draws_from(late_pass, picked_draw);
-        self.graph.draws_from(late_pass, expanded);
-        self.graph.draws_from(late_pass, expanded_draws);
-        self.lit_by_sun(late_pass, shadow, kept, scene_structure, false);
-        self.graph.draws_from(late_pass, counts);
-        self.graph.draws_from(late_pass, lists);
-        self.graph.draws_from(late_pass, probe_store);
-        self.graph.writes(late_pass, hdr, false, 0, 0, 0, 0);
-        self.graph.writes_depth(late_pass, depth, false);
-        // Then every pixel the visibility buffer holds a triangle at
-        // shaded once, and the sky.
-        if visibility {
-          self.graph.draws_into(late_pass, vis);
-          let shade_visible = fun() {
-            me.world.record_shading();
-          };
-          num shade_pass = self.graph.pass("visibility shading", shade_visible);
-          self.graph.draws_from(shade_pass, vis);
-          self.graph.draws_from(shade_pass, picked);
-          self.graph.draws_from(shade_pass, expanded);
-          self.lit_by_sun(shade_pass, shadow, kept, scene_structure, false);
-          self.graph.draws_from(shade_pass, counts);
-          self.graph.draws_from(shade_pass, lists);
-          self.graph.draws_from(shade_pass, probe_store);
-          self.graph.writes(shade_pass, hdr, false, 0, 0, 0, 0);
-          self.graph.writes_depth(shade_pass, depth, false);
-        }
-        // Fog drawn through a volume: lit through the shadow maps, then
-        // laid over the world at its depth.
-        if self.world.fog_volume_on() {
-          num froxels = self.graph.buffer("fog froxels", self.world.fog_buffer());
-          self.world.prepare_fog(depth_view);
-          let light_fog = fun() {
-            me.world.record_fog_light();
-          };
-          num fog_light_pass = self.graph.pass("fog light", light_fog);
-          self.lit_by_sun(fog_light_pass, shadow, kept, scene_structure, true);
-          self.graph.computes(fog_light_pass, froxels);
-          let draw_fog = fun() {
-            me.world.record_fog();
-          };
-          num fog_pass = self.graph.pass("fog", draw_fog);
-          self.graph.draws_from(fog_pass, froxels);
-          self.graph.reads(fog_pass, depth);
-          self.graph.writes(fog_pass, hdr, false, 0, 0, 0, 0);
-        }
-        // Blended into the frames before it, when anti-aliasing is on,
-        // then tone mapped into the scene for the sprites to go over.
-        num shown = hdr;
-        if self.world.temporal() {
-          shown = self.record_taa(hdr, depth);
+        // Path traced, the world is rays alone: no shadow maps, culling,
+        // probes or fog volume, and no anti-aliasing, the paths gathered
+        // smoothing it instead.
+        if self.world.tracing_reference() && scene_structure >= 0 {
+          self.record_reference(hdr, bent, scene_structure, render_w, render_h, scene);
+          sprites_clear = false;
         } else {
-          self.taa_history = false;
+          // The clusters of virtual meshes each shadow cascade draws,
+          // picked first.
+          u64 picked_buffer = 0;
+          u64 draw_buffer = 0;
+          u64 seen_buffer = 0;
+          u64 indices_buffer = 0;
+          u64 indexed_buffer = 0;
+          self.world.virtual_buffers(
+            &picked_buffer,
+            &draw_buffer,
+            &seen_buffer,
+            &indices_buffer,
+            &indexed_buffer
+          );
+          // The picked clusters' expanded indices, and the indexed draws.
+          num expanded = self.graph.buffer("expanded indices", indices_buffer);
+          num expanded_draws = self.graph.buffer("expanded draws", indexed_buffer);
+          num picked = self.graph.buffer("picked clusters", picked_buffer);
+          num picked_draw = self.graph.buffer("picked cluster draws", draw_buffer);
+          num seen = self.graph.buffer("seen clusters", seen_buffer);
+          // Where virtual meshes keep the nearest triangle at each pixel,
+          // when they're shaded from a visibility buffer.
+          u64 vis_buffer = self.world.visibility_buffer();
+          flag visibility = vis_buffer != 0;
+          num vis = visibility ? self.graph.buffer("visibility", vis_buffer) : -1;
+          let pick_shadow_clusters = fun() {
+            str failed = me.world.record_virtual_shadow_culling();
+            if len(failed) > 0 {
+              println_fmt("whirlwind: virtual geometry: {str}", failed);
+            }
+          };
+          // Where shadows are traced, this pass only sets up the frame's
+          // virtual geometry, with no cascade to cull for.
+          num shadow_cull_pass = self.graph.pass(
+            traced ? "virtual geometry" : "virtual shadow culling",
+            pick_shadow_clusters
+          );
+          self.graph.computes(shadow_cull_pass, picked);
+          self.graph.computes(shadow_cull_pass, picked_draw);
+          self.graph.computes(shadow_cull_pass, expanded);
+          self.graph.computes(shadow_cull_pass, expanded_draws);
+          if !traced {
+            // The sun's shadow map next, then the world sampling it.
+            let draw_shadows = fun() {
+              me.world.record_shadows();
+            };
+            num shadow_pass = self.graph.pass("shadows", draw_shadows);
+            self.graph.writes_depth(shadow_pass, shadow, true);
+            self.graph.draws_from(shadow_pass, bent);
+            // The kept map, loaded as it was: only the cascades that changed
+            // are cleared and drawn again.
+            let draw_kept = fun() {
+              me.world.record_kept_shadows();
+            };
+            num kept_pass = self.graph.pass("kept shadows", draw_kept);
+            self.graph.writes_depth(kept_pass, kept, false);
+            self.graph.draws_from(kept_pass, picked);
+            self.graph.draws_from(kept_pass, picked_draw);
+            self.graph.draws_from(kept_pass, expanded);
+            self.graph.draws_from(kept_pass, expanded_draws);
+            self.world.use_shadow_maps(self.graph.vk_view(shadow), self.graph.vk_view(kept));
+          }
+          // Then each cluster's point lights, listed by a compute pass.
+          u64 counts_buffer = 0;
+          u64 lists_buffer = 0;
+          self.world.cluster_buffers(&counts_buffer, &lists_buffer);
+          num counts = self.graph.buffer("cluster counts", counts_buffer);
+          num lists = self.graph.buffer("cluster lights", lists_buffer);
+          let list_lights = fun() {
+            me.world.record_clusters();
+          };
+          num cluster_pass = self.graph.pass("clusters", list_lights);
+          self.graph.computes(cluster_pass, counts);
+          self.graph.computes(cluster_pass, lists);
+          // Then the clusters of virtual meshes seen last frame, picked to
+          // be drawn with everything else.
+          let pick_clusters = fun() {
+            me.world.record_virtual_culling();
+          };
+          num cull_pass = self.graph.pass("virtual culling", pick_clusters);
+          self.graph.computes(cull_pass, picked);
+          self.graph.computes(cull_pass, picked_draw);
+          self.graph.computes(cull_pass, expanded);
+          self.graph.computes(cull_pass, expanded_draws);
+          self.graph.computes(cull_pass, seen);
+          if visibility {
+            self.graph.computes(cull_pass, vis);
+          }
+          // Light probes, when on: a few captured, then folded into what
+          // they hold, before the world draws with them.
+          num probe_store = self.graph.buffer("light probes", self.world.probe_storage());
+          if self.world.probes_on() && scene_structure >= 0 {
+            // Where rays are traced, the probes picked gather light by them,
+            // through the scene's acceleration structure.
+            let gather = fun() {
+              me.world.record_probe_rays();
+            };
+            num rays_pass = self.graph.pass("probe rays", gather);
+            self.graph.traces(rays_pass, scene_structure);
+            if self.sky_view >= 0 {
+              self.graph.compute_reads(rays_pass, self.sky_view);
+            }
+            self.graph.computes(rays_pass, probe_store);
+          } elif self.world.probes_on() {
+            u32 strip = (PROBE_FACE * 24) as u32;
+            let faces_made = self.graph.color_target_sized(
+              "probe faces",
+              HDR_FORMAT,
+              strip,
+              PROBE_FACE as u32
+            );
+            let face_depth_made = self.graph.depth_target_sized(
+              "probe depth",
+              strip,
+              PROBE_FACE as u32
+            );
+            if faces_made.is_ok() && face_depth_made.is_ok() {
+              num faces = faces_made.unwrap();
+              let capture = fun() {
+                me.world.record_probes();
+              };
+              num capture_pass = self.graph.pass("probe capture", capture);
+              self.graph.writes(capture_pass, faces, true, 0, 0, 0, 1);
+              self.graph.writes_depth(capture_pass, face_depth_made.unwrap(), true);
+              self.lit_by_sun(capture_pass, shadow, kept, scene_structure, false);
+              self.graph.draws_from(capture_pass, bent);
+              self.graph.draws_from(capture_pass, counts);
+              self.graph.draws_from(capture_pass, lists);
+              self.graph.draws_from(capture_pass, probe_store);
+              u64 faces_view = self.graph.vk_view(faces);
+              let fold = fun() {
+                me.world.record_probe_light(faces_view);
+              };
+              num fold_pass = self.graph.pass("probe light", fold);
+              self.graph.compute_reads(fold_pass, faces);
+              self.graph.computes(fold_pass, probe_store);
+            }
+          }
+          let draw_world = fun() {
+            me.world.record();
+          };
+          num world_pass = self.graph.pass("world", draw_world);
+          self.graph.draws_from(world_pass, picked);
+          self.graph.draws_from(world_pass, picked_draw);
+          self.graph.draws_from(world_pass, expanded);
+          self.graph.draws_from(world_pass, expanded_draws);
+          self.lit_by_sun(world_pass, shadow, kept, scene_structure, false);
+          self.graph.draws_from(world_pass, counts);
+          self.graph.draws_from(world_pass, bent);
+          self.graph.draws_from(world_pass, lists);
+          self.graph.draws_from(world_pass, probe_store);
+          self.graph.writes(
+            world_pass,
+            hdr,
+            true,
+            (self.clear.r as f32) / 255,
+            (self.clear.g as f32) / 255,
+            (self.clear.b as f32) / 255,
+            (self.clear.a as f32) / 255
+          );
+          num depth = depth_made.unwrap();
+          self.graph.writes_depth(world_pass, depth, true);
+          if visibility {
+            self.graph.draws_into(world_pass, vis);
+          }
+          // The depth drawn so far hides what's behind it: every cluster
+          // is tested against it, and those it doesn't hide that weren't
+          // drawn are, with the sky after them.
+          u64 depth_view = self.graph.vk_view(depth);
+          let test_clusters = fun() {
+            me.world.record_virtual_occlusion(depth_view);
+          };
+          num occlusion_pass = self.graph.pass("occlusion culling", test_clusters);
+          self.graph.compute_reads(occlusion_pass, depth);
+          self.graph.computes(occlusion_pass, picked);
+          self.graph.computes(occlusion_pass, picked_draw);
+          self.graph.computes(occlusion_pass, expanded);
+          self.graph.computes(occlusion_pass, expanded_draws);
+          self.graph.computes(occlusion_pass, seen);
+          // The second phase's small clusters are rasterized into it here.
+          if visibility {
+            self.graph.computes(occlusion_pass, vis);
+          }
+          let draw_rest = fun() {
+            me.world.record_late();
+          };
+          num late_pass = self.graph.pass("world, late", draw_rest);
+          self.graph.draws_from(late_pass, picked);
+          self.graph.draws_from(late_pass, picked_draw);
+          self.graph.draws_from(late_pass, expanded);
+          self.graph.draws_from(late_pass, expanded_draws);
+          self.lit_by_sun(late_pass, shadow, kept, scene_structure, false);
+          self.graph.draws_from(late_pass, counts);
+          self.graph.draws_from(late_pass, lists);
+          self.graph.draws_from(late_pass, probe_store);
+          self.graph.writes(late_pass, hdr, false, 0, 0, 0, 0);
+          self.graph.writes_depth(late_pass, depth, false);
+          // Then every pixel the visibility buffer holds a triangle at
+          // shaded once, and the sky.
+          if visibility {
+            self.graph.draws_into(late_pass, vis);
+            let shade_visible = fun() {
+              me.world.record_shading();
+            };
+            num shade_pass = self.graph.pass("visibility shading", shade_visible);
+            self.graph.draws_from(shade_pass, vis);
+            self.graph.draws_from(shade_pass, picked);
+            self.graph.draws_from(shade_pass, expanded);
+            self.lit_by_sun(shade_pass, shadow, kept, scene_structure, false);
+            self.graph.draws_from(shade_pass, counts);
+            self.graph.draws_from(shade_pass, lists);
+            self.graph.draws_from(shade_pass, probe_store);
+            self.graph.writes(shade_pass, hdr, false, 0, 0, 0, 0);
+            self.graph.writes_depth(shade_pass, depth, false);
+          }
+          // Fog drawn through a volume: lit through the shadow maps, then
+          // laid over the world at its depth.
+          if self.world.fog_volume_on() {
+            num froxels = self.graph.buffer("fog froxels", self.world.fog_buffer());
+            self.world.prepare_fog(depth_view);
+            let light_fog = fun() {
+              me.world.record_fog_light();
+            };
+            num fog_light_pass = self.graph.pass("fog light", light_fog);
+            self.lit_by_sun(fog_light_pass, shadow, kept, scene_structure, true);
+            self.graph.computes(fog_light_pass, froxels);
+            let draw_fog = fun() {
+              me.world.record_fog();
+            };
+            num fog_pass = self.graph.pass("fog", draw_fog);
+            self.graph.draws_from(fog_pass, froxels);
+            self.graph.reads(fog_pass, depth);
+            self.graph.writes(fog_pass, hdr, false, 0, 0, 0, 0);
+          }
+          // Blended into the frames before it, when anti-aliasing is on,
+          // then tone mapped into the scene for the sprites to go over.
+          num shown = hdr;
+          if self.world.temporal() {
+            shown = self.record_taa(hdr, depth);
+          } else {
+            self.taa_history = false;
+          }
+          // What the anti-aliasing wrote is the window's size; otherwise
+          // the world is the size it was drawn.
+          u32 shown_w = render_w;
+          u32 shown_h = render_h;
+          if self.world.temporal() {
+            shown_w = self.ctx.extent.width;
+            shown_h = self.ctx.extent.height;
+          }
+          self.record_lens(shown, shown_w, shown_h, scene);
+          sprites_clear = false;
         }
-        // What the anti-aliasing wrote is the window's size; otherwise
-        // the world is the size it was drawn.
-        u32 shown_w = render_w;
-        u32 shown_h = render_h;
-        if self.world.temporal() {
-          shown_w = self.ctx.extent.width;
-          shown_h = self.ctx.extent.height;
-        }
-        self.record_lens(shown, shown_w, shown_h, scene);
-        sprites_clear = false;
       }
     }
     if self.particles != nil {
@@ -661,6 +669,34 @@ impl VkGfx {
 }
 
 impl VkGfx {
+  // Adds the passes path tracing the world into `hdr`, `width` by
+  // `height`: one more path a pixel through the acceleration structure in
+  // `structure`, reading skinned copies as bent into `bent`, then the
+  // average of what each pixel gathered, then the lens into `scene`.
+  record_reference(num hdr, num bent, num structure, u32 width, u32 height, num scene) {
+    u64 buffer = self.world.reference_buffer();
+    if buffer == 0 {
+      ret;
+    }
+    VkGfx* me = self;
+    num gathered = self.graph.buffer("path traced light", buffer);
+    let trace_paths = fun() {
+      me.world.record_reference_trace();
+    };
+    num trace_pass = self.graph.pass("path tracing", trace_paths);
+    self.lit_by_sun(trace_pass, -1, -1, structure, true);
+    self.graph.compute_reads(trace_pass, bent);
+    self.graph.computes(trace_pass, gathered);
+    let draw_paths = fun() {
+      me.world.record_reference();
+    };
+    num draw_pass = self.graph.pass("path traced", draw_paths);
+    self.graph.draws_from(draw_pass, gathered);
+    self.graph.writes(draw_pass, hdr, false, 0, 0, 0, 0);
+    self.taa_history = false;
+    self.record_lens(hdr, width, height, scene);
+  }
+
   // Adds the passes from the world's linear light in `shown`, `width` by
   // `height`, to what the window shows in `scene`: the bloom chain down,
   // the exposure measured from it, the chain back up, and tone mapping.

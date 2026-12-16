@@ -48,8 +48,17 @@ compound RoomBox {
 // `frames` is 0, lit by light probes `spacing` metres apart, or by the
 // sky alone when `spacing` is 0. WASD and the arrows fly the camera.
 // `profile` prints each render pass's average time on the GPU at the end.
-// `fog` fills the room with a thin, even fog.
-pub fun run_gi(num frames, flag uncapped, str shot, f32 spacing, flag profile, flag fog) GiStats {
+// `fog` fills the room with a thin, even fog. `reference` path traces the
+// room rather than drawing it, the light the probes stand in for.
+pub fun run_gi(
+  num frames,
+  flag uncapped,
+  str shot,
+  f32 spacing,
+  flag profile,
+  flag fog,
+  flag reference
+) GiStats {
   GiStats stats = GiStats{frames = 0, seconds = 0, error = ""};
   GfxHost* host = malloc(sizeof(GfxHost));
   defer free(host);
@@ -78,6 +87,12 @@ pub fun run_gi(num frames, flag uncapped, str shot, f32 spacing, flag profile, f
   }
   MeshId cube = made.unwrap();
   r.global_illumination(spacing);
+  if reference && !r.path_trace(true) {
+    host.close();
+    stats.frames = NO_FEATURE;
+    stats.error = "path tracing needs a GPU that traces rays";
+    ret stats;
+  }
   if fog {
     r.fog(GI_FOG, 0);
   }
@@ -184,7 +199,11 @@ pub fun run_gi(num frames, flag uncapped, str shot, f32 spacing, flag profile, f
     }
     str line1 = format("{num} fps on {str}", gfx.fps(), gfx.name());
     defer free(line1);
-    str line2 = spacing > 0 ? format(
+    str line2 = reference ? format(
+      "{num} paths a pixel, path traced{str}",
+      r.reference_paths(),
+      fog ? ", in fog" : ""
+    ) : spacing > 0 ? format(
       "lit by light probes {f32} m apart{str}",
       spacing,
       fog ? ", in fog" : ""

@@ -41,8 +41,6 @@ float sun_reaches(vec3 world) {
   return sky_visible(world, toward_sun(), 0.0);
 }
 
-#ifdef SUN_SHADOW_SURFACES
-
 // `p` moved off a surface with normal `n` by a few units in the last place
 // of its own coordinates, so a ray leaving it can't meet the surface it
 // leaves however far from the origin it is, with a fixed step near the
@@ -64,6 +62,8 @@ vec3 off_surface(vec3 p, vec3 n) {
     abs(p.z) < near_origin ? p.z + float_step * n.z : stepped.z
   );
 }
+
+#ifdef SUN_SHADOW_SURFACES
 
 // Interleaved gradient noise at `pixel`, moved on every frame, 0 to 1; its
 // neighbours differ as much as they can, which anti-aliasing's blend of

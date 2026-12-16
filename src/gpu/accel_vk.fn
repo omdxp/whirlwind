@@ -37,10 +37,14 @@ pub compound BlasInput {
 }
 
 // What a ray meeting a copy sees of its surface: its diffuse colour with,
-// in the fourth, how metallic it is, and what it glows with, both linear.
+// in the fourth, how metallic it is, and what it glows with, both linear,
+// with its roughness in the fourth; and its material's textures, the first
+// of its four in the array path tracing reads, its normal map's scale, and
+// 1 when it has one.
 pub compound TraceSurface {
   f32[4] color;
   f32[4] emissive;
+  f32[4] material;
 }
 
 // A copy's surface and where its triangles are, as rays read it from the
@@ -50,6 +54,7 @@ compound TraceInstance {
   f32[4] color;
   f32[4] emissive;
   u32[4] geometry;
+  f32[4] material;
 }
 
 fun trace_instance(TraceSurface surface, BlasInput input) TraceInstance {
@@ -62,8 +67,14 @@ fun trace_instance(TraceSurface surface, BlasInput input) TraceInstance {
       (input.indices & 0xFFFFFFFF) as u32,
       (input.indices >> 32) as u32
     ],
+    material = surface.material,
   };
 }
+
+// The instance masks: what glows, and everything else. Rays meant to meet
+// anything pass both.
+const u32 SOLID = 0x01;
+const u32 GLOWING = 0x02;
 
 // An acceleration structure and the buffer holding it.
 compound Accel {
@@ -427,8 +438,10 @@ impl SceneAccel {
     VkAccelerationStructureInstanceKHR inst;
     instance_transform(model, &inst.transform[0]);
     // Rays find what they meet by the instance's place in the list, so its
-    // custom index is unused.
-    inst.custom_index_mask = (0xFF as u32) << 24;
+    // custom index is unused. Its mask is `GLOWING` when it glows, `SOLID`
+    // otherwise, so rays to a point light can pass what shows the light.
+    flag glows = surface.emissive[0] > 0 || surface.emissive[1] > 0 || surface.emissive[2] > 0;
+    inst.custom_index_mask = (glows ? GLOWING : SOLID) << 24;
     u32 flags = VK_GEOMETRY_INSTANCE_TRIANGLE_FACING_CULL_DISABLE_BIT_KHR | VK_GEOMETRY_INSTANCE_FORCE_OPAQUE_BIT_KHR;
     inst.offset_flags = flags << 24;
     inst.accelerationStructureReference = address;
@@ -889,11 +902,12 @@ test "an instance's transform is its model matrix's first three rows" {
 }
 
 test "what rays read of an instance is laid out as the shaders declare it, its addresses split in two" {
-  // std430: two vec4s and a uvec4.
-  assert sizeof(TraceInstance) == 48, "expected 48 bytes an instance";
+  // std430: two vec4s, a uvec4 and a vec4, as `traced.glsl` has them.
+  assert sizeof(TraceInstance) == 64, "expected 64 bytes an instance";
   TraceSurface s = TraceSurface{
     color = [0.5, 0.25, 0.125, 1],
-    emissive = [1, 2, 3, 0]
+    emissive = [1, 2, 3, 0],
+    material = [8, 0.5, 1, 0]
   };
   BlasInput input = BlasInput{
     vertices = 0x0000000123456780,
@@ -906,4 +920,5 @@ test "what rays read of an instance is laid out as the shaders declare it, its a
   assert t.geometry[0] == 0x23456780 && t.geometry[1] == 0x00000001, "expected the vertices' address low half first";
   assert t.geometry[2] == 0x11223340 && t.geometry[3] == 0xABCDEF00, "expected the indices' address low half first";
   assert t.color[3] == 1 && t.emissive[2] == 3, "expected the surface carried over";
+  assert t.material[0] == 8 && t.material[2] == 1, "expected the material's textures carried over";
 }

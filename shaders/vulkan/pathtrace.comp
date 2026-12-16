@@ -1,0 +1,545 @@
+#version 460
+#extension GL_GOOGLE_include_directive : require
+#extension GL_EXT_ray_query : require
+#extension GL_EXT_buffer_reference : require
+#extension GL_EXT_buffer_reference_uvec2 : require
+#extension GL_EXT_nonuniform_qualifier : require
+// target: vulkan1.2
+// The world path traced: one path a pixel each frame, added to what the
+// frames before gathered, so the picture converges on the light the scene
+// really gives, to check the raster paths against. A path bounces from
+// surface to surface through the scene's acceleration structure, each
+// bounce drawn from the surface's material, its textures read where the
+// path meets it, with the same GGX specular and Lambert diffuse the raster
+// paths shade with, until it leaves for the sky or Russian roulette ends
+// it. At each bounce a ray goes to a point on the
+// sun's disc and to one point light; the sun is also met by bounces that
+// happen to head for it, the two weighed by multiple importance sampling.
+// What glows lights the world, and height fog scatters light between
+// surfaces rather than hiding what's behind it. The sun's and the sky's
+// light arrive as given, the light reaching the ground, as the raster
+// paths take them.
+layout(local_size_x = 8, local_size_y = 8) in;
+
+#define RAY_QUERY
+
+#include "frame.glsl"
+#include "sky.glsl"
+#include "sun_shadow.glsl"
+#include "lights.glsl"
+
+#include "traced.glsl"
+
+layout(std430, set = 0, binding = 9) readonly buffer TracedSurfaces {
+  TracedSurface traced_surfaces[];
+};
+
+// The light gathered at each pixel so far, summed over every path.
+layout(std430, set = 1, binding = 0) buffer Gathered {
+  vec4 gathered[];
+};
+
+// Every material's textures, four each, as `TracedSurface.material` says.
+const uint TRACED_TEXTURES = 1024u;
+layout(set = 1, binding = 1) uniform sampler2D traced_textures[TRACED_TEXTURES];
+
+layout(buffer_reference, std430, buffer_reference_align = 4) readonly buffer Floats {
+  float v[];
+};
+
+layout(buffer_reference, std430, buffer_reference_align = 4) readonly buffer Indices {
+  uint i[];
+};
+
+layout(push_constant) uniform Push {
+  // The frame's width and height in pixels, which path this is, counting
+  // from 0 since the scene last changed, and the most bounces a path takes.
+  uvec4 info;
+  // How much the fog scatters light forward rather than back, -1 to 1, as
+  // the fog volume has it.
+  vec4 params;
+} pc;
+
+const float PI = 3.14159265;
+// Instances a ray toward a point light passes through: those that glow are
+// left out, as a light usually sits inside what shows it.
+const uint SOLID = 0x01u;
+// Point lights weighed for each one whose ray is traced.
+const uint LIGHT_CANDIDATES = 16u;
+// Bounces a path always takes before Russian roulette may end it.
+const uint SURE_BOUNCES = 3u;
+
+// A small hash for random numbers: PCG's output function, from Jarzynski
+// and Olano, "Hash Functions for GPU Rendering".
+uint pcg(uint v) {
+  uint state = v * 747796405u + 2891336453u;
+  uint word = ((state >> ((state >> 28u) + 4u)) ^ state) * 277803737u;
+  return (word >> 22u) ^ word;
+}
+
+uint seed;
+
+// The next random number, 0 up to 1.
+float random() {
+  seed = pcg(seed);
+  return float(seed >> 8u) * (1.0 / 16777216.0);
+}
+
+float luminance(vec3 c) {
+  return dot(c, vec3(0.2126, 0.7152, 0.0722));
+}
+
+// A frame round `n`: two directions across it.
+void basis(vec3 n, out vec3 t, out vec3 b) {
+  vec3 up = abs(n.y) < 0.999 ? vec3(0.0, 1.0, 0.0) : vec3(1.0, 0.0, 0.0);
+  t = normalize(cross(up, n));
+  b = cross(n, t);
+}
+
+float ggx(float nh, float a) {
+  float a2 = a * a;
+  float d = nh * nh * (a2 - 1.0) + 1.0;
+  return a2 / (PI * d * d);
+}
+
+float smith(float nv, float nl, float rough) {
+  float k = (rough + 1.0) * (rough + 1.0) / 8.0;
+  return nv / (nv * (1.0 - k) + k) * nl / (nl * (1.0 - k) + k);
+}
+
+// What a surface hit by a path is: where, its shading and geometric
+// normals facing back up the ray, and its material.
+struct Hit {
+  vec3 p;
+  vec3 n;
+  vec3 geometric;
+  vec3 base;
+  float metallic;
+  float rough;
+  vec3 emitted;
+};
+
+// The share of the specular lobe a bounce is drawn from, by how much of
+// the light at `nv` the surface reflects rather than takes in.
+float specular_share(Hit h, float nv) {
+  vec3 f0 = mix(vec3(0.04), h.base, h.metallic);
+  vec3 fresnel = f0 + (1.0 - f0) * pow(1.0 - nv, 5.0);
+  float spec = luminance(fresnel);
+  float diff = luminance(h.base) * (1.0 - h.metallic) * (1.0 - spec);
+  return clamp(spec / max(spec + diff, 1e-4), 0.1, 0.9);
+}
+
+// The material's reflectance from `l` toward `v`, its cosine applied, and
+// how likely a bounce drawn by `sample_bounce` is to head along `l`.
+vec3 reflectance(Hit h, vec3 v, vec3 l, out float pdf) {
+  pdf = 0.0;
+  float nl = dot(h.n, l);
+  float nv = dot(h.n, v);
+  if (nl <= 0.0 || nv <= 0.0) {
+    return vec3(0.0);
+  }
+  vec3 half_way = normalize(l + v);
+  float nh = max(dot(h.n, half_way), 0.0);
+  float vh = max(dot(v, half_way), 1e-4);
+  float a = h.rough * h.rough;
+  float d = ggx(nh, a);
+  vec3 f0 = mix(vec3(0.04), h.base, h.metallic);
+  vec3 fresnel = f0 + (1.0 - f0) * pow(1.0 - vh, 5.0);
+  vec3 specular = d * smith(nv, nl, h.rough) * fresnel / (4.0 * nv * nl);
+  vec3 diffuse = (1.0 - fresnel) * (1.0 - h.metallic) * h.base / PI;
+  float share = specular_share(h, nv);
+  pdf = share * d * nh / (4.0 * vh) + (1.0 - share) * nl / PI;
+  return (diffuse + specular) * nl;
+}
+
+// A bounce off `h` from `v`: from the specular lobe, a half-way vector
+// drawn from GGX's distribution of normals, or from the diffuse, a
+// direction drawn by its cosine.
+vec3 sample_bounce(Hit h, vec3 v) {
+  vec3 t;
+  vec3 b;
+  basis(h.n, t, b);
+  float u1 = random();
+  float u2 = random();
+  if (random() < specular_share(h, max(dot(h.n, v), 0.0))) {
+    float a = h.rough * h.rough;
+    float phi = 2.0 * PI * u1;
+    float cos_t = sqrt((1.0 - u2) / (1.0 + (a * a - 1.0) * u2));
+    float sin_t = sqrt(max(0.0, 1.0 - cos_t * cos_t));
+    vec3 half_way = t * (cos(phi) * sin_t) + b * (sin(phi) * sin_t) + h.n * cos_t;
+    return reflect(-v, half_way);
+  }
+  float r = sqrt(u1);
+  float phi = 2.0 * PI * u2;
+  return t * (r * cos(phi)) + b * (r * sin(phi)) + h.n * sqrt(max(0.0, 1.0 - u1));
+}
+
+vec3 vertex_position(Floats vertices, uint v) {
+  return vec3(vertices.v[v * 8u], vertices.v[v * 8u + 1u], vertices.v[v * 8u + 2u]);
+}
+
+vec3 vertex_normal(Floats vertices, uint v) {
+  return vec3(vertices.v[v * 8u + 3u], vertices.v[v * 8u + 4u], vertices.v[v * 8u + 5u]);
+}
+
+vec2 vertex_uv(Floats vertices, uint v) {
+  return vec2(vertices.v[v * 8u + 6u], vertices.v[v * 8u + 7u]);
+}
+
+// Texture `which` of a material's four, the first at `first`, at `uv`, at
+// full detail: the paths gathered at each pixel average it over the pixel.
+vec4 material_texture(uint first, uint which, vec2 uv) {
+  return textureLod(traced_textures[nonuniformEXT(min(first + which, TRACED_TEXTURES - 1u))], uv, 0.0);
+}
+
+// The nearest surface along the ray from `origin` along `dir`, or false
+// where it meets nothing.
+bool trace(vec3 origin, vec3 dir, out float dist, out Hit h) {
+  rayQueryEXT q;
+  rayQueryInitializeEXT(q, scene, gl_RayFlagsOpaqueEXT, 0xFF, origin, 0.0, dir, 1e6);
+  while (rayQueryProceedEXT(q)) {
+  }
+  if (rayQueryGetIntersectionTypeEXT(q, true) == gl_RayQueryCommittedIntersectionNoneEXT) {
+    return false;
+  }
+  dist = rayQueryGetIntersectionTEXT(q, true);
+  TracedSurface s = traced_surfaces[rayQueryGetIntersectionInstanceIdEXT(q, true)];
+  uint prim = rayQueryGetIntersectionPrimitiveIndexEXT(q, true);
+  vec2 bary = rayQueryGetIntersectionBarycentricsEXT(q, true);
+  Indices indices = Indices(s.geometry.zw);
+  Floats vertices = Floats(s.geometry.xy);
+  uint ia = indices.i[prim * 3u];
+  uint ib = indices.i[prim * 3u + 1u];
+  uint ic = indices.i[prim * 3u + 2u];
+  vec3 pa = vertex_position(vertices, ia);
+  vec3 pb = vertex_position(vertices, ib);
+  vec3 pc = vertex_position(vertices, ic);
+  vec3 na = vertex_normal(vertices, ia);
+  vec3 nb = vertex_normal(vertices, ib);
+  vec3 nc = vertex_normal(vertices, ic);
+  // Normals go to the world by the inverse transpose of the instance's
+  // transform, both facing back up the ray, the shading normal on the
+  // geometric one's side.
+  mat4x3 to_object = rayQueryGetIntersectionWorldToObjectEXT(q, true);
+  vec3 geometric = normalize(cross(pb - pa, pc - pa) * mat3(to_object));
+  vec3 w = vec3(1.0 - bary.x - bary.y, bary.x, bary.y);
+  vec3 smooth_n = na * w.x + nb * w.y + nc * w.z;
+  vec3 n = dot(smooth_n, smooth_n) > 1e-12 ? normalize(smooth_n * mat3(to_object)) : geometric;
+  if (dot(geometric, dir) > 0.0) {
+    geometric = -geometric;
+  }
+  if (dot(n, geometric) < 0.0) {
+    n = -n;
+  }
+  vec2 ta = vertex_uv(vertices, ia);
+  vec2 tb = vertex_uv(vertices, ib);
+  vec2 tc = vertex_uv(vertices, ic);
+  vec2 uv = ta * w.x + tb * w.y + tc * w.z;
+  uint first = uint(s.material.x);
+  vec4 base = material_texture(first, 0u, uv);
+  vec3 mr = material_texture(first, 1u, uv).rgb;
+  vec3 glow = material_texture(first, 3u, uv).rgb;
+  if (s.material.z > 0.5) {
+    // The normal map, in the frame the triangle's texture coordinates run
+    // across it in the world.
+    mat4x3 to_world = rayQueryGetIntersectionObjectToWorldEXT(q, true);
+    vec3 e1 = mat3(to_world) * (pb - pa);
+    vec3 e2 = mat3(to_world) * (pc - pa);
+    vec2 d1 = tb - ta;
+    vec2 d2 = tc - ta;
+    float det = d1.x * d2.y - d1.y * d2.x;
+    if (abs(det) > 1e-12) {
+      vec3 t = (e1 * d2.y - e2 * d1.y) / det;
+      vec3 b = (e2 * d1.x - e1 * d2.x) / det;
+      t = t - n * dot(n, t);
+      if (dot(t, t) > 1e-12) {
+        t = normalize(t);
+        vec3 bt = cross(n, t) * (dot(cross(n, t), b) < 0.0 ? -1.0 : 1.0);
+        vec3 m = material_texture(first, 2u, uv).xyz * 2.0 - 1.0;
+        m.xy *= s.material.y;
+        vec3 mapped = normalize(t * m.x + bt * m.y + n * m.z);
+        if (dot(mapped, geometric) > 0.0) {
+          n = mapped;
+        }
+      }
+    }
+  }
+  // Where it was met, from the triangle itself rather than along the ray,
+  // which loses precision with distance.
+  vec3 local = pa * (1.0 - bary.x - bary.y) + pb * bary.x + pc * bary.y;
+  h.p = rayQueryGetIntersectionObjectToWorldEXT(q, true) * vec4(local, 1.0);
+  h.n = n;
+  h.geometric = geometric;
+  h.base = s.color.rgb * base.rgb;
+  h.metallic = clamp(s.color.a * mr.b, 0.0, 1.0);
+  h.rough = clamp(s.emissive.a * mr.g, 0.04, 1.0);
+  h.emitted = s.emissive.rgb * glow;
+  return true;
+}
+
+// Whether a ray from `origin` along `dir` gets `reach` far, passing only
+// instances in `mask`.
+bool clear_to(vec3 origin, vec3 dir, float reach, uint mask) {
+  rayQueryEXT q;
+  rayQueryInitializeEXT(
+    q,
+    scene,
+    gl_RayFlagsTerminateOnFirstHitEXT | gl_RayFlagsOpaqueEXT,
+    mask,
+    origin,
+    0.0,
+    dir,
+    reach
+  );
+  while (rayQueryProceedEXT(q)) {
+  }
+  return rayQueryGetIntersectionTypeEXT(q, true) == gl_RayQueryCommittedIntersectionNoneEXT;
+}
+
+// The fog's thickness, integrated from `origin` along `dir` for `dist`
+// metres: thickest at height zero, thinning exponentially going up.
+float fog_depth(vec3 origin, vec3 dir, float dist) {
+  float density = frame.fog.x;
+  if (density <= 0.0) {
+    return 0.0;
+  }
+  float falloff = max(frame.fog.y, 1e-6);
+  float at = density * exp(-origin.y * falloff);
+  float k = dir.y * falloff;
+  if (abs(k) < 1e-5) {
+    return at * dist;
+  }
+  // Toward the ground forever the fog never ends; capped well past what's
+  // drawn.
+  return at * (1.0 - exp(-k * min(dist, 1e5))) / k;
+}
+
+// How far along a ray from `origin` along `dir` it first scatters in the
+// fog, drawn by the fog's thickness, or a negative number where it gets
+// `dist` far without.
+float fog_scatter(vec3 origin, vec3 dir, float dist) {
+  float density = frame.fog.x;
+  if (density <= 0.0) {
+    return -1.0;
+  }
+  float target = -log(1.0 - random());
+  if (target >= fog_depth(origin, dir, dist)) {
+    return -1.0;
+  }
+  float falloff = max(frame.fog.y, 1e-6);
+  float at = density * exp(-origin.y * falloff);
+  float k = dir.y * falloff;
+  if (abs(k) < 1e-5) {
+    return target / at;
+  }
+  return -log(1.0 - target * k / at) / k;
+}
+
+// The share of light the fog scatters at angle `cos_theta` from the way
+// it was going, per steradian: Henyey and Greenstein's phase function.
+float phase(float cos_theta) {
+  float g = pc.params.x;
+  float d = 1.0 + g * g - 2.0 * g * cos_theta;
+  return (1.0 - g * g) / (4.0 * PI * d * sqrt(d));
+}
+
+// A way on from the fog scattering a ray going along `dir`, drawn by the
+// phase function.
+vec3 sample_phase(vec3 dir) {
+  float g = pc.params.x;
+  float u = random();
+  float cos_t;
+  if (abs(g) < 1e-3) {
+    cos_t = 1.0 - 2.0 * u;
+  } else {
+    float q = (1.0 - g * g) / (1.0 - g + 2.0 * g * u);
+    cos_t = (1.0 + g * g - q * q) / (2.0 * g);
+  }
+  float sin_t = sqrt(max(0.0, 1.0 - cos_t * cos_t));
+  float phi = 2.0 * PI * random();
+  vec3 t;
+  vec3 b;
+  basis(dir, t, b);
+  return normalize(t * (cos(phi) * sin_t) + b * (sin(phi) * sin_t) + dir * cos_t);
+}
+
+// The way to a point drawn evenly over the sun's disc, its angular radius
+// in trace.x.
+vec3 toward_sun_disc() {
+  vec3 to_sun = toward_sun();
+  vec3 t;
+  vec3 b;
+  basis(to_sun, t, b);
+  float cos_max = cos(frame.trace.x);
+  float cos_t = 1.0 - random() * (1.0 - cos_max);
+  float sin_t = sqrt(max(0.0, 1.0 - cos_t * cos_t));
+  float phi = 2.0 * PI * random();
+  return normalize(t * (cos(phi) * sin_t) + b * (sin(phi) * sin_t) + to_sun * cos_t);
+}
+
+// How much of the sky the sun's disc covers, in steradians.
+float sun_solid_angle() {
+  return 2.0 * PI * (1.0 - cos(frame.trace.x));
+}
+
+// Whether `dir` heads into the sun's disc.
+bool into_sun(vec3 dir) {
+  return dot(dir, toward_sun()) >= cos(frame.trace.x);
+}
+
+// The light point light `index` gives `p` unshadowed, for a surface `h`
+// seen from `v` or, without one, fog scattering it evenly every way:
+// falling off as the raster paths have it, with the square of the
+// distance, and smoothly to nothing at the light's range.
+vec3 point_light_at(vec3 p, Hit h, bool surface, vec3 v, uint index) {
+  PointLight pl = lights[index];
+  vec3 to_light = pl.pos_range.xyz - p;
+  float d2 = dot(to_light, to_light);
+  float range = pl.pos_range.w;
+  float fade = clamp(1.0 - (d2 * d2) / (range * range * range * range), 0.0, 1.0);
+  float falloff = fade * fade / (d2 + 1.0);
+  if (falloff <= 0.0) {
+    return vec3(0.0);
+  }
+  vec3 l = to_light * inversesqrt(d2);
+  float unused;
+  vec3 f = surface ? reflectance(h, v, l, unused) : vec3(phase(dot(l, -v)));
+  return f * pl.color.rgb * falloff;
+}
+
+// Light reaching `p` from the sun's disc and one point light, for a
+// surface `h` seen from `v` or, without one, fog scattering it evenly every
+// way. The sun's share is weighed against a bounce happening to head for
+// it.
+vec3 direct_light(vec3 p, Hit h, bool surface, vec3 v) {
+  vec3 light = vec3(0.0);
+  vec3 offset_n = surface ? h.geometric : vec3(0.0);
+  vec3 origin = surface ? off_surface(p, offset_n) : p;
+  vec3 l = toward_sun_disc();
+  float sun_pdf = 1.0 / sun_solid_angle();
+  float bounce_pdf = 0.0;
+  vec3 f;
+  if (surface) {
+    f = reflectance(h, v, l, bounce_pdf);
+  } else {
+    bounce_pdf = phase(dot(l, -v));
+    f = vec3(bounce_pdf);
+  }
+  if (max(f.r, max(f.g, f.b)) > 0.0 && clear_to(origin, l, 1e6, 0xFFu)) {
+    // The sun's light is given as it falls on a surface square to it, its
+    // radiance that over the disc's solid angle.
+    float weight = sun_pdf * sun_pdf / (sun_pdf * sun_pdf + bounce_pdf * bounce_pdf);
+    vec3 radiance = frame.light_color.rgb * sun_pdf;
+    light += f * radiance * weight / sun_pdf;
+  }
+  uint count = frame.light_info.x;
+  if (count > 0u) {
+    // One light by resampled importance sampling: a few picked at random,
+    // one of them kept in proportion to the light it would give unshadowed,
+    // and only that one's ray traced. From Talbot et al., "Importance
+    // Resampling for Global Illumination".
+    uint kept = 0u;
+    float kept_weight = 0.0;
+    vec3 kept_light = vec3(0.0);
+    float total = 0.0;
+    for (uint c = 0u; c < LIGHT_CANDIDATES; c++) {
+      uint pick = min(uint(random() * float(count)), count - 1u);
+      vec3 unshadowed = point_light_at(p, h, surface, v, pick);
+      float weight = luminance(unshadowed) * float(count);
+      total += weight;
+      if (weight > 0.0 && random() * total < weight) {
+        kept = pick;
+        kept_weight = weight / float(count);
+        kept_light = unshadowed;
+      }
+    }
+    if (kept_weight > 0.0) {
+      PointLight pl = lights[kept];
+      vec3 to_light = pl.pos_range.xyz - p;
+      float dist = length(to_light);
+      vec3 dir = to_light / dist;
+      if (clear_to(origin, dir, dist, SOLID)) {
+        light += kept_light / kept_weight * (total / float(LIGHT_CANDIDATES)) *
+          exp(-fog_depth(origin, dir, dist));
+      }
+    }
+  }
+  return light;
+}
+
+void main() {
+  uvec2 size = pc.info.xy;
+  uvec2 pixel = gl_GlobalInvocationID.xy;
+  if (pixel.x >= size.x || pixel.y >= size.y) {
+    return;
+  }
+  uint index = pixel.y * size.x + pixel.x;
+  seed = pcg(index ^ pcg(pc.info.z + 0x9E3779B9u));
+  // A point drawn across the pixel, so edges come out smooth, in clip
+  // space, where +y is up and rows count down.
+  vec2 at = (vec2(pixel) + vec2(random(), random())) / vec2(size) * 2.0 - 1.0;
+  at.y = -at.y;
+  vec4 far = frame.inv_view_proj * vec4(at, 1.0, 1.0);
+  vec3 origin = frame.eye.xyz;
+  vec3 dir = normalize(far.xyz / far.w - origin);
+  vec3 light = vec3(0.0);
+  vec3 carried = vec3(1.0);
+  // How likely the last bounce was to head the way it did, for weighing
+  // the sun met along it.
+  float last_pdf = 0.0;
+  uint bounce = 0u;
+  for (; bounce <= pc.info.w; bounce++) {
+    float dist = 1e6;
+    Hit h;
+    bool met = trace(origin, dir, dist, h);
+    // The fog lies between surfaces: a ray leaving for the sky meets the
+    // sky's light as given.
+    float scatter = met ? fog_scatter(origin, dir, dist) : -1.0;
+    if (scatter >= 0.0) {
+      // Scattered by the fog, on along a way drawn by its phase function,
+      // which weighs the same as the light it scatters.
+      vec3 p = origin + dir * scatter;
+      light += carried * direct_light(p, h, false, -dir);
+      vec3 next = sample_phase(dir);
+      last_pdf = phase(dot(next, dir));
+      origin = p;
+      dir = next;
+    } else if (!met) {
+      light += carried * sky_light(dir);
+      if (into_sun(dir)) {
+        // The sun met by a bounce, or seen straight from the eye.
+        float sun_pdf = 1.0 / sun_solid_angle();
+        float weight = bounce == 0u ? 1.0 : last_pdf * last_pdf / (last_pdf * last_pdf + sun_pdf * sun_pdf);
+        light += carried * frame.light_color.rgb * sun_pdf * weight;
+      }
+      break;
+    } else {
+      vec3 v = -dir;
+      light += carried * h.emitted;
+      light += carried * direct_light(h.p, h, true, v);
+      vec3 next = sample_bounce(h, v);
+      float pdf;
+      vec3 f = reflectance(h, v, next, pdf);
+      if (pdf <= 0.0 || dot(next, h.geometric) <= 0.0) {
+        break;
+      }
+      carried *= f / pdf;
+      origin = off_surface(h.p, h.geometric);
+      dir = next;
+      last_pdf = pdf;
+    }
+    if (bounce >= SURE_BOUNCES) {
+      float keep = clamp(max(carried.r, max(carried.g, carried.b)), 0.05, 0.95);
+      if (random() >= keep) {
+        break;
+      }
+      carried /= keep;
+    }
+  }
+  // A path that went wrong numerically adds nothing rather than spoiling
+  // the pixel for good.
+  if (any(isnan(light)) || any(isinf(light))) {
+    light = vec3(0.0);
+  }
+  gathered[index] = pc.info.z == 0u ? vec4(light, 1.0) : gathered[index] + vec4(light, 1.0);
+}

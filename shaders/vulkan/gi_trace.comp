@@ -25,15 +25,7 @@ layout(local_size_x = 64) in;
 #include "gi.glsl"
 #include "sun_shadow.glsl"
 
-// What a ray needs of each instance of the top level, in its order: its
-// diffuse colour with, in w, how metallic it is; what it glows with; and
-// where its vertices (eight floats each, position first) and 32-bit
-// indices are, as device addresses split in two.
-struct TraceInstance {
-  vec4 color;
-  vec4 emissive;
-  uvec4 geometry;
-};
+#include "traced.glsl"
 
 layout(std430, set = 1, binding = 0) readonly buffer Picked {
   // Each picked probe's grid position, and in w where it's kept.
@@ -41,7 +33,7 @@ layout(std430, set = 1, binding = 0) readonly buffer Picked {
 };
 
 layout(std430, set = 1, binding = 1) readonly buffer Instances {
-  TraceInstance instances[];
+  TracedSurface instances[];
 };
 
 // Each probe's light times the four harmonics, scaled to the whole sphere,
@@ -144,7 +136,7 @@ void main() {
       behind += 1.0;
     } else {
       float dist = rayQueryGetIntersectionTEXT(q, true);
-      TraceInstance inst = instances[rayQueryGetIntersectionInstanceIdEXT(q, true)];
+      TracedSurface inst = instances[rayQueryGetIntersectionInstanceIdEXT(q, true)];
       uint prim = rayQueryGetIntersectionPrimitiveIndexEXT(q, true);
       Indices indices = Indices(inst.geometry.zw);
       Floats vertices = Floats(inst.geometry.xy);
