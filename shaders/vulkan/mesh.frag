@@ -22,11 +22,11 @@ layout(location = 2) in vec2 v_uv;
 layout(location = 3) perprimitiveEXT flat in uint v_instance;
 #include "instances.glsl"
 #else
-// The instance's material: base color, emission, and metallic,
-// roughness, normal scale and 1 when there is a normal texture.
+// The instance's material, as `instances.glsl` lays it out.
 layout(location = 3) flat in vec4 v_base;
 layout(location = 4) flat in vec4 v_emissive;
 layout(location = 5) flat in vec4 v_params;
+layout(location = 6) flat in vec4 v_look;
 #endif
 
 #include "frame.glsl"
@@ -52,10 +52,12 @@ void main() {
   s.base = instances[v_instance].base;
   s.emissive = instances[v_instance].emissive;
   s.params = instances[v_instance].params;
+  s.look = instances[v_instance].look;
 #else
   s.base = v_base;
   s.emissive = v_emissive;
   s.params = v_params;
+  s.look = v_look;
 #endif
   s.pixel = gl_FragCoord.xy;
   vec4 shaded = shade_surface(s);

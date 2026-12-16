@@ -49,6 +49,7 @@ pub compound TraceSurface {
   f32[4] color;
   f32[4] emissive;
   f32[4] material;
+  f32[4] look;
 }
 
 // A copy's surface and where its triangles are, as rays read it from the
@@ -59,6 +60,7 @@ compound TraceInstance {
   f32[4] emissive;
   u32[4] geometry;
   f32[4] material;
+  f32[4] look;
 }
 
 fun trace_instance(TraceSurface surface, BlasInput input) TraceInstance {
@@ -72,6 +74,7 @@ fun trace_instance(TraceSurface surface, BlasInput input) TraceInstance {
       (input.indices >> 32) as u32
     ],
     material = surface.material,
+    look = surface.look,
   };
 }
 
@@ -919,12 +922,13 @@ test "an instance's transform is its model matrix's first three rows" {
 }
 
 test "what rays read of an instance is laid out as the shaders declare it, its addresses split in two" {
-  // std430: two vec4s, a uvec4 and a vec4, as `traced.glsl` has them.
-  assert sizeof(TraceInstance) == 64, "expected 64 bytes an instance";
+  // std430: two vec4s, a uvec4 and two vec4s, as `traced.glsl` has them.
+  assert sizeof(TraceInstance) == 80, "expected 80 bytes an instance";
   TraceSurface s = TraceSurface{
     color = [0.5, 0.25, 0.125, 1],
     emissive = [1, 2, 3, 0],
-    material = [8, 0.5, 1, 0]
+    material = [8, 0.5, 1, 0],
+    look = [0.25, 0, 0, 0.75]
   };
   BlasInput input = BlasInput{
     vertices = 0x0000000123456780,
@@ -938,4 +942,5 @@ test "what rays read of an instance is laid out as the shaders declare it, its a
   assert t.geometry[2] == 0x11223340 && t.geometry[3] == 0xABCDEF00, "expected the indices' address low half first";
   assert t.color[3] == 1 && t.emissive[2] == 3, "expected the surface carried over";
   assert t.material[0] == 8 && t.material[2] == 1, "expected the material's textures carried over";
+  assert t.look[0] == 0.25 && t.look[3] == 0.75, "expected the material's look carried over";
 }

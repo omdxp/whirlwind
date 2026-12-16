@@ -2,11 +2,12 @@
 // diffuse colour with, in w, how metallic it is; what it glows with, with
 // its roughness in w; where its vertices (eight floats each: position,
 // normal, texture coordinates) and 32-bit indices are, as device addresses
-// split in two; and its material's textures, the first of its four in the
+// split in two; its material's textures, the first of its five in the
 // array path tracing reads (base colour, metal and roughness, normal,
-// emission), with its normal map's scale and 1 when it has one, and in w 1
-// for the sea, whose first three slots hold its slopes, its waves and its
-// slopes' moments, or 2 for flowing water, its speed in y and width in z.
+// emission, sheen), with its normal map's scale and 1 when it has one, and
+// in w what the surface is (a `LOOK_` kind): the sea's first three slots
+// hold its slopes, its waves and its slopes' moments, and flowing water
+// has its speed in y and width in z; and the parameters of its kind.
 #ifndef TRACED_GLSL
 #define TRACED_GLSL
 
@@ -15,6 +16,7 @@ struct TracedSurface {
   vec4 emissive;
   uvec4 geometry;
   vec4 material;
+  vec4 look;
 };
 
 #endif

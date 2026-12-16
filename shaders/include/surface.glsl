@@ -28,6 +28,7 @@ layout(set = 1, binding = 0) uniform sampler2D base_tex;
 layout(set = 1, binding = 1) uniform sampler2D metal_rough_tex;
 layout(set = 1, binding = 2) uniform sampler2D normal_tex;
 layout(set = 1, binding = 3) uniform sampler2D emissive_tex;
+layout(set = 1, binding = 4) uniform sampler2D sheen_tex;
 
 // A point on a surface to shade: where it is, its normal and texture
 // coordinates, how position and texture coordinates change a pixel right
@@ -40,11 +41,13 @@ struct Surface {
   vec3 world_dy;
   vec2 uv_dx;
   vec2 uv_dy;
-  // Base color, emission, and metallic, roughness, normal scale and 1
-  // when there is a normal texture.
+  // Base color, emission with in w what the surface is (a `LOOK_`
+  // kind), metallic, roughness, normal scale and 1 when there is a normal
+  // texture, and the parameters of its kind.
   vec4 base;
   vec4 emissive;
   vec4 params;
+  vec4 look;
   vec2 pixel;
 };
 
@@ -55,6 +58,8 @@ struct Surface {
 #endif
 
 const float PI = 3.14159265;
+
+#include "looks.glsl"
 
 vec3 mapped_normal(Surface s, vec3 n) {
   vec3 dp2perp = cross(s.world_dy, n);
@@ -79,10 +84,10 @@ float smith(float nv, float nl, float rough) {
 }
 
 // The light of one point light reaching `world`, facing `n`, seen along
-// `v`, with base color `base`, `metallic`, roughness `rough` and normal
-// reflectance `f0`: falling off with the square of the distance, and
-// smoothly to nothing at the light's range.
-vec3 point_light(PointLight light, vec3 world, vec3 n, vec3 v, vec3 base, float metallic, float rough, vec3 f0) {
+// `v`, with base color `base`, `metallic`, roughness `rough`, normal
+// reflectance `f0` and `sheen` (none when black): falling off with the
+// square of the distance, and smoothly to nothing at the light's range.
+vec3 point_light(PointLight light, vec3 world, vec3 n, vec3 v, vec3 base, float metallic, float rough, vec3 f0, vec4 sheen) {
   vec3 to_light = light.pos_range.xyz - world;
   float d2 = dot(to_light, to_light);
   float range = light.pos_range.w;
@@ -98,7 +103,8 @@ vec3 point_light(PointLight light, vec3 world, vec3 n, vec3 v, vec3 base, float 
   vec3 fresnel = f0 + (1.0 - f0) * pow(1.0 - max(dot(v, h), 0.0), 5.0);
   vec3 specular = ggx(max(dot(n, h), 0.0), rough * rough) * smith(nv, nl, rough) * fresnel / (4.0 * nv * max(nl, 1e-4));
   vec3 diffuse = (1.0 - fresnel) * (1.0 - metallic) * base / PI;
-  return (diffuse + specular) * light.color.rgb * nl * falloff;
+  vec3 layered = (diffuse + specular) * sheen_scaling(sheen, nv, nl) + sheen_lobe(sheen, n, v, l);
+  return layered * light.color.rgb * nl * falloff;
 }
 
 // The light leaving `s` toward the eye, fogged, with its base color's
@@ -113,16 +119,22 @@ vec4 shade_surface(Surface s) {
   if (s.params.w > 0.5) {
     n = mapped_normal(s, n);
   }
+  float kind = s.emissive.w;
+  // Cloth's sheen, its color and roughness; none on anything else.
+  vec4 sheen = vec4(0.0);
+  if (look_is(kind, LOOK_CLOTH)) {
+    sheen = s.look * SURFACE_SAMPLE(sheen_tex, s);
+  }
   // Flowing water, as a river is: its width and speed in its emission, as
   // it doesn't glow.
-  if (s.emissive.w > 1.5) {
+  if (look_is(kind, LOOK_WATER)) {
     vec3 flowing;
     flowing_water(s.uv, s.emissive.x, s.emissive.y, n, flowing, rough);
     base.rgb = flowing;
     metallic = 0.0;
   }
   // Rain wets what isn't water already, as the sea and rivers are.
-  if (s.emissive.w < 0.5) {
+  if (!look_is(kind, LOOK_SEA) && !look_is(kind, LOOK_WATER)) {
     vec3 wetted = base.rgb;
     wet_surface(s.world, geometric, n, wetted, rough, metallic);
     base.rgb = wetted;
@@ -138,7 +150,8 @@ vec4 shade_surface(Surface s) {
   vec3 fresnel = f0 + (1.0 - f0) * pow(1.0 - vh, 5.0);
   vec3 specular = ggx(nh, rough * rough) * smith(nv, nl, rough) * fresnel / (4.0 * nv * max(nl, 1e-4));
   vec3 diffuse = (1.0 - fresnel) * (1.0 - metallic) * base.rgb / PI;
-  vec3 direct = (diffuse + specular) * frame.light_color.rgb * nl * sunlight(s.world, geometric, nl);
+  vec3 layered = (diffuse + specular) * sheen_scaling(sheen, nv, nl) + sheen_lobe(sheen, n, v, l);
+  vec3 direct = layered * frame.light_color.rgb * nl * sunlight(s.world, geometric, nl);
   // Karis's fit of the split-sum environment BRDF.
   vec4 rr = rough * vec4(-1.0, -0.0275, -0.572, 0.022) + vec4(1.0, 0.0425, 1.04, -0.04);
   float a004 = min(rr.x * rr.x, exp2(-9.28 * nv)) * rr.x + rr.y;
@@ -160,17 +173,19 @@ vec4 shade_surface(Surface s) {
   if (frame.gi_grid.w != 0) {
     around = probes_light(s.world, n, around);
   }
-  vec3 ambient = (1.0 - metallic) * base.rgb * around +
-    env * (f0 * env_brdf.x + env_brdf.y);
+  // The sheen's own share of the light from all round, broad as its lobe
+  // is, over what it leaves of the layer beneath.
+  vec3 ambient = ((1.0 - metallic) * base.rgb * around + env * (f0 * env_brdf.x + env_brdf.y)) *
+    sheen_scaling(sheen, nv, nv) + sheen.rgb * sheen_albedo(nv, sheen.a) * around;
   // The point lights listed for this point's cluster.
   uvec2 tile = min(uvec2(s.pixel / frame.screen.xy * vec2(CLUSTERS_X, CLUSTERS_Y)), uvec2(CLUSTERS_X - 1u, CLUSTERS_Y - 1u));
   float depth = dot(s.world - frame.eye.xyz, frame.view_dir.xyz);
   uint cluster = (cluster_slice(depth) * CLUSTERS_Y + tile.y) * CLUSTERS_X + tile.x;
   uint listed = frame.light_info.x > 0u ? cluster_counts[cluster] : 0u;
   for (uint i = 0u; i < listed; i++) {
-    direct += point_light(lights[cluster_lights[cluster * CLUSTER_LIGHTS + i]], s.world, n, v, base.rgb, metallic, rough, f0);
+    direct += point_light(lights[cluster_lights[cluster * CLUSTER_LIGHTS + i]], s.world, n, v, base.rgb, metallic, rough, f0, sheen);
   }
-  vec3 emitted = s.emissive.w > 1.5 ? vec3(0.0) : SURFACE_SAMPLE(emissive_tex, s).rgb * s.emissive.rgb;
+  vec3 emitted = look_is(kind, LOOK_WATER) ? vec3(0.0) : SURFACE_SAMPLE(emissive_tex, s).rgb * s.emissive.rgb;
   vec3 light = direct + ambient + emitted;
   // Fog drawn through a volume afterwards is left to that.
   return vec4(frame.fog.z > 0.5 ? light : fogged(light, s.world), base.a);

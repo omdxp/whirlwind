@@ -71,6 +71,8 @@ layout(push_constant) uniform Push {
 } pc;
 
 const float PI = 3.14159265;
+
+#include "looks.glsl"
 // Instances a ray toward a point light passes through: those that glow are
 // left out, as a light usually sits inside what shows it.
 const uint SOLID = 0x01u;
@@ -127,6 +129,9 @@ struct Hit {
   float metallic;
   float rough;
   vec3 emitted;
+  // What the surface is, a `LOOK_` kind, and cloth's sheen.
+  float kind;
+  vec4 sheen;
 };
 
 // The share of the specular lobe a bounce is drawn from, by how much of
@@ -159,7 +164,7 @@ vec3 reflectance(Hit h, vec3 v, vec3 l, out float pdf) {
   vec3 diffuse = (1.0 - fresnel) * (1.0 - h.metallic) * h.base / PI;
   float share = specular_share(h, nv);
   pdf = share * d * nh / (4.0 * vh) + (1.0 - share) * nl / PI;
-  return (diffuse + specular) * nl;
+  return ((diffuse + specular) * sheen_scaling(h.sheen, nv, nl) + sheen_lobe(h.sheen, h.n, v, l)) * nl;
 }
 
 // A bounce off `h` from `v`: from the specular lobe, a half-way vector
@@ -196,7 +201,7 @@ vec2 vertex_uv(Floats vertices, uint v) {
   return vec2(vertices.v[v * 8u + 6u], vertices.v[v * 8u + 7u]);
 }
 
-// Texture `which` of a material's four, the first at `first`, at `uv`, at
+// Texture `which` of a material's five, the first at `first`, at `uv`, at
 // full detail: the paths gathered at each pixel average it over the pixel.
 vec4 material_texture(uint first, uint which, vec2 uv) {
   return textureLod(traced_textures[nonuniformEXT(min(first + which, TRACED_TEXTURES - 1u))], uv, 0.0);
@@ -284,7 +289,12 @@ bool trace(vec3 origin, vec3 dir, out float dist, out Hit h) {
   h.metallic = clamp(s.color.a * mr.b, 0.0, 1.0);
   h.rough = clamp(s.emissive.a * mr.g, 0.04, 1.0);
   h.emitted = s.emissive.rgb * glow;
-  if (s.material.w > 1.5) {
+  h.kind = s.material.w;
+  h.sheen = vec4(0.0);
+  if (look_is(h.kind, LOOK_CLOTH)) {
+    h.sheen = s.look * material_texture(first, 4u, uv);
+  }
+  if (look_is(h.kind, LOOK_WATER)) {
     // Flowing water: its width and speed in the material's y and z.
     vec3 flow_n;
     flowing_water(uv, s.material.z, s.material.y, flow_n, h.base, h.rough);
@@ -292,10 +302,10 @@ bool trace(vec3 origin, vec3 dir, out float dist, out Hit h) {
     h.emitted = vec3(0.0);
     h.n = dot(flow_n, geometric) > 0.0 ? flow_n : -flow_n;
   }
-  if (s.material.w < 0.5) {
+  if (!look_is(h.kind, LOOK_SEA) && !look_is(h.kind, LOOK_WATER)) {
     wet_surface(h.p, geometric, h.n, h.base, h.rough, h.metallic);
   }
-  if (s.material.w > 0.5 && s.material.w < 1.5) {
+  if (look_is(h.kind, LOOK_SEA)) {
     // The sea: its slopes and foam where it was met, in its first two
     // texture slots, as it's drawn.
     vec3 sea_n;
