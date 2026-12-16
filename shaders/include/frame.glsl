@@ -19,7 +19,7 @@ layout(set = 0, binding = 0) uniform Frame {
   vec4 view_dir;
   // The camera's view and its projection's inverse, the frame's size in
   // pixels and the camera's near and far planes, and how many point
-  // lights there are.
+  // lights there are, with y 1 while the light probes are captured.
   mat4 view;
   mat4 inv_proj;
   vec4 screen;

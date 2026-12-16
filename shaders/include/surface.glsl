@@ -128,7 +128,9 @@ vec4 shade_surface(Surface s) {
   float a004 = min(rr.x * rr.x, exp2(-9.28 * nv)) * rr.x + rr.y;
   vec2 env_brdf = vec2(-1.04, 1.04) * a004 + rr.zw;
   vec3 reflected = reflect(-v, n);
-  vec3 env = mix(sky_color(reflected), sky_irradiance(reflected), rough * rough);
+  // The sky without the sun's disk, whose light the sun's own specular
+  // above already gives.
+  vec3 env = mix(sky_light(reflected), sky_irradiance(reflected), rough * rough);
 #ifdef RAY_QUERY
   // Where rays are traced, what a smooth surface reflects is what's there.
   float share = traced_share(rough);

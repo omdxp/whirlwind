@@ -71,7 +71,9 @@ vec3 traced_reflection(vec3 world, vec3 geometric, vec3 n, vec3 v, float rough, 
   while (rayQueryProceedEXT(q)) {
   }
   if (rayQueryGetIntersectionTypeEXT(q, true) == gl_RayQueryCommittedIntersectionNoneEXT) {
-    return sky_color(dir);
+    // The sky without the sun's disk, which the surface's own specular
+    // gives.
+    return sky_light(dir);
   }
   float dist = rayQueryGetIntersectionTEXT(q, true);
   TracedSurface hit = traced_surfaces[rayQueryGetIntersectionInstanceIdEXT(q, true)];
