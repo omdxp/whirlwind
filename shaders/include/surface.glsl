@@ -19,6 +19,7 @@
 #define SUN_SHADOW_SURFACES
 #include "sun_shadow.glsl"
 #include "weather.glsl"
+#include "water_flow.glsl"
 #ifdef RAY_QUERY
 #include "reflections.glsl"
 #endif
@@ -112,7 +113,15 @@ vec4 shade_surface(Surface s) {
   if (s.params.w > 0.5) {
     n = mapped_normal(s, n);
   }
-  // Rain wets what isn't water already, as the sea is.
+  // Flowing water, as a river is: its width and speed in its emission, as
+  // it doesn't glow.
+  if (s.emissive.w > 1.5) {
+    vec3 flowing;
+    flowing_water(s.uv, s.emissive.x, s.emissive.y, n, flowing, rough);
+    base.rgb = flowing;
+    metallic = 0.0;
+  }
+  // Rain wets what isn't water already, as the sea and rivers are.
   if (s.emissive.w < 0.5) {
     vec3 wetted = base.rgb;
     wet_surface(s.world, geometric, n, wetted, rough, metallic);
@@ -161,7 +170,7 @@ vec4 shade_surface(Surface s) {
   for (uint i = 0u; i < listed; i++) {
     direct += point_light(lights[cluster_lights[cluster * CLUSTER_LIGHTS + i]], s.world, n, v, base.rgb, metallic, rough, f0);
   }
-  vec3 emitted = SURFACE_SAMPLE(emissive_tex, s).rgb * s.emissive.rgb;
+  vec3 emitted = s.emissive.w > 1.5 ? vec3(0.0) : SURFACE_SAMPLE(emissive_tex, s).rgb * s.emissive.rgb;
   vec3 light = direct + ambient + emitted;
   // Fog drawn through a volume afterwards is left to that.
   return vec4(frame.fog.z > 0.5 ? light : fogged(light, s.world), base.a);

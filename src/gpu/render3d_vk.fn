@@ -119,6 +119,8 @@ compound FrameBlock {
   // Rain: how hard it falls, how wet things are, and the seconds it has
   // fallen.
   f32[4] weather;
+  // Flowing water: the seconds it has flowed.
+  f32[4] water;
 }
 
 // What one drawn copy of a mesh has of its own, as the shaders read it
@@ -929,9 +931,16 @@ fun trace_probe_descriptors(VkContext* c, Render3D* r) flag {
 // `textures` sees of its surface: its colour and metallic factor, what it
 // glows with and its roughness, and its textures.
 fun trace_surface(InstanceData* data, f32[4] textures) TraceSurface {
+  // Flowing water's emission holds its width and speed, not light.
+  flag flowing = textures[3] > 1.5;
   ret TraceSurface{
     color = [data.base[0], data.base[1], data.base[2], data.params[0]],
-    emissive = [data.emissive[0], data.emissive[1], data.emissive[2], data.params[1]],
+    emissive = [
+      flowing ? 0 : data.emissive[0],
+      flowing ? 0 : data.emissive[1],
+      flowing ? 0 : data.emissive[2],
+      data.params[1]
+    ],
     material = textures,
   };
 }
@@ -2660,6 +2669,21 @@ impl Render3D {
     self.queue(d, mesh, model);
   }
 
+  // Queues `mesh` placed by `model` as flowing water, its texture
+  // coordinates across it from 0 to 1 and along it in metres, `width`
+  // metres wide, flowing at `speed` metres a second, `seconds` along. Its
+  // width and speed ride in the emission, as water doesn't glow, and in
+  // what rays meet.
+  draw_gpu_water(GpuMesh* mesh, Mat4 model, f32 width, f32 speed, f32 seconds) {
+    MeshDraw d = MeshDraw{mesh = mesh, set = self.plain_set};
+    d.data.base = [1, 1, 1, 1];
+    d.data.emissive = [width, speed, 0, 2];
+    d.data.params = [0, 0.05, 1, 0];
+    d.textures = [0, speed, width, 2];
+    self.block.water = [seconds, 0, 0, 0];
+    self.queue(d, mesh, model);
+  }
+
   // Queues `mesh` placed by `model`, black but glowing with linear
   // `color`, as a light's bulb.
   draw_gpu_glow(GpuMesh* mesh, Mat4 model, Vec3 color) {
@@ -3507,6 +3531,10 @@ impl Render3D as Scene3D {
 
   pub draw_surface(MeshId mesh, Mat4 world, Vec3 color, f32 metallic, f32 roughness) {
     self.draw_gpu(self.meshes.get(mesh.id as num), world, color, metallic, roughness);
+  }
+
+  pub draw_water(MeshId mesh, Mat4 world, f32 width, f32 speed, f32 seconds) {
+    self.draw_gpu_water(self.meshes.get(mesh.id as num), world, width, speed, seconds);
   }
 
   pub draw_glow(MeshId mesh, Mat4 world, Vec3 color) {
