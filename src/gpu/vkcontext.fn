@@ -7,6 +7,9 @@ use caps;
 use ..vulkan.vk;
 use ..glfw.glfw;
 use ..whirlwind.png;
+use ..whirlwind.files;
+use std.fs;
+use std.path;
 use std.math;
 use std.c.mem;
 use std.c.string;
@@ -25,6 +28,10 @@ const num MAX_IMAGES = 8;
 
 pub compound VkContext {
   Vk vk;
+  // Pipelines built before, kept from run to run in `PIPELINE_CACHE`
+  // beside the executable, so a run builds them without compiling their
+  // shaders again; 0 without one.
+  u64 pipeline_cache;
   raw* instance;
   u64 surface;
   raw* physical;
@@ -295,6 +302,44 @@ fun query_caps(VkContext* c) {
   }
 }
 
+// The file pipelines built are kept in from run to run, beside the
+// executable.
+const str PIPELINE_CACHE = "whirlwind-pipelines.cache";
+
+fun pipeline_cache_path() str {
+  str dir = exe_dir();
+  if len(dir) == 0 {
+    ret "";
+  }
+  ret path_join(dir, PIPELINE_CACHE);
+}
+
+// Starts the pipeline cache with what an earlier run kept. The driver
+// checks what it's given is its own, for this GPU, and starts empty when it
+// isn't; and with no cache at all, pipelines are only built more slowly.
+fun open_pipeline_cache(VkContext* c) {
+  str path = pipeline_cache_path();
+  defer free(path);
+  Vec<u8> kept;
+  kept.init(0);
+  if len(path) > 0 && exists(path) {
+    let read = read_binary(path);
+    if read.is_ok() {
+      kept.free();
+      kept = read.unwrap();
+    }
+  }
+  defer kept.free();
+  VkPipelineCacheCreateInfo info = VkPipelineCacheCreateInfo{
+    sType = VK_STRUCTURE_TYPE_PIPELINE_CACHE_CREATE_INFO,
+    initialDataSize = kept.len() as u64,
+    pInitialData = kept.len() > 0 ? kept.data as raw * : nil,
+  };
+  if c.vk.CreatePipelineCache(c.device, &info, nil, &c.pipeline_cache) != 0 {
+    c.pipeline_cache = 0;
+  }
+}
+
 fun create_device(VkContext* c) Result<flag, str> {
   u32 ext_count = 0;
   _ = c.vk.EnumerateDeviceExtensionProperties(c.physical, nil, &ext_count, nil);
@@ -396,6 +441,7 @@ fun create_device(VkContext* c) Result<flag, str> {
     ret .Err("the Vulkan device offers ray queries but lacks functions they need");
   }
   c.vk.GetDeviceQueue(c.device, c.queue_family, 0, &c.queue);
+  open_pipeline_cache(c);
   c.vk.GetPhysicalDeviceMemoryProperties(c.physical, &c.memory);
   ret .Ok(true);
 }
@@ -1534,6 +1580,27 @@ impl VkContext {
     ret ok;
   }
 
+  // Keeps the pipelines built for the next run, then lets the cache go.
+  // A directory it can't write to only costs the next run its speed.
+  keep_pipeline_cache() {
+    if self.pipeline_cache == 0 {
+      ret;
+    }
+    u64 size = 0;
+    str path = pipeline_cache_path();
+    defer free(path);
+    if len(path) > 0 &&
+      self.vk.GetPipelineCacheData(self.device, self.pipeline_cache, &size, nil) == 0 && size > 0 {
+      u8* data = malloc(size as num);
+      if self.vk.GetPipelineCacheData(self.device, self.pipeline_cache, &size, data as raw*) == 0 {
+        _ = write_binary(path, data, size as num);
+      }
+      free(data);
+    }
+    self.vk.DestroyPipelineCache(self.device, self.pipeline_cache, nil);
+    self.pipeline_cache = 0;
+  }
+
   // Waits for the GPU and destroys everything, the instance last.
   pub close() {
     if self.device != nil {
@@ -1551,6 +1618,7 @@ impl VkContext {
         destroy_swapchain_views(self);
         self.vk.DestroySwapchainKHR(self.device, self.swapchain, nil);
       }
+      self.keep_pipeline_cache();
       self.vk.DestroyDevice(self.device, nil);
     }
     if self.instance != nil {
