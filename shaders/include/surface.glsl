@@ -4,8 +4,10 @@
 // from the sun; from the sky, its irradiance for diffuse and, for
 // specular, the sky along the reflection blurred toward that irradiance as
 // roughness grows, weighted by an analytic fit of the split-sum
-// environment BRDF, or, where rays are traced and the surface is smooth,
-// what its reflection meets; emission; then fog, in linear light, unless a
+// environment BRDF, occluded by what the light probes see along the
+// reflection, or, where rays are traced and the surface is smooth, what its
+// reflection meets; light from all round from the probes, or where rays
+// are traced a ray a pixel; emission; then fog, in linear light, unless a
 // fog volume draws it afterwards. Normal maps are applied in a frame made from
 // how position and texture coordinates change across the screen, so
 // meshes need no tangents. The sun's light is shadowed by three cascaded
@@ -81,16 +83,7 @@ vec3 mapped_normal(Surface s, vec3 n) {
   return normalize(mat3(t * scale, b * scale, n) * m);
 }
 
-float ggx(float nh, float a) {
-  float a2 = a * a;
-  float d = nh * nh * (a2 - 1.0) + 1.0;
-  return a2 / (PI * d * d);
-}
-
-float smith(float nv, float nl, float rough) {
-  float k = (rough + 1.0) * (rough + 1.0) / 8.0;
-  return nv / (nv * (1.0 - k) + k) * nl / (nl * (1.0 - k) + k);
-}
+#include "brdf.glsl"
 
 // A surface's material where it's being shaded: what it is (a `LOOK_`
 // kind), its colour, metallic, roughness and normal reflectance, cloth's
@@ -208,6 +201,18 @@ vec4 shade_surface(Surface s) {
   // The sky without the sun's disk, whose light the sun's own specular
   // above already gives.
   vec3 env = mix(sky_light_rough(reflected, rough), sky_irradiance(reflected), rough * rough);
+  if (frame.gi_grid.w != 0) {
+    // What of the sky the reflection would see, as the probes have it:
+    // their light along the reflection against the open sky's, shaped by
+    // Lagarde and de Rousiers' specular occlusion so a rough surface's
+    // broad lobe is occluded more evenly than a smooth one's.
+    vec3 open_sky = sky_irradiance(reflected);
+    vec3 seen = probes_light(s.world, reflected, open_sky);
+    const vec3 weight = vec3(0.2126, 0.7152, 0.0722);
+    float visible = clamp(dot(seen, weight) / max(dot(open_sky, weight), 1e-6), 0.0, 1.0);
+    float occlusion = clamp(pow(nv + visible, exp2(-16.0 * rough - 1.0)) - 1.0 + visible, 0.0, 1.0);
+    env *= occlusion;
+  }
 #ifdef RAY_QUERY
   // Where rays are traced, what a smooth surface reflects is what's there.
   float share = traced_share(rough);
@@ -220,10 +225,18 @@ vec4 shade_surface(Surface s) {
   vec3 around = sky_irradiance(n);
   if (frame.gi_grid.w != 0) {
     around = probes_light(s.world, n, around);
+#ifdef RAY_QUERY
+    // Where rays are traced, what's really round this pixel: a ray a
+    // frame, the probes lighting what it meets.
+    around = traced_diffuse(s.world, geometric, n, s.pixel);
+#endif
   }
   // The sheen's own share of the light from all round, broad as its lobe
   // is, over what it leaves of the layer beneath.
-  vec3 ambient = ((1.0 - metallic) * base.rgb * around + env * (f0 * env_brdf.x + env_brdf.y)) *
+  // What the surface reflects of its surroundings is taken off what it
+  // scatters diffusely, as the sun's light has it.
+  vec3 reflected_share = f0 * env_brdf.x + env_brdf.y;
+  vec3 ambient = ((1.0 - metallic) * (1.0 - reflected_share) * base.rgb * around + env * reflected_share) *
     sheen_scaling(sheen, nv, nv) + sheen.rgb * sheen_albedo(nv, sheen.a) * around;
   if (look_is(kind, LOOK_HAIR)) {
     ambient = hair_around(base.rgb) * around;

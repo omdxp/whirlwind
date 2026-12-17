@@ -34,6 +34,33 @@ pub compound TracedTextures {
   num version;
 }
 
+// Points binding `binding` of descriptor set `set`, an array of
+// `MAX_TRACED_TEXTURES` combined image samplers, at `textures`, every slot
+// past them at the first. The set mustn't be in use by a frame still on
+// the GPU.
+pub fun write_traced_textures(VkContext* c, u64 set, u32 binding, TracedTextures textures) {
+  VkDescriptorImageInfo* infos = malloc(MAX_TRACED_TEXTURES * sizeof(VkDescriptorImageInfo));
+  defer free(infos);
+  num i = 0;
+  for i < MAX_TRACED_TEXTURES {
+    infos[i] = VkDescriptorImageInfo{
+      sampler = textures.sampler,
+      imageView = textures.views[i < textures.count ? i : 0],
+      imageLayout = textures.layouts[i < textures.count ? i : 0],
+    };
+    i += 1;
+  }
+  VkWriteDescriptorSet w = VkWriteDescriptorSet{
+    sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET,
+    dstSet = set,
+    dstBinding = binding,
+    descriptorCount = MAX_TRACED_TEXTURES as u32,
+    descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER,
+    pImageInfo = infos,
+  };
+  c.vk.UpdateDescriptorSets(c.device, 1, &w, 0, nil);
+}
+
 compound ReferencePush {
   u32[4] info;
   f32[4] params;
@@ -203,26 +230,7 @@ impl Reference {
     if self.set_versions[slot] == textures.version || textures.count == 0 {
       ret;
     }
-    VkDescriptorImageInfo* infos = malloc(MAX_TRACED_TEXTURES * sizeof(VkDescriptorImageInfo));
-    defer free(infos);
-    num i = 0;
-    for i < MAX_TRACED_TEXTURES {
-      infos[i] = VkDescriptorImageInfo{
-        sampler = textures.sampler,
-        imageView = textures.views[i < textures.count ? i : 0],
-        imageLayout = textures.layouts[i < textures.count ? i : 0],
-      };
-      i += 1;
-    }
-    VkWriteDescriptorSet w = VkWriteDescriptorSet{
-      sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET,
-      dstSet = self.sets[slot],
-      dstBinding = 1,
-      descriptorCount = MAX_TRACED_TEXTURES as u32,
-      descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER,
-      pImageInfo = infos,
-    };
-    c.vk.UpdateDescriptorSets(c.device, 1, &w, 0, nil);
+    write_traced_textures(c, self.sets[slot], 1, textures);
     self.set_versions[slot] = textures.version;
   }
 

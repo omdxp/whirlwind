@@ -7,9 +7,15 @@
 // emission, sheen), with its normal map's scale and 1 when it has one, and
 // in w what the surface is (a `LOOK_` kind): the sea's first three slots
 // hold its slopes, its waves and its slopes' moments, and flowing water
-// has its speed in y and width in z; and the parameters of its kind.
+// has its speed in y and width in z; the parameters of its kind; and its
+// colour and, in w, how metallic it is, each with its textures' means, for
+// rays that shade what they meet without reading textures.
 #ifndef TRACED_GLSL
 #define TRACED_GLSL
+
+// Textures the array of every material's textures holds, as
+// `MAX_TRACED_TEXTURES` has it.
+const uint TRACED_TEXTURES = 1024u;
 
 struct TracedSurface {
   vec4 color;
@@ -17,6 +23,7 @@ struct TracedSurface {
   uvec4 geometry;
   vec4 material;
   vec4 look;
+  vec4 albedo;
 };
 
 #endif
