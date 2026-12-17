@@ -168,7 +168,9 @@ vec4 shade_surface(Surface s) {
     wet_surface(s.world, geometric, n, wetted, rough, metallic);
     base.rgb = wetted;
   }
-  vec3 v = normalize(frame.eye.xyz - s.world);
+  // Seen from the camera, or from the probe a capture is of.
+  vec3 seen_from = frame.light_info.y != 0u ? frame.gi_params.yzw : frame.eye.xyz;
+  vec3 v = normalize(seen_from - s.world);
   vec3 l = normalize(-frame.light_dir.xyz);
   vec3 strand = vec3(0.0);
   if (look_is(kind, LOOK_HAIR) || look_is(kind, LOOK_EYE)) {
@@ -236,6 +238,9 @@ vec4 shade_surface(Surface s) {
   // What the surface reflects of its surroundings is taken off what it
   // scatters diffusely, as the sun's light has it.
   vec3 reflected_share = f0 * env_brdf.x + env_brdf.y;
+  if (frame.light_info.y != 0u) {
+    env = vec3(0.0);
+  }
   vec3 ambient = ((1.0 - metallic) * (1.0 - reflected_share) * base.rgb * around + env * reflected_share) *
     sheen_scaling(sheen, nv, nv) + sheen.rgb * sheen_albedo(nv, sheen.a) * around;
   if (look_is(kind, LOOK_HAIR)) {

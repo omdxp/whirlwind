@@ -20,6 +20,9 @@ void main() {
   vec4 far = frame.inv_view_proj * vec4(v_ndc, 1.0, 1.0);
   vec3 d = normalize(far.xyz / far.w - frame.eye.xyz);
   if (frame.light_info.y != 0u) {
+    // Seen from the probe, which the capture's frame keeps apart from the
+    // camera's eye.
+    d = normalize(far.xyz / far.w - frame.gi_params.yzw);
     frag = vec4(sky_light(d), 1.0);
     return;
   }
