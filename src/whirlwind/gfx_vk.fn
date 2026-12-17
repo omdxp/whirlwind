@@ -505,6 +505,11 @@ impl VkGfx {
           // Light probes, when on: a few captured, then folded into what
           // they hold, before the world draws with them.
           num probe_store = self.graph.buffer("light probes", self.world.probe_storage());
+          // Last frame as anti-aliasing kept it, colour and depth, for
+          // surfaces to find what they reflect on screen where rays aren't
+          // traced.
+          num last_shown = self.last_history();
+          self.world.screen_history(last_shown >= 0 ? self.graph.vk_view(last_shown) : 0);
           if self.world.probes_on() && scene_structure >= 0 {
             // Where rays are traced, the probes picked gather light by them,
             // through the scene's acceleration structure.
@@ -539,6 +544,9 @@ impl VkGfx {
               self.graph.writes(capture_pass, faces, true, 0, 0, 0, 1);
               self.graph.writes_depth(capture_pass, face_depth_made.unwrap(), true);
               self.lit_by_sun(capture_pass, shadow, kept, scene_structure, false);
+              if last_shown >= 0 {
+                self.graph.reads(capture_pass, last_shown);
+              }
               self.graph.draws_from(capture_pass, bent);
               self.graph.draws_from(capture_pass, counts);
               self.graph.draws_from(capture_pass, lists);
@@ -556,6 +564,9 @@ impl VkGfx {
             me.world.record();
           };
           num world_pass = self.graph.pass("world", draw_world);
+          if last_shown >= 0 {
+            self.graph.reads(world_pass, last_shown);
+          }
           self.graph.draws_from(world_pass, picked);
           self.graph.draws_from(world_pass, picked_draw);
           self.graph.draws_from(world_pass, expanded);
@@ -844,6 +855,29 @@ impl VkGfx {
     num pass = self.graph.pass(down ? "bloom down" : "bloom up", step);
     self.graph.reads(pass, src);
     self.graph.writes(pass, dst, down, 0, 0, 0, 0);
+  }
+
+  // The history image anti-aliasing wrote last frame and reads this one,
+  // or -1 when there's none to read: anti-aliasing off, or its history
+  // started over.
+  last_history() num {
+    if !self.world.temporal() || !self.taa_history {
+      ret -1;
+    }
+    VkContext* c = &self.ctx;
+    u32 render_w = 0;
+    u32 render_h = 0;
+    self.world.render_size(&render_w, &render_h);
+    if c.extent.width != self.taa_width || c.extent.height != self.taa_height ||
+      render_w != self.taa_render_w {
+      ret -1;
+    }
+    let a = self.graph.color_target("history a", HDR_FORMAT);
+    let b = self.graph.color_target("history b", HDR_FORMAT);
+    if a.is_err() || b.is_err() {
+      ret -1;
+    }
+    ret self.taa_flip == 0 ? b.unwrap() : a.unwrap();
   }
 
   // Adds the pass drawing where what moved on its own was last frame, and

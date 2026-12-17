@@ -440,6 +440,10 @@ pub compound Render3D {
   num traced_version;
   // The version of the traced textures each frame slot's set points at.
   num[2] frame_texture_versions;
+  // Last frame as anti-aliasing kept it, or 0 for none this frame, and
+  // the view each frame slot's sets point at.
+  u64 last_frame;
+  u64[2] last_frame_written;
   u64 plain_set;
   // Draws depth alone, from the light, into the shadow map.
   GpuPipeline shadow_pipe;
@@ -490,6 +494,9 @@ pub compound Render3D {
 // The frame set's binding of every material's textures, as
 // `reflections.glsl` declares it.
 const u32 TRACED_TEXTURES_BINDING = 14;
+// The frame set's binding of last frame as anti-aliasing kept it, as
+// `surface.glsl` declares it.
+const u32 LAST_FRAME_BINDING = 15;
 
 fun frame_descriptors(VkContext* c, Render3D* r) flag {
   // The frame's block, the shadow map, the instances, the point
@@ -497,9 +504,9 @@ fun frame_descriptors(VkContext* c, Render3D* r) flag {
   // light probes, where rays are traced the scene's acceleration
   // structure in place of both shadow maps and what reflection rays meet
   // in it, the sky the atmosphere gives, the noise its clouds are made of,
-  // the clouds as the camera sees them, and where rays are traced every
-  // material's textures, for what their rays meet.
-  u32[15] kinds = [
+  // the clouds as the camera sees them, where rays are traced every
+  // material's textures, for what their rays meet, and last frame.
+  u32[16] kinds = [
     VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER,
     VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER,
     VK_DESCRIPTOR_TYPE_STORAGE_BUFFER,
@@ -515,11 +522,12 @@ fun frame_descriptors(VkContext* c, Render3D* r) flag {
     VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER,
     VK_DESCRIPTOR_TYPE_STORAGE_BUFFER,
     VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER,
+    VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER,
   ];
   u32 lit = VK_SHADER_STAGE_FRAGMENT_BIT | VK_SHADER_STAGE_COMPUTE_BIT;
   // The shadow maps and probes are read by the fog volume's compute pass
   // too.
-  u32[15] stages = [
+  u32[16] stages = [
     c.vertex_stages() | lit,
     lit,
     // Instances are read when shading from the visibility buffer too.
@@ -536,12 +544,13 @@ fun frame_descriptors(VkContext* c, Render3D* r) flag {
     lit,
     lit,
     lit,
+    lit,
   ];
   // Every binding but the three only tracing uses.
-  VkDescriptorSetLayoutBinding[15] bindings;
+  VkDescriptorSetLayoutBinding[16] bindings;
   u32 binding_count = 0;
   u32 b = 0;
-  for b < 15 {
+  for b < 16 {
     if c.traces() || (b != 8 && b != 9 && b != TRACED_TEXTURES_BINDING) {
       u32 count = 1;
       if b == 7 {
@@ -576,7 +585,7 @@ fun frame_descriptors(VkContext* c, Render3D* r) flag {
     },
     VkDescriptorPoolSize{
       kind = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER,
-      descriptorCount = ((8 + (c.traces() ? MAX_TRACED_TEXTURES : 0)) * sets) as u32,
+      descriptorCount = ((9 + (c.traces() ? MAX_TRACED_TEXTURES : 0)) * sets) as u32,
     },
     VkDescriptorPoolSize{
       kind = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER,
@@ -1253,6 +1262,8 @@ pub fun render3d_new(VkContext* c) Result<Render3D*, str> {
   }
   r.traced_version = 1;
   r.frame_texture_versions = [0, 0];
+  r.last_frame = 0;
+  r.last_frame_written = [0, 0];
   r.plain_set = r.material_set(
     [r.white.view, r.white.view, r.flat.view, r.white.view, r.white.view]
   );
@@ -1909,6 +1920,7 @@ impl Render3D {
       self.probe_grid.follow(eye);
       self.probe_grid.pick(
         eye,
+        forward,
         self.accel != nil ? PROBES_TRACED_PER_FRAME : PROBES_PER_FRAME,
         &self.picked
       );
@@ -2384,6 +2396,7 @@ impl Render3D {
     VkContext* c = self.ctx;
     self.place_clouds();
     num slot = c.slot();
+    self.point_at_last_frame(slot);
     if c.traces() && self.frame_texture_versions[slot] != self.traced_version {
       write_traced_textures(
         c,
@@ -2632,6 +2645,44 @@ impl Render3D {
     self.last_scene = now;
     self.last_scene_len = n;
     ret changed;
+  }
+
+  // Last frame as anti-aliasing kept it, image view `view`, its colour
+  // and in alpha one less its depth, for surfaces to find what they
+  // reflect where rays aren't traced; 0 when there's none this frame.
+  pub screen_history(u64 view) {
+    self.last_frame = view;
+  }
+
+  // Points frame slot `slot`'s sets, the camera's and every probe face's,
+  // at last frame, or the plain white texture without one, and tells the
+  // shaders whether it's there.
+  point_at_last_frame(num slot) {
+    VkContext* c = self.ctx;
+    u64 view = self.last_frame != 0 ? self.last_frame : self.white.view;
+    self.block.trace[3] = self.last_frame != 0 ? 1 : 0;
+    if self.last_frame_written[slot] == view {
+      ret;
+    }
+    VkDescriptorImageInfo info = VkDescriptorImageInfo{
+      sampler = self.sampler,
+      imageView = view,
+      imageLayout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL,
+    };
+    num k = -1;
+    for k < PROBE_FACES {
+      VkWriteDescriptorSet w = VkWriteDescriptorSet{
+        sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET,
+        dstSet = k < 0 ? self.frame_sets[slot] : self.probe_sets[slot * PROBE_FACES + k],
+        dstBinding = LAST_FRAME_BINDING,
+        descriptorCount = 1,
+        descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER,
+        pImageInfo = &info,
+      };
+      c.vk.UpdateDescriptorSets(c.device, 1, &w, 0, nil);
+      k += 1;
+    }
+    self.last_frame_written[slot] = view;
   }
 
   // Every material's textures as rays read them.

@@ -79,8 +79,12 @@ void main() {
   }
   ivec2 p = upscaled ? clamp(ivec2(uv * vec2(size)), ivec2(0), size - 1) : ivec2(gl_FragCoord.xy);
   vec3 now = upscaled ? max(texture(current, uv).rgb, vec3(0.0)) : max(texelFetch(current, p, 0).rgb, vec3(0.0));
+  // The history keeps this frame's depth in alpha, as one less it, whose
+  // precision holds at every distance in half floats, for next frame's
+  // surfaces to find what they reflect on screen.
+  float kept = 1.0 - texelFetch(depth, p, 0).r;
   if (pc.params.x < 0.5) {
-    frag = vec4(now, 1.0);
+    frag = vec4(now, kept);
     return;
   }
   // The range of colours around this pixel now.
@@ -109,7 +113,7 @@ void main() {
     was_uv = vec2(was.x * 0.5 + 0.5, 0.5 - was.y * 0.5);
   }
   if (any(lessThan(was_uv, vec2(0.0))) || any(greaterThan(was_uv, vec2(1.0)))) {
-    frag = vec4(now, 1.0);
+    frag = vec4(now, kept);
     return;
   }
   vec3 before = to_ycocg(history_at(was_uv));
@@ -118,5 +122,5 @@ void main() {
   // and going doesn't flicker.
   float w_now = pc.params.y / (1.0 + luma(now));
   float w_before = (1.0 - pc.params.y) / (1.0 + luma(before));
-  frag = vec4((now * w_now + before * w_before) / (w_now + w_before), 1.0);
+  frag = vec4((now * w_now + before * w_before) / (w_now + w_before), kept);
 }
