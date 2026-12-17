@@ -1,8 +1,10 @@
 #!/usr/bin/env bash
-# Downloads the sample model textures too large to keep in the repository,
-# from a pinned commit of the Khronos glTF Sample Assets, and checks each
-# against its SHA-256. They are CC0, as assets/models/lantern/LICENSE.md
-# says. Run from the repository root; safe to run again.
+# Downloads the sample model files too large to keep in the repository,
+# from pinned commits, and checks each against its SHA-256: textures and
+# buffers from the Khronos glTF Sample Assets, which are CC0, and Lee
+# Perry-Smith's scanned head from the three.js examples, which is CC BY
+# 3.0. Each model's LICENSE.md, and THIRD_PARTY_NOTICES.md, say whose they
+# are. Run from the repository root; safe to run again.
 set -euo pipefail
 
 COMMIT="e124e8d8d7330a5372bc2b4d00d39a4a9d7997ea"
@@ -17,12 +19,16 @@ sha256() {
 }
 
 fetch() {
-  local path="$1" dest="$2" want="$3"
+  fetch_from "$BASE" "$@"
+}
+
+fetch_from() {
+  local base="$1" path="$2" dest="$3" want="$4"
   if [ -f "$dest" ] && [ "$(sha256 "$dest")" = "$want" ]; then
     return
   fi
   echo "downloading $path"
-  curl -fsSL "$BASE/$path" -o "$dest.part"
+  curl -fsSL "$base/$path" -o "$dest.part"
   if [ "$(sha256 "$dest.part")" != "$want" ]; then
     rm -f "$dest.part"
     echo "fetch-assets: $path doesn't match its checksum" >&2
@@ -36,4 +42,18 @@ fetch Lantern/glTF/Lantern_baseColor.png "$L/Lantern_baseColor.png" a2d6aa660f0b
 fetch Lantern/glTF/Lantern_emissive.png "$L/Lantern_emissive.png" eafa6390501d537f5bbcf92c64ad1c39d2493aef4508e9cc9d537771efe8bad7
 fetch Lantern/glTF/Lantern_normal.png "$L/Lantern_normal.png" 3318a4d3bef8be53c192d87b7401145493774126c54a22e50e1269f9476065fa
 fetch Lantern/glTF/Lantern_roughnessMetallic.png "$L/Lantern_roughnessMetallic.png" 01b8105756fd86f13e66602f85ee03e7e5daf22a8531f32bef8bbe678cf38cf6
+C="assets/models/sheen-cloth"
+fetch SheenCloth/glTF/SheenCloth.bin "$C/SheenCloth.bin" 4ed1f49797ce52b9f653b8650a31fa249fac99524303b0e153804365fb7e45b1
+fetch SheenCloth/glTF/SheenCloth_AO.jpg "$C/SheenCloth_AO.jpg" 5b40abcf27c3c8a3ccf16e4672da35a1b27680c4037c1b27f390398aaaa896ff
+fetch SheenCloth/glTF/technicalFabricSmall_basecolor_256.png "$C/technicalFabricSmall_basecolor_256.png" e945c0b2aa6e3987d8bb8af23aca58a3f75cce2992bb4803bec8cac6cde8474e
+fetch SheenCloth/glTF/technicalFabricSmall_normal_256.png "$C/technicalFabricSmall_normal_256.png" 299b1ccf8957d451d7841672b1750b5cfcea65fee1c97eec6b086dc3fdeea838
+fetch SheenCloth/glTF/technicalFabricSmall_orm_256.png "$C/technicalFabricSmall_orm_256.png" 41c04abdb9531d00a4ac832d41f02cd549c7be74886c4d492475cfb95d239a20
+fetch SheenCloth/glTF/technicalFabricSmall_sheen_256.png "$C/technicalFabricSmall_sheen_256.png" 479c3c65b1b9161701c5587cdfccf42a2de38d4d5365b6b904daf9ba8b7b9aab
+
+HEAD_BASE="https://raw.githubusercontent.com/mrdoob/three.js/4500a366ccfd5a59aa2ed296c386fa42bb4edb8c/examples/models/gltf/LeePerrySmith"
+H="assets/models/lee-perry-smith"
+fetch_from "$HEAD_BASE" LeePerrySmith.glb "$H/LeePerrySmith.glb" 402b8a8ac9f03232e6d64b5962929703a069daf99d3c49ac8eb0e48bedc9c576
+fetch_from "$HEAD_BASE" Map-COL.jpg "$H/Map-COL.jpg" e976d73b31407f8d0967412bf468019ed26a5d5a32cf5811aabff7e816458a65
+fetch_from "$HEAD_BASE" Map-SPEC.jpg "$H/Map-SPEC.jpg" cbb96b60e355b804d9b6c7338372d13ec8cc7adf664f50a00a3d32c66afd293a
+fetch_from "$HEAD_BASE" Infinite-Level_02_Tangent_SmoothUV.jpg "$H/Infinite-Level_02_Tangent_SmoothUV.jpg" 36925e51ad9b324b94e8faf4692da1b4132809f2762bb8d5bd549ffd215d4ca6
 echo "assets ready"

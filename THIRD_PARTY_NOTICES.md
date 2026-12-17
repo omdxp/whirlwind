@@ -11,8 +11,8 @@ terms.
 `assets/models/` holds models from the Khronos Group's
 [glTF Sample Assets](https://github.com/KhronosGroup/glTF-Sample-Assets),
 each with its own `LICENSE.md` as published there. The four Lantern
-textures are downloaded by `scripts/fetch-assets.sh` from the same
-repository rather than kept here. The models' metadata files, the
+textures and the Sheen Cloth's buffer and textures are downloaded by
+`scripts/fetch-assets.sh` from the same repository rather than kept here. The models' metadata files, the
 `LICENSE.md` files among them, are © The Khronos Group Inc., under
 [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/legalcode).
 
@@ -26,12 +26,23 @@ The credits are as the Khronos Group's repository gives them.
 | | glTF conversion © 2017 @AsoboStudio and @scurest | [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/legalcode) |
 | Lantern | © 2017 Microsoft, by sbtron; Draco compression of the upstream version © 2018 Frank Galligan | [CC0 1.0](https://creativecommons.org/publicdomain/zero/1.0/legalcode) |
 | Metal-Rough Spheres (textureless) | Krill Gavrilov, 2019, generated with Open CASCADE Technology | [CC0 1.0](https://creativecommons.org/publicdomain/zero/1.0/legalcode) |
+| Sheen Cloth | © 2020 Microsoft | [CC0 1.0](https://creativecommons.org/publicdomain/zero/1.0/legalcode) |
 | Simple Meshes | Marco Hutter, 2017 | [CC0 1.0](https://creativecommons.org/publicdomain/zero/1.0/legalcode) |
 | Simple Skin | Marco Hutter, 2017 | [CC0 1.0](https://creativecommons.org/publicdomain/zero/1.0/legalcode) |
 | Texture Coordinate Test | © 2017 Analytical Graphics, Inc., by Ed Mackey | [CC0 1.0](https://creativecommons.org/publicdomain/zero/1.0/legalcode) |
 
 The Fox is used unchanged, from
 [Models/Fox](https://github.com/KhronosGroup/glTF-Sample-Assets/tree/e124e8d8d7330a5372bc2b4d00d39a4a9d7997ea/Models/Fox).
+
+### Lee Perry-Smith's head
+
+`scripts/fetch-assets.sh` downloads "Infinite, 3D Head Scan" by Lee
+Perry-Smith, Infinite-Realities, based on a work at www.triplegangers.com,
+unchanged, from
+[the three.js examples](https://github.com/mrdoob/three.js/tree/4500a366ccfd5a59aa2ed296c386fa42bb4edb8c/examples/models/gltf/LeePerrySmith).
+It is licensed under the
+[Creative Commons Attribution 3.0 Unported License](https://creativecommons.org/licenses/by/3.0/legalcode),
+as `assets/models/lee-perry-smith/LICENSE.md` says.
 
 ### Atkinson Hyperlegible
 
