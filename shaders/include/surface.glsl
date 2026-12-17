@@ -1,4 +1,5 @@
-// A glTF metallic-roughness material lit by the sun and the sky: GGX
+// A glTF metallic-roughness material, or cloth, skin, hair or an eye as
+// `looks.glsl` shades them, lit by the sun and the sky: GGX
 // specular with Smith shadowing and Schlick's Fresnel and Lambert diffuse
 // from the sun; from the sky, its irradiance for diffuse and, for
 // specular, the sky along the reflection blurred toward that irradiance as
@@ -61,11 +62,19 @@ const float PI = 3.14159265;
 
 #include "looks.glsl"
 
-vec3 mapped_normal(Surface s, vec3 n) {
+// The directions the texture coordinates' u and v run across `s` in the
+// world, about normal `n`, from how both change across the screen.
+void uv_frame(Surface s, vec3 n, out vec3 t, out vec3 b) {
   vec3 dp2perp = cross(s.world_dy, n);
   vec3 dp1perp = cross(n, s.world_dx);
-  vec3 t = dp2perp * s.uv_dx.x + dp1perp * s.uv_dy.x;
-  vec3 b = dp2perp * s.uv_dx.y + dp1perp * s.uv_dy.y;
+  t = dp2perp * s.uv_dx.x + dp1perp * s.uv_dy.x;
+  b = dp2perp * s.uv_dx.y + dp1perp * s.uv_dy.y;
+}
+
+vec3 mapped_normal(Surface s, vec3 n) {
+  vec3 t;
+  vec3 b;
+  uv_frame(s, n, t, b);
   float scale = inversesqrt(max(max(dot(t, t), dot(b, b)), 1e-12));
   vec3 m = SURFACE_SAMPLE(normal_tex, s).xyz * 2.0 - 1.0;
   m.xy *= s.params.z;
@@ -83,11 +92,45 @@ float smith(float nv, float nl, float rough) {
   return nv / (nv * (1.0 - k) + k) * nl / (nl * (1.0 - k) + k);
 }
 
-// The light of one point light reaching `world`, facing `n`, seen along
-// `v`, with base color `base`, `metallic`, roughness `rough`, normal
-// reflectance `f0` and `sheen` (none when black): falling off with the
-// square of the distance, and smoothly to nothing at the light's range.
-vec3 point_light(PointLight light, vec3 world, vec3 n, vec3 v, vec3 base, float metallic, float rough, vec3 f0, vec4 sheen) {
+// A surface's material where it's being shaded: what it is (a `LOOK_`
+// kind), its colour, metallic, roughness and normal reflectance, cloth's
+// sheen, the parameters of its kind, the normal before its normal map
+// for skin's light to bleed along, and the way a hair strand runs.
+struct Material {
+  float kind;
+  vec3 base;
+  float metallic;
+  float rough;
+  vec3 f0;
+  vec4 sheen;
+  vec4 look;
+  vec3 smooth_n;
+  vec3 strand;
+};
+
+// What `m` facing `n` sends toward `v` of the light arriving from `l`,
+// its cosine applied.
+vec3 material_light(Material m, vec3 n, vec3 v, vec3 l) {
+  if (look_is(m.kind, LOOK_HAIR)) {
+    return hair_light(m.base, m.look.x, m.look.y, m.strand, v, l);
+  }
+  vec3 h = normalize(l + v);
+  float nl = max(dot(n, l), 0.0);
+  float nv = max(dot(n, v), 1e-4);
+  vec3 fresnel = m.f0 + (1.0 - m.f0) * pow(1.0 - max(dot(v, h), 0.0), 5.0);
+  vec3 specular = ggx(max(dot(n, h), 0.0), m.rough * m.rough) * smith(nv, nl, m.rough) * fresnel /
+    (4.0 * nv * max(nl, 1e-4));
+  vec3 diffuse = (1.0 - fresnel) * (1.0 - m.metallic) * m.base / PI;
+  if (look_is(m.kind, LOOK_SKIN)) {
+    return specular * nl + diffuse * skin_wrap(n, m.smooth_n, l, m.look.rgb);
+  }
+  return ((diffuse + specular) * sheen_scaling(m.sheen, nv, nl) + sheen_lobe(m.sheen, n, v, l)) * nl;
+}
+
+// The light of one point light reaching `world` on `m`, facing `n`, seen
+// along `v`: falling off with the square of the distance, and smoothly to
+// nothing at the light's range.
+vec3 point_light(PointLight light, vec3 world, vec3 n, vec3 v, Material m) {
   vec3 to_light = light.pos_range.xyz - world;
   float d2 = dot(to_light, to_light);
   float range = light.pos_range.w;
@@ -97,14 +140,7 @@ vec3 point_light(PointLight light, vec3 world, vec3 n, vec3 v, vec3 base, float 
     return vec3(0.0);
   }
   vec3 l = to_light * inversesqrt(d2);
-  vec3 h = normalize(l + v);
-  float nl = max(dot(n, l), 0.0);
-  float nv = max(dot(n, v), 1e-4);
-  vec3 fresnel = f0 + (1.0 - f0) * pow(1.0 - max(dot(v, h), 0.0), 5.0);
-  vec3 specular = ggx(max(dot(n, h), 0.0), rough * rough) * smith(nv, nl, rough) * fresnel / (4.0 * nv * max(nl, 1e-4));
-  vec3 diffuse = (1.0 - fresnel) * (1.0 - metallic) * base / PI;
-  vec3 layered = (diffuse + specular) * sheen_scaling(sheen, nv, nl) + sheen_lobe(sheen, n, v, l);
-  return layered * light.color.rgb * nl * falloff;
+  return material_light(m, n, v, l) * light.color.rgb * falloff;
 }
 
 // The light leaving `s` toward the eye, fogged, with its base color's
@@ -141,17 +177,29 @@ vec4 shade_surface(Surface s) {
   }
   vec3 v = normalize(frame.eye.xyz - s.world);
   vec3 l = normalize(-frame.light_dir.xyz);
-  vec3 h = normalize(l + v);
+  vec3 strand = vec3(0.0);
+  if (look_is(kind, LOOK_HAIR) || look_is(kind, LOOK_EYE)) {
+    vec3 t;
+    vec3 b;
+    uv_frame(s, geometric, t, b);
+    t = normalize(t - geometric * dot(geometric, t));
+    b = normalize(b - geometric * dot(geometric, b));
+    strand = b;
+    if (look_is(kind, LOOK_EYE)) {
+      vec3 eye_color;
+      eye_surface(s.uv, t, b, n, v, base.rgb, s.look, eye_color, rough);
+      base.rgb = eye_color;
+      metallic = 0.0;
+    }
+  }
   float nl = max(dot(n, l), 0.0);
   float nv = max(dot(n, v), 1e-4);
-  float nh = max(dot(n, h), 0.0);
-  float vh = max(dot(v, h), 0.0);
   vec3 f0 = mix(vec3(0.04), base.rgb, metallic);
-  vec3 fresnel = f0 + (1.0 - f0) * pow(1.0 - vh, 5.0);
-  vec3 specular = ggx(nh, rough * rough) * smith(nv, nl, rough) * fresnel / (4.0 * nv * max(nl, 1e-4));
-  vec3 diffuse = (1.0 - fresnel) * (1.0 - metallic) * base.rgb / PI;
-  vec3 layered = (diffuse + specular) * sheen_scaling(sheen, nv, nl) + sheen_lobe(sheen, n, v, l);
-  vec3 direct = layered * frame.light_color.rgb * nl * sunlight(s.world, geometric, nl);
+  Material m = Material(kind, base.rgb, metallic, rough, f0, sheen, s.look, geometric, strand);
+  // Hair and skin pass light through where a plain surface turns away;
+  // their shadows are looked up as though they faced the sun.
+  float shadow_nl = look_is(kind, LOOK_HAIR) || look_is(kind, LOOK_SKIN) ? 1.0 : nl;
+  vec3 direct = material_light(m, n, v, l) * frame.light_color.rgb * sunlight(s.world, geometric, shadow_nl);
   // Karis's fit of the split-sum environment BRDF.
   vec4 rr = rough * vec4(-1.0, -0.0275, -0.572, 0.022) + vec4(1.0, 0.0425, 1.04, -0.04);
   float a004 = min(rr.x * rr.x, exp2(-9.28 * nv)) * rr.x + rr.y;
@@ -177,13 +225,16 @@ vec4 shade_surface(Surface s) {
   // is, over what it leaves of the layer beneath.
   vec3 ambient = ((1.0 - metallic) * base.rgb * around + env * (f0 * env_brdf.x + env_brdf.y)) *
     sheen_scaling(sheen, nv, nv) + sheen.rgb * sheen_albedo(nv, sheen.a) * around;
+  if (look_is(kind, LOOK_HAIR)) {
+    ambient = hair_around(base.rgb) * around;
+  }
   // The point lights listed for this point's cluster.
   uvec2 tile = min(uvec2(s.pixel / frame.screen.xy * vec2(CLUSTERS_X, CLUSTERS_Y)), uvec2(CLUSTERS_X - 1u, CLUSTERS_Y - 1u));
   float depth = dot(s.world - frame.eye.xyz, frame.view_dir.xyz);
   uint cluster = (cluster_slice(depth) * CLUSTERS_Y + tile.y) * CLUSTERS_X + tile.x;
   uint listed = frame.light_info.x > 0u ? cluster_counts[cluster] : 0u;
   for (uint i = 0u; i < listed; i++) {
-    direct += point_light(lights[cluster_lights[cluster * CLUSTER_LIGHTS + i]], s.world, n, v, base.rgb, metallic, rough, f0, sheen);
+    direct += point_light(lights[cluster_lights[cluster * CLUSTER_LIGHTS + i]], s.world, n, v, m);
   }
   vec3 emitted = look_is(kind, LOOK_WATER) ? vec3(0.0) : SURFACE_SAMPLE(emissive_tex, s).rgb * s.emissive.rgb;
   vec3 light = direct + ambient + emitted;

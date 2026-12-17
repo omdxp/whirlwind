@@ -1,6 +1,8 @@
 // Surfaces beyond plain metallic-roughness, shared by the raster paths
 // and the path tracer so both see the same: what each kind of surface is
-// numbered, as `Look` in model.fn has them, and cloth's sheen.
+// numbered, as `Look` in model.fn has them; cloth's sheen; hair's fibres;
+// an eye's sclera, iris and cornea; and skin's light, bled through its
+// surface where it's drawn, which the path tracer follows inside it.
 //
 // Include after PI is defined.
 #ifndef LOOKS_GLSL
@@ -62,6 +64,91 @@ vec3 sheen_lobe(vec4 sheen, vec3 n, vec3 v, vec3 l) {
 float sheen_scaling(vec4 sheen, float nv, float nl) {
   float top = max(sheen.r, max(sheen.g, sheen.b));
   return min(1.0 - top * sheen_albedo(nv, sheen.a), 1.0 - top * sheen_albedo(nl, sheen.a));
+}
+
+// A hair fibre's light from `l` toward `v`, its cosine applied: three
+// lobes about the strand's tangent `t`, as Marschner et al.'s "Light
+// Scattering from Human Hair Fibers" has them, in the shape d'Eon et al.
+// and Karis use: a white reflection off the cuticle tilted toward the
+// root by `shift` radians, light through the fibre coloured by it once,
+// and light reflected inside it coloured twice, each spread along the
+// strand by `rough` radians; and the light scattered between many fibres,
+// diffusely, in the hair's colour.
+vec3 hair_light(vec3 color, float shift, float rough, vec3 t, vec3 v, vec3 l) {
+  float sin_i = clamp(dot(l, t), -1.0, 1.0);
+  float sin_r = clamp(dot(v, t), -1.0, 1.0);
+  float cos_i = sqrt(1.0 - sin_i * sin_i);
+  vec3 lp = l - t * sin_i;
+  vec3 vp = v - t * sin_r;
+  float cos_phi = dot(lp, vp) * inversesqrt(max(dot(lp, lp) * dot(vp, vp), 1e-8));
+  float cos_half = sqrt(clamp(0.5 + 0.5 * cos_phi, 0.0, 1.0));
+  float b = max(rough, 0.04);
+  float s = sin_i + sin_r;
+  float r = exp(-0.5 * pow((s - 2.0 * shift) / b, 2.0)) / (b * 2.5066);
+  float tt = exp(-0.5 * pow((s + shift) / (0.5 * b), 2.0)) / (0.5 * b * 2.5066);
+  float trt = exp(-0.5 * pow((s + 3.0 * shift) / (2.0 * b), 2.0)) / (2.0 * b * 2.5066);
+  float fresnel = 0.0465 + 0.9535 * pow(1.0 - sqrt(clamp(0.5 + 0.5 * dot(l, v), 0.0, 1.0)), 5.0);
+  vec3 lobes = vec3(r * 0.25 * cos_half * fresnel);
+  lobes += tt * (1.0 - fresnel) * (1.0 - fresnel) * color * exp(-3.65 * cos_phi - 3.98);
+  lobes += trt * (1.0 - fresnel) * (1.0 - fresnel) * fresnel * color * color * exp(17.0 * cos_phi - 16.78);
+  vec3 scattered = color * (0.6 / PI);
+  return (lobes + scattered) * cos_i;
+}
+
+// Hair lit evenly from every side, as `hair_light` integrates to: what
+// the sky and the probes give it.
+vec3 hair_around(vec3 color) {
+  return color * 0.6 + vec3(0.02);
+}
+
+// An eye at `uv`, its texture coordinates across the front of the eyeball
+// from 0 to 1 with the middle of the iris at the centre, seen along `v`
+// from the frame `t`, `b`, `n` they run in: `look` holds the iris's and
+// pupil's radii, as shares of the half width, and how deep the iris lies
+// under the cornea, likewise. Gives the colour under the cornea, the
+// iris's own `iris` colour seen through it where it's looked through,
+// and how rough the surface is, the cornea smooth and the sclera a little
+// less so.
+void eye_surface(vec2 uv, vec3 t, vec3 b, vec3 n, vec3 v, vec3 iris, vec4 look, out vec3 color, out float rough) {
+  vec2 at = uv * 2.0 - 1.0;
+  float r = length(at);
+  rough = 0.12;
+  // The sclera: white, reddening toward the back.
+  color = mix(vec3(0.82, 0.78, 0.74), vec3(0.75, 0.55, 0.5), smoothstep(0.75, 1.0, r));
+  if (r < look.x * 1.12) {
+    rough = 0.02;
+    // The iris through the cornea, displaced by the cornea's refraction,
+    // index 1.376, toward where the view ray meets it below.
+    vec3 bent = refract(-v, n, 1.0 / 1.376);
+    vec2 slide = vec2(dot(bent, t), dot(bent, b)) / max(-dot(bent, n), 0.2);
+    vec2 seen = at + slide * look.z;
+    float ir = length(seen);
+    float around = atan(seen.y, seen.x);
+    // Fibres running out from the pupil, a darker ring at the rim, and
+    // the limbus where it meets the sclera.
+    float fibres = 0.75 + 0.25 * sin(around * 37.0 + sin(around * 11.0) * 2.0) * sin(ir * 40.0);
+    vec3 col = iris * fibres * mix(1.0, 0.45, smoothstep(0.7 * look.x, look.x, ir));
+    col = ir < look.y ? vec3(0.01) : col;
+    float limbus = smoothstep(look.x * 0.95, look.x * 1.12, r);
+    color = mix(col, color * 0.8, limbus);
+  }
+}
+
+// Light that enters skin and leaves it nearby, as the raster paths draw
+// it: each colour bled across the surface as far as `scatter` metres
+// says, red farthest, by bending its normal back toward the smooth one
+// and letting its light wrap past where the surface turns away. Gives the
+// cosine-weighted shares of light from `l` reaching the eye for red,
+// green and blue.
+vec3 skin_wrap(vec3 n, vec3 smooth_n, vec3 l, vec3 scatter) {
+  vec3 w = clamp(scatter / 0.004, 0.0, 1.0);
+  vec3 lit;
+  for (int c = 0; c < 3; c++) {
+    vec3 nc = normalize(mix(n, smooth_n, w[c]));
+    float wrap = 0.5 * w[c];
+    lit[c] = max((dot(nc, l) + wrap) / ((1.0 + wrap) * (1.0 + wrap)), 0.0);
+  }
+  return lit;
 }
 
 #endif

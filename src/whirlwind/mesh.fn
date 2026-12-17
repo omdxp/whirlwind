@@ -330,6 +330,141 @@ pub fun river_mesh(Vec3* points, num count, f32 width) MeshData {
   ret m;
 }
 
+// Hair: a strand from each of `count` roots on a scalp, leaving along
+// the scalp's normal there, combed toward `comb` and falling under its
+// own weight, `length` long in `segments` pieces. Each strand is a thin
+// three-sided tube `width` across at the root, tapering to a third of
+// that at the tip, so it's seen from every side and casts shadows. Its
+// texture coordinates run around it in u and from 0 at the root to 1 at
+// the tip in v, the way hair shading takes it to run. `seed` varies each
+// strand's length and lie.
+pub fun hair_mesh(
+  Vec3* roots,
+  Vec3* normals,
+  num count,
+  Vec3 comb,
+  f32 length,
+  f32 width,
+  num segments,
+  u32 seed
+) MeshData {
+  MeshData m = mesh_new();
+  u32 state = seed | 1;
+  Vec3 down = vec3(0, -1, 0);
+  num i = 0;
+  for i < count {
+    // A small xorshift: each strand's own length and lean.
+    state = state ^ (state << 13);
+    state = state ^ (state >> 17);
+    state = state ^ (state << 5);
+    f32 r1 = ((state & 0xFFFF) as f32) / 65535;
+    f32 r2 = (((state >> 16) & 0xFFFF) as f32) / 65535;
+    f32 strand_length = length * (0.75 + 0.5 * r1);
+    f32 step = strand_length / (segments as f32);
+    Vec3 n = normals[i].normalize();
+    Vec3 dir = (n.scale(0.35) + comb.normalize()).normalize();
+    // Leaning a little sideways, differently for each strand.
+    Vec3 side = n.cross(dir).normalize();
+    dir = (dir + side.scale((r2 - 0.5) * 0.3)).normalize();
+    Vec3 p = roots[i];
+    num first = m.vertex_count();
+    num k = 0;
+    for k <= segments {
+      f32 along = (k as f32) / (segments as f32);
+      // A frame round the strand where it is.
+      Vec3 a = dir.cross(vec3(0, 1, 0));
+      if a.length() < 0.01 {
+        a = dir.cross(vec3(1, 0, 0));
+      }
+      a = a.normalize();
+      Vec3 b = dir.cross(a);
+      f32 radius = width * 0.5 * (1 - 0.67 * along);
+      num c = 0;
+      for c < 3 {
+        f32 angle = (c as f32) * 2.0943951;
+        Vec3 out = a.scale(cos_f32(angle)) + b.scale(sin_f32(angle));
+        _ = m.vertex(p + out.scale(radius), out, (c as f32) / 3, along);
+        c += 1;
+      }
+      // On toward the tip, bending under gravity, more as it goes.
+      p = p + dir.scale(step);
+      dir = (dir + down.scale(0.18 + 0.25 * along)).normalize();
+      k += 1;
+    }
+    k = 0;
+    for k < segments {
+      num c = 0;
+      for c < 3 {
+        u32 lo = (first + k * 3 + c) as u32;
+        u32 lo_next = (first + k * 3 + (c + 1) % 3) as u32;
+        u32 hi = lo + 3;
+        u32 hi_next = lo_next + 3;
+        // Counter-clockwise seen from outside the tube.
+        m.triangle(lo, lo_next, hi_next);
+        m.triangle(lo, hi_next, hi);
+        c += 1;
+      }
+      k += 1;
+    }
+    i += 1;
+  }
+  ret m;
+}
+
+// An eyeball `radius` in size, looking along +z, its cornea bulging over
+// the iris. Its texture coordinates are the front seen straight on, from
+// 0 to 1 across, the iris's middle at the centre; the back half, never
+// seen, sits on the rim.
+pub fun eye_mesh(f32 radius, num rings, num segments) MeshData {
+  MeshData m = mesh_new();
+  num ring = 0;
+  for ring <= rings {
+    // From the front pole, +z, to the back.
+    f32 polar = 3.14159265 * (ring as f32) / (rings as f32);
+    num seg = 0;
+    for seg <= segments {
+      f32 around = 6.2831853 * (seg as f32) / (segments as f32);
+      Vec3 dir = vec3(
+        sin_f32(polar) * cos_f32(around),
+        sin_f32(polar) * sin_f32(around),
+        cos_f32(polar)
+      );
+      f32 across = sin_f32(polar);
+      Vec3 p = dir.scale(radius);
+      if dir.z() > 0 && across < 0.55 {
+        // The cornea, standing proud of the white.
+        f32 t = 1 - (across / 0.55) * (across / 0.55);
+        p = p + vec3(0, 0, radius * 0.09 * t * t);
+      }
+      f32 u = 0.5 + dir.x() * 0.5;
+      f32 v = 0.5 - dir.y() * 0.5;
+      if dir.z() <= 0 && across > 0.0001 {
+        u = 0.5 + dir.x() / across * 0.5;
+        v = 0.5 - dir.y() / across * 0.5;
+      }
+      _ = m.vertex(p, dir, u, v);
+      seg += 1;
+    }
+    ring += 1;
+  }
+  ring = 0;
+  for ring < rings {
+    num seg = 0;
+    for seg < segments {
+      u32 a = (ring * (segments + 1) + seg) as u32;
+      u32 b = a + 1;
+      u32 c = a + (segments + 1) as u32;
+      u32 d = c + 1;
+      m.triangle(a, c, b);
+      m.triangle(b, c, d);
+      seg += 1;
+    }
+    ring += 1;
+  }
+  mesh_smooth_normals(&m);
+  ret m;
+}
+
 // A flat square `size` across on the XZ plane, facing up, its texture
 // coordinates repeating `tiles` times across.
 pub fun mesh_plane(f32 size, f32 tiles) MeshData {
@@ -529,4 +664,51 @@ test "a river's ribbon follows its points, a bank each side, measured along it" 
   Vec3 e2 = c - a;
   // The y of e1 cross e2: up when wound counter-clockwise from above.
   assert e1.z() * e2.x() - e1.x() * e2.z() > 0, "expected the triangles to face up";
+}
+
+// Whether every triangle of `m` with any area is wound counter-clockwise
+// seen from the side its vertices' normals face.
+fun faces_its_normals(MeshData* m) flag {
+  num t = 0;
+  for t < m.indices.len() {
+    Vec3[3] p;
+    Vec3 normal = vec3(0, 0, 0);
+    num k = 0;
+    for k < 3 {
+      num i = (m.indices.get(t + k) as num) * MESH_FLOATS;
+      p[k] = vec3(m.vertices.get(i), m.vertices.get(i + 1), m.vertices.get(i + 2));
+      normal = normal + vec3(m.vertices.get(i + 3), m.vertices.get(i + 4), m.vertices.get(i + 5));
+      k += 1;
+    }
+    Vec3 n = (p[1] - p[0]).cross(p[2] - p[0]);
+    if n.length() > 0.0000000001 && n.dot(normal) <= 0 {
+      ret false;
+    }
+    t += 3;
+  }
+  ret true;
+}
+
+test "hair grows a tapering tube from each root, root to tip along v" {
+  Vec3[2] roots = [vec3(0, 1, 0), vec3(0.1, 1, 0)];
+  Vec3[2] normals = [vec3(0, 1, 0), vec3(0, 1, 0)];
+  MeshData m = hair_mesh(&roots[0], &normals[0], 2, vec3(0, 0, -1), 0.1, 0.001, 4, 7);
+  defer m.free();
+  // Three vertices round each of five rings, and two triangles a side a
+  // segment, for each strand.
+  assert m.vertex_count() == 2 * 5 * 3, "expected three vertices a ring";
+  assert m.indices.len() == 2 * 4 * 3 * 2 * 3, "expected two triangles a side a segment";
+  assert m.vertices.get(7) == 0 && m.vertices.get((14 * MESH_FLOATS) + 7) == 1, "expected v from 0 at the root to 1 at the tip";
+  Vec3 tip = m.position(13);
+  assert tip.y() < 1.1 && tip.z() < -0.03, "expected the strand combed back and falling";
+  assert faces_its_normals(&m), "expected every side facing out";
+}
+
+test "an eyeball looks along z with the iris's middle at the centre of its texture" {
+  MeshData m = eye_mesh(0.012, 16, 24);
+  defer m.free();
+  Vec3 front = m.position(0);
+  assert front.z() > 0.0125, "expected the cornea standing proud at the front";
+  assert m.vertices.get(6) == 0.5 && m.vertices.get(7) == 0.5, "expected the front at the texture's centre";
+  assert faces_its_normals(&m), "expected every triangle facing out";
 }
