@@ -51,4 +51,9 @@ layout(set = 0, binding = 0) uniform Frame {
   vec4 weather;
   // Flowing water: the seconds it has flowed.
   vec4 water;
+  // Reflection probes: each box's low corner, with w 1 once it's
+  // captured; its high corner; and where it was captured from.
+  vec4 reflect_lo[4];
+  vec4 reflect_hi[4];
+  vec4 reflect_at[4];
 } frame;

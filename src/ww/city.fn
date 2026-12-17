@@ -316,7 +316,14 @@ pub fun run_city(CityOptions o) CityStats {
     ret stats;
   }
   ModelId block_id = up.unwrap();
+  // The sun turned so the main street, along x, runs 35 degrees off its
+  // bearing, the light raking along it: the same as turning the block,
+  // with the block's streets kept square to the world's axes, as its
+  // reflection probes' boxes are.
   Vec3 toward = sun_toward(o.hour, 172, 40);
+  f32 bearing = atan2_f32(0 - toward.z(), toward.x()) + 0.61;
+  toward = mat4_trs(vec3(0, 0, 0), quat_axis_angle(vec3(0, 1, 0), 0 - bearing), vec3_splat(1))
+    .transform_dir(toward);
   r.light(toward.scale(-1), vec3(3.6, 3.6, 3.6));
   r.atmosphere(true, vec3(0.2, 0.19, 0.17));
   r.clouds(0.25, vec3(0, 0, 0));
@@ -324,14 +331,16 @@ pub fun run_city(CityOptions o) CityStats {
   // Light probes four metres apart, so the street between the buildings
   // is lit by what of the sky it sees and the light bounced off them.
   r.global_illumination(4);
-  // The block turned so its main street runs 35 degrees off the sun's
-  // bearing, the light raking along it.
-  f32 bearing = atan2_f32(0 - toward.z(), toward.x()) + 0.61;
-  Mat4 place = mat4_trs(vec3(0, 0, 0), quat_axis_angle(vec3(0, 1, 0), bearing), vec3_splat(1));
+  // A reflection probe down each street, between its buildings' fronts,
+  // seen from its middle at eye height.
+  f32 line = STREET + PAVEMENT;
+  r.reflection_box(vec3(-REACH, 0, 0 - line), vec3(REACH, 40, line), vec3(0, 1.7, 0));
+  r.reflection_box(vec3(0 - line, 0, -REACH), vec3(line, 40, REACH), vec3(0, 1.7, 0));
+  Mat4 place = mat4_identity();
   // On the pavement, eye height, looking down the street past the
   // crossing.
-  Vec3 eye = place.transform_point(vec3(-38, 1.7, -6.2));
-  Vec3 target = place.transform_point(vec3(20, 4, 1));
+  Vec3 eye = vec3(-38, 1.7, -6.2);
+  Vec3 target = vec3(20, 4, 1);
   Vec3 ahead = (target - eye).normalize();
   Cam3D cam = cam3d(eye, atan2_f32(ahead.x(), -ahead.z()), asin_f32(ahead.y()));
   Gfx gfx = host.gfx();
