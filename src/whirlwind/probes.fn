@@ -99,8 +99,10 @@ impl ProbeGrid {
   // Picks up to `count` probes of the box to capture this frame, as grid
   // positions into `out` (three numbers each), and counts the frame.
   // Probes holding nothing for where they stand go first, nearest `eye`
-  // first; then those captured longest ago.
-  pub pick(Vec3 eye, num count, Vec<num>* out) {
+  // first, those ahead of a camera looking along `forward` before those
+  // behind it, which count as four times as far; then those captured
+  // longest ago.
+  pub pick(Vec3 eye, Vec3 forward, num count, Vec<num>* out) {
     out.clear();
     self.frame += 1;
     if !self.placed {
@@ -120,8 +122,13 @@ impl ProbeGrid {
           f64 score = 0;
           if !self.holds(x, y, z) {
             // Never captured here: far ahead of anything that merely
-            // aged, the nearest first.
-            f64 d = (self.position(x, y, z) - eye).length() as f64;
+            // aged, the nearest first, what the camera sees before what's
+            // behind it.
+            Vec3 to = self.position(x, y, z) - eye;
+            f64 d = to.length() as f64;
+            if to.dot(forward) < 0 {
+              d = d * 4;
+            }
             score = 1e12 - d;
           } else {
             score = (self.frame - self.captured[s]) as f64;
@@ -201,7 +208,9 @@ test "the nearest uncaptured probes go first, then the oldest" {
   Vec<num> picked;
   picked.init(12);
   defer picked.free();
-  g.pick(eye, 3, &picked);
+  // Looking toward the grid's corner at the origin.
+  Vec3 ahead = (vec3(0, 0, 0) - eye).normalize();
+  g.pick(eye, ahead, 3, &picked);
   assert picked.len() == 9, "expected three probes";
   // The nearest of all is the one at grid (0, 0, 0), at the origin.
   Vec3 first = g.position(picked.get(0), picked.get(1), picked.get(2));
@@ -209,7 +218,7 @@ test "the nearest uncaptured probes go first, then the oldest" {
   // Capture the whole box, a few at a time.
   num rounds = 0;
   for rounds < 20 {
-    g.pick(eye, 3, &picked);
+    g.pick(eye, ahead, 3, &picked);
     num k = 0;
     for k < picked.len() {
       g.captured_at(picked.get(k), picked.get(k + 1), picked.get(k + 2));
@@ -241,4 +250,18 @@ test "the nearest uncaptured probes go first, then the oldest" {
     zz += 1;
   }
   assert kept == 24, "expected one slice of 8 probes to need capturing again";
+}
+
+test "probes ahead of the camera go before nearer ones behind it" {
+  ProbeGrid g = probe_grid(8, 2, 8, 2);
+  defer g.free();
+  Vec3 eye = vec3(7, 1, 7);
+  g.follow(eye);
+  Vec<num> picked;
+  picked.init(3);
+  defer picked.free();
+  // Looking along -x: the probe 3 ahead goes before the one 1.5 behind.
+  g.pick(eye, vec3(-1, 0, 0), 1, &picked);
+  Vec3 first = g.position(picked.get(0), picked.get(1), picked.get(2));
+  assert (first - eye).dot(vec3(-1, 0, 0)) > 0, "expected a probe ahead first";
 }

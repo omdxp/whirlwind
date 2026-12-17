@@ -107,9 +107,10 @@ same ocean.png ocean-fallback.png 0.02
 same rain.png rain-fallback.png 0.05
 same gi.png gi-fallback.png 0.08
 same gi-fog.png gi-fog-fallback.png 0.08
-# The street's light traced a ray a pixel against the probes' estimate,
-# which a street between tall buildings is too narrow for.
-same city.png city-fallback.png 0.25
+# The street's light traced a ray a pixel against the probes', and its
+# reflections traced against what was on screen, which misses what's
+# behind the camera.
+same city.png city-fallback.png 0.18
 
 # The drawn frames against the path-traced reference: the raster paths'
 # light where it should be. Golden hour against noon is the check telling

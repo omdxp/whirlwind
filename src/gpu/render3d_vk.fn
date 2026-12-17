@@ -66,6 +66,9 @@ const num PROBES_X = 16;
 const num PROBES_Y = 8;
 const num PROBES_Z = 16;
 const num PROBES_PER_FRAME = 4;
+// Volume textures the probes are kept in, one for each of their light's
+// harmonics.
+const num PROBE_VOLUMES = 4;
 // Where rays are traced: probes gathered a frame, so the whole grid is
 // gathered again every 16 frames and its light follows what moves; and
 // rays each probe gathers by.
@@ -382,7 +385,7 @@ pub compound Render3D {
   GpuBuffer probe_buffer;
   // What shading reads of the probes: their harmonics in four volume
   // textures, one texel a probe, sampled wrapping round.
-  GpuImage[4] probe_volumes;
+  GpuImage[PROBE_VOLUMES] probe_volumes;
   u64 probe_sampler;
   GpuBuffer[48] probe_frames;
   u64[48] probe_sets;
@@ -437,6 +440,10 @@ pub compound Render3D {
   num traced_version;
   // The version of the traced textures each frame slot's set points at.
   num[2] frame_texture_versions;
+  // Last frame as anti-aliasing kept it, or 0 for none this frame, and
+  // the view each frame slot's sets point at.
+  u64 last_frame;
+  u64[2] last_frame_written;
   u64 plain_set;
   // Draws depth alone, from the light, into the shadow map.
   GpuPipeline shadow_pipe;
@@ -487,6 +494,9 @@ pub compound Render3D {
 // The frame set's binding of every material's textures, as
 // `reflections.glsl` declares it.
 const u32 TRACED_TEXTURES_BINDING = 14;
+// The frame set's binding of last frame as anti-aliasing kept it, as
+// `surface.glsl` declares it.
+const u32 LAST_FRAME_BINDING = 15;
 
 fun frame_descriptors(VkContext* c, Render3D* r) flag {
   // The frame's block, the shadow map, the instances, the point
@@ -494,9 +504,9 @@ fun frame_descriptors(VkContext* c, Render3D* r) flag {
   // light probes, where rays are traced the scene's acceleration
   // structure in place of both shadow maps and what reflection rays meet
   // in it, the sky the atmosphere gives, the noise its clouds are made of,
-  // the clouds as the camera sees them, and where rays are traced every
-  // material's textures, for what their rays meet.
-  u32[15] kinds = [
+  // the clouds as the camera sees them, where rays are traced every
+  // material's textures, for what their rays meet, and last frame.
+  u32[16] kinds = [
     VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER,
     VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER,
     VK_DESCRIPTOR_TYPE_STORAGE_BUFFER,
@@ -512,11 +522,12 @@ fun frame_descriptors(VkContext* c, Render3D* r) flag {
     VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER,
     VK_DESCRIPTOR_TYPE_STORAGE_BUFFER,
     VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER,
+    VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER,
   ];
   u32 lit = VK_SHADER_STAGE_FRAGMENT_BIT | VK_SHADER_STAGE_COMPUTE_BIT;
   // The shadow maps and probes are read by the fog volume's compute pass
   // too.
-  u32[15] stages = [
+  u32[16] stages = [
     c.vertex_stages() | lit,
     lit,
     // Instances are read when shading from the visibility buffer too.
@@ -533,16 +544,17 @@ fun frame_descriptors(VkContext* c, Render3D* r) flag {
     lit,
     lit,
     lit,
+    lit,
   ];
   // Every binding but the three only tracing uses.
-  VkDescriptorSetLayoutBinding[15] bindings;
+  VkDescriptorSetLayoutBinding[16] bindings;
   u32 binding_count = 0;
   u32 b = 0;
-  for b < 15 {
+  for b < 16 {
     if c.traces() || (b != 8 && b != 9 && b != TRACED_TEXTURES_BINDING) {
       u32 count = 1;
       if b == 7 {
-        count = 4;
+        count = PROBE_VOLUMES as u32;
       } elif b == TRACED_TEXTURES_BINDING {
         count = MAX_TRACED_TEXTURES as u32;
       }
@@ -573,7 +585,7 @@ fun frame_descriptors(VkContext* c, Render3D* r) flag {
     },
     VkDescriptorPoolSize{
       kind = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER,
-      descriptorCount = ((8 + (c.traces() ? MAX_TRACED_TEXTURES : 0)) * sets) as u32,
+      descriptorCount = ((9 + (c.traces() ? MAX_TRACED_TEXTURES : 0)) * sets) as u32,
     },
     VkDescriptorPoolSize{
       kind = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER,
@@ -606,6 +618,8 @@ fun frame_descriptors(VkContext* c, Render3D* r) flag {
   r.cluster_counts = counts.unwrap();
   r.cluster_lists = lists.unwrap();
   // Every probe starts holding nothing.
+  // Four vec4s of harmonics and an ivec4 a probe, as `gi_fold.glsl` has
+  // them.
   num probe_bytes = PROBES_X * PROBES_Y * PROBES_Z * 80;
   let probe_made = c.device_buffer(
     probe_bytes as u64,
@@ -721,9 +735,9 @@ fun write_frame_buffers(VkContext* c, Render3D* r, u64 set, u64 block, num f, u3
     };
     w += 1;
   }
-  VkDescriptorImageInfo[6] volumes;
+  VkDescriptorImageInfo[PROBE_VOLUMES + 2] volumes;
   num v = 0;
-  for v < 4 {
+  for v < PROBE_VOLUMES {
     volumes[v] = VkDescriptorImageInfo{
       sampler = r.probe_sampler,
       imageView = r.probe_volumes[v].view,
@@ -735,21 +749,22 @@ fun write_frame_buffers(VkContext* c, Render3D* r, u64 set, u64 block, num f, u3
     sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET,
     dstSet = set,
     dstBinding = 7,
-    descriptorCount = 4,
+    descriptorCount = PROBE_VOLUMES as u32,
     descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER,
     pImageInfo = &volumes[0],
   };
   u64[2] noise = [r.sky.shape_view(), r.sky.detail_view()];
-  for v < 6 {
+  for v < PROBE_VOLUMES + 2 {
+    num n = v - PROBE_VOLUMES;
     volumes[v] = VkDescriptorImageInfo{
       sampler = r.sky.noise_sampler(),
-      imageView = noise[v - 4],
+      imageView = noise[n],
       imageLayout = VK_IMAGE_LAYOUT_GENERAL,
     };
-    writes[v + 4] = VkWriteDescriptorSet{
+    writes[8 + n] = VkWriteDescriptorSet{
       sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET,
       dstSet = set,
-      dstBinding = (v + 7) as u32,
+      dstBinding = (11 + n) as u32,
       descriptorCount = 1,
       descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER,
       pImageInfo = &volumes[v],
@@ -767,7 +782,7 @@ fun probe_volumes(VkContext* c, Render3D* r) flag {
   raw* cmd = c.run_once_begin();
   f32[4] none = [0, 0, 0, 0];
   num v = 0;
-  for v < 4 {
+  for v < PROBE_VOLUMES {
     let made = c.create_volume(
       PROBES_X as u32,
       PROBES_Y as u32,
@@ -888,7 +903,7 @@ fun trace_probe_descriptors(VkContext* c, Render3D* r) flag {
     VK_DESCRIPTOR_TYPE_STORAGE_IMAGE,
     VK_DESCRIPTOR_TYPE_STORAGE_BUFFER,
   ];
-  u32[4] store_counts = [1, 1, 4, 1];
+  u32[4] store_counts = [1, 1, PROBE_VOLUMES as u32, 1];
   if !compute_set_layout(c, &trace_kinds[0], &trace_counts[0], 3, &r.trace_probe_layout) ||
     !compute_set_layout(c, &store_kinds[0], &store_counts[0], 4, &r.store_probe_layout) {
     ret false;
@@ -901,7 +916,7 @@ fun trace_probe_descriptors(VkContext* c, Render3D* r) flag {
     },
     VkDescriptorPoolSize{
       kind = VK_DESCRIPTOR_TYPE_STORAGE_IMAGE,
-      descriptorCount = (4 * FRAMES_IN_FLIGHT) as u32,
+      descriptorCount = (PROBE_VOLUMES* FRAMES_IN_FLIGHT) as u32,
     }
   ];
   VkDescriptorPoolCreateInfo pool_info = VkDescriptorPoolCreateInfo{
@@ -1018,7 +1033,7 @@ fun gi_descriptors(VkContext* c, Render3D* r) flag {
     VkDescriptorSetLayoutBinding{
       binding = 2,
       descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_IMAGE,
-      descriptorCount = 4,
+      descriptorCount = PROBE_VOLUMES as u32,
       stageFlags = VK_SHADER_STAGE_COMPUTE_BIT,
     }
   ];
@@ -1041,7 +1056,7 @@ fun gi_descriptors(VkContext* c, Render3D* r) flag {
     },
     VkDescriptorPoolSize{
       kind = VK_DESCRIPTOR_TYPE_STORAGE_IMAGE,
-      descriptorCount = (4 * FRAMES_IN_FLIGHT) as u32,
+      descriptorCount = (PROBE_VOLUMES* FRAMES_IN_FLIGHT) as u32,
     }
   ];
   VkDescriptorPoolCreateInfo pool_info = VkDescriptorPoolCreateInfo{
@@ -1247,6 +1262,8 @@ pub fun render3d_new(VkContext* c) Result<Render3D*, str> {
   }
   r.traced_version = 1;
   r.frame_texture_versions = [0, 0];
+  r.last_frame = 0;
+  r.last_frame_written = [0, 0];
   r.plain_set = r.material_set(
     [r.white.view, r.white.view, r.flat.view, r.white.view, r.white.view]
   );
@@ -1903,6 +1920,7 @@ impl Render3D {
       self.probe_grid.follow(eye);
       self.probe_grid.pick(
         eye,
+        forward,
         self.accel != nil ? PROBES_TRACED_PER_FRAME : PROBES_PER_FRAME,
         &self.picked
       );
@@ -1935,10 +1953,13 @@ impl Render3D {
       ret;
     }
     self.upload_frame();
-    f32 far = self.probe_grid.spacing * (PROBES_X as f32);
+    // As far as the camera sees, so a probe looking down a long street
+    // sees its far end, not the sky past the grid.
+    f32 far = max(self.probe_grid.spacing * (PROBES_X as f32), self.block.screen[3]);
     Mat4 proj = mat4_perspective(PI as f32 / 2, 1, 0.05, far);
     // A face keeps the camera's eye and view, which pick each shadow
-    // cascade, and leaves out fog and point lights.
+    // cascade, and leaves out fog and point lights. What it sees is seen
+    // from the probe, though, its position in the probes' parameters.
     FrameBlock face = self.block;
     face.light_info[0] = 0;
     // Marks what's seen from behind.
@@ -1951,6 +1972,7 @@ impl Render3D {
       num gy = self.picked.get(i * 3 + 1);
       num gz = self.picked.get(i * 3 + 2);
       Vec3 at = self.probe_grid.position(gx, gy, gz);
+      face.gi_params = [self.probe_grid.spacing, at.x(), at.y(), at.z()];
       num f = 0;
       for f < 6 {
         Vec3 forward = vec3_splat(0);
@@ -1997,9 +2019,9 @@ impl Render3D {
       offset = 0,
       range = VK_WHOLE_SIZE
     };
-    VkDescriptorImageInfo[4] volumes;
+    VkDescriptorImageInfo[PROBE_VOLUMES] volumes;
     num v = 0;
-    for v < 4 {
+    for v < PROBE_VOLUMES {
       volumes[v] = VkDescriptorImageInfo{
         sampler = 0,
         imageView = self.probe_volumes[v].view,
@@ -2028,7 +2050,7 @@ impl Render3D {
         sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET,
         dstSet = set,
         dstBinding = 2,
-        descriptorCount = 4,
+        descriptorCount = PROBE_VOLUMES as u32,
         descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_IMAGE,
         pImageInfo = &volumes[0],
       }
@@ -2115,9 +2137,9 @@ impl Render3D {
         range = VK_WHOLE_SIZE
       }
     ];
-    VkDescriptorImageInfo[4] volumes;
+    VkDescriptorImageInfo[PROBE_VOLUMES] volumes;
     num v = 0;
-    for v < 4 {
+    for v < PROBE_VOLUMES {
       volumes[v] = VkDescriptorImageInfo{
         sampler = 0,
         imageView = self.probe_volumes[v].view,
@@ -2162,7 +2184,7 @@ impl Render3D {
       sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET,
       dstSet = store_set,
       dstBinding = 2,
-      descriptorCount = 4,
+      descriptorCount = PROBE_VOLUMES as u32,
       descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_IMAGE,
       pImageInfo = &volumes[0],
     };
@@ -2374,6 +2396,7 @@ impl Render3D {
     VkContext* c = self.ctx;
     self.place_clouds();
     num slot = c.slot();
+    self.point_at_last_frame(slot);
     if c.traces() && self.frame_texture_versions[slot] != self.traced_version {
       write_traced_textures(
         c,
@@ -2622,6 +2645,44 @@ impl Render3D {
     self.last_scene = now;
     self.last_scene_len = n;
     ret changed;
+  }
+
+  // Last frame as anti-aliasing kept it, image view `view`, its colour
+  // and in alpha one less its depth, for surfaces to find what they
+  // reflect where rays aren't traced; 0 when there's none this frame.
+  pub screen_history(u64 view) {
+    self.last_frame = view;
+  }
+
+  // Points frame slot `slot`'s sets, the camera's and every probe face's,
+  // at last frame, or the plain white texture without one, and tells the
+  // shaders whether it's there.
+  point_at_last_frame(num slot) {
+    VkContext* c = self.ctx;
+    u64 view = self.last_frame != 0 ? self.last_frame : self.white.view;
+    self.block.trace[3] = self.last_frame != 0 ? 1 : 0;
+    if self.last_frame_written[slot] == view {
+      ret;
+    }
+    VkDescriptorImageInfo info = VkDescriptorImageInfo{
+      sampler = self.sampler,
+      imageView = view,
+      imageLayout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL,
+    };
+    num k = -1;
+    for k < PROBE_FACES {
+      VkWriteDescriptorSet w = VkWriteDescriptorSet{
+        sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET,
+        dstSet = k < 0 ? self.frame_sets[slot] : self.probe_sets[slot * PROBE_FACES + k],
+        dstBinding = LAST_FRAME_BINDING,
+        descriptorCount = 1,
+        descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER,
+        pImageInfo = &info,
+      };
+      c.vk.UpdateDescriptorSets(c.device, 1, &w, 0, nil);
+      k += 1;
+    }
+    self.last_frame_written[slot] = view;
   }
 
   // Every material's textures as rays read them.
@@ -3469,7 +3530,7 @@ impl Render3D {
     c.free_buffer(&self.cluster_lists);
     c.free_buffer(&self.probe_buffer);
     num v = 0;
-    for v < 4 {
+    for v < PROBE_VOLUMES {
       c.free_image(&self.probe_volumes[v]);
       v += 1;
     }

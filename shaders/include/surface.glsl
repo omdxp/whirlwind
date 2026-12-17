@@ -25,6 +25,10 @@
 #include "water_flow.glsl"
 #ifdef RAY_QUERY
 #include "reflections.glsl"
+#else
+// Last frame as anti-aliasing kept it: its colour, and in alpha one less
+// its depth.
+layout(set = 0, binding = 15) uniform sampler2D last_frame;
 #endif
 
 layout(set = 1, binding = 0) uniform sampler2D base_tex;
@@ -136,6 +140,45 @@ vec3 point_light(PointLight light, vec3 world, vec3 n, vec3 v, Material m) {
   return material_light(m, n, v, l) * light.color.rgb * falloff;
 }
 
+#ifndef RAY_QUERY
+// What a ray from `world` along `dir` meets that was on screen last frame,
+// marched through last frame's depth as last frame's camera saw it, in
+// steps growing with distance: its colour, and in alpha how much it
+// counts, fading toward the screen's edges and with distance; 0 where it
+// meets nothing on screen.
+vec4 screen_reflection(vec3 world, vec3 dir) {
+  float near = frame.screen.z;
+  float far = frame.screen.w;
+  float t = 0.1;
+  float step = 0.1;
+  for (int i = 0; i < 48; i++) {
+    vec3 p = world + dir * t;
+    vec4 clip = frame.prev_view_proj * vec4(p, 1.0);
+    if (clip.w <= near) {
+      return vec4(0.0);
+    }
+    vec2 uv = vec2(clip.x / clip.w * 0.5 + 0.5, 0.5 - clip.y / clip.w * 0.5);
+    if (any(lessThan(uv, vec2(0.0))) || any(greaterThan(uv, vec2(1.0)))) {
+      return vec4(0.0);
+    }
+    vec4 there = textureLod(last_frame, uv, 0.0);
+    // The distance along the view to what was drawn there.
+    float d = 1.0 - there.a;
+    float drawn = near * far / max(far - d * (far - near), 1e-6);
+    float behind = clip.w - drawn;
+    // Past a surface by no more than the step's length: met it.
+    if (d < 0.9999 && behind > 0.0 && behind < max(step * 1.5, 0.05 * clip.w)) {
+      vec2 edge = min(uv, 1.0 - uv);
+      float fade = smoothstep(0.0, 0.08, min(edge.x, edge.y)) * (1.0 - float(i) / 48.0);
+      return vec4(there.rgb, fade);
+    }
+    step *= 1.12;
+    t += step;
+  }
+  return vec4(0.0);
+}
+#endif
+
 // The light leaving `s` toward the eye, fogged, with its base color's
 // alpha.
 vec4 shade_surface(Surface s) {
@@ -168,7 +211,9 @@ vec4 shade_surface(Surface s) {
     wet_surface(s.world, geometric, n, wetted, rough, metallic);
     base.rgb = wetted;
   }
-  vec3 v = normalize(frame.eye.xyz - s.world);
+  // Seen from the camera, or from the probe a capture is of.
+  vec3 seen_from = frame.light_info.y != 0u ? frame.gi_params.yzw : frame.eye.xyz;
+  vec3 v = normalize(seen_from - s.world);
   vec3 l = normalize(-frame.light_dir.xyz);
   vec3 strand = vec3(0.0);
   if (look_is(kind, LOOK_HAIR) || look_is(kind, LOOK_EYE)) {
@@ -219,6 +264,14 @@ vec4 shade_surface(Surface s) {
   if (share > 0.0) {
     env = mix(env, traced_reflection(s.world, geometric, n, v, rough, s.pixel), share);
   }
+#else
+  // Elsewhere, what it reflects that was on screen last frame; not on the
+  // sea, whose own waves a march from them keeps meeting.
+  float share = 1.0 - smoothstep(0.35, 0.5, rough);
+  if (share > 0.0 && frame.trace.w > 0.5 && frame.light_info.y == 0u && !look_is(kind, LOOK_SEA)) {
+    vec4 seen_there = screen_reflection(s.world, reflect(-v, n));
+    env = mix(env, seen_there.rgb, seen_there.a * share);
+  }
 #endif
   // Light from all round: the probes' where they're on and captured, the
   // sky's otherwise.
@@ -236,6 +289,9 @@ vec4 shade_surface(Surface s) {
   // What the surface reflects of its surroundings is taken off what it
   // scatters diffusely, as the sun's light has it.
   vec3 reflected_share = f0 * env_brdf.x + env_brdf.y;
+  if (frame.light_info.y != 0u) {
+    env = vec3(0.0);
+  }
   vec3 ambient = ((1.0 - metallic) * (1.0 - reflected_share) * base.rgb * around + env * reflected_share) *
     sheen_scaling(sheen, nv, nv) + sheen.rgb * sheen_albedo(nv, sheen.a) * around;
   if (look_is(kind, LOOK_HAIR)) {

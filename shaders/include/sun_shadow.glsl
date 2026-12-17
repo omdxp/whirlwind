@@ -114,27 +114,31 @@ layout(set = 0, binding = 6) uniform sampler2D shadow_cache;
 
 // Where `world` falls in the atlas, lifted `lift` texels along `n`: its
 // texture coordinates, kept a texel inside its cascade's third, and its
-// depth as the sun sees it. False where no cascade covers it, which the
-// sun then reaches.
+// depth as the sun sees it. The cascade its depth along the view picks
+// is tried first, then each wider one, as a point off to the side or
+// behind the camera, as a light probe sees, may still be in one. False
+// where none covers it, which the sun then reaches.
 bool sun_shadow_at(vec3 world, vec3 n, float lift, out vec2 uv, out float depth) {
   float d = dot(world - frame.eye.xyz, frame.view_dir.xyz);
   if (d > frame.cascade_ends.z) {
     return false;
   }
-  int c = d < frame.cascade_ends.x ? 0 : (d < frame.cascade_ends.y ? 1 : 2);
-  // The lift is in texels of this cascade, whose size its scale gives.
-  mat4 lvp = frame.light_vp[c];
-  float texel_world = 2.0 / (float(textureSize(shadow_map, 0).y) * length(vec3(lvp[0][0], lvp[1][0], lvp[2][0])));
-  vec4 lp = lvp * vec4(world + n * texel_world * lift, 1.0);
-  vec3 ndc = lp.xyz / lp.w;
-  uv = vec2(ndc.x * 0.5 + 0.5, 0.5 - ndc.y * 0.5);
-  depth = ndc.z * 0.5 + 0.5;
-  if (uv.x < 0.0 || uv.x > 1.0 || uv.y < 0.0 || uv.y > 1.0 || depth > 1.0) {
-    return false;
+  int first = d < frame.cascade_ends.x ? 0 : (d < frame.cascade_ends.y ? 1 : 2);
+  for (int c = first; c < 3; c++) {
+    // The lift is in texels of this cascade, whose size its scale gives.
+    mat4 lvp = frame.light_vp[c];
+    float texel_world = 2.0 / (float(textureSize(shadow_map, 0).y) * length(vec3(lvp[0][0], lvp[1][0], lvp[2][0])));
+    vec4 lp = lvp * vec4(world + n * texel_world * lift, 1.0);
+    vec3 ndc = lp.xyz / lp.w;
+    uv = vec2(ndc.x * 0.5 + 0.5, 0.5 - ndc.y * 0.5);
+    depth = ndc.z * 0.5 + 0.5;
+    if (uv.x >= 0.0 && uv.x <= 1.0 && uv.y >= 0.0 && uv.y <= 1.0 && depth <= 1.0) {
+      vec2 texel = 1.0 / vec2(textureSize(shadow_map, 0));
+      uv.x = clamp((uv.x + float(c)) / 3.0, (float(c) + 0.0) / 3.0 + texel.x, (float(c) + 1.0) / 3.0 - texel.x);
+      return true;
+    }
   }
-  vec2 texel = 1.0 / vec2(textureSize(shadow_map, 0));
-  uv.x = clamp((uv.x + float(c)) / 3.0, (float(c) + 0.0) / 3.0 + texel.x, (float(c) + 1.0) / 3.0 - texel.x);
-  return true;
+  return false;
 }
 
 // Whether neither map has anything nearer the sun than `depth` at `uv`.

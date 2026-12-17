@@ -29,7 +29,8 @@ layout(set = 0, binding = 0) uniform Frame {
   // drawn through a volume afterwards rather than over each surface.
   vec4 fog;
   // Light probes: how many along x, y and z, with w 1 when they light the
-  // world; and how far apart they are, in x.
+  // world; and how far apart they are, in x, with, while a probe is
+  // captured, where it is in yzw.
   ivec4 gi_grid;
   vec4 gi_params;
   // Last frame's camera, unnudged, to find where something that moved
