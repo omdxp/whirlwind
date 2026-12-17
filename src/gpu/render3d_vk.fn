@@ -78,7 +78,14 @@ const num PROBE_RAYS = 256;
 // gathered again: its rays are fewer than a capture's texels, so more.
 const f32 TRACED_PROBE_KEEP = 0.7;
 pub const num PROBE_FACE = 16;
-const num PROBE_FACES = 24;
+// Faces drawn a frame for the light probes, and after them a reflection
+// probe's six.
+const num LIGHT_PROBE_FACES = 24;
+const num PROBE_FACES = 30;
+// Reflection probes at most, and the size of each face they capture, in
+// texels; `surface.glsl` reads them as these.
+pub const num MAX_REFLECTIONS = 4;
+pub const num REFLECTION_FACE = 128;
 
 // The clusters the view is cut into for point lights, and the lights each
 // lists at most, as the shaders have them.
@@ -129,6 +136,21 @@ compound FrameBlock {
   f32[4] weather;
   // Flowing water: the seconds it has flowed.
   f32[4] water;
+  // Reflection probes, `MAX_REFLECTIONS` of them: each box's low corner,
+  // with w 1 once it's captured; its high corner; and where it was
+  // captured from.
+  f32[16] reflect_lo;
+  f32[16] reflect_hi;
+  f32[16] reflect_at;
+}
+
+// A reflection probe: the box what's in it reflects, where it's captured
+// from, and whether it has been yet.
+compound ReflectionBox {
+  Vec3 lo;
+  Vec3 hi;
+  Vec3 at;
+  flag captured;
 }
 
 // The light a sky's sun gives at noon in lux against what scenes give it,
@@ -387,8 +409,8 @@ pub compound Render3D {
   // textures, one texel a probe, sampled wrapping round.
   GpuImage[PROBE_VOLUMES] probe_volumes;
   u64 probe_sampler;
-  GpuBuffer[48] probe_frames;
-  u64[48] probe_sets;
+  GpuBuffer[60] probe_frames;
+  u64[60] probe_sets;
   ProbeGrid probe_grid;
   Vec<num> picked;
   GpuPipeline gi_pipe;
@@ -444,6 +466,13 @@ pub compound Render3D {
   // the view each frame slot's sets point at.
   u64 last_frame;
   u64[2] last_frame_written;
+  // The reflection probes' boxes, which is captured next, their faces'
+  // image, or 0 for none this frame, and the view each frame slot's sets
+  // point at.
+  Vec<ReflectionBox> reflections;
+  num reflection_next;
+  u64 reflection_view;
+  u64[2] reflection_written;
   u64 plain_set;
   // Draws depth alone, from the light, into the shadow map.
   GpuPipeline shadow_pipe;
@@ -497,6 +526,8 @@ const u32 TRACED_TEXTURES_BINDING = 14;
 // The frame set's binding of last frame as anti-aliasing kept it, as
 // `surface.glsl` declares it.
 const u32 LAST_FRAME_BINDING = 15;
+// The frame set's binding of the reflection probes' faces.
+const u32 REFLECTIONS_BINDING = 16;
 
 fun frame_descriptors(VkContext* c, Render3D* r) flag {
   // The frame's block, the shadow map, the instances, the point
@@ -505,8 +536,9 @@ fun frame_descriptors(VkContext* c, Render3D* r) flag {
   // structure in place of both shadow maps and what reflection rays meet
   // in it, the sky the atmosphere gives, the noise its clouds are made of,
   // the clouds as the camera sees them, where rays are traced every
-  // material's textures, for what their rays meet, and last frame.
-  u32[16] kinds = [
+  // material's textures, for what their rays meet, last frame, and the
+  // reflection probes' faces.
+  u32[17] kinds = [
     VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER,
     VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER,
     VK_DESCRIPTOR_TYPE_STORAGE_BUFFER,
@@ -523,11 +555,12 @@ fun frame_descriptors(VkContext* c, Render3D* r) flag {
     VK_DESCRIPTOR_TYPE_STORAGE_BUFFER,
     VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER,
     VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER,
+    VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER,
   ];
   u32 lit = VK_SHADER_STAGE_FRAGMENT_BIT | VK_SHADER_STAGE_COMPUTE_BIT;
   // The shadow maps and probes are read by the fog volume's compute pass
   // too.
-  u32[16] stages = [
+  u32[17] stages = [
     c.vertex_stages() | lit,
     lit,
     // Instances are read when shading from the visibility buffer too.
@@ -545,12 +578,13 @@ fun frame_descriptors(VkContext* c, Render3D* r) flag {
     lit,
     lit,
     lit,
+    lit,
   ];
   // Every binding but the three only tracing uses.
-  VkDescriptorSetLayoutBinding[16] bindings;
+  VkDescriptorSetLayoutBinding[17] bindings;
   u32 binding_count = 0;
   u32 b = 0;
-  for b < 16 {
+  for b < 17 {
     if c.traces() || (b != 8 && b != 9 && b != TRACED_TEXTURES_BINDING) {
       u32 count = 1;
       if b == 7 {
@@ -585,7 +619,7 @@ fun frame_descriptors(VkContext* c, Render3D* r) flag {
     },
     VkDescriptorPoolSize{
       kind = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER,
-      descriptorCount = ((9 + (c.traces() ? MAX_TRACED_TEXTURES : 0)) * sets) as u32,
+      descriptorCount = ((10 + (c.traces() ? MAX_TRACED_TEXTURES : 0)) * sets) as u32,
     },
     VkDescriptorPoolSize{
       kind = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER,
@@ -1264,6 +1298,10 @@ pub fun render3d_new(VkContext* c) Result<Render3D*, str> {
   r.frame_texture_versions = [0, 0];
   r.last_frame = 0;
   r.last_frame_written = [0, 0];
+  r.reflections.init(MAX_REFLECTIONS);
+  r.reflection_next = 0;
+  r.reflection_view = 0;
+  r.reflection_written = [0, 0];
   r.plain_set = r.material_set(
     [r.white.view, r.white.view, r.flat.view, r.white.view, r.white.view]
   );
@@ -2397,6 +2435,27 @@ impl Render3D {
     self.place_clouds();
     num slot = c.slot();
     self.point_at_last_frame(slot);
+    num r = 0;
+    for r < MAX_REFLECTIONS {
+      flag placed = r < self.reflections.len() && self.reflection_view != 0;
+      ReflectionBox b = placed ? self.reflections.get(r) : ReflectionBox{
+        lo = vec3_splat(0),
+        hi = vec3_splat(0),
+        at = vec3_splat(0),
+        captured = false
+      };
+      self.block.reflect_lo[r * 4] = b.lo.x();
+      self.block.reflect_lo[r * 4 + 1] = b.lo.y();
+      self.block.reflect_lo[r * 4 + 2] = b.lo.z();
+      self.block.reflect_lo[r * 4 + 3] = placed && b.captured ? 1 : 0;
+      self.block.reflect_hi[r * 4] = b.hi.x();
+      self.block.reflect_hi[r * 4 + 1] = b.hi.y();
+      self.block.reflect_hi[r * 4 + 2] = b.hi.z();
+      self.block.reflect_at[r * 4] = b.at.x();
+      self.block.reflect_at[r * 4 + 1] = b.at.y();
+      self.block.reflect_at[r * 4 + 2] = b.at.z();
+      r += 1;
+    }
     if c.traces() && self.frame_texture_versions[slot] != self.traced_version {
       write_traced_textures(
         c,
@@ -2655,26 +2714,40 @@ impl Render3D {
   }
 
   // Points frame slot `slot`'s sets, the camera's and every probe face's,
-  // at last frame, or the plain white texture without one, and tells the
-  // shaders whether it's there.
+  // at last frame and at the reflection probes' faces, or the plain white
+  // texture for what isn't there, and tells the shaders whether last frame
+  // is. A reflection probe's own faces never read the image they draw
+  // into.
   point_at_last_frame(num slot) {
-    VkContext* c = self.ctx;
     u64 view = self.last_frame != 0 ? self.last_frame : self.white.view;
     self.block.trace[3] = self.last_frame != 0 ? 1 : 0;
-    if self.last_frame_written[slot] == view {
-      ret;
+    if self.last_frame_written[slot] != view {
+      self.point_sets_at(slot, LAST_FRAME_BINDING, view, PROBE_FACES);
+      self.last_frame_written[slot] = view;
     }
-    VkDescriptorImageInfo info = VkDescriptorImageInfo{
-      sampler = self.sampler,
-      imageView = view,
-      imageLayout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL,
-    };
+    u64 faces = self.reflection_view != 0 ? self.reflection_view : self.white.view;
+    if self.reflection_written[slot] != faces {
+      self.point_sets_at(slot, REFLECTIONS_BINDING, faces, LIGHT_PROBE_FACES);
+      self.reflection_written[slot] = faces;
+    }
+  }
+
+  // Points binding `binding` of frame slot `slot`'s camera set and its
+  // first `faces` probe face sets at image view `view`, every other probe
+  // face set at the plain white texture.
+  point_sets_at(num slot, u32 binding, u64 view, num faces) {
+    VkContext* c = self.ctx;
     num k = -1;
     for k < PROBE_FACES {
+      VkDescriptorImageInfo info = VkDescriptorImageInfo{
+        sampler = self.sampler,
+        imageView = k < faces ? view : self.white.view,
+        imageLayout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL,
+      };
       VkWriteDescriptorSet w = VkWriteDescriptorSet{
         sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET,
         dstSet = k < 0 ? self.frame_sets[slot] : self.probe_sets[slot * PROBE_FACES + k],
-        dstBinding = LAST_FRAME_BINDING,
+        dstBinding = binding,
         descriptorCount = 1,
         descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER,
         pImageInfo = &info,
@@ -2682,7 +2755,81 @@ impl Render3D {
       c.vk.UpdateDescriptorSets(c.device, 1, &w, 0, nil);
       k += 1;
     }
-    self.last_frame_written[slot] = view;
+  }
+
+  // Places a reflection probe, as `Scene3D.reflection_box` describes.
+  place_reflection(Vec3 lo, Vec3 hi, Vec3 at) {
+    for b : self.reflections {
+      f32 moved = (b.lo - lo).length() + (b.hi - hi).length();
+      if moved < 0.001 {
+        ret;
+      }
+    }
+    if self.reflections.len() < MAX_REFLECTIONS {
+      self.reflections.push(ReflectionBox{lo = lo, hi = hi, at = at, captured = false});
+    }
+  }
+
+  // Whether reflection probes are placed.
+  pub reflections_on() flag {
+    ret self.reflections.len() > 0;
+  }
+
+  // The reflection probes' faces image this frame, or 0 for none.
+  pub reflection_faces(u64 view) {
+    self.reflection_view = view;
+  }
+
+  // Records, in the pass drawing into the reflection probes' faces image,
+  // the next probe's six faces in its row, `REFLECTION_FACE` texels each:
+  // what's queued and the sky, lit as the light probes' faces are.
+  pub record_reflections() {
+    VkContext* c = self.ctx;
+    num slot = c.slot();
+    num count = self.reflections.len();
+    if count == 0 {
+      ret;
+    }
+    num i = self.reflection_next % count;
+    self.reflection_next = (i + 1) % count;
+    self.upload_frame();
+    ReflectionBox* b = self.reflections.get_ptr(i);
+    f32 far = self.block.screen[3];
+    Mat4 proj = mat4_perspective(PI as f32 / 2, 1, 0.05, far);
+    FrameBlock face = self.block;
+    face.light_info[0] = 0;
+    face.light_info[1] = 1;
+    face.fog = [0, 0, 0, 0];
+    face.screen = [REFLECTION_FACE as f32, REFLECTION_FACE as f32, 0.05, far];
+    face.gi_params = [self.probe_grid.spacing, b.at.x(), b.at.y(), b.at.z()];
+    num f = 0;
+    for f < 6 {
+      Vec3 forward = vec3_splat(0);
+      Vec3 up = vec3_splat(0);
+      probe_face(f, &forward, &up);
+      Mat4 vp = proj * mat4_look_at(b.at, b.at + forward, up);
+      vp.store(&face.view_proj[0]);
+      vp.inverse().store(&face.inv_view_proj[0]);
+      num k = LIGHT_PROBE_FACES + f;
+      memcpy(self.probe_frames[slot * PROBE_FACES + k].mapped, &face, sizeof(FrameBlock));
+      u64 set = self.probe_sets[slot * PROBE_FACES + k];
+      c.set_viewport_area(
+        (f * REFLECTION_FACE) as u32,
+        (i * REFLECTION_FACE) as u32,
+        REFLECTION_FACE as u32,
+        REFLECTION_FACE as u32
+      );
+      self.probe_pipe.bind(c);
+      self.probe_pipe.bind_set_at(c, 0, set);
+      Vec<DrawRun> runs = self.runs(frustum_of(vp), true);
+      _ = self.draw_runs(&self.probe_pipe, &runs);
+      runs.free();
+      self.sky_pipe.bind(c);
+      self.sky_pipe.bind_set_at(c, 0, set);
+      c.vk.CmdDraw(c.cmd(), 3, 1, 0, 0);
+      f += 1;
+    }
+    b.captured = true;
   }
 
   // Every material's textures as rays read them.
@@ -3575,6 +3722,7 @@ impl Render3D {
       self.probe_grid.free();
     }
     self.picked.free();
+    self.reflections.free();
     self.lights.free();
     if self.shadow_sampler != 0 {
       c.vk.DestroySampler(c.device, self.shadow_sampler, nil);
@@ -3692,6 +3840,10 @@ impl Render3D as Scene3D {
 
   pub rain(f32 falling, f32 wet, f32 seconds) {
     self.block.weather = [clamp(falling, 0, 1), clamp(wet, 0, 1), seconds, 0];
+  }
+
+  pub reflection_box(Vec3 lo, Vec3 hi, Vec3 at) {
+    self.place_reflection(lo, hi, at);
   }
 
   pub physical_camera(f32 f_number, f32 shutter, f32 iso, f32 focus) {

@@ -510,6 +510,30 @@ impl VkGfx {
           // traced.
           num last_shown = self.last_history();
           self.world.screen_history(last_shown >= 0 ? self.graph.vk_view(last_shown) : 0);
+          // Reflection probes, where rays aren't traced: one captured a
+          // frame into faces kept from frame to frame.
+          num reflections = -1;
+          num reflection_depth = -1;
+          if scene_structure < 0 && self.world.reflections_on() {
+            u32 atlas_w = (REFLECTION_FACE * 6) as u32;
+            u32 atlas_h = (REFLECTION_FACE* MAX_REFLECTIONS) as u32;
+            let atlas_made = self.graph.color_target_sized(
+              "reflection faces",
+              HDR_FORMAT,
+              atlas_w,
+              atlas_h
+            );
+            let atlas_depth_made = self.graph.depth_target_sized(
+              "reflection depth",
+              atlas_w,
+              atlas_h
+            );
+            if atlas_made.is_ok() && atlas_depth_made.is_ok() {
+              reflections = atlas_made.unwrap();
+              reflection_depth = atlas_depth_made.unwrap();
+            }
+          }
+          self.world.reflection_faces(reflections >= 0 ? self.graph.vk_view(reflections) : 0);
           if self.world.probes_on() && scene_structure >= 0 {
             // Where rays are traced, the probes picked gather light by them,
             // through the scene's acceleration structure.
@@ -547,6 +571,9 @@ impl VkGfx {
               if last_shown >= 0 {
                 self.graph.reads(capture_pass, last_shown);
               }
+              if reflections >= 0 {
+                self.graph.reads(capture_pass, reflections);
+              }
               self.graph.draws_from(capture_pass, bent);
               self.graph.draws_from(capture_pass, counts);
               self.graph.draws_from(capture_pass, lists);
@@ -560,12 +587,31 @@ impl VkGfx {
               self.graph.computes(fold_pass, probe_store);
             }
           }
+          if reflections >= 0 {
+            let reflect = fun() {
+              me.world.record_reflections();
+            };
+            num reflect_pass = self.graph.pass("reflection capture", reflect);
+            self.graph.writes(reflect_pass, reflections, false, 0, 0, 0, 1);
+            self.graph.writes_depth(reflect_pass, reflection_depth, true);
+            self.lit_by_sun(reflect_pass, shadow, kept, scene_structure, false);
+            if last_shown >= 0 {
+              self.graph.reads(reflect_pass, last_shown);
+            }
+            self.graph.draws_from(reflect_pass, bent);
+            self.graph.draws_from(reflect_pass, counts);
+            self.graph.draws_from(reflect_pass, lists);
+            self.graph.draws_from(reflect_pass, probe_store);
+          }
           let draw_world = fun() {
             me.world.record();
           };
           num world_pass = self.graph.pass("world", draw_world);
           if last_shown >= 0 {
             self.graph.reads(world_pass, last_shown);
+          }
+          if reflections >= 0 {
+            self.graph.reads(world_pass, reflections);
           }
           self.graph.draws_from(world_pass, picked);
           self.graph.draws_from(world_pass, picked_draw);

@@ -29,6 +29,10 @@
 // Last frame as anti-aliasing kept it: its colour, and in alpha one less
 // its depth.
 layout(set = 0, binding = 15) uniform sampler2D last_frame;
+// The reflection probes' captures: six faces a probe across, a probe a
+// row, each face `REFLECTION_FACE` texels square.
+layout(set = 0, binding = 16) uniform sampler2D reflection_faces;
+const float REFLECTION_FACE = 128.0;
 #endif
 
 layout(set = 1, binding = 0) uniform sampler2D base_tex;
@@ -141,6 +145,65 @@ vec3 point_light(PointLight light, vec3 world, vec3 n, vec3 v, Material m) {
 }
 
 #ifndef RAY_QUERY
+// Each captured face's forward and up, as the light probes' faces have
+// them.
+const vec3 REFLECT_FORWARD[6] = vec3[6](
+  vec3(1.0, 0.0, 0.0), vec3(-1.0, 0.0, 0.0), vec3(0.0, 1.0, 0.0),
+  vec3(0.0, -1.0, 0.0), vec3(0.0, 0.0, 1.0), vec3(0.0, 0.0, -1.0)
+);
+const vec3 REFLECT_UP[6] = vec3[6](
+  vec3(0.0, 1.0, 0.0), vec3(0.0, 1.0, 0.0), vec3(0.0, 0.0, -1.0),
+  vec3(0.0, 0.0, 1.0), vec3(0.0, 1.0, 0.0), vec3(0.0, 1.0, 0.0)
+);
+
+// What reflection probe `i` saw along `d` from where it was captured.
+vec3 reflection_seen(int i, vec3 d) {
+  vec3 a = abs(d);
+  int face = a.x >= a.y && a.x >= a.z ? (d.x > 0.0 ? 0 : 1) : (a.y >= a.z ? (d.y > 0.0 ? 2 : 3) : (d.z > 0.0 ? 4 : 5));
+  vec3 forward = REFLECT_FORWARD[face];
+  vec3 right = normalize(cross(forward, REFLECT_UP[face]));
+  vec3 up = cross(right, forward);
+  float depth = dot(d, forward);
+  vec2 xy = vec2(dot(d, right), dot(d, up)) / depth;
+  // Half a texel in from the face's edges, so its neighbour doesn't bleed
+  // in.
+  vec2 uv = clamp(vec2(xy.x * 0.5 + 0.5, 0.5 - xy.y * 0.5), vec2(0.5 / REFLECTION_FACE), vec2(1.0 - 0.5 / REFLECTION_FACE));
+  vec2 size = vec2(textureSize(reflection_faces, 0));
+  vec2 at = (vec2(float(face), float(i)) + uv) * REFLECTION_FACE / size;
+  return textureLod(reflection_faces, at, 0.0).rgb;
+}
+
+// What the reflection probe whose box holds `world` sees along `dir`,
+// the direction bent to where it leaves the box so what the probe saw of
+// the box's walls lines up with them, blurred as roughness `rough` blurs
+// a reflection by four looks spread round it; in alpha 1, or 0 where no
+// captured box holds the point.
+vec4 reflection_probe(vec3 world, vec3 dir, float rough) {
+  for (int i = 0; i < 4; i++) {
+    vec3 lo = frame.reflect_lo[i].xyz;
+    vec3 hi = frame.reflect_hi[i].xyz;
+    if (frame.reflect_lo[i].w < 0.5 || any(lessThan(world, lo)) || any(greaterThan(world, hi))) {
+      continue;
+    }
+    vec3 up = abs(dir.y) < 0.999 ? vec3(0.0, 1.0, 0.0) : vec3(1.0, 0.0, 0.0);
+    vec3 side = normalize(cross(up, dir));
+    vec3 across = cross(dir, side);
+    float spread = rough * rough;
+    vec3 sum = vec3(0.0);
+    for (int k = 0; k < 4; k++) {
+      vec2 o = vec2(k == 0 ? 1.0 : (k == 1 ? -1.0 : 0.0), k == 2 ? 1.0 : (k == 3 ? -1.0 : 0.0));
+      vec3 d = normalize(dir + (side * o.x + across * o.y) * spread);
+      vec3 far_side = mix(lo, hi, step(vec3(0.0), d));
+      vec3 t = (far_side - world) / (d + vec3(1e-6));
+      float leave = min(t.x, min(t.y, t.z));
+      vec3 met = world + d * max(leave, 0.0);
+      sum += reflection_seen(i, normalize(met - frame.reflect_at[i].xyz));
+    }
+    return vec4(sum * 0.25, 1.0);
+  }
+  return vec4(0.0);
+}
+
 // What a ray from `world` along `dir` meets that was on screen last frame,
 // marched through last frame's depth as last frame's camera saw it, in
 // steps growing with distance: its colour, and in alpha how much it
@@ -265,12 +328,17 @@ vec4 shade_surface(Surface s) {
     env = mix(env, traced_reflection(s.world, geometric, n, v, rough, s.pixel), share);
   }
 #else
-  // Elsewhere, what it reflects that was on screen last frame; not on the
-  // sea, whose own waves a march from them keeps meeting.
+  // Elsewhere, what the reflection probe round it saw, then over that
+  // what it reflects that was on screen last frame; not on the sea, whose
+  // own waves a march from them keeps meeting.
   float share = 1.0 - smoothstep(0.35, 0.5, rough);
-  if (share > 0.0 && frame.trace.w > 0.5 && frame.light_info.y == 0u && !look_is(kind, LOOK_SEA)) {
-    vec4 seen_there = screen_reflection(s.world, reflect(-v, n));
-    env = mix(env, seen_there.rgb, seen_there.a * share);
+  if (share > 0.0 && frame.light_info.y == 0u && !look_is(kind, LOOK_SEA)) {
+    vec4 boxed = reflection_probe(s.world, reflected, rough);
+    env = mix(env, boxed.rgb, boxed.a * share);
+    if (frame.trace.w > 0.5) {
+      vec4 seen_there = screen_reflection(s.world, reflected);
+      env = mix(env, seen_there.rgb, seen_there.a * share);
+    }
   }
 #endif
   // Light from all round: the probes' where they're on and captured, the
