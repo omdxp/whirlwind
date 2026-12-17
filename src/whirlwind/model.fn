@@ -8,6 +8,9 @@
 
 use vmath;
 use mesh;
+use image;
+use png;
+use jpeg;
 use std.vec;
 use std.bytes;
 use std.fs;
@@ -17,12 +20,59 @@ use std.math;
 use std.c.mem;
 use std.string;
 
-// "WWM3", the first four bytes of a cooked model.
-const u32 COOKED_MAGIC = 0x334D5757;
+// "WWM4", the first four bytes of a cooked model.
+const u32 COOKED_MAGIC = 0x344D5757;
 
-// An image a material reads, as its file held it: PNG bytes.
+// What a material's surface is, which says what its look parameters
+// hold: plainly metallic-roughness; the sea; flowing water; cloth, its
+// sheen's linear color and roughness; skin, how far light travels in it
+// before scattering, in metres, for red, green and blue; hair, its
+// highlights' tilt toward the root in radians and its roughness along the
+// strand; or an eye, its iris's and pupil's radii in texture coordinates
+// from the middle and how deep the iris sits behind the cornea.
+// Shaders tell them apart by their number, in this order.
+pub enum Look {
+  Plain,
+  Sea,
+  Water,
+  Cloth,
+  Skin,
+  Hair,
+  Eye,
+}
+
+impl Look {
+  // The number shaders know the look by.
+  pub shader() f32 {
+    ret (*self as num) as f32;
+  }
+}
+
+// The look shaders know by `n`, or plain for a number none has.
+pub fun look_from(num n) Look {
+  for look : [Look.Sea, Look.Water, Look.Cloth, Look.Skin, Look.Hair, Look.Eye] {
+    if look as num == n {
+      ret look;
+    }
+  }
+  ret .Plain;
+}
+
+// An image a material reads, as its file held it: PNG or JPEG bytes.
 pub compound ModelImage {
   Vec<u8> encoded;
+}
+
+impl ModelImage {
+  // The image's pixels, or why they can't be read.
+  pub decode() Result<Image, str> {
+    u8* data = self.encoded.data;
+    num n = self.encoded.len();
+    if n >= 2 && data[0] == 0xFF && data[1] == 0xD8 {
+      ret jpeg_decode(data, n);
+    }
+    ret png_decode(data, n);
+  }
 }
 
 // A metallic-roughness material, as glTF describes one. Factors are
@@ -41,6 +91,12 @@ pub compound ModelMaterial {
   num metal_rough_texture;
   num normal_texture;
   num emissive_texture;
+  // What the surface is, and its parameters.
+  Look look;
+  f32[4] look_params;
+  // Cloth's sheen color, in red, green and blue, and roughness, in alpha,
+  // multiplying its look parameters.
+  num sheen_texture;
 }
 
 // A mesh placed in the model.
@@ -136,6 +192,9 @@ pub fun default_material() ModelMaterial {
     metal_rough_texture = -1,
     normal_texture = -1,
     emissive_texture = -1,
+    look = .Plain,
+    look_params = [0, 0, 0, 0],
+    sheen_texture = -1,
   };
 }
 
@@ -234,6 +293,9 @@ impl Model {
       w.put_u32(copy.metal_rough_texture + 1);
       w.put_u32(copy.normal_texture + 1);
       w.put_u32(copy.emissive_texture + 1);
+      w.put_u32(copy.look as num);
+      w.put_bytes(&copy.look_params[0] as raw*, 16);
+      w.put_u32(copy.sheen_texture + 1);
     }
     for part : self.parts {
       w.put_u32(part.mesh);
@@ -390,7 +452,16 @@ pub fun model_load(str path) Result<Model, Error> {
     mat.metal_rough_texture = get_index(&c);
     mat.normal_texture = get_index(&c);
     mat.emissive_texture = get_index(&c);
-    for t : [mat.base_texture, mat.metal_rough_texture, mat.normal_texture, mat.emissive_texture] {
+    mat.look = look_from(c.get_u32());
+    _ = c.get_bytes(&mat.look_params[0] as raw*, 16);
+    mat.sheen_texture = get_index(&c);
+    for t : [
+      mat.base_texture,
+      mat.metal_rough_texture,
+      mat.normal_texture,
+      mat.emissive_texture,
+      mat.sheen_texture
+    ] {
       if t >= images {
         c.failed = true;
       }
@@ -507,6 +578,9 @@ test "a model cooks and loads back the same" {
   mat.metallic = 0.5;
   mat.base_texture = 0;
   mat.emissive = [0, 2, 0];
+  mat.look = .Cloth;
+  mat.look_params = [0.5, 0.5, 0.5, 0.25];
+  mat.sheen_texture = 0;
   m.materials.push(mat);
   m.parts.push(
     ModelPart{mesh = 0, material = 0, world = mat4_translation(vec3(1, 2, 3))}
@@ -523,6 +597,9 @@ test "a model cooks and loads back the same" {
   assert b.materials.get(0).base_texture == 0 &&
     b.materials.get(0).normal_texture == -1, "expected the textures kept";
   assert b.materials.get(0).emissive[1] == 2, "expected the emission kept";
+  assert b.materials.get(0).look == .Cloth &&
+    b.materials.get(0).look_params[3] == 0.25 &&
+    b.materials.get(0).sheen_texture == 0, "expected the look kept";
   assert b.images.len() == 1 && b.images.get(0).encoded.len() == 3, "expected the image's bytes kept";
   assert b.parts.get(1).material == -1, "expected the default material kept";
   Vec3 lo = vec3_splat(0);
@@ -539,4 +616,11 @@ test "a file that isn't a cooked model is refused" {
   _ = write_string(path, "hello");
   assert model_load(path).is_err(), "expected the wrong magic refused";
   _ = remove_file(path);
+}
+
+test "every look has the number shaders know it by, and back" {
+  assert Look.Plain.shader() == 0 && Look.Sea.shader() == 1 && Look.Eye.shader() == 6, "expected the looks numbered in order";
+  for look : [Look.Plain, Look.Sea, Look.Water, Look.Cloth, Look.Skin, Look.Hair, Look.Eye] {
+    assert look_from(look.shader() as num) == look, "expected each look found from its number";
+  }
 }

@@ -15,6 +15,7 @@ layout(location = 2) out vec2 v_uv;
 layout(location = 3) flat out vec4 v_base;
 layout(location = 4) flat out vec4 v_emissive;
 layout(location = 5) flat out vec4 v_params;
+layout(location = 6) flat out vec4 v_look;
 
 void main() {
   uvec2 pick = picked[gl_InstanceIndex];
@@ -23,6 +24,7 @@ void main() {
   v_base = inst.base;
   v_emissive = inst.emissive;
   v_params = inst.params;
+  v_look = inst.look;
   if (uint(gl_VertexIndex) / 3u >= triangle_count(c)) {
     v_world = vec3(0.0);
     v_normal = vec3(0.0, 1.0, 0.0);

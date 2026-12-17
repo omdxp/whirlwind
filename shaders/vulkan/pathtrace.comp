@@ -71,6 +71,8 @@ layout(push_constant) uniform Push {
 } pc;
 
 const float PI = 3.14159265;
+
+#include "looks.glsl"
 // Instances a ray toward a point light passes through: those that glow are
 // left out, as a light usually sits inside what shows it.
 const uint SOLID = 0x01u;
@@ -127,11 +129,25 @@ struct Hit {
   float metallic;
   float rough;
   vec3 emitted;
+  // What the surface is, a `LOOK_` kind, cloth's sheen, the parameters
+  // of its kind, and the way a hair strand runs.
+  float kind;
+  vec4 sheen;
+  vec4 look;
+  vec3 strand;
 };
+
+// Where light leaves skin after the walk under it, diffusely: not a kind
+// a material has, only one a path makes.
+const float LOOK_EXIT = -1.0;
 
 // The share of the specular lobe a bounce is drawn from, by how much of
 // the light at `nv` the surface reflects rather than takes in.
 float specular_share(Hit h, float nv) {
+  // Skin's light that isn't reflected is followed under it instead.
+  if (look_is(h.kind, LOOK_SKIN)) {
+    return 1.0;
+  }
   vec3 f0 = mix(vec3(0.04), h.base, h.metallic);
   vec3 fresnel = f0 + (1.0 - f0) * pow(1.0 - nv, 5.0);
   float spec = luminance(fresnel);
@@ -143,6 +159,16 @@ float specular_share(Hit h, float nv) {
 // how likely a bounce drawn by `sample_bounce` is to head along `l`.
 vec3 reflectance(Hit h, vec3 v, vec3 l, out float pdf) {
   pdf = 0.0;
+  if (look_is(h.kind, LOOK_HAIR)) {
+    // Drawn evenly over the sphere: a fibre sends light every way.
+    pdf = 1.0 / (4.0 * PI);
+    return hair_light(h.base, h.look.x, h.look.y, h.strand, v, l);
+  }
+  if (look_is(h.kind, LOOK_EXIT)) {
+    float out_nl = max(dot(h.n, l), 0.0);
+    pdf = out_nl / PI;
+    return vec3(out_nl / PI);
+  }
   float nl = dot(h.n, l);
   float nv = dot(h.n, v);
   if (nl <= 0.0 || nv <= 0.0) {
@@ -156,10 +182,10 @@ vec3 reflectance(Hit h, vec3 v, vec3 l, out float pdf) {
   vec3 f0 = mix(vec3(0.04), h.base, h.metallic);
   vec3 fresnel = f0 + (1.0 - f0) * pow(1.0 - vh, 5.0);
   vec3 specular = d * smith(nv, nl, h.rough) * fresnel / (4.0 * nv * nl);
-  vec3 diffuse = (1.0 - fresnel) * (1.0 - h.metallic) * h.base / PI;
+  vec3 diffuse = look_is(h.kind, LOOK_SKIN) ? vec3(0.0) : (1.0 - fresnel) * (1.0 - h.metallic) * h.base / PI;
   float share = specular_share(h, nv);
   pdf = share * d * nh / (4.0 * vh) + (1.0 - share) * nl / PI;
-  return (diffuse + specular) * nl;
+  return ((diffuse + specular) * sheen_scaling(h.sheen, nv, nl) + sheen_lobe(h.sheen, h.n, v, l)) * nl;
 }
 
 // A bounce off `h` from `v`: from the specular lobe, a half-way vector
@@ -171,7 +197,12 @@ vec3 sample_bounce(Hit h, vec3 v) {
   basis(h.n, t, b);
   float u1 = random();
   float u2 = random();
-  if (random() < specular_share(h, max(dot(h.n, v), 0.0))) {
+  if (look_is(h.kind, LOOK_HAIR)) {
+    float z = 1.0 - 2.0 * u1;
+    float r = sqrt(max(0.0, 1.0 - z * z));
+    return vec3(r * cos(2.0 * PI * u2), r * sin(2.0 * PI * u2), z);
+  }
+  if (!look_is(h.kind, LOOK_EXIT) && random() < specular_share(h, max(dot(h.n, v), 0.0))) {
     float a = h.rough * h.rough;
     float phi = 2.0 * PI * u1;
     float cos_t = sqrt((1.0 - u2) / (1.0 + (a * a - 1.0) * u2));
@@ -196,7 +227,7 @@ vec2 vertex_uv(Floats vertices, uint v) {
   return vec2(vertices.v[v * 8u + 6u], vertices.v[v * 8u + 7u]);
 }
 
-// Texture `which` of a material's four, the first at `first`, at `uv`, at
+// Texture `which` of a material's five, the first at `first`, at `uv`, at
 // full detail: the paths gathered at each pixel average it over the pixel.
 vec4 material_texture(uint first, uint which, vec2 uv) {
   return textureLod(traced_textures[nonuniformEXT(min(first + which, TRACED_TEXTURES - 1u))], uv, 0.0);
@@ -245,6 +276,20 @@ bool trace(vec3 origin, vec3 dir, out float dist, out Hit h) {
   vec2 tb = vertex_uv(vertices, ib);
   vec2 tc = vertex_uv(vertices, ic);
   vec2 uv = ta * w.x + tb * w.y + tc * w.z;
+  // The directions the texture coordinates run across the triangle in
+  // the world, for normal maps, hair strands and eyes.
+  mat4x3 to_world = rayQueryGetIntersectionObjectToWorldEXT(q, true);
+  vec3 e1 = mat3(to_world) * (pb - pa);
+  vec3 e2 = mat3(to_world) * (pc - pa);
+  vec2 d1 = tb - ta;
+  vec2 d2 = tc - ta;
+  float det = d1.x * d2.y - d1.y * d2.x;
+  vec3 along_u = vec3(0.0);
+  vec3 along_v = vec3(0.0);
+  if (abs(det) > 1e-12) {
+    along_u = (e1 * d2.y - e2 * d1.y) / det;
+    along_v = (e2 * d1.x - e1 * d2.x) / det;
+  }
   uint first = uint(s.material.x);
   vec4 base = material_texture(first, 0u, uv);
   vec3 mr = material_texture(first, 1u, uv).rgb;
@@ -252,15 +297,9 @@ bool trace(vec3 origin, vec3 dir, out float dist, out Hit h) {
   if (s.material.z > 0.5) {
     // The normal map, in the frame the triangle's texture coordinates run
     // across it in the world.
-    mat4x3 to_world = rayQueryGetIntersectionObjectToWorldEXT(q, true);
-    vec3 e1 = mat3(to_world) * (pb - pa);
-    vec3 e2 = mat3(to_world) * (pc - pa);
-    vec2 d1 = tb - ta;
-    vec2 d2 = tc - ta;
-    float det = d1.x * d2.y - d1.y * d2.x;
     if (abs(det) > 1e-12) {
-      vec3 t = (e1 * d2.y - e2 * d1.y) / det;
-      vec3 b = (e2 * d1.x - e1 * d2.x) / det;
+      vec3 t = along_u;
+      vec3 b = along_v;
       t = t - n * dot(n, t);
       if (dot(t, t) > 1e-12) {
         t = normalize(t);
@@ -284,7 +323,25 @@ bool trace(vec3 origin, vec3 dir, out float dist, out Hit h) {
   h.metallic = clamp(s.color.a * mr.b, 0.0, 1.0);
   h.rough = clamp(s.emissive.a * mr.g, 0.04, 1.0);
   h.emitted = s.emissive.rgb * glow;
-  if (s.material.w > 1.5) {
+  h.kind = s.material.w;
+  h.look = s.look;
+  h.strand = vec3(0.0, 1.0, 0.0);
+  h.sheen = vec4(0.0);
+  if (look_is(h.kind, LOOK_HAIR) || look_is(h.kind, LOOK_EYE)) {
+    vec3 t = normalize(along_u - geometric * dot(geometric, along_u) + vec3(1e-9));
+    vec3 b = normalize(along_v - geometric * dot(geometric, along_v) + vec3(1e-9));
+    h.strand = b;
+    if (look_is(h.kind, LOOK_EYE)) {
+      vec3 eye_color;
+      eye_surface(uv, t, b, h.n, -dir, h.base, h.look, eye_color, h.rough);
+      h.base = eye_color;
+      h.metallic = 0.0;
+    }
+  }
+  if (look_is(h.kind, LOOK_CLOTH)) {
+    h.sheen = s.look * material_texture(first, 4u, uv);
+  }
+  if (look_is(h.kind, LOOK_WATER)) {
     // Flowing water: its width and speed in the material's y and z.
     vec3 flow_n;
     flowing_water(uv, s.material.z, s.material.y, flow_n, h.base, h.rough);
@@ -292,10 +349,10 @@ bool trace(vec3 origin, vec3 dir, out float dist, out Hit h) {
     h.emitted = vec3(0.0);
     h.n = dot(flow_n, geometric) > 0.0 ? flow_n : -flow_n;
   }
-  if (s.material.w < 0.5) {
+  if (!look_is(h.kind, LOOK_SEA) && !look_is(h.kind, LOOK_WATER)) {
     wet_surface(h.p, geometric, h.n, h.base, h.rough, h.metallic);
   }
-  if (s.material.w > 0.5 && s.material.w < 1.5) {
+  if (look_is(h.kind, LOOK_SEA)) {
     // The sea: its slopes and foam where it was met, in its first two
     // texture slots, as it's drawn.
     vec3 sea_n;
@@ -430,6 +487,74 @@ bool into_sun(vec3 dir) {
   return dot(dir, toward_sun()) >= cos(frame.trace.x);
 }
 
+// Where a ray from `p` heading along `dir` starts: off surface `h` on the
+// side it heads to, hair passing light through, or `p` in the fog.
+vec3 leaving(vec3 p, Hit h, bool surface, vec3 dir) {
+  if (!surface) {
+    return p;
+  }
+  return off_surface(p, dot(dir, h.geometric) >= 0.0 ? h.geometric : -h.geometric);
+}
+
+// Light that went into skin at `h`, followed through it to where it comes
+// out: a random walk, each step as long as one of the three colours'
+// mean free paths in `h.look` draws, scattering evenly every way, its
+// single-scattering albedo found from the base colour by Chiang et al.'s
+// inversion ("A Practical and Controllable Hair and Fur Model", 2016,
+// after van de Hulst), and weighed across the colours by the chance each
+// had of drawing the step. `h` becomes where it leaves, diffusely, and
+// `carried` what got through; false where it never comes out.
+bool skin_walk(inout Hit h, inout vec3 carried) {
+  vec3 a = clamp(h.base, 0.0, 0.999);
+  vec3 root = 4.09712 + 4.20863 * a - sqrt(9.59217 + 41.6808 * a + 17.7126 * a * a);
+  vec3 albedo = 1.0 - root * root;
+  vec3 sigma = 1.0 / max(h.look.rgb, vec3(1e-5));
+  vec3 t;
+  vec3 b;
+  basis(-h.geometric, t, b);
+  float u1 = random();
+  float u2 = random();
+  float r = sqrt(u1);
+  vec3 dir = t * (r * cos(2.0 * PI * u2)) + b * (r * sin(2.0 * PI * u2)) - h.geometric * sqrt(max(0.0, 1.0 - u1));
+  vec3 origin = off_surface(h.p, -h.geometric);
+  for (int i = 0; i < 256; i++) {
+    int c = min(int(random() * 3.0), 2);
+    float step = -log(1.0 - random()) / sigma[c];
+    float dist;
+    Hit out_h;
+    if (!trace(origin, dir, dist, out_h)) {
+      return false;
+    }
+    if (dist < step) {
+      vec3 through = exp(-sigma * dist);
+      carried *= through / dot(through, vec3(1.0 / 3.0));
+      h.p = out_h.p;
+      h.geometric = -out_h.geometric;
+      h.n = h.geometric;
+      h.base = vec3(1.0);
+      h.metallic = 0.0;
+      h.rough = 1.0;
+      h.emitted = vec3(0.0);
+      h.kind = LOOK_EXIT;
+      h.sheen = vec4(0.0);
+      return true;
+    }
+    vec3 through = exp(-sigma * step);
+    carried *= albedo * sigma * through / dot(sigma * through, vec3(1.0 / 3.0));
+    origin += dir * step;
+    float z = 1.0 - 2.0 * random();
+    float sr = sqrt(max(0.0, 1.0 - z * z));
+    float phi = 2.0 * PI * random();
+    dir = vec3(sr * cos(phi), sr * sin(phi), z);
+    float keep = clamp(max(carried.r, max(carried.g, carried.b)), 0.05, 1.0);
+    if (random() >= keep) {
+      return false;
+    }
+    carried /= keep;
+  }
+  return false;
+}
+
 // The light point light `index` gives `p` unshadowed, for a surface `h`
 // seen from `v` or, without one, fog scattering it evenly every way:
 // falling off as the raster paths have it, with the square of the
@@ -456,8 +581,6 @@ vec3 point_light_at(vec3 p, Hit h, bool surface, vec3 v, uint index) {
 // it.
 vec3 direct_light(vec3 p, Hit h, bool surface, vec3 v) {
   vec3 light = vec3(0.0);
-  vec3 offset_n = surface ? h.geometric : vec3(0.0);
-  vec3 origin = surface ? off_surface(p, offset_n) : p;
   vec3 l = toward_sun_disc();
   float sun_pdf = 1.0 / sun_solid_angle();
   float bounce_pdf = 0.0;
@@ -468,7 +591,7 @@ vec3 direct_light(vec3 p, Hit h, bool surface, vec3 v) {
     bounce_pdf = phase(dot(l, -v));
     f = vec3(bounce_pdf);
   }
-  if (max(f.r, max(f.g, f.b)) > 0.0 && clear_to(origin, l, 1e6, 0xFFu)) {
+  if (max(f.r, max(f.g, f.b)) > 0.0 && clear_to(leaving(p, h, surface, l), l, 1e6, 0xFFu)) {
     // The sun's light is given as it falls on a surface square to it, its
     // radiance that over the disc's solid angle.
     float weight = sun_pdf * sun_pdf / (sun_pdf * sun_pdf + bounce_pdf * bounce_pdf);
@@ -501,6 +624,7 @@ vec3 direct_light(vec3 p, Hit h, bool surface, vec3 v) {
       vec3 to_light = pl.pos_range.xyz - p;
       float dist = length(to_light);
       vec3 dir = to_light / dist;
+      vec3 origin = leaving(p, h, surface, dir);
       if (clear_to(origin, dir, dist, SOLID)) {
         light += kept_light / kept_weight * (total / float(LIGHT_CANDIDATES)) *
           exp(-fog_depth(origin, dir, dist));
@@ -588,15 +712,30 @@ void main() {
     } else {
       vec3 v = -dir;
       light += carried * h.emitted;
+      if (look_is(h.kind, LOOK_SKIN)) {
+        // Skin reflects off its surface or takes the light in, drawn by
+        // how much of it gets in, and gives it back nearby.
+        const float INTO = 0.8;
+        if (random() < INTO) {
+          float nv = max(dot(h.n, v), 1e-4);
+          carried *= (1.0 - (0.028 + 0.972 * pow(1.0 - nv, 5.0))) / INTO;
+          if (!skin_walk(h, carried)) {
+            break;
+          }
+          v = h.n;
+        } else {
+          carried /= 1.0 - INTO;
+        }
+      }
       light += carried * direct_light(h.p, h, true, v);
       vec3 next = sample_bounce(h, v);
       float pdf;
       vec3 f = reflectance(h, v, next, pdf);
-      if (pdf <= 0.0 || dot(next, h.geometric) <= 0.0) {
+      if (pdf <= 0.0 || !look_is(h.kind, LOOK_HAIR) && dot(next, h.geometric) <= 0.0) {
         break;
       }
       carried *= f / pdf;
-      origin = off_surface(h.p, h.geometric);
+      origin = leaving(h.p, h, true, next);
       dir = next;
       last_pdf = pdf;
     }

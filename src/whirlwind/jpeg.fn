@@ -1,0 +1,838 @@
+// JPEG files: reading them into RGBA pixels. Baseline, extended and
+// progressive Huffman-coded files at 8 bits a sample are read, grey or
+// YCbCr (or RGB, when an Adobe marker says so), at any chroma sampling and
+// with restart markers. Arithmetic-coded, lossless, 12-bit and CMYK files
+// are refused.
+
+use image;
+use std.vec;
+use std.fs;
+use std.result;
+use std.math;
+use std.string;
+use std.base64;
+use std.c.mem;
+
+// Where each of a block's coefficients, in the order a file stores them,
+// sits in the 8 by 8 block.
+const u8[64] ZIGZAG = [
+  0, 1, 8, 16, 9, 2, 3, 10, 17, 24, 32, 25, 18, 11, 4, 5, 12, 19, 26, 33, 40, 48, 41, 34, 27, 20,
+  13, 6, 7, 14, 21, 28, 35, 42, 49, 56, 57, 50, 43, 36, 29, 22, 15, 23, 30, 37, 44, 51, 58, 59, 52,
+  45, 38, 31, 39, 46, 53, 60, 61, 54, 47, 55, 62, 63
+];
+
+// A Huffman table: for each code length the largest code, and how far the
+// codes of that length sit from their symbols in `values`.
+compound Huffman {
+  u8[256] values;
+  num[17] largest;
+  num[17] offset;
+}
+
+// One color component of the frame, and every coefficient it has, in
+// whole MCUs, block by block in natural order.
+compound Component {
+  num id;
+  num h;
+  num v;
+  num quant;
+  num dc_table;
+  num ac_table;
+  num blocks_across;
+  num blocks_down;
+  num prediction;
+  Vec<i32> coef;
+}
+
+// A file being read: its bytes, the bit reader over its entropy-coded
+// data, and the tables and components its markers set up.
+compound Decoder {
+  u8* data;
+  num len;
+  num at;
+  num bits;
+  num bit_count;
+  flag at_marker;
+  num[256] quant;
+  Huffman[8] tables;
+  Vec<Component> comps;
+  num width;
+  num height;
+  num h_max;
+  num v_max;
+  num mcus_across;
+  num mcus_down;
+  flag progressive;
+  num restart;
+  num eob_run;
+  // The Adobe marker's color transform: -1 when absent, 0 for RGB.
+  num transform;
+}
+
+fun be16(u8* p) num {
+  ret ((p[0] as num) << 8) | (p[1] as num);
+}
+
+// The value of `count` received bits `v` stand for.
+fun extend(num v, num count) num {
+  if count == 0 {
+    ret 0;
+  }
+  if v < (1 << (count - 1)) {
+    ret v - (1 << count) + 1;
+  }
+  ret v;
+}
+
+impl Decoder {
+  // Tops the bit buffer up past 24 bits, reading zeros once a marker ends
+  // the entropy-coded data.
+  fill() {
+    for self.bit_count <= 24 {
+      num byte = 0;
+      if !self.at_marker && self.at < self.len {
+        num b = self.data[self.at] as num;
+        if b == 0xFF {
+          num next = self.at + 1 < self.len ? self.data[self.at + 1] as num : 0xD9;
+          if next == 0 {
+            byte = 0xFF;
+            self.at += 2;
+          } else {
+            self.at_marker = true;
+          }
+        } else {
+          byte = b;
+          self.at += 1;
+        }
+      }
+      self.bits = ((self.bits << 8) | byte) & 0xFFFFFFFFFF;
+      self.bit_count += 8;
+    }
+  }
+
+  bit() num {
+    if self.bit_count < 1 {
+      self.fill();
+    }
+    self.bit_count -= 1;
+    ret (self.bits >> self.bit_count) & 1;
+  }
+
+  receive(num count) num {
+    if count == 0 {
+      ret 0;
+    }
+    if self.bit_count < count {
+      self.fill();
+    }
+    self.bit_count -= count;
+    ret (self.bits >> self.bit_count) & ((1 << count) - 1);
+  }
+
+  // The next symbol table `t` codes, or -1 for a code it has none of.
+  symbol(num t) num {
+    Huffman* h = &self.tables[t];
+    num code = 0;
+    num len = 1;
+    for len <= 16 {
+      code = (code << 1) | self.bit();
+      if code <= h.largest[len] {
+        ret h.values[(h.offset[len] + code) & 255] as num;
+      }
+      len += 1;
+    }
+    ret -1;
+  }
+
+  // Starts again after a restart marker: an empty bit buffer, the marker
+  // skipped, and every prediction and end-of-band run cleared.
+  restart_at_marker() {
+    self.bits = 0;
+    self.bit_count = 0;
+    self.at_marker = false;
+    for self.at + 1 < self.len {
+      num m = self.data[self.at + 1] as num;
+      if self.data[self.at] == 0xFF && m >= 0xD0 && m <= 0xD7 {
+        self.at += 2;
+        break;
+      }
+      self.at += 1;
+    }
+    num i = 0;
+    for i < self.comps.len() {
+      self.comps.get_ptr(i).prediction = 0;
+      i += 1;
+    }
+    self.eob_run = 0;
+  }
+
+  // A sequential block: its DC difference and every AC coefficient.
+  block_sequential(Component* c, i32* blk) {
+    num t = self.symbol(c.dc_table);
+    num diff = t > 0 ? extend(self.receive(t), t) : 0;
+    c.prediction += diff;
+    blk[0] = c.prediction as i32;
+    num k = 1;
+    for k < 64 {
+      num rs = self.symbol(c.ac_table + 4);
+      if rs < 0 {
+        ret;
+      }
+      num r = rs >> 4;
+      num s = rs & 15;
+      if s == 0 {
+        if r != 15 {
+          ret;
+        }
+        k += 16;
+        continue;
+      }
+      k += r;
+      if k > 63 {
+        ret;
+      }
+      blk[ZIGZAG[k]] = extend(self.receive(s), s) as i32;
+      k += 1;
+    }
+  }
+
+  // A progressive DC scan's part of a block: its first bits, or one more.
+  block_dc(Component* c, i32* blk, num ah, num al) {
+    if ah == 0 {
+      num t = self.symbol(c.dc_table);
+      num diff = t > 0 ? extend(self.receive(t), t) : 0;
+      c.prediction += diff;
+      blk[0] = (c.prediction * (1 << al)) as i32;
+    } elif self.bit() == 1 {
+      blk[0] = blk[0] | ((1 << al) as i32);
+    }
+  }
+
+  // A progressive AC scan's first pass over band `ss` to `se` of a block.
+  block_ac_first(Component* c, i32* blk, num ss, num se, num al) {
+    if self.eob_run > 0 {
+      self.eob_run -= 1;
+      ret;
+    }
+    num k = ss;
+    for k <= se {
+      num rs = self.symbol(c.ac_table + 4);
+      if rs < 0 {
+        ret;
+      }
+      num r = rs >> 4;
+      num s = rs & 15;
+      if s == 0 {
+        if r < 15 {
+          self.eob_run = (1 << r) - 1;
+          if r > 0 {
+            self.eob_run += self.receive(r);
+          }
+          ret;
+        }
+        k += 16;
+        continue;
+      }
+      k += r;
+      if k > 63 {
+        ret;
+      }
+      blk[ZIGZAG[k]] = (extend(self.receive(s), s) * (1 << al)) as i32;
+      k += 1;
+    }
+  }
+
+  // One more bit for a coefficient a refining scan finds already set.
+  refine(i32* coef, num p1) {
+    if self.bit() == 1 && ((*coef as num) & p1) == 0 {
+      *coef = *coef + ((*coef >= 0 ? p1 : -p1) as i32);
+    }
+  }
+
+  // A progressive AC scan's refining pass: one more bit for every
+  // coefficient already set, and the new ones this bit plane brings.
+  block_ac_refine(Component* c, i32* blk, num ss, num se, num al) {
+    num p1 = 1 << al;
+    num k = ss;
+    if self.eob_run == 0 {
+      for k <= se {
+        num rs = self.symbol(c.ac_table + 4);
+        if rs < 0 {
+          ret;
+        }
+        num r = rs >> 4;
+        num s = rs & 15;
+        num value = 0;
+        if s != 0 {
+          value = self.bit() == 1 ? p1 : -p1;
+        } elif r != 15 {
+          self.eob_run = 1 << r;
+          if r > 0 {
+            self.eob_run += self.receive(r);
+          }
+          break;
+        }
+        for k <= se {
+          i32* coef = &blk[ZIGZAG[k]];
+          if *coef != 0 {
+            self.refine(coef, p1);
+          } else {
+            r -= 1;
+            if r < 0 {
+              break;
+            }
+          }
+          k += 1;
+        }
+        if value != 0 && k <= se {
+          blk[ZIGZAG[k]] = value as i32;
+        }
+        k += 1;
+      }
+    }
+    if self.eob_run > 0 {
+      for k <= se {
+        i32* coef = &blk[ZIGZAG[k]];
+        if *coef != 0 {
+          self.refine(coef, p1);
+        }
+        k += 1;
+      }
+      self.eob_run -= 1;
+    }
+  }
+
+  // Decodes one block of a scan with spectral band `ss` to `se` and
+  // successive approximation bits `ah` and `al`.
+  block(Component* c, num bx, num by, num ss, num se, num ah, num al) {
+    i32* blk = c.coef.get_ptr((by * c.blocks_across + bx) * 64);
+    if !self.progressive {
+      self.block_sequential(c, blk);
+    } elif ss == 0 {
+      self.block_dc(c, blk, ah, al);
+    } elif ah == 0 {
+      self.block_ac_first(c, blk, ss, se, al);
+    } else {
+      self.block_ac_refine(c, blk, ss, se, al);
+    }
+  }
+
+  // Reads the entropy-coded data of a scan over components `scan`.
+  scan(num[4] scan, num count, num ss, num se, num ah, num al) {
+    self.bits = 0;
+    self.bit_count = 0;
+    self.at_marker = false;
+    self.eob_run = 0;
+    num i = 0;
+    for i < self.comps.len() {
+      self.comps.get_ptr(i).prediction = 0;
+      i += 1;
+    }
+    num done = 0;
+    if count == 1 {
+      Component* c = self.comps.get_ptr(scan[0]);
+      num across = (((self.width * c.h + self.h_max - 1) / self.h_max) + 7) / 8;
+      num down = (((self.height * c.v + self.v_max - 1) / self.v_max) + 7) / 8;
+      num by = 0;
+      for by < down {
+        num bx = 0;
+        for bx < across {
+          if self.restart > 0 && done > 0 && done % self.restart == 0 {
+            self.restart_at_marker();
+          }
+          self.block(c, bx, by, ss, se, ah, al);
+          done += 1;
+          bx += 1;
+        }
+        by += 1;
+      }
+      ret;
+    }
+    num my = 0;
+    for my < self.mcus_down {
+      num mx = 0;
+      for mx < self.mcus_across {
+        if self.restart > 0 && done > 0 && done % self.restart == 0 {
+          self.restart_at_marker();
+        }
+        num n = 0;
+        for n < count {
+          Component* c = self.comps.get_ptr(scan[n]);
+          num y = 0;
+          for y < c.v {
+            num x = 0;
+            for x < c.h {
+              self.block(c, mx * c.h + x, my * c.v + y, ss, se, ah, al);
+              x += 1;
+            }
+            y += 1;
+          }
+          n += 1;
+        }
+        done += 1;
+        mx += 1;
+      }
+      my += 1;
+    }
+  }
+
+  // Moves past the entropy-coded data just read to the next marker.
+  skip_to_marker() {
+    for self.at + 1 < self.len {
+      num m = self.data[self.at + 1] as num;
+      if self.data[self.at] == 0xFF && m != 0 && (m < 0xD0 || m > 0xD7) && m != 0xFF {
+        ret;
+      }
+      self.at += 1;
+    }
+    self.at = self.len;
+  }
+
+  read_quant(u8* p, num n) str {
+    num at = 0;
+    for at < n {
+      num precision = (p[at] as num) >> 4;
+      num id = (p[at] as num) & 3;
+      at += 1;
+      num i = 0;
+      for i < 64 {
+        num q = precision == 0 ? p[at + i] as num : be16(&p[at + i * 2]);
+        self.quant[id * 64 + (ZIGZAG[i] as num)] = q;
+        i += 1;
+      }
+      at += precision == 0 ? 64 : 128;
+    }
+    ret "";
+  }
+
+  read_huffman(u8* p, num n) str {
+    num at = 0;
+    for at + 17 <= n {
+      num kind = (p[at] as num) >> 4;
+      num id = (p[at] as num) & 3;
+      Huffman* h = &self.tables[kind * 4 + id];
+      num total = 0;
+      num len = 1;
+      for len <= 16 {
+        total += p[at + len] as num;
+        len += 1;
+      }
+      if total > 256 || at + 17 + total > n {
+        ret "a JPEG Huffman table is malformed";
+      }
+      memcpy(&h.values[0], &p[at + 17], total);
+      num code = 0;
+      num k = 0;
+      len = 1;
+      for len <= 16 {
+        num count = p[at + len] as num;
+        h.offset[len] = k - code;
+        h.largest[len] = count > 0 ? code + count - 1 : -1;
+        code = (code + count) << 1;
+        k += count;
+        len += 1;
+      }
+      at += 17 + total;
+    }
+    ret "";
+  }
+
+  read_frame(u8* p, num n, num marker) str {
+    if p[0] != 8 {
+      ret "only 8-bit JPEG files are read";
+    }
+    self.progressive = marker == 0xC2;
+    self.height = be16(&p[1]);
+    self.width = be16(&p[3]);
+    num count = p[5] as num;
+    if count != 1 && count != 3 {
+      ret "only grey and three-component JPEG files are read";
+    }
+    if self.width == 0 || self.height == 0 || n < 6 + count * 3 {
+      ret "a JPEG frame header is malformed";
+    }
+    self.h_max = 1;
+    self.v_max = 1;
+    num i = 0;
+    for i < count {
+      u8* q = &p[6 + i * 3];
+      Component c;
+      c.id = q[0] as num;
+      c.h = (q[1] as num) >> 4;
+      c.v = (q[1] as num) & 15;
+      c.quant = (q[2] as num) & 3;
+      c.dc_table = 0;
+      c.ac_table = 0;
+      c.prediction = 0;
+      if c.h < 1 || c.h > 4 || c.v < 1 || c.v > 4 {
+        ret "a JPEG component's sampling is malformed";
+      }
+      self.h_max = max(self.h_max, c.h);
+      self.v_max = max(self.v_max, c.v);
+      self.comps.push(c);
+      i += 1;
+    }
+    self.mcus_across = (self.width + 8 * self.h_max - 1) / (8 * self.h_max);
+    self.mcus_down = (self.height + 8 * self.v_max - 1) / (8 * self.v_max);
+    i = 0;
+    for i < count {
+      Component* c = self.comps.get_ptr(i);
+      c.blocks_across = self.mcus_across * c.h;
+      c.blocks_down = self.mcus_down * c.v;
+      c.coef.init(0);
+      c.coef.resize(c.blocks_across * c.blocks_down * 64, 0);
+      i += 1;
+    }
+    ret "";
+  }
+
+  read_scan(u8* p, num n) str {
+    num count = p[0] as num;
+    if count < 1 || count > 4 || n < 4 + count * 2 {
+      ret "a JPEG scan header is malformed";
+    }
+    num[4] scan = [0, 0, 0, 0];
+    num i = 0;
+    for i < count {
+      num id = p[1 + i * 2] as num;
+      num tables = p[2 + i * 2] as num;
+      num found = -1;
+      num c = 0;
+      for c < self.comps.len() {
+        if self.comps.get(c).id == id {
+          found = c;
+        }
+        c += 1;
+      }
+      if found < 0 {
+        ret "a JPEG scan names a component the frame lacks";
+      }
+      Component* comp = self.comps.get_ptr(found);
+      comp.dc_table = (tables >> 4) & 3;
+      comp.ac_table = tables & 3;
+      scan[i] = found;
+      i += 1;
+    }
+    u8* tail = &p[1 + count * 2];
+    num ss = tail[0] as num;
+    num se = tail[1] as num;
+    num ah = (tail[2] as num) >> 4;
+    num al = (tail[2] as num) & 15;
+    if !self.progressive {
+      ss = 0;
+      se = 63;
+    }
+    if se > 63 || ss > se {
+      ret "a JPEG scan's band is malformed";
+    }
+    self.scan(scan, count, ss, se, ah, al);
+    ret "";
+  }
+
+  // Dequantizes every block of component `c` and turns it back into
+  // samples, written into `plane`, `c.blocks_across * 8` wide.
+  samples(Component* c, u8* plane, f32* cosines) {
+    num stride = c.blocks_across * 8;
+    num* q = &self.quant[c.quant * 64];
+    f32[64] f;
+    f32[64] rows;
+    num b = 0;
+    num blocks = c.blocks_across * c.blocks_down;
+    for b < blocks {
+      i32* blk = c.coef.get_ptr(b * 64);
+      num i = 0;
+      for i < 64 {
+        f[i] = ((blk[i] as num) * q[i]) as f32;
+        i += 1;
+      }
+      // Rows first: each frequency row across the eight columns.
+      num v = 0;
+      for v < 8 {
+        num x = 0;
+        for x < 8 {
+          f32 sum = 0;
+          num u = 0;
+          for u < 8 {
+            sum += cosines[x * 8 + u] * f[v * 8 + u];
+            u += 1;
+          }
+          rows[v * 8 + x] = sum;
+          x += 1;
+        }
+        v += 1;
+      }
+      num ox = (b % c.blocks_across) * 8;
+      num oy = (b / c.blocks_across) * 8;
+      num y = 0;
+      for y < 8 {
+        num x = 0;
+        for x < 8 {
+          f32 sum = 0;
+          v = 0;
+          for v < 8 {
+            sum += cosines[y * 8 + v] * rows[v * 8 + x];
+            v += 1;
+          }
+          num s = round_f32(sum + 128) as num;
+          plane[(oy + y) * stride + ox + x] = clamp(s, 0, 255) as u8;
+          x += 1;
+        }
+        y += 1;
+      }
+      b += 1;
+    }
+  }
+
+  // The frame's pixels, once every scan is read.
+  pixels() Image {
+    Image img = Image{width = self.width, height = self.height};
+    img.rgba.init(0);
+    img.rgba.resize(self.width * self.height * 4, 255);
+    f32[64] cosines;
+    num x = 0;
+    for x < 8 {
+      num u = 0;
+      for u < 8 {
+        f32 scale = u == 0 ? 0.353553391 : 0.5;
+        cosines[x * 8 + u] = scale * cos_f32(((2 * x + 1) * u) as f32 * 3.14159265 / 16);
+        u += 1;
+      }
+      x += 1;
+    }
+    num count = self.comps.len();
+    Vec<Vec<u8>> planes;
+    planes.init(count);
+    defer {
+      for p : planes {
+        p.free();
+      }
+      planes.free();
+    }
+    num i = 0;
+    for i < count {
+      Component* c = self.comps.get_ptr(i);
+      Vec<u8> plane;
+      plane.init(0);
+      plane.resize(c.blocks_across * c.blocks_down * 64, 0);
+      self.samples(c, plane.data, &cosines[0]);
+      planes.push(plane);
+      i += 1;
+    }
+    flag rgb = count == 3 && self.transform == 0;
+    num y = 0;
+    for y < self.height {
+      x = 0;
+      for x < self.width {
+        f32[3] s = [0, 0, 0];
+        i = 0;
+        for i < count {
+          Component* c = self.comps.get_ptr(i);
+          s[i] = sample(self, c, planes.get(i).data, x, y);
+          i += 1;
+        }
+        u8* out = img.rgba.get_ptr((y * self.width + x) * 4);
+        if count == 1 {
+          out[0] = s[0] as u8;
+          out[1] = s[0] as u8;
+          out[2] = s[0] as u8;
+        } elif rgb {
+          out[0] = s[0] as u8;
+          out[1] = s[1] as u8;
+          out[2] = s[2] as u8;
+        } else {
+          f32 cb = s[1] - 128;
+          f32 cr = s[2] - 128;
+          out[0] = clamp(round_f32(s[0] + 1.402 * cr) as num, 0, 255) as u8;
+          out[1] = clamp(round_f32(s[0] - 0.344136 * cb - 0.714136 * cr) as num, 0, 255) as u8;
+          out[2] = clamp(round_f32(s[0] + 1.772 * cb) as num, 0, 255) as u8;
+        }
+        x += 1;
+      }
+      y += 1;
+    }
+    ret img;
+  }
+
+  free() {
+    for c : self.comps {
+      c.coef.free();
+    }
+    self.comps.free();
+  }
+}
+
+// Component `c`'s sample under pixel `x`, `y`, read between its own
+// samples when it has fewer of them than the image has pixels.
+fun sample(Decoder* d, Component* c, u8* plane, num x, num y) f32 {
+  num stride = c.blocks_across * 8;
+  if c.h == d.h_max && c.v == d.v_max {
+    ret plane[y * stride + x] as f32;
+  }
+  num across = (d.width * c.h + d.h_max - 1) / d.h_max;
+  num down = (d.height * c.v + d.v_max - 1) / d.v_max;
+  f32 fx = max(((x as f32) + 0.5) * (c.h as f32) / (d.h_max as f32) - 0.5, 0);
+  f32 fy = max(((y as f32) + 0.5) * (c.v as f32) / (d.v_max as f32) - 0.5, 0);
+  num x0 = fx as num;
+  num y0 = fy as num;
+  num x1 = min(x0 + 1, across - 1);
+  num y1 = min(y0 + 1, down - 1);
+  f32 tx = fx - (x0 as f32);
+  f32 ty = fy - (y0 as f32);
+  f32 top = (plane[y0 * stride + x0] as f32) * (1 - tx) + (plane[y0 * stride + x1] as f32) * tx;
+  f32 bottom = (plane[y1 * stride + x0] as f32) * (1 - tx) + (plane[y1 * stride + x1] as f32) * tx;
+  ret top * (1 - ty) + bottom * ty;
+}
+
+// The image the JPEG file in the `len` bytes at `data` holds, or why it
+// can't be read.
+pub fun jpeg_decode(u8* data, num len) Result<Image, str> {
+  if len < 4 || data[0] != 0xFF || data[1] != 0xD8 {
+    ret .Err("not a JPEG file");
+  }
+  Decoder d;
+  memset(&d as raw*, 0, sizeof(Decoder));
+  d.data = data;
+  d.len = len;
+  d.at = 2;
+  d.transform = -1;
+  d.comps.init(3);
+  defer d.free();
+  flag framed = false;
+  for d.at + 4 <= len {
+    if data[d.at] != 0xFF {
+      d.at += 1;
+      continue;
+    }
+    num marker = data[d.at + 1] as num;
+    d.at += 2;
+    if marker == 0xD9 {
+      break;
+    }
+    if marker == 0xFF || marker == 0x01 || (marker >= 0xD0 && marker <= 0xD8) {
+      if marker == 0xFF {
+        d.at -= 1;
+      }
+      continue;
+    }
+    num n = be16(&data[d.at]);
+    if n < 2 || d.at + n > len {
+      ret .Err("a JPEG segment runs past the end of the file");
+    }
+    u8* p = &data[d.at + 2];
+    num body = n - 2;
+    d.at += n;
+    str why = "";
+    if marker == 0xDB {
+      why = d.read_quant(p, body);
+    } elif marker == 0xC4 {
+      why = d.read_huffman(p, body);
+    } elif marker == 0xDD {
+      d.restart = be16(p);
+    } elif marker == 0xEE && body >= 12 && memcmp(p as raw*, "Adobe" as raw*, 5) == 0 {
+      d.transform = p[11] as num;
+    } elif marker == 0xC0 || marker == 0xC1 || marker == 0xC2 {
+      if framed {
+        ret .Err("a JPEG file has two frames");
+      }
+      why = d.read_frame(p, body, marker);
+      framed = true;
+    } elif marker >= 0xC3 && marker <= 0xCF && marker != 0xC4 && marker != 0xC8 && marker != 0xCC {
+      ret .Err("only Huffman-coded baseline and progressive JPEG files are read");
+    } elif marker == 0xDA {
+      if !framed {
+        ret .Err("a JPEG scan comes before its frame");
+      }
+      why = d.read_scan(p, body);
+      d.skip_to_marker();
+    }
+    if why != "" {
+      ret .Err(why);
+    }
+  }
+  if !framed {
+    ret .Err("a JPEG file has no frame");
+  }
+  ret .Ok(d.pixels());
+}
+
+// The image in the JPEG file at `path`, or why it can't be read.
+pub fun jpeg_read(str path) Result<Image, str> {
+  let read = read_binary(path);
+  if read.is_err() {
+    ret .Err(format("could not read {str}", path));
+  }
+  Vec<u8> bytes = read.unwrap();
+  defer bytes.free();
+  ret jpeg_decode(bytes.data, bytes.len());
+}
+
+fun decode_b64(str text) Image {
+  Vec<u8> bytes = decode(text).unwrap();
+  defer bytes.free();
+  ret jpeg_decode(bytes.data, bytes.len()).unwrap();
+}
+
+// Whether pixel `x`, `y` of `img` is within `slack` of `r`, `g`, `b`.
+fun near(Image* img, num x, num y, num r, num g, num b, num slack) flag {
+  u8* p = img.rgba.get_ptr((y * img.width + x) * 4);
+  ret abs(p[0] as num - r) <= slack && abs(p[1] as num - g) <= slack &&
+    abs(p[2] as num - b) <= slack;
+}
+
+test "a baseline file with chroma at half size and restart markers decodes" {
+  // Four flat quadrants, encoded at 4:2:0 with a restart marker after
+  // every MCU.
+  Image img = decode_b64(
+    "/9j/4AAQSkZJRgABAQAAAQABAAD/2wBDAAIBAQEBAQIBAQECAgICAgQDAgICAgUEBAMEBgUGBgYFBgYGBwkIBgcJBwYGCAsICQoKCgoKBggLDAsKDAkKCgr/2wBDAQICAgICAgUDAwUKBwYHCgoKCgoKCgoKCgoKCgoKCgoKCgoKCgoKCgoKCgoKCgoKCgoKCgoKCgoKCgoKCgoKCgr/wAARCAAQABADASIAAhEBAxEB/8QAHwAAAQUBAQEBAQEAAAAAAAAAAAECAwQFBgcICQoL/8QAtRAAAgEDAwIEAwUFBAQAAAF9AQIDAAQRBRIhMUEGE1FhByJxFDKBkaEII0KxwRVS0fAkM2JyggkKFhcYGRolJicoKSo0NTY3ODk6Q0RFRkdISUpTVFVWV1hZWmNkZWZnaGlqc3R1dnd4eXqDhIWGh4iJipKTlJWWl5iZmqKjpKWmp6ipqrKztLW2t7i5usLDxMXGx8jJytLT1NXW19jZ2uHi4+Tl5ufo6erx8vP09fb3+Pn6/8QAHwEAAwEBAQEBAQEBAQAAAAAAAAECAwQFBgcICQoL/8QAtREAAgECBAQDBAcFBAQAAQJ3AAECAxEEBSExBhJBUQdhcRMiMoEIFEKRobHBCSMzUvAVYnLRChYkNOEl8RcYGRomJygpKjU2Nzg5OkNERUZHSElKU1RVVldYWVpjZGVmZ2hpanN0dXZ3eHl6goOEhYaHiImKkpOUlZaXmJmaoqOkpaanqKmqsrO0tba3uLm6wsPExcbHyMnK0tPU1dbX2Nna4uPk5ebn6Onq8vP09fb3+Pn6/90ABAAB/9oADAMBAAIRAxEAPwD5fr6Qr5Pr+gCvhvpD8Af8QT/sz/afrf1v232PZcnsvZf3qnNze0/u25et9O/xdzf/AImR+pe59Q+oe06+39p7f2flR5eX2P8Ae5ubpbX/2Q=="
+  );
+  defer img.free();
+  assert img.width == 16 && img.height == 16, "expected a 16 by 16 image";
+  assert near(&img, 3, 3, 203, 39, 40, 4), "expected the red quadrant";
+  assert near(&img, 12, 3, 37, 181, 60, 4), "expected the green quadrant";
+  assert near(&img, 3, 12, 49, 71, 209, 4), "expected the blue quadrant";
+  assert near(&img, 12, 12, 232, 219, 89, 4), "expected the yellow quadrant";
+}
+
+test "progressive color and grey files decode" {
+  Image color = decode_b64(
+    "/9j/4AAQSkZJRgABAQAAAQABAAD/2wBDAAIBAQEBAQIBAQECAgICAgQDAgICAgUEBAMEBgUGBgYFBgYGBwkIBgcJBwYGCAsICQoKCgoKBggLDAsKDAkKCgr/2wBDAQICAgICAgUDAwUKBwYHCgoKCgoKCgoKCgoKCgoKCgoKCgoKCgoKCgoKCgoKCgoKCgoKCgoKCgoKCgoKCgoKCgr/wgARCAAQABADASIAAhEBAxEB/8QAFQABAQAAAAAAAAAAAAAAAAAABwn/xAAVAQEBAAAAAAAAAAAAAAAAAAADBf/aAAwDAQACEAMQAAABL0gnoBCf/8QAFBABAAAAAAAAAAAAAAAAAAAAIP/aAAgBAQABBQIf/8QAHhEAAgEDBQAAAAAAAAAAAAAAERITAAQGFyFhYnL/2gAIAQMBAT8By671Ih2ggbuzr4ATkmv/xAAgEQABAgUFAAAAAAAAAAAAAAASERMAAgUHYRQWIzFB/9oACAECAQE/Abh0DZOm5HXT8FBHMyqWOo//xAAUEAEAAAAAAAAAAAAAAAAAAAAg/9oACAEBAAY/Ah//xAAUEAEAAAAAAAAAAAAAAAAAAAAg/9oACAEBAAE/IR//2gAMAwEAAgADAAAAEA//xAAYEQACAwAAAAAAAAAAAAAAAAARIaGx8f/aAAgBAwEBPxC/6KwAH//EABgRAAIDAAAAAAAAAAAAAAAAABEhUfDx/9oACAECAQE/ELvfwCRX/8QAFBABAAAAAAAAAAAAAAAAAAAAIP/aAAgBAQABPxAf/9k="
+  );
+  defer color.free();
+  assert near(&color, 3, 3, 203, 39, 40, 4), "expected the red quadrant";
+  assert near(&color, 12, 12, 232, 219, 89, 4), "expected the yellow quadrant";
+  Image grey = decode_b64(
+    "/9j/4AAQSkZJRgABAQAAAQABAAD/2wBDAAIBAQEBAQIBAQECAgICAgQDAgICAgUEBAMEBgUGBgYFBgYGBwkIBgcJBwYGCAsICQoKCgoKBggLDAsKDAkKCgr/wgALCAAQABABAREA/8QAFQABAQAAAAAAAAAAAAAAAAAABwn/2gAIAQEAAAABL0gnoB//xAAUEAEAAAAAAAAAAAAAAAAAAAAg/9oACAEBAAEFAh//xAAUEAEAAAAAAAAAAAAAAAAAAAAg/9oACAEBAAY/Ah//xAAUEAEAAAAAAAAAAAAAAAAAAAAg/9oACAEBAAE/IR//2gAIAQEAAAAQD//EABQQAQAAAAAAAAAAAAAAAAAAACD/2gAIAQEAAT8QH//Z"
+  );
+  defer grey.free();
+  assert near(&grey, 3, 3, 88, 88, 88, 3), "expected the dark grey quadrant";
+  assert near(&grey, 12, 12, 208, 208, 208, 3), "expected the light grey quadrant";
+}
+
+test "a detailed progressive file decodes as a reference decoder does" {
+  // Waves in every channel at full chroma resolution, so every refining
+  // AC scan has coefficients to refine, against a reference decode.
+  Image img = decode_b64(
+    "/9j/4AAQSkZJRgABAQAAAQABAAD/2wBDAAMCAgMCAgMDAwMEAwMEBQgFBQQEBQoHBwYIDAoMDAsKCwsNDhIQDQ4RDgsLEBYQERMUFRUVDA8XGBYUGBIUFRT/2wBDAQMEBAUEBQkFBQkUDQsNFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBT/wgARCAAQABADAREAAhEBAxEB/8QAFgABAQEAAAAAAAAAAAAAAAAAAQAC/8QAFwEAAwEAAAAAAAAAAAAAAAAAAQMEBf/aAAwDAQACEAMQAAABxo1MYRHLT//EABsQAAIBBQAAAAAAAAAAAAAAAAEDAgQREyIk/9oACAEBAAEFAogLpGDmfqtt83//xAApEQAABAIIBwEAAAAAAAAAAAABAgMEAAUGERUhIjEysRNxgYKRocLh/9oACAEDAQE/AXwWpSNu2LpSxD23/nWGRwmNI1XhtCBR5V5bVxI1eGg+nKgZ4Sj7H5hmazaOqvTa1xHwF29cf//EACcRAAEDAwIEBwAAAAAAAAAAAAIBESEDBBIAMRMyYZFBQlFicYGh/9oACAECAQE/Ab69ua98QUjwAJIvif3bQ1anEfI4R5JfGJQWZN+Yk1vWqq3mXu7I/RGy+tA2Cn6q/WIn3P2dBGUVR//EACIQAAEEAQIHAAAAAAAAAAAAAAEAAhEhAyKBEhNCkbGy4f/aAAgBAQAGPwLIyuEM5dmLNfdkGyNTwIcbgXI7BYWzZJylsbNPsmYr0NFEdRvxC//EAB4QAAEEAgMBAAAAAAAAAAAAAAEAESFhQVExkbHh/9oACAEBAAE/IY1G4SMLZAJYkcILsKAXLdoM1d9p5+J7AxhhIg8m3UbX/9oADAMBAAIAAwAAABBPD//EAB0RAQADAAEFAAAAAAAAAAAAAAERITEAQVFhcYH/2gAIAQMBAT8QORKEBIHU7ChJxG4j5YCFFUVHUgLUnBObvbnxCfNk9O8q5XIszIIwiWtEVaOf/8QAGxEBAQADAQEBAAAAAAAAAAAAAREAITFBYXH/2gAIAQIBAT8QvhmpYaD9QD6neZdbK0F8GKwoaZbBxZY7iuocl4tU5r7lui21VwTE6KxdSw3/xAAaEAEBAQEBAQEAAAAAAAAAAAABESExAEFR/9oACAEBAAE/EJPkKotbHAQqLhUVWGXXuEQCKwJ6HyRPBTbqnCYPyp14kQElKI5aI/hQDV//2Q=="
+  );
+  defer img.free();
+  Vec<u8> want = decode(
+    "gwTdzRrW5VDSp3bhV5HQGLPpLtzTfwrVxyjd307Zq3PgU5nVFb7VLuLfgAHc0Cvdnw7X2SjY2lHdjXfANJu6J8bBSuyXpg2M4jp34FKAfXddO6s/HrorW/c7ohUo3TkewA3a4j/WumbEb4amM697CtREY/ZGqRgf6Tkhy1UnZ5NEJ6xqKtKUZOyqug7C40bTxyjk50PGrWihVo5dF7c5QNUxgv446SBm20mIo33GXYTTF7XYMuuyiwCHxitl4kwz1Sbd1Vy9mXJtRplTHLcdSu5Clgh+2i621l3HiXGvP6VzEtA4Q+Ilog1P0DeK0FXA7TjfxVqqan5ZG64fMM5FWPGHuxPv4z27zVt/ZIRBM5xAJsyCbO/QvSbJ5jWN0mFB20LarGKdWI5CFLEuL9J1jPniziDP1UdFpXM0SJBeHa/IMOLAg/xh1Bgp21FGnmjI203XlXOWNpgzHMBNSOXUoAG25CZS0lUngnOIS5nbG8CGPusdnwds7CTP1ljDhHtCwFvVb32KKaoZJcKPaejXuhd00jgcxVujaYLWI616LccZXuqjsx/N5DlmvGAhdYGXrWXiVoZeE6odMNrAh/HAvxoh60VzqmXPVoBsHK0sNtq/ff3AzBst3kRqqmThRo90ombsN5hRHrRaSdrVowWA7CRL2EnFiHOEQJ4sF7+yT9mloAA36iOk3lKzi20tMpuNbXPhJKVAJ8BmXebMrxAw5C6BzlTLaIAqGqSLI8TMWO0YyRGx3S+RxVoidH3YLqV7UX7ZG6wzM9CLi/K9zyIm5DrRp19qVohTJaLaLtoshfunzBiV3E0tnmvQRoJEHLFtR4rjIropL9mbpPeL1y9S1UC+gXEcOZPIGbpaT95slgS92iMl3UDvmW1SMZupIbyUNJjUFMMgauTlwgdU3yuMx1KWYoBeN5bCMcQrWOXUzQY95zDIv1ZDZ36GKKV7FMdRG6TbK9IsgOvN3xEm2T/BpV9FVYK5G6ZJLMmsgfxjxxCE5j58n29tT36aKKZnM9G4"
+  ).unwrap();
+  defer want.free();
+  num worst = 0;
+  num i = 0;
+  for i < 256 {
+    num c = 0;
+    for c < 3 {
+      num got = img.rgba.get(i * 4 + c) as num;
+      worst = max(worst, abs(got - (want.get(i * 3 + c) as num)));
+      c += 1;
+    }
+    i += 1;
+  }
+  assert worst <= 2, format("expected within 2 of the reference, off by {num}", worst);
+}
+
+test "a file that is not a JPEG is refused" {
+  assert jpeg_decode("not a jpeg" as u8*, 10).is_err(), "expected a missing start marker refused";
+}

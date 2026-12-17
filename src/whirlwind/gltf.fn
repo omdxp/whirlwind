@@ -3,9 +3,10 @@
 // primitives come across with positions, normals (made from the triangles
 // when absent), and first texture coordinates; metallic-roughness
 // materials with their factors and their base color, metallic-roughness,
-// normal and emissive textures; images as their encoded bytes; and the
-// default scene's nodes, their transforms combined down the hierarchy.
-// Skins and animation are not read.
+// normal and emissive textures, KHR_materials_sheen as cloth, and
+// KHR_texture_transform baked into texture coordinates; images as their
+// encoded bytes; and the default scene's nodes, their transforms combined
+// down the hierarchy. Skins and animation are not read.
 
 use vmath;
 use mesh;
@@ -357,6 +358,53 @@ impl Gltf {
     }
   }
 
+  // How material `index` moves its textures' coordinates, written to
+  // `map` as two rows of a 2 by 3 matrix: the KHR_texture_transform of the
+  // first of its textures that has one, baked into the coordinates of the
+  // primitives it covers, so every texture it reads shares it. The
+  // occlusion texture, which isn't read, is left out.
+  uv_transform(num index, f32* map) {
+    map[0] = 1;
+    map[1] = 0;
+    map[2] = 0;
+    map[3] = 0;
+    map[4] = 1;
+    map[5] = 0;
+    JsonValue material = item(list_of(self.doc, "materials"), index);
+    if !material.is_object() {
+      ret;
+    }
+    JsonValue pbr = list_of(material, "pbrMetallicRoughness");
+    JsonValue sheen = list_of(list_of(material, "extensions"), "KHR_materials_sheen");
+    for info : [
+      list_of(pbr, "baseColorTexture"),
+      list_of(pbr, "metallicRoughnessTexture"),
+      list_of(material, "normalTexture"),
+      list_of(material, "emissiveTexture"),
+      list_of(sheen, "sheenColorTexture")
+    ] {
+      JsonValue t = list_of(list_of(info, "extensions"), "KHR_texture_transform");
+      if t.is_object() {
+        JsonValue offset = list_of(t, "offset");
+        JsonValue scale = list_of(t, "scale");
+        f32 angle = num_of(t, "rotation", 0) as f32;
+        f32 sx = item(scale, 0).as_num().unwrap_or(1) as f32;
+        f32 sy = item(scale, 1).as_num().unwrap_or(1) as f32;
+        f32 co = cos_f32(angle);
+        f32 si = sin_f32(angle);
+        // Offset, then rotation, then scale, as the extension composes
+        // them.
+        map[0] = co * sx;
+        map[1] = -si * sy;
+        map[2] = item(offset, 0).as_num().unwrap_or(0) as f32;
+        map[3] = si * sx;
+        map[4] = co * sy;
+        map[5] = item(offset, 1).as_num().unwrap_or(0) as f32;
+        ret;
+      }
+    }
+  }
+
   // Adds one primitive as a mesh, remembering its material on the mesh's
   // slot; false when it had no positions.
   load_primitive(JsonValue prim, Model* m) flag {
@@ -384,6 +432,8 @@ impl Gltf {
       uvs.init(0);
     }
     defer uvs.free();
+    f32[6] uv_map;
+    self.uv_transform(num_of(prim, "material", -1) as num, &uv_map[0]);
     MeshData mesh = mesh_new();
     num joints_at = num_of(attrs, "JOINTS_0", -1) as num;
     num weights_at = num_of(attrs, "WEIGHTS_0", -1) as num;
@@ -422,8 +472,10 @@ impl Gltf {
       f32 u = 0;
       f32 t = 0;
       if uvs.len() == n * 2 {
-        u = uvs.get(v * 2);
-        t = uvs.get(v * 2 + 1);
+        f32 su = uvs.get(v * 2);
+        f32 sv = uvs.get(v * 2 + 1);
+        u = uv_map[0] * su + uv_map[1] * sv + uv_map[2];
+        t = uv_map[3] * su + uv_map[4] * sv + uv_map[5];
       }
       _ = mesh.vertex(p, nrm, u, t);
       v += 1;
@@ -553,6 +605,20 @@ impl Gltf {
       mat.normal_texture = self.texture_image(normal);
       mat.normal_scale = num_of(normal, "scale", 1) as f32;
       mat.emissive_texture = self.texture_image(list_of(material, "emissiveTexture"));
+      JsonValue sheen = list_of(list_of(material, "extensions"), "KHR_materials_sheen");
+      if sheen.is_object() {
+        // Cloth. Its roughness is read from the color texture's alpha, so
+        // a roughness texture counts only when it's that same image.
+        mat.look = .Cloth;
+        JsonValue color = list_of(sheen, "sheenColorFactor");
+        c = 0;
+        for c < 3 {
+          mat.look_params[c] = item(color, c).as_num().unwrap_or(0) as f32;
+          c += 1;
+        }
+        mat.look_params[3] = num_of(sheen, "sheenRoughnessFactor", 0) as f32;
+        mat.sheen_texture = self.texture_image(list_of(sheen, "sheenColorTexture"));
+      }
       m.materials.push(mat);
       i += 1;
     }
@@ -997,4 +1063,25 @@ test "a textured glTF keeps its image and the material reading it" {
     }
   }
   assert reads, "expected a material sampling the image as its base color";
+}
+
+test "a sheen material loads as cloth with its textures' transform in the coordinates" {
+  str path = "fun-out/sheen-test.gltf";
+  _ = write_string(
+    path,
+    "{\"scene\":0,\"scenes\":[{\"nodes\":[0]}],\"nodes\":[{\"mesh\":0}],\"meshes\":[{\"primitives\":[{\"attributes\":{\"POSITION\":1,\"NORMAL\":2,\"TEXCOORD_0\":3},\"indices\":0,\"material\":0}]}],\"buffers\":[{\"uri\":\"data:application/octet-stream;base64,AAABAAIAAAAAAAAAAAAAAAAAAAAAAIA/AAAAAAAAAAAAAAAAAACAPwAAAAAAAAAAAAAAAAAAgD8AAAAAAAAAAAAAgD8AAAAAAAAAAAAAgD8=\",\"byteLength\":80}],\"bufferViews\":[{\"buffer\":0,\"byteOffset\":0,\"byteLength\":6,\"target\":34963},{\"buffer\":0,\"byteOffset\":8,\"byteLength\":72,\"byteStride\":12,\"target\":34962}],\"accessors\":[{\"bufferView\":0,\"byteOffset\":0,\"componentType\":5123,\"count\":3,\"type\":\"SCALAR\",\"max\":[2],\"min\":[0]},{\"bufferView\":1,\"byteOffset\":0,\"componentType\":5126,\"count\":3,\"type\":\"VEC3\",\"max\":[1.0,1.0,0.0],\"min\":[0.0,0.0,0.0]},{\"bufferView\":1,\"byteOffset\":36,\"componentType\":5126,\"count\":3,\"type\":\"VEC3\",\"max\":[0.0,0.0,1.0],\"min\":[0.0,0.0,1.0]},{\"bufferView\":1,\"byteOffset\":0,\"componentType\":5126,\"count\":3,\"type\":\"VEC2\"}],\"asset\":{\"version\":\"2.0\"},\"materials\":[{\"pbrMetallicRoughness\":{\"baseColorTexture\":{\"index\":0,\"extensions\":{\"KHR_texture_transform\":{\"offset\":[0.5,0],\"scale\":[30,-30]}}}},\"extensions\":{\"KHR_materials_sheen\":{\"sheenColorFactor\":[0.5,0.25,1],\"sheenRoughnessFactor\":0.75,\"sheenColorTexture\":{\"index\":0,\"extensions\":{\"KHR_texture_transform\":{\"offset\":[0.5,0],\"scale\":[30,-30]}}}}}}],\"textures\":[{\"source\":0}],\"images\":[{\"uri\":\"data:image/png;base64,iVBORw0KGgo=\"}]}"
+  );
+  let loaded = gltf_load(path);
+  _ = remove_file(path);
+  assert loaded.is_ok(), "expected the glTF to load";
+  Model m = loaded.unwrap();
+  defer m.free();
+  ModelMaterial mat = m.materials.get(0);
+  assert mat.look == .Cloth, "expected cloth";
+  assert mat.look_params[1] == 0.25 && mat.look_params[3] == 0.75, "expected the sheen's color and roughness";
+  assert mat.sheen_texture == 0, "expected the sheen texture";
+  // Eight floats a vertex, texture coordinates last.
+  Vec<f32> v = m.meshes.get(0).vertices;
+  assert v.get(6) == 0.5 && v.get(7) == 0, "expected the first corner moved by the offset";
+  assert v.get(14) == 30.5 && v.get(23) == -30, "expected the others scaled";
 }

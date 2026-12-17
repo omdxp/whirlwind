@@ -123,6 +123,7 @@ void main() {
   s.base = inst.base;
   s.emissive = inst.emissive;
   s.params = inst.params;
+  s.look = inst.look;
   s.pixel = gl_FragCoord.xy;
   frag = shade_surface(s);
   gl_FragDepth = uintBitsToFloat(word.y);

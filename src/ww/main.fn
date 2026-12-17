@@ -8,6 +8,7 @@ use vktest;
 use particles;
 use world;
 use ocean;
+use characters;
 use dense;
 use openworld;
 use gi;
@@ -89,6 +90,11 @@ fun print_usage() {
     `      and foaming where they break, rocks standing out of it; the sun at
     `      HOUR (17), C of the sky clouded (0.3); -still and -reference as for
     `      world
+    `  characters [-time HOUR] [-reference] [-profile] [-frames N] [-uncapped]
+    `      [-shot FILE]
+    `      a scanned head lit as skin, short hair grown over it, a pair of eyes
+    `      and a swatch of cloth on a plinth, the sun at HOUR (15.5); -reference
+    `      as for world. Needs scripts/fetch-assets.sh run first
     `  dense [-side N] [-rings N] [-no-occlusion] [-no-aa] [-scale S] [-budget MB]
     `      [-cooked FILE] [-profile] [-frames N] [-uncapped] [-shot FILE]
     `      a field of N by N boulders (40), each a copy of one virtual mesh of
@@ -313,6 +319,27 @@ fun main(str[] args) num {
     oo.still = cli.has("still");
     oo.reference = cli.has("reference");
     let stats = run_ocean(oo);
+    if stats.frames == NO_FEATURE {
+      println_fmt("ww: {str}", stats.error);
+      ret EXIT_NO_FEATURE;
+    }
+    if stats.frames == NO_WINDOW {
+      println_fmt("ww: could not start ({str})", stats.error);
+      ret EXIT_NO_WINDOW;
+    }
+    f64 fps = stats.seconds > 0 ? (stats.frames as f64) / stats.seconds : 0;
+    println_fmt("ran {num} frames, {dec} fps on average", stats.frames, fps);
+    ret 0;
+  }
+  if equals(command, "characters") {
+    CharactersOptions co = characters_options();
+    co.frames = parse_int(cli.get_or("frames", "0"));
+    co.shot = cli.get_or("shot", "");
+    co.uncapped = cli.has("uncapped");
+    co.profile = cli.has("profile");
+    co.hour = parse_dec(cli.get_or("time", "15.5")) as f32;
+    co.reference = cli.has("reference");
+    let stats = run_characters(co);
     if stats.frames == NO_FEATURE {
       println_fmt("ww: {str}", stats.error);
       ret EXIT_NO_FEATURE;

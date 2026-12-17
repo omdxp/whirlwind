@@ -26,7 +26,7 @@ use ..vulkan.vk;
 use ..whirlwind.vmath;
 use ..whirlwind.mesh;
 use ..whirlwind.model;
-use ..whirlwind.png;
+use ..whirlwind.image;
 use ..whirlwind.shadow;
 use ..whirlwind.frustum;
 use ..whirlwind.scene3d;
@@ -45,6 +45,10 @@ const num MAX_RAIN_DROPS = 24000;
 
 // Material descriptor sets alive at once.
 const num MAX_MATERIALS = 256;
+
+// Textures a material binds: base color, metal and roughness, normal,
+// emission and sheen.
+pub const num MATERIAL_TEXTURES = 5;
 
 // Instances a frame can draw, across the shadow cascades and the camera.
 pub const num MAX_INSTANCES = 65536;
@@ -142,6 +146,7 @@ compound InstanceData {
   f32[4] base;
   f32[4] emissive;
   f32[4] params;
+  f32[4] look;
 }
 
 // A mesh's vertices and indices in GPU memory.
@@ -246,6 +251,7 @@ pub compound GpuMaterial {
   f32[4] base;
   f32[4] emissive;
   f32[4] params;
+  f32[4] look;
 }
 
 // A model on the GPU: its meshes, the images its materials read, its
@@ -270,9 +276,9 @@ compound VirtualDraw {
 compound MeshDraw {
   GpuMesh* mesh;
   u64 set;
-  // Its material's textures as rays read them: the first of the four in
-  // the array path tracing reads, its normal map's scale, and 1 when it
-  // has one; all 0 for the plain textures.
+  // Its material's textures as rays read them: the first of its slots in
+  // the array path tracing reads, its normal map's scale, 1 when it has
+  // one, and its look; all 0 for the plain textures.
   f32[4] textures;
   InstanceData data;
   Vec3 center;
@@ -948,7 +954,7 @@ fun trace_probe_descriptors(VkContext* c, Render3D* r) flag {
 // glows with and its roughness, and its textures.
 fun trace_surface(InstanceData* data, f32[4] textures) TraceSurface {
   // Flowing water's emission holds its width and speed, not light.
-  flag flowing = textures[3] > 1.5;
+  flag flowing = textures[3] == Look.Water.shader();
   ret TraceSurface{
     color = [data.base[0], data.base[1], data.base[2], data.params[0]],
     emissive = [
@@ -958,6 +964,7 @@ fun trace_surface(InstanceData* data, f32[4] textures) TraceSurface {
       data.params[1]
     ],
     material = textures,
+    look = data.look,
   };
 }
 
@@ -1074,9 +1081,9 @@ fun probe_face(num f, Vec3* forward, Vec3* up) {
 }
 
 fun material_descriptors(VkContext* c, Render3D* r) flag {
-  VkDescriptorSetLayoutBinding[4] bindings;
+  VkDescriptorSetLayoutBinding[MATERIAL_TEXTURES] bindings;
   u32 b = 0;
-  for b < 4 {
+  for b < MATERIAL_TEXTURES {
     bindings[b] = VkDescriptorSetLayoutBinding{
       binding = b,
       descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER,
@@ -1087,7 +1094,7 @@ fun material_descriptors(VkContext* c, Render3D* r) flag {
   }
   VkDescriptorSetLayoutCreateInfo layout_info = VkDescriptorSetLayoutCreateInfo{
     sType = VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO,
-    bindingCount = 4,
+    bindingCount = MATERIAL_TEXTURES as u32,
     pBindings = &bindings[0],
   };
   if c.vk.CreateDescriptorSetLayout(c.device, &layout_info, nil, &r.material_layout) != 0 {
@@ -1095,7 +1102,7 @@ fun material_descriptors(VkContext* c, Render3D* r) flag {
   }
   VkDescriptorPoolSize size = VkDescriptorPoolSize{
     kind = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER,
-    descriptorCount = (MAX_MATERIALS * 4) as u32,
+    descriptorCount = (MAX_MATERIALS* MATERIAL_TEXTURES) as u32,
   };
   VkDescriptorPoolCreateInfo pool_info = VkDescriptorPoolCreateInfo{
     sType = VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO,
@@ -1202,16 +1209,13 @@ pub fun render3d_new(VkContext* c) Result<Render3D*, str> {
   r.traced_views.init(64);
   r.traced_layouts.init(64);
   r.traced_free.init(8);
-  for view : [r.white.view, r.white.view, r.flat.view, r.white.view] {
+  for view : [r.white.view, r.white.view, r.flat.view, r.white.view, r.white.view] {
     r.traced_views.push(view);
     r.traced_layouts.push(VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
   }
   r.traced_version = 1;
   r.plain_set = r.material_set(
-    r.white.view,
-    r.white.view,
-    r.flat.view,
-    r.white.view
+    [r.white.view, r.white.view, r.flat.view, r.white.view, r.white.view]
   );
   if r.plain_set == 0 {
     r.free();
@@ -1397,7 +1401,7 @@ pub fun render3d_new(VkContext* c) Result<Render3D*, str> {
 
 impl Render3D {
   // A material descriptor set sampling the four views, or 0.
-  material_set(u64 base, u64 metal_rough, u64 normal, u64 emissive) u64 {
+  material_set(u64[MATERIAL_TEXTURES] views) u64 {
     VkContext* c = self.ctx;
     u64 set = 0;
     VkDescriptorSetAllocateInfo alloc = VkDescriptorSetAllocateInfo{
@@ -1409,11 +1413,10 @@ impl Render3D {
     if c.vk.AllocateDescriptorSets(c.device, &alloc, &set) != 0 {
       ret 0;
     }
-    u64[4] views = [base, metal_rough, normal, emissive];
-    VkDescriptorImageInfo[4] infos;
-    VkWriteDescriptorSet[4] writes;
+    VkDescriptorImageInfo[MATERIAL_TEXTURES] infos;
+    VkWriteDescriptorSet[MATERIAL_TEXTURES] writes;
     u32 b = 0;
-    for b < 4 {
+    for b < MATERIAL_TEXTURES {
       infos[b] = VkDescriptorImageInfo{
         sampler = self.sampler,
         imageView = views[b],
@@ -1429,7 +1432,7 @@ impl Render3D {
       };
       b += 1;
     }
-    c.vk.UpdateDescriptorSets(c.device, 4, &writes[0], 0, nil);
+    c.vk.UpdateDescriptorSets(c.device, MATERIAL_TEXTURES as u32, &writes[0], 0, nil);
     ret set;
   }
 
@@ -1525,11 +1528,11 @@ impl Render3D {
       ret g.images.get(uploaded.get(slot)).view;
     }
     ModelImage img = m.images.get(index);
-    let decoded = png_decode(img.encoded.data, img.encoded.len());
+    let decoded = img.decode();
     if decoded.is_err() {
       ret fallback;
     }
-    PngImage pixels = decoded.unwrap();
+    Image pixels = decoded.unwrap();
     defer pixels.free();
     let made = self.ctx.upload_image(
       pixels.rgba.data,
@@ -1605,7 +1608,16 @@ impl Render3D {
         VK_FORMAT_R8G8B8A8_SRGB,
         self.white.view
       );
-      u64 set = self.material_set(base, mr, normal, emissive);
+      u64 sheen = self.image_view(
+        m,
+        g,
+        &uploaded,
+        mm.sheen_texture,
+        VK_FORMAT_R8G8B8A8_SRGB,
+        self.white.view
+      );
+      u64[MATERIAL_TEXTURES] views = [base, mr, normal, emissive, sheen];
+      u64 set = self.material_set(views);
       if set == 0 {
         self.unload_gpu_model(g);
         ret .Err("too many materials");
@@ -1613,10 +1625,11 @@ impl Render3D {
       g.materials.push(
         GpuMaterial{
           set = set,
-          traced = self.trace_textures(base, mr, normal, emissive),
+          traced = self.trace_textures(views),
           base = mm.color,
-          emissive = [mm.emissive[0], mm.emissive[1], mm.emissive[2], 0],
+          emissive = [mm.emissive[0], mm.emissive[1], mm.emissive[2], mm.look.shader()],
           params = [mm.metallic, mm.roughness, mm.normal_scale, normal != self.flat.view ? 1 : 0],
+          look = mm.look_params,
         }
       );
     }
@@ -1626,25 +1639,24 @@ impl Render3D {
     ret .Ok(g);
   }
 
-  // The first of four slots holding a material's textures, `base`,
-  // `metal_rough`, `normal` and `emissive`, in the array path tracing
-  // reads, or 0, the plain textures, when it's full.
-  trace_textures(u64 base, u64 metal_rough, u64 normal, u64 emissive) num {
-    u64[4] views = [base, metal_rough, normal, emissive];
+  // The first of the slots holding a material's textures, as its set
+  // binds them, in the array path tracing reads, or 0, the plain textures,
+  // when it's full.
+  trace_textures(u64[MATERIAL_TEXTURES] views) num {
     u32 sampled = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
-    ret self.trace_views(views, [sampled, sampled, sampled, sampled]);
+    ret self.trace_views(views, [sampled, sampled, sampled, sampled, sampled]);
   }
 
-  // The first of four slots holding `views`, each in its layout in
+  // The first of the slots holding `views`, each in its layout in
   // `layouts`, or 0, the plain textures, when the array is full.
-  trace_views(u64[4] views, u32[4] layouts) num {
+  trace_views(u64[MATERIAL_TEXTURES] views, u32[MATERIAL_TEXTURES] layouts) num {
     num first = 0;
     if self.traced_free.len() > 0 {
       first = self.traced_free.pop();
-    } elif self.traced_views.len() + 4 <= MAX_TRACED_TEXTURES {
+    } elif self.traced_views.len() + MATERIAL_TEXTURES <= MAX_TRACED_TEXTURES {
       first = self.traced_views.len();
       num k = 0;
-      for k < 4 {
+      for k < MATERIAL_TEXTURES {
         self.traced_views.push(0);
         self.traced_layouts.push(0);
         k += 1;
@@ -1653,7 +1665,7 @@ impl Render3D {
       ret 0;
     }
     num k = 0;
-    for k < 4 {
+    for k < MATERIAL_TEXTURES {
       self.traced_views.set(first + k, views[k]);
       self.traced_layouts.set(first + k, layouts[k]);
       k += 1;
@@ -1662,15 +1674,16 @@ impl Render3D {
     ret first;
   }
 
-  // Gives the four slots from `first` back, pointing them at the plain
+  // Gives the slots from `first` back, pointing them at the plain
   // textures until they're used again.
   untrace_textures(num first) {
     if first <= 0 {
       ret;
     }
-    u64[4] plain = [self.white.view, self.white.view, self.flat.view, self.white.view];
+    u64 white = self.white.view;
+    u64[MATERIAL_TEXTURES] plain = [white, white, self.flat.view, white, white];
     num k = 0;
-    for k < 4 {
+    for k < MATERIAL_TEXTURES {
       self.traced_views.set(first + k, plain[k]);
       self.traced_layouts.set(first + k, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
       k += 1;
@@ -2743,9 +2756,9 @@ impl Render3D {
   draw_gpu_water(GpuMesh* mesh, Mat4 model, f32 width, f32 speed, f32 seconds) {
     MeshDraw d = MeshDraw{mesh = mesh, set = self.plain_set};
     d.data.base = [1, 1, 1, 1];
-    d.data.emissive = [width, speed, 0, 2];
+    d.data.emissive = [width, speed, 0, Look.Water.shader()];
     d.data.params = [0, 0.05, 1, 0];
-    d.textures = [0, speed, width, 2];
+    d.textures = [0, speed, width, Look.Water.shader()];
     self.block.water = [seconds, 0, 0, 0];
     self.queue(d, mesh, model);
   }
@@ -2766,10 +2779,11 @@ impl Render3D {
     if part.material >= 0 {
       GpuMaterial mat = g.materials.get(part.material);
       d.set = mat.set;
-      d.textures = [mat.traced as f32, mat.params[2], mat.params[3], 0];
+      d.textures = [mat.traced as f32, mat.params[2], mat.params[3], mat.emissive[3]];
       d.data.base = mat.base;
       d.data.emissive = mat.emissive;
       d.data.params = mat.params;
+      d.data.look = mat.look;
     } else {
       ModelMaterial plain = default_material();
       d.data.base = plain.color;
@@ -2924,7 +2938,8 @@ impl Render3D {
         TraceSurface{
           color = [OCEAN_WATER[0], OCEAN_WATER[1], OCEAN_WATER[2], 0],
           emissive = [0, 0, 0, OCEAN_WATER[3]],
-          material = [self.sea_textures as f32, 0, 0, 1],
+          material = [self.sea_textures as f32, 0, 0, Look.Sea.shader()],
+          look = [0, 0, 0, 0],
         }
       );
     }
@@ -3529,8 +3544,8 @@ impl Render3D as Scene3D {
       u32 general = VK_IMAGE_LAYOUT_GENERAL;
       u32 sampled = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
       self.sea_textures = self.trace_views(
-        [self.ocean.slopes_view(), self.ocean.waves_view(), self.ocean.moments_view(), plain],
-        [general, general, general, sampled]
+        [self.ocean.slopes_view(), self.ocean.waves_view(), self.ocean.moments_view(), plain, plain],
+        [general, general, general, sampled, sampled]
       );
     }
     self.ocean.set(level, wind.x(), wind.z(), seconds);
