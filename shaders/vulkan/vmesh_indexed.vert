@@ -14,6 +14,7 @@ layout(location = 2) out vec2 v_uv;
 layout(location = 3) flat out vec4 v_base;
 layout(location = 4) flat out vec4 v_emissive;
 layout(location = 5) flat out vec4 v_params;
+layout(location = 6) flat out vec4 v_look;
 
 void main() {
   uint index = uint(gl_VertexIndex);
@@ -23,6 +24,7 @@ void main() {
   v_base = inst.base;
   v_emissive = inst.emissive;
   v_params = inst.params;
+  v_look = inst.look;
   uint at = (pages[c.meta.z].y + (index & ((1u << PAGE_VERTEX_BITS) - 1u))) * 8u;
   vec3 pos = vec3(vertices[at], vertices[at + 1u], vertices[at + 2u]);
   vec3 normal = vec3(vertices[at + 3u], vertices[at + 4u], vertices[at + 5u]);
