@@ -1,0 +1,369 @@
+// The `ww city` scene: a city block at golden hour, the camera on the
+// pavement looking down the street. Two streets cross between four blocks
+// of buildings in brick, plaster and concrete, their windows glazed, over
+// asphalt and paved pavements, the whole block turned so the low sun
+// rakes along the street. Needs `scripts/fetch-assets.sh` run first.
+
+use ..whirlwind.gfx;
+use ..whirlwind.gfx_host;
+use ..whirlwind.app;
+use ..whirlwind.color;
+use ..whirlwind.hud;
+use ..whirlwind.vmath;
+use ..whirlwind.mesh;
+use ..whirlwind.model;
+use ..whirlwind.files;
+use ..whirlwind.camera3d;
+use ..whirlwind.scene3d;
+use ..whirlwind.scene3d_host;
+use ..whirlwind.atmosphere;
+use std.io;
+use std.vec;
+use std.math;
+use std.result;
+use std.string;
+use std.c.mem;
+
+// How the scene runs: for `frames` frames, or until the window closes
+// when 0; `shot` saves the last frame; `uncapped` turns vsync off;
+// `profile` prints each render pass's time on the GPU; the sun where it
+// stands at `hour` on midsummer's day; and `reference` path traces it.
+pub compound CityOptions {
+  num frames;
+  str shot;
+  flag uncapped;
+  flag profile;
+  f32 hour;
+  flag reference;
+}
+
+pub fun city_options() CityOptions {
+  ret CityOptions{
+    frames = 0,
+    shot = "",
+    uncapped = false,
+    profile = false,
+    hour = 19.3,
+    reference = false
+  };
+}
+
+// What `run_city` reports back: frames drawn, or `NO_WINDOW` or
+// `NO_FEATURE` and why.
+pub compound CityStats {
+  num frames;
+  f64 seconds;
+  str error;
+}
+
+// Half the width of each street, and how far the pavements reach from it
+// to the buildings' fronts, in metres.
+const f32 STREET = 5;
+const f32 PAVEMENT = 3;
+// How far the block reaches from the crossing along each street.
+const f32 REACH = 90;
+// A storey's height.
+const f32 STOREY = 3.2;
+
+// The block's meshes, one a material, in the order `CITY_SURFACES` and
+// then glass take them.
+const num ASPHALT = 0;
+const num PAVING = 1;
+const num BRICKS = 2;
+const num PLASTER = 3;
+const num CONCRETE = 4;
+const num GLASS = 5;
+const str[5] CITY_SURFACES = ["asphalt", "paving", "bricks", "plaster", "concrete"];
+// What a building's walls may be.
+const num[3] WALLS = [BRICKS, PLASTER, CONCRETE];
+// How far each surface's texture reaches before it repeats, in metres.
+const f32[5] TILE = [4, 1.5, 1.6, 2.5, 2.5];
+
+// A small xorshift, the same on every machine, so the block is too.
+compound Dice {
+  u32 state;
+}
+
+impl Dice {
+  // A number from 0 to 1.
+  roll() f32 {
+    self.state = self.state ^ (self.state << 13);
+    self.state = self.state ^ (self.state >> 17);
+    self.state = self.state ^ (self.state << 5);
+    ret ((self.state & 0xFFFFFF) as f32) / 16777215;
+  }
+}
+
+// One building, its front on the line `z = front` facing `facing` (+1 or
+// -1 along z), from `x0` to `x1`, `storeys` high, its walls `wall`.
+fun building(
+  Vec<MeshData>* meshes,
+  f32 x0,
+  f32 x1,
+  f32 front,
+  f32 facing,
+  num storeys,
+  num wall,
+  f32 depth
+) {
+  f32 h = (storeys as f32) * STOREY;
+  f32 back = front + facing * depth;
+  f32 z_lo = min(front, back);
+  f32 z_hi = max(front, back);
+  meshes.get_ptr(wall).box(vec3(x0, 0, z_lo), vec3(x1, h, z_hi), TILE[wall]);
+  // A concrete cornice along the roof, standing a little proud.
+  f32 out = 0.35;
+  f32 c_lo = facing > 0 ? front - out : z_hi - 0.6;
+  f32 c_hi = facing > 0 ? z_lo + 0.6 : front + out;
+  meshes.get_ptr(CONCRETE)
+    .box(vec3(x0 - 0.1, h, c_lo), vec3(x1 + 0.1, h + 0.5, c_hi), TILE[CONCRETE]);
+  // Windows a bay apart on every storey above the ground, and a shopfront
+  // along the ground, glazed just proud of the wall.
+  f32 glass_z = front - facing * 0.03;
+  f32 width = x1 - x0;
+  num bays = max((width / 3) as num, 1);
+  f32 bay = width / (bays as f32);
+  MeshData* glass = meshes.get_ptr(GLASS);
+  Vec3 n = vec3(0, 0, 0 - facing);
+  num s = 0;
+  for s < storeys {
+    num b = 0;
+    for b < bays {
+      f32 cx = x0 + bay * ((b as f32) + 0.5);
+      f32 half = s == 0 ? bay * 0.5 - 0.25 : 0.7;
+      f32 y0 = s == 0 ? 0.45 : (s as f32) * STOREY + 0.9;
+      f32 y1 = s == 0 ? 2.8 : y0 + 1.7;
+      Vec3 left = vec3(cx + half * facing, y0, glass_z);
+      Vec3 right = vec3(cx - half * facing, y0, glass_z);
+      Vec3 right_top = vec3(cx - half * facing, y1, glass_z);
+      Vec3 left_top = vec3(cx + half * facing, y1, glass_z);
+      // Counter-clockwise seen from the street.
+      glass.tiled_face(left, right, right_top, left_top, n, 1);
+      b += 1;
+    }
+    s += 1;
+  }
+}
+
+// The whole block: the streets, the pavements and the buildings along
+// both sides of each street, in brick, plaster and concrete.
+pub fun city_block() Result<Model, str> {
+  Model m = model_new();
+  Vec<MeshData> meshes;
+  meshes.init(6);
+  num k = 0;
+  for k < 6 {
+    meshes.push(mesh_new());
+    k += 1;
+  }
+  // The asphalt under everything, and the four corners' pavements on it.
+  // Only its top: light probes below it then see its back and are left
+  // out, rather than lighting the street from underneath.
+  meshes.get_ptr(ASPHALT)
+    .tiled_face(
+    vec3(-REACH, 0, REACH),
+    vec3(REACH, 0, REACH),
+    vec3(REACH, 0, -REACH),
+    vec3(-REACH, 0, -REACH),
+    vec3(0, 1, 0),
+    TILE[ASPHALT]
+  );
+  f32 kerb = 0.15;
+  for sx : [-1.0, 1.0] {
+    for sz : [-1.0, 1.0] {
+      f32 a = STREET;
+      f32 b = REACH;
+      meshes.get_ptr(PAVING)
+        .box(
+        vec3(min(sx * a, sx * b), 0, min(sz * a, sz * b)),
+        vec3(max(sx * a, sx * b), kerb, max(sz * a, sz * b)),
+        TILE[PAVING]
+      );
+    }
+  }
+  // Buildings along the main street, either side, and along the cross
+  // street the same way, turned a quarter.
+  Dice dice = Dice{state = 0x1B873593};
+  f32 line = STREET + PAVEMENT;
+  for side : [-1.0, 1.0] {
+    for end : [-1.0, 1.0] {
+      f32 x = line;
+      for x < REACH - 10 {
+        f32 w = 8 + dice.roll() * 7;
+        num storeys = 3 + (dice.roll() * 6) as num;
+        num wall = WALLS[min((dice.roll() * 3) as num, 2)];
+        f32 x0 = end * x;
+        f32 x1 = end * (x + w);
+        building(
+          &meshes,
+          min(x0, x1),
+          max(x0, x1),
+          side * line,
+          side,
+          storeys,
+          wall,
+          12 + dice.roll() * 6
+        );
+        x += w + 0.02;
+      }
+    }
+  }
+  // The cross street's buildings, laid along x and turned onto z after.
+  Vec<MeshData> cross;
+  cross.init(6);
+  k = 0;
+  for k < 6 {
+    cross.push(mesh_new());
+    k += 1;
+  }
+  for side : [-1.0, 1.0] {
+    for end : [-1.0, 1.0] {
+      f32 x = line + 18;
+      for x < REACH - 10 {
+        f32 w = 8 + dice.roll() * 7;
+        num storeys = 3 + (dice.roll() * 6) as num;
+        num wall = WALLS[min((dice.roll() * 3) as num, 2)];
+        f32 x0 = end * x;
+        f32 x1 = end * (x + w);
+        building(
+          &cross,
+          min(x0, x1),
+          max(x0, x1),
+          side * line,
+          side,
+          storeys,
+          wall,
+          12 + dice.roll() * 6
+        );
+        x += w + 0.02;
+      }
+    }
+  }
+  // The streets and pavements are the main street's alone; the cross
+  // street brings only buildings.
+  Mat4 turned = mat4_trs(vec3(0, 0, 0), quat_axis_angle(vec3(0, 1, 0), 1.5707963), vec3_splat(1));
+  k = 0;
+  for k < 6 {
+    m.meshes.push(meshes.get(k));
+    m.parts.push(ModelPart{mesh = m.meshes.len() - 1, material = k, world = mat4_identity()});
+    MeshData turned_mesh = cross.get(k);
+    if turned_mesh.indices.len() > 0 {
+      m.meshes.push(turned_mesh);
+      m.parts.push(ModelPart{mesh = m.meshes.len() - 1, material = k, world = turned});
+    } else {
+      turned_mesh.free();
+    }
+    k += 1;
+  }
+  meshes.free();
+  cross.free();
+  k = 0;
+  for k < 5 {
+    let added = m.add_surface(shipped_file(format("assets/textures/{str}", CITY_SURFACES[k])));
+    if added.is_err() {
+      m.free();
+      ret .Err(format("could not read {str}; run scripts/fetch-assets.sh", added.unwrap_err()));
+    }
+    k += 1;
+  }
+  // Glass: dark, smooth, reflecting what's across the street.
+  ModelMaterial glass = default_material();
+  glass.color = [0.03, 0.035, 0.04, 1];
+  glass.metallic = 0;
+  glass.roughness = 0.05;
+  m.materials.push(glass);
+  ret .Ok(m);
+}
+
+// Runs the scene as `o` says.
+pub fun run_city(CityOptions o) CityStats {
+  CityStats stats = CityStats{frames = 0, seconds = 0, error = ""};
+  let built = city_block();
+  if built.is_err() {
+    stats.frames = NO_WINDOW;
+    stats.error = built.unwrap_err();
+    ret stats;
+  }
+  Model block = built.unwrap();
+  defer block.free();
+  GfxHost* host = malloc(sizeof(GfxHost));
+  defer free(host);
+  str failed = gfx_open(host, "vulkan", 1280, 720, "Whirlwind city", !o.uncapped);
+  if len(failed) > 0 {
+    stats.frames = NO_WINDOW;
+    stats.error = failed;
+    ret stats;
+  }
+  str why = "";
+  SceneRenderer* r = scene3d_open(host, &why);
+  if r == nil {
+    host.close();
+    stats.frames = NO_WINDOW;
+    stats.error = why;
+    ret stats;
+  }
+  if o.reference && !r.path_trace(true) {
+    host.close();
+    stats.frames = NO_FEATURE;
+    stats.error = "path tracing needs a GPU that traces rays";
+    ret stats;
+  }
+  let up = r.upload_model(&block);
+  if up.is_err() {
+    host.close();
+    stats.frames = NO_WINDOW;
+    stats.error = up.unwrap_err();
+    ret stats;
+  }
+  ModelId block_id = up.unwrap();
+  Vec3 toward = sun_toward(o.hour, 172, 40);
+  r.light(toward.scale(-1), vec3(3.6, 3.6, 3.6));
+  r.atmosphere(true, vec3(0.2, 0.19, 0.17));
+  r.clouds(0.25, vec3(0, 0, 0));
+  r.shadow_distance(160);
+  // Light probes four metres apart, so the street between the buildings
+  // is lit by what of the sky it sees and the light bounced off them.
+  r.global_illumination(4);
+  // The block turned so its main street runs 35 degrees off the sun's
+  // bearing, the light raking along it.
+  f32 bearing = atan2_f32(0 - toward.z(), toward.x()) + 0.61;
+  Mat4 place = mat4_trs(vec3(0, 0, 0), quat_axis_angle(vec3(0, 1, 0), bearing), vec3_splat(1));
+  // On the pavement, eye height, looking down the street past the
+  // crossing.
+  Vec3 eye = place.transform_point(vec3(-38, 1.7, -6.2));
+  Vec3 target = place.transform_point(vec3(20, 4, 1));
+  Vec3 ahead = (target - eye).normalize();
+  Cam3D cam = cam3d(eye, atan2_f32(ahead.x(), -ahead.z()), asin_f32(ahead.y()));
+  Gfx gfx = host.gfx();
+  if o.profile {
+    str not_profiling = host.start_profiling();
+    if len(not_profiling) > 0 {
+      println_fmt("ww: {str}", not_profiling);
+    }
+  }
+  let on_step = fun(f32 dt) {
+    _ = dt;
+  };
+  let on_draw = fun(f32 alpha) {
+    _ = alpha;
+    r.look(cam.view(), 0.9, gfx.width() / gfx.height(), 0.1, 2000, cam.position);
+    r.draw_model(block_id, place);
+    str line1 = format("{num} fps on {str}", gfx.fps(), gfx.name());
+    defer free(line1);
+    str line2 = o.reference ? format("{num} paths a pixel, path traced", r.reference_paths()) : "a city block at golden hour";
+    hud(gfx, line1, [line2], 1);
+  };
+  f64 started = gfx.time();
+  stats.frames = loop_gfx(gfx, rgba(150, 185, 220, 255), o.frames, o.shot, 60, on_step, on_draw);
+  stats.seconds = gfx.time() - started;
+  on_step.free();
+  on_draw.free();
+  if o.profile {
+    str passes = host.profile();
+    print(passes);
+    free(passes);
+  }
+  r.unload_model(block_id);
+  host.close();
+  ret stats;
+}

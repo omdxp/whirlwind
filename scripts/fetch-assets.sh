@@ -1,10 +1,11 @@
 #!/usr/bin/env bash
 # Downloads the sample model files too large to keep in the repository,
 # from pinned commits, and checks each against its SHA-256: textures and
-# buffers from the Khronos glTF Sample Assets, which are CC0, and Lee
+# buffers from the Khronos glTF Sample Assets, which are CC0, Lee
 # Perry-Smith's scanned head from the three.js examples, which is CC BY
-# 3.0. Each model's LICENSE.md, and THIRD_PARTY_NOTICES.md, say whose they
-# are. Run from the repository root; safe to run again.
+# 3.0, and ambientCG's CC0 surface textures. Each model's LICENSE.md, and
+# THIRD_PARTY_NOTICES.md, say whose they are. Run from the repository
+# root; safe to run again.
 set -euo pipefail
 
 COMMIT="e124e8d8d7330a5372bc2b4d00d39a4a9d7997ea"
@@ -19,19 +20,19 @@ sha256() {
 }
 
 fetch() {
-  fetch_from "$BASE" "$@"
+  fetch_from "$BASE/$1" "$2" "$3"
 }
 
 fetch_from() {
-  local base="$1" path="$2" dest="$3" want="$4"
+  local url="$1" dest="$2" want="$3"
   if [ -f "$dest" ] && [ "$(sha256 "$dest")" = "$want" ]; then
     return
   fi
-  echo "downloading $path"
-  curl -fsSL "$base/$path" -o "$dest.part"
+  echo "downloading $url"
+  curl -fsSL "$url" -o "$dest.part"
   if [ "$(sha256 "$dest.part")" != "$want" ]; then
     rm -f "$dest.part"
-    echo "fetch-assets: $path doesn't match its checksum" >&2
+    echo "fetch-assets: $url doesn't match its checksum" >&2
     exit 1
   fi
   mv "$dest.part" "$dest"
@@ -52,8 +53,38 @@ fetch SheenCloth/glTF/technicalFabricSmall_sheen_256.png "$C/technicalFabricSmal
 
 HEAD_BASE="https://raw.githubusercontent.com/mrdoob/three.js/4500a366ccfd5a59aa2ed296c386fa42bb4edb8c/examples/models/gltf/LeePerrySmith"
 H="assets/models/lee-perry-smith"
-fetch_from "$HEAD_BASE" LeePerrySmith.glb "$H/LeePerrySmith.glb" 402b8a8ac9f03232e6d64b5962929703a069daf99d3c49ac8eb0e48bedc9c576
-fetch_from "$HEAD_BASE" Map-COL.jpg "$H/Map-COL.jpg" e976d73b31407f8d0967412bf468019ed26a5d5a32cf5811aabff7e816458a65
-fetch_from "$HEAD_BASE" Map-SPEC.jpg "$H/Map-SPEC.jpg" cbb96b60e355b804d9b6c7338372d13ec8cc7adf664f50a00a3d32c66afd293a
-fetch_from "$HEAD_BASE" Infinite-Level_02_Tangent_SmoothUV.jpg "$H/Infinite-Level_02_Tangent_SmoothUV.jpg" 36925e51ad9b324b94e8faf4692da1b4132809f2762bb8d5bd549ffd215d4ca6
+fetch_from "$HEAD_BASE/LeePerrySmith.glb" "$H/LeePerrySmith.glb" 402b8a8ac9f03232e6d64b5962929703a069daf99d3c49ac8eb0e48bedc9c576
+fetch_from "$HEAD_BASE/Map-COL.jpg" "$H/Map-COL.jpg" e976d73b31407f8d0967412bf468019ed26a5d5a32cf5811aabff7e816458a65
+fetch_from "$HEAD_BASE/Map-SPEC.jpg" "$H/Map-SPEC.jpg" cbb96b60e355b804d9b6c7338372d13ec8cc7adf664f50a00a3d32c66afd293a
+fetch_from "$HEAD_BASE/Infinite-Level_02_Tangent_SmoothUV.jpg" "$H/Infinite-Level_02_Tangent_SmoothUV.jpg" 36925e51ad9b324b94e8faf4692da1b4132809f2762bb8d5bd549ffd215d4ca6
+# A surface's colour, normal and roughness maps from an ambientCG archive,
+# into assets/textures/NAME as color.jpg, normal.jpg and roughness.jpg.
+surface() {
+  local asset="$1" name="$2" want="$3"
+  local dir="assets/textures/$name"
+  if [ -f "$dir/roughness.jpg" ]; then
+    return
+  fi
+  mkdir -p "$dir"
+  local zip="$dir/$asset.zip"
+  fetch_from "https://ambientcg.com/get?file=${asset}_1K-JPG.zip" "$zip" "$want"
+  local tmp="$dir/unpacked"
+  mkdir -p "$tmp"
+  if command -v unzip >/dev/null; then
+    unzip -q -o "$zip" -d "$tmp"
+  else
+    # Git for Windows has no unzip, but Windows ships a tar that reads zips.
+    "$SYSTEMROOT/System32/tar.exe" -xf "$zip" -C "$tmp"
+  fi
+  mv "$tmp/${asset}_1K-JPG_Color.jpg" "$dir/color.jpg"
+  mv "$tmp/${asset}_1K-JPG_NormalGL.jpg" "$dir/normal.jpg"
+  mv "$tmp/${asset}_1K-JPG_Roughness.jpg" "$dir/roughness.jpg"
+  rm -rf "$tmp" "$zip"
+}
+
+surface Bricks076C bricks 1e6e40cbadaf97d0be6cc0b1dd973feadf6f005192cb9f2e36470e1ef1458f0f
+surface Concrete034 concrete 5839d284d94ffb8d2a56df742ec522b13dd311c52dbd42b8fd33f0409ceedb81
+surface Plaster001 plaster 944b4831016e42ace4a89422e4e7190912ca2f7fed6f561354c48ec7bb54d3a4
+surface Asphalt026C asphalt 4f437fd9134fdb810e6e92c16c52aa80eaaefee8d6fe917d8b5a178cb8a1d5fa
+surface PavingStones138 paving 5e2aee8fde52a9f2799ff2f5036522d2d25673d235e1c42f86144bc5a8d83fdd
 echo "assets ready"

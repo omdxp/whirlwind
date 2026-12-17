@@ -114,6 +114,10 @@ one, which is how CI runs it.
   the surface, with short hair grown over it, a pair of eyes and a swatch
   of cloth with sheen. Run `scripts/fetch-assets.sh` first; `-reference`
   path traces it, following light under the skin.
+- `ww city`: a city block at golden hour, the low sun raking down a
+  street of brick, plaster and concrete buildings with glazed windows,
+  the street lit by light traced a ray a pixel where the GPU traces rays.
+  Run `scripts/fetch-assets.sh` first; `-reference` path traces it.
 - `ww gi`: a room lit through a gap in its roof, red wall and green wall,
   the sun's light bounced about by light probes 1.5 m apart (`-spacing M`
   sets it; `-no-gi` lights it by the sky alone). `-fog` fills it with fog
