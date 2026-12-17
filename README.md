@@ -110,6 +110,10 @@ one, which is how CI runs it.
   corner, faded into the horizon by height fog. `-walk` has a character
   walk it on each cell's ground in the physics world; `-speed M` and
   `-radius M` set how fast it goes and how far cells load.
+- `ww characters`: a scanned head lit as skin, its light bled through
+  the surface, with short hair grown over it, a pair of eyes and a swatch
+  of cloth with sheen. Run `scripts/fetch-assets.sh` first; `-reference`
+  path traces it, following light under the skin.
 - `ww gi`: a room lit through a gap in its roof, red wall and green wall,
   the sun's light bounced about by light probes 1.5 m apart (`-spacing M`
   sets it; `-no-gi` lights it by the sky alone). `-fog` fills it with fog

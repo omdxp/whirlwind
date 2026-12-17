@@ -1,0 +1,479 @@
+// The `ww characters` scene: a scanned head lit as skin, short hair grown
+// over its scalp, a pair of eyes beside it and a swatch of cloth, on a
+// plinth in the sun, the camera close. Needs `scripts/fetch-assets.sh`
+// run first.
+
+use ..whirlwind.gfx;
+use ..whirlwind.gfx_host;
+use ..whirlwind.app;
+use ..whirlwind.color;
+use ..whirlwind.hud;
+use ..whirlwind.vmath;
+use ..whirlwind.mesh;
+use ..whirlwind.model;
+use ..whirlwind.gltf;
+use ..whirlwind.image;
+use ..whirlwind.jpeg;
+use ..whirlwind.png;
+use ..whirlwind.files;
+use ..whirlwind.camera3d;
+use ..whirlwind.scene3d;
+use ..whirlwind.scene3d_host;
+use ..whirlwind.atmosphere;
+use std.io;
+use std.fs;
+use std.vec;
+use std.math;
+use std.result;
+use std.string;
+use std.c.mem;
+
+// How the scene runs: for `frames` frames, or until the window closes
+// when 0; `shot` saves the last frame; `uncapped` turns vsync off;
+// `profile` prints each render pass's time on the GPU; the sun where it
+// stands at `hour` on midsummer's day; and `reference` path traces it.
+pub compound CharactersOptions {
+  num frames;
+  str shot;
+  flag uncapped;
+  flag profile;
+  f32 hour;
+  flag reference;
+}
+
+pub fun characters_options() CharactersOptions {
+  ret CharactersOptions{
+    frames = 0,
+    shot = "",
+    uncapped = false,
+    profile = false,
+    hour = 15.5,
+    reference = false
+  };
+}
+
+// What `run_characters` reports back: frames drawn, or `NO_WINDOW` or
+// `NO_FEATURE` and why.
+pub compound CharactersStats {
+  num frames;
+  f64 seconds;
+  str error;
+}
+
+const str HEAD_DIR = "assets/models/lee-perry-smith/";
+const str CLOTH = "assets/models/sheen-cloth/SheenCloth.gltf";
+
+// The head's scan is in units of about two centimetres.
+const f32 HEAD_SCALE = 0.02;
+
+// How far light travels in skin before scattering, in metres, for red,
+// green and blue.
+const f32[3] SKIN_SCATTER = [0.0036, 0.0014, 0.0007];
+
+// The bytes of the file at `rel` among the engine's files, as a model's
+// image.
+fun image_file(str rel) Result<ModelImage, str> {
+  let read = read_binary(shipped_file(rel));
+  if read.is_err() {
+    ret .Err(format("could not read {str}; run scripts/fetch-assets.sh", rel));
+  }
+  ret .Ok(ModelImage{encoded = read.unwrap()});
+}
+
+// The scanned head as skin: its colour and normal maps, and its specular
+// map made into roughness, oilier skin shinier.
+fun load_head() Result<Model, str> {
+  let loaded = gltf_load(shipped_file(format("{str}LeePerrySmith.glb", HEAD_DIR)));
+  if loaded.is_err() {
+    ret .Err("could not load the head; run scripts/fetch-assets.sh");
+  }
+  Model m = loaded.unwrap();
+  let color = image_file(format("{str}Map-COL.jpg", HEAD_DIR));
+  let normal = image_file(format("{str}Infinite-Level_02_Tangent_SmoothUV.jpg", HEAD_DIR));
+  let spec = image_file(format("{str}Map-SPEC.jpg", HEAD_DIR));
+  if color.is_err() || normal.is_err() || spec.is_err() {
+    m.free();
+    ret .Err("could not read the head's textures; run scripts/fetch-assets.sh");
+  }
+  ModelImage spec_file = spec.unwrap();
+  let decoded = spec_file.decode();
+  spec_file.encoded.free();
+  if decoded.is_err() {
+    m.free();
+    ret .Err("could not decode the head's specular map");
+  }
+  Image specular = decoded.unwrap();
+  defer specular.free();
+  // Roughness in green, nothing metallic in blue, as a metallic-roughness
+  // texture has them.
+  num i = 0;
+  for i < specular.width * specular.height {
+    u8* px = specular.rgba.get_ptr(i * 4);
+    f32 shine = (px[0] as f32) / 255;
+    px[1] = (clamp(0.62 - 0.32 * shine, 0.2, 1) * 255) as u8;
+    px[2] = 0;
+    i += 1;
+  }
+  Vec<u8> rough = png_encode(specular.rgba.data, specular.width, specular.height);
+  num first = m.images.len();
+  m.images.push(color.unwrap());
+  m.images.push(normal.unwrap());
+  m.images.push(ModelImage{encoded = rough});
+  ModelMaterial skin = default_material();
+  skin.color = [1, 1, 1, 1];
+  skin.metallic = 1;
+  skin.roughness = 1;
+  skin.base_texture = first;
+  skin.normal_texture = first + 1;
+  skin.metal_rough_texture = first + 2;
+  skin.look = .Skin;
+  skin.look_params = [SKIN_SCATTER[0], SKIN_SCATTER[1], SKIN_SCATTER[2], 0];
+  if m.materials.len() == 0 {
+    m.materials.push(skin);
+  } else {
+    m.materials.set(0, skin);
+  }
+  num p = 0;
+  for p < m.parts.len() {
+    m.parts.get_ptr(p).material = 0;
+    p += 1;
+  }
+  ret .Ok(m);
+}
+
+// Whether hair grows at `p` on the head, in its own units: over the crown
+// back from the forehead, the temples above the ears, and the back of the
+// head down to the nape.
+fun under_hair(Vec3 p) flag {
+  ret p.y() > 3.05 && p.z() < 1.9 || p.y() > 2.3 && p.z() < 0.8 || p.y() > 0.9 &&
+    p.z() < -0.6;
+}
+
+// Paints the head's scalp, where hair grows, in the hair's own sRGB
+// `color` on its colour map: the strands can't hide every gap at their
+// roots, so what shows between them is dark, as on a real head, in the
+// light both the drawn pictures and the path tracer give it.
+fun paint_scalp(Model* head, u8[3] color) {
+  MeshData* scan = head.meshes.get_ptr(0);
+  num index = head.materials.get(0).base_texture;
+  ModelImage* file = head.images.get_ptr(index);
+  let decoded = file.decode();
+  if decoded.is_err() {
+    ret;
+  }
+  Image img = decoded.unwrap();
+  defer img.free();
+  f32 w = img.width as f32;
+  f32 h = img.height as f32;
+  num t = 0;
+  for t < scan.indices.len() {
+    num[3] v = [
+      scan.indices.get(t) as num,
+      scan.indices.get(t + 1) as num,
+      scan.indices.get(t + 2) as num
+    ];
+    Vec3 mid = (scan.position(v[0]) + scan.position(v[1]) + scan.position(v[2]))
+      .scale(1.0 / 3.0);
+    if under_hair(mid) {
+      // The triangle in texels, filled by testing each texel of its
+      // bounding box against its three edges.
+      f32[3] x;
+      f32[3] y;
+      num k = 0;
+      for k < 3 {
+        x[k] = scan.vertices.get(v[k] * MESH_FLOATS + 6) * w;
+        y[k] = scan.vertices.get(v[k] * MESH_FLOATS + 7) * h;
+        k += 1;
+      }
+      f32 area = (x[1] - x[0]) * (y[2] - y[0]) - (x[2] - x[0]) * (y[1] - y[0]);
+      num x0 = clamp(floor_f32(min(x[0], min(x[1], x[2]))) as num - 1, 0, img.width - 1);
+      num x1 = clamp(ceil_f32(max(x[0], max(x[1], x[2]))) as num + 1, 0, img.width - 1);
+      num y0 = clamp(floor_f32(min(y[0], min(y[1], y[2]))) as num - 1, 0, img.height - 1);
+      num y1 = clamp(ceil_f32(max(y[0], max(y[1], y[2]))) as num + 1, 0, img.height - 1);
+      num py = y0;
+      for py <= y1 && area != 0 {
+        num px = x0;
+        for px <= x1 {
+          f32 cx = (px as f32) + 0.5;
+          f32 cy = (py as f32) + 0.5;
+          f32 e0 = ((x[1] - cx) * (y[2] - cy) - (x[2] - cx) * (y[1] - cy)) / area;
+          f32 e1 = ((x[2] - cx) * (y[0] - cy) - (x[0] - cx) * (y[2] - cy)) / area;
+          f32 e2 = 1 - e0 - e1;
+          // A texel's width of slack round each edge closes the seams.
+          f32 slack = 1.5 / sqrt_f32(abs(area));
+          if e0 > -slack && e1 > -slack && e2 > -slack {
+            u8* texel = img.rgba.get_ptr((py * img.width + px) * 4);
+            k = 0;
+            for k < 3 {
+              texel[k] = ((texel[k] as f32) * 0.25 + (color[k] as f32) * 0.75) as u8;
+              k += 1;
+            }
+          }
+          px += 1;
+        }
+        py += 1;
+      }
+    }
+    t += 3;
+  }
+  file.encoded.free();
+  file.encoded = png_encode(img.rgba.data, img.width, img.height);
+}
+
+// Short dark hair over the head's scalp, in the head's own units: `count`
+// strands rooted evenly by area over the triangles above the hairline,
+// combed back.
+fun grow_hair(Model* head, num count) Model {
+  MeshData* scan = head.meshes.get_ptr(0);
+  Vec<num> chosen;
+  chosen.init(1024);
+  defer chosen.free();
+  Vec<f32> areas;
+  areas.init(1024);
+  defer areas.free();
+  f32 total = 0;
+  num t = 0;
+  for t < scan.indices.len() {
+    Vec3 a = scan.position(scan.indices.get(t) as num);
+    Vec3 b = scan.position(scan.indices.get(t + 1) as num);
+    Vec3 c = scan.position(scan.indices.get(t + 2) as num);
+    Vec3 mid = (a + b + c).scale(1.0 / 3.0);
+    if under_hair(mid) {
+      f32 area = (b - a).cross(c - a).length() * 0.5;
+      chosen.push(t);
+      total += area;
+      areas.push(total);
+    }
+    t += 3;
+  }
+  Vec<Vec3> roots;
+  roots.init(count);
+  defer roots.free();
+  Vec<Vec3> normals;
+  normals.init(count);
+  defer normals.free();
+  u32 state = 0x9E3779B9;
+  num i = 0;
+  for i < count && chosen.len() > 0 {
+    state = state * 1664525 + 1013904223;
+    f32 pick = ((state >> 8) as f32) / 16777216 * total;
+    num lo = 0;
+    num hi = areas.len() - 1;
+    for lo < hi {
+      num mid = (lo + hi) / 2;
+      if areas.get(mid) < pick {
+        lo = mid + 1;
+      } else {
+        hi = mid;
+      }
+    }
+    num tri = chosen.get(lo);
+    state = state * 1664525 + 1013904223;
+    f32 u = ((state >> 8) as f32) / 16777216;
+    state = state * 1664525 + 1013904223;
+    f32 v = ((state >> 8) as f32) / 16777216;
+    if u + v > 1 {
+      u = 1 - u;
+      v = 1 - v;
+    }
+    num ia = scan.indices.get(tri) as num;
+    num ib = scan.indices.get(tri + 1) as num;
+    num ic = scan.indices.get(tri + 2) as num;
+    Vec3 pa = scan.position(ia);
+    Vec3 pb = scan.position(ib);
+    Vec3 pc = scan.position(ic);
+    roots.push(pa + (pb - pa).scale(u) + (pc - pa).scale(v));
+    normals.push(
+      vertex_normal(scan, ia).scale(1 - u - v) + vertex_normal(scan, ib).scale(u) +
+      vertex_normal(scan, ic).scale(v)
+    );
+    i += 1;
+  }
+  Model hair = model_new();
+  // Half a millimetre across and seven or so centimetres long, in the
+  // head's units: thicker than a real hair, so fewer of them cover the
+  // scalp.
+  hair.meshes.push(
+    hair_mesh(
+      roots.data,
+      normals.data,
+      roots.len(),
+      vec3(0, -0.25, -1),
+      3.5,
+      0.025,
+      6,
+      0x2545F491
+    )
+  );
+  ModelMaterial strands = default_material();
+  strands.color = [0.09, 0.055, 0.035, 1];
+  strands.metallic = 0;
+  strands.roughness = 0.4;
+  strands.look = .Hair;
+  strands.look_params = [-0.06, 0.18, 0, 0];
+  hair.materials.push(strands);
+  hair.parts.push(ModelPart{mesh = 0, material = 0, world = mat4_identity()});
+  ret hair;
+}
+
+fun vertex_normal(MeshData* m, num v) Vec3 {
+  num at = v * MESH_FLOATS;
+  ret vec3(m.vertices.get(at + 3), m.vertices.get(at + 4), m.vertices.get(at + 5));
+}
+
+// A pair of eyes, twelve millimetres in radius, their irises blue-grey.
+fun make_eyes() Model {
+  Model eyes = model_new();
+  eyes.meshes.push(eye_mesh(0.012, 32, 48));
+  ModelMaterial eye = default_material();
+  eye.color = [0.16, 0.24, 0.32, 1];
+  eye.metallic = 0;
+  eye.roughness = 0.1;
+  eye.look = .Eye;
+  eye.look_params = [0.5, 0.2, 0.12, 0];
+  eyes.materials.push(eye);
+  eyes.parts.push(
+    ModelPart{mesh = 0, material = 0, world = mat4_translation(vec3(-0.032, 0, 0))}
+  );
+  eyes.parts.push(
+    ModelPart{mesh = 0, material = 0, world = mat4_translation(vec3(0.032, 0, 0))}
+  );
+  ret eyes;
+}
+
+// Runs the scene as `o` says.
+pub fun run_characters(CharactersOptions o) CharactersStats {
+  CharactersStats stats = CharactersStats{frames = 0, seconds = 0, error = ""};
+  let head_loaded = load_head();
+  if head_loaded.is_err() {
+    stats.frames = NO_WINDOW;
+    stats.error = head_loaded.unwrap_err();
+    ret stats;
+  }
+  Model head = head_loaded.unwrap();
+  defer head.free();
+  paint_scalp(&head, [34, 24, 17]);
+  Model hair = grow_hair(&head, 70000);
+  defer hair.free();
+  Model eyes = make_eyes();
+  defer eyes.free();
+  let cloth_loaded = gltf_load(shipped_file(CLOTH));
+  if cloth_loaded.is_err() {
+    stats.frames = NO_WINDOW;
+    stats.error = "could not load the cloth; run scripts/fetch-assets.sh";
+    ret stats;
+  }
+  Model cloth = cloth_loaded.unwrap();
+  defer cloth.free();
+  GfxHost* host = malloc(sizeof(GfxHost));
+  defer free(host);
+  str failed = gfx_open(host, "vulkan", 1280, 720, "Whirlwind characters", !o.uncapped);
+  if len(failed) > 0 {
+    stats.frames = NO_WINDOW;
+    stats.error = failed;
+    ret stats;
+  }
+  str why = "";
+  SceneRenderer* r = scene3d_open(host, &why);
+  if r == nil {
+    host.close();
+    stats.frames = NO_WINDOW;
+    stats.error = why;
+    ret stats;
+  }
+  if o.reference && !r.path_trace(true) {
+    host.close();
+    stats.frames = NO_FEATURE;
+    stats.error = "path tracing needs a GPU that traces rays";
+    ret stats;
+  }
+  let up_head = r.upload_model(&head);
+  let up_hair = r.upload_model(&hair);
+  let up_eyes = r.upload_model(&eyes);
+  let up_cloth = r.upload_model(&cloth);
+  MeshData block = mesh_cube(1);
+  defer block.free();
+  let up_block = r.upload_mesh(&block);
+  if up_head.is_err() || up_hair.is_err() || up_eyes.is_err() || up_cloth.is_err() ||
+    up_block.is_err() {
+    host.close();
+    stats.frames = NO_WINDOW;
+    stats.error = "could not upload the scene";
+    ret stats;
+  }
+  ModelId head_id = up_head.unwrap();
+  ModelId hair_id = up_hair.unwrap();
+  ModelId eyes_id = up_eyes.unwrap();
+  ModelId cloth_id = up_cloth.unwrap();
+  MeshId plinth = up_block.unwrap();
+  Vec3 toward = sun_toward(o.hour, 172, 40);
+  r.light(toward.scale(-1), vec3(3.2, 3.2, 3.2));
+  r.atmosphere(true, vec3(0.22, 0.2, 0.17));
+  r.shadow_distance(4);
+  Gfx gfx = host.gfx();
+  if o.profile {
+    str not_profiling = host.start_profiling();
+    if len(not_profiling) > 0 {
+      println_fmt("ww: {str}", not_profiling);
+    }
+  }
+  // The head faces +z, its middle at about eye height, on a plinth.
+  Mat4 head_at = mat4_trs(
+    vec3(0, 1.28, 0),
+    quat_axis_angle(vec3(0, 1, 0), -0.35),
+    vec3_splat(HEAD_SCALE)
+  );
+  Mat4 eyes_at = mat4_trs(
+    vec3(0.16, 1.3, 0.08),
+    quat_axis_angle(vec3(0, 1, 0), -0.2),
+    vec3_splat(1)
+  );
+  Mat4 cloth_at = mat4_trs(
+    vec3(-0.2, 1.2, 0.05),
+    quat_axis_angle(vec3(0, 1, 0), 0.6),
+    vec3_splat(2.5)
+  );
+  Vec3 eye = vec3(0.05, 1.33, 0.62);
+  Vec3 target = vec3(0.0, 1.27, 0);
+  Vec3 ahead = (target - eye).normalize();
+  Cam3D cam = cam3d(eye, atan2_f32(ahead.x(), -ahead.z()), asin_f32(ahead.y()));
+  let on_step = fun(f32 dt) {
+    _ = dt;
+  };
+  let on_draw = fun(f32 alpha) {
+    _ = alpha;
+    r.look(cam.view(), 0.6, gfx.width() / gfx.height(), 0.05, 200, cam.position);
+    r.draw_model(head_id, head_at);
+    r.draw_model(hair_id, head_at);
+    r.draw_model(eyes_id, eyes_at);
+    r.draw_model(cloth_id, cloth_at);
+    r.draw_surface(
+      plinth,
+      mat4_trs(vec3(0, 0.6, 0), quat_identity(), vec3(0.62, 1.2, 0.4)),
+      vec3(0.55, 0.53, 0.5),
+      0,
+      0.7
+    );
+    str line1 = format("{num} fps on {str}", gfx.fps(), gfx.name());
+    defer free(line1);
+    str line2 = o.reference ? format("{num} paths a pixel, path traced", r.reference_paths()) : "skin, hair, eyes and cloth";
+    hud(gfx, line1, [line2], 1);
+  };
+  f64 started = gfx.time();
+  stats.frames = loop_gfx(gfx, rgba(150, 185, 220, 255), o.frames, o.shot, 60, on_step, on_draw);
+  stats.seconds = gfx.time() - started;
+  on_step.free();
+  on_draw.free();
+  if o.profile {
+    str passes = host.profile();
+    print(passes);
+    free(passes);
+  }
+  r.unload_model(head_id);
+  r.unload_model(hair_id);
+  r.unload_model(eyes_id);
+  r.unload_model(cloth_id);
+  r.unload_mesh(plinth);
+  host.close();
+  ret stats;
+}

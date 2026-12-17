@@ -5,8 +5,8 @@
 # ways must agree (`ww check same`), and every frame must be a picture
 # (`ww check picture`). Drawn small and without the corner panel, so
 # software Vulkan gets through them quickly. Run from the repository root,
-# after building and cooking the lantern and the boulder; CI runs it on
-# every system.
+# after building, cooking the lantern and the boulder, and fetching the
+# sample models; CI runs it on every system.
 set -euo pipefail
 
 scene() { bash scripts/run-scene.sh "$@" -size 640x360 -no-hud; }
@@ -62,6 +62,10 @@ scene ocean -still -frames 16 -shot ocean.png
 scene ocean -still -frames 16 $fallback -shot ocean-fallback.png
 scene ocean -wind 16 -time 18.5 -clouds 0.5 -frames 24 -shot ocean-storm.png
 
+# A scanned head as skin, hair over it, eyes and cloth: few frames, as
+# its hair is millions of triangles for software Vulkan to draw.
+scene characters -frames 8 -shot characters.png
+
 # Streamed ground flown over fast, so cells load and free; and walked.
 scene openworld -cooked fun-out/boulder.wwv -speed 600 -frames 32 -shot openworld.png
 scene openworld -cooked fun-out/boulder.wwv -speed 600 -frames 32 $fallback -shot openworld-fallback.png
@@ -76,6 +80,7 @@ scene gi -fog -reference -frames 64 -shot gi-fog-reference.png
 scene ocean -still -reference -frames 24 -shot ocean-reference.png
 scene world $lens -reference -frames 32 -shot camera-reference.png
 scene world -time 15 -clouds 0.9 -rain 0.8 -river -reference -frames 32 -shot rain-reference.png
+scene characters -reference -frames 32 -shot characters-reference.png
 
 "$ww" check picture *.png
 
@@ -108,6 +113,10 @@ same ocean.png ocean-reference.png 0.1
 # An 85 mm lens at f/1.8 focused at 10 m: depth of field drawn by the
 # camera pass against the path tracer's thin lens.
 same camera.png camera-reference.png 0.05
+# Skin, hair, eyes and cloth, each shaded the same way by both, skin's
+# light bled through its surface where it's drawn and walked under it
+# where it's traced.
+same characters.png characters-reference.png 0.05
 same rain.png rain-reference.png 0.1
 if "$ww" check same world.png noon.png -within 0.1 > /dev/null; then
   echo "golden hour and noon passed for the same picture"
