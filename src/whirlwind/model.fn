@@ -19,6 +19,7 @@ use std.error;
 use std.math;
 use std.c.mem;
 use std.string;
+use std.path;
 
 // "WWM4", the first four bytes of a cooked model.
 const u32 COOKED_MAGIC = 0x344D5757;
@@ -223,6 +224,52 @@ fun get_into(ByteReader* r, Vec<u8>* out, num n) {
 }
 
 impl Model {
+  // Adds a material made from the maps of a surface in directory `dir`:
+  // `color.jpg`, `normal.jpg` and `roughness.jpg`, as ambientCG publishes
+  // them, nothing metallic. Gives the material's index, or why the maps
+  // couldn't be read.
+  pub add_surface(str dir) Result<num, str> {
+    str[3] names = ["color.jpg", "normal.jpg", "roughness.jpg"];
+    num first = self.images.len();
+    num i = 0;
+    for i < 3 {
+      str path = path_join(dir, names[i]);
+      let read = read_binary(path);
+      if read.is_err() {
+        ret .Err(path);
+      }
+      self.images.push(ModelImage{encoded = read.unwrap()});
+      i += 1;
+    }
+    // Roughness into green, nothing metallic in blue, as a
+    // metallic-roughness texture has them.
+    ModelImage* rough_file = self.images.get_ptr(first + 2);
+    let decoded = rough_file.decode();
+    if decoded.is_err() {
+      ret .Err(decoded.unwrap_err());
+    }
+    Image rough = decoded.unwrap();
+    defer rough.free();
+    num p = 0;
+    for p < rough.width * rough.height {
+      u8* px = rough.rgba.get_ptr(p * 4);
+      px[1] = px[0];
+      px[2] = 0;
+      p += 1;
+    }
+    rough_file.encoded.free();
+    rough_file.encoded = png_encode(rough.rgba.data, rough.width, rough.height);
+    ModelMaterial m = default_material();
+    m.color = [1, 1, 1, 1];
+    m.metallic = 1;
+    m.roughness = 1;
+    m.base_texture = first;
+    m.normal_texture = first + 1;
+    m.metal_rough_texture = first + 2;
+    self.materials.push(m);
+    ret .Ok(self.materials.len() - 1);
+  }
+
   // The corners of the box holding every part, in model space.
   pub bounds(Vec3* lo, Vec3* hi) {
     f32 big = 1000000000;
@@ -623,4 +670,20 @@ test "every look has the number shaders know it by, and back" {
   for look : [Look.Plain, Look.Sea, Look.Water, Look.Cloth, Look.Skin, Look.Hair, Look.Eye] {
     assert look_from(look.shader() as num) == look, "expected each look found from its number";
   }
+}
+
+test "a surface's maps make a material, its roughness in green" {
+  Model m = model_new();
+  defer m.free();
+  assert m.add_surface("assets/models/none").is_err(), "expected missing maps refused";
+  // Fetched by scripts/fetch-assets.sh.
+  let added = m.add_surface("assets/textures/bricks");
+  assert added.is_ok(), "expected the brick maps read";
+  ModelMaterial mat = m.materials.get(added.unwrap());
+  let rough = m.images.get_ptr(mat.metal_rough_texture).decode();
+  assert rough.is_ok(), "expected the roughness repacked as an image";
+  Image img = rough.unwrap();
+  defer img.free();
+  u8* px = img.rgba.get_ptr(0);
+  assert px[1] == px[0] && px[2] == 0, "expected roughness in green, nothing metallic";
 }

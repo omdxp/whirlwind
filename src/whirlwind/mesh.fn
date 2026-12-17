@@ -106,6 +106,81 @@ impl MeshData {
     self.triangle(ia, ic, id);
   }
 
+  // Adds a face from corners `a`, `b`, `c`, `d` going counter-clockwise
+  // seen from the side `n` points to, `a` to `b` along its bottom edge and
+  // `c` and `d` along its top, its texture coordinates in units of `tile`
+  // across and down, upright, so a texture `tile` across repeats at its
+  // real size.
+  pub tiled_face(Vec3 a, Vec3 b, Vec3 c, Vec3 d, Vec3 n, f32 tile) {
+    f32 w = (b - a).length() / tile;
+    f32 h = (d - a).length() / tile;
+    u32 ia = self.vertex(a, n, 0, h);
+    u32 ib = self.vertex(b, n, w, h);
+    u32 ic = self.vertex(c, n, w, 0);
+    u32 id = self.vertex(d, n, 0, 0);
+    self.triangle(ia, ib, ic);
+    self.triangle(ia, ic, id);
+  }
+
+  // Adds a box from corner `lo` to corner `hi`, its faces' textures in
+  // units of `tile`, as `tiled_face` lays them.
+  pub box(Vec3 lo, Vec3 hi, f32 tile) {
+    f32 x0 = lo.x();
+    f32 y0 = lo.y();
+    f32 z0 = lo.z();
+    f32 x1 = hi.x();
+    f32 y1 = hi.y();
+    f32 z1 = hi.z();
+    self.tiled_face(
+      vec3(x1, y0, z1),
+      vec3(x1, y0, z0),
+      vec3(x1, y1, z0),
+      vec3(x1, y1, z1),
+      vec3(1, 0, 0),
+      tile
+    );
+    self.tiled_face(
+      vec3(x0, y0, z0),
+      vec3(x0, y0, z1),
+      vec3(x0, y1, z1),
+      vec3(x0, y1, z0),
+      vec3(-1, 0, 0),
+      tile
+    );
+    self.tiled_face(
+      vec3(x0, y1, z1),
+      vec3(x1, y1, z1),
+      vec3(x1, y1, z0),
+      vec3(x0, y1, z0),
+      vec3(0, 1, 0),
+      tile
+    );
+    self.tiled_face(
+      vec3(x0, y0, z0),
+      vec3(x1, y0, z0),
+      vec3(x1, y0, z1),
+      vec3(x0, y0, z1),
+      vec3(0, -1, 0),
+      tile
+    );
+    self.tiled_face(
+      vec3(x0, y0, z1),
+      vec3(x1, y0, z1),
+      vec3(x1, y1, z1),
+      vec3(x0, y1, z1),
+      vec3(0, 0, 1),
+      tile
+    );
+    self.tiled_face(
+      vec3(x1, y0, z0),
+      vec3(x0, y0, z0),
+      vec3(x0, y1, z0),
+      vec3(x1, y1, z0),
+      vec3(0, 0, -1),
+      tile
+    );
+  }
+
   // True when joints move its vertices.
   pub skinned() flag {
     ret self.joints.len() > 0;
@@ -711,4 +786,17 @@ test "an eyeball looks along z with the iris's middle at the centre of its textu
   assert front.z() > 0.0125, "expected the cornea standing proud at the front";
   assert m.vertices.get(6) == 0.5 && m.vertices.get(7) == 0.5, "expected the front at the texture's centre";
   assert faces_its_normals(&m), "expected every triangle facing out";
+}
+
+test "a box faces outward, its sides tiled upright at their real size" {
+  MeshData m = mesh_new();
+  defer m.free();
+  m.box(vec3(0, 0, 0), vec3(4, 3, 2), 2);
+  assert m.vertex_count() == 24 && m.indices.len() == 36, "expected six faces";
+  assert faces_its_normals(&m), "expected every face outward";
+  // The +X face is 2 deep and 3 tall: 1 by 1.5 tiles, v from 1.5 at its
+  // bottom to 0 at its top.
+  assert m.vertices.get(6) == 0 && m.vertices.get(7) == 1.5, "expected the bottom corner a tile and a half down";
+  assert m.vertices.get(MESH_FLOATS + 6) == 1, "expected the face a tile across";
+  assert m.vertices.get(2 * MESH_FLOATS + 7) == 0, "expected the top at v 0";
 }
