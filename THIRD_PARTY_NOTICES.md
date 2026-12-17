@@ -44,6 +44,13 @@ It is licensed under the
 [Creative Commons Attribution 3.0 Unported License](https://creativecommons.org/licenses/by/3.0/legalcode),
 as `assets/models/lee-perry-smith/LICENSE.md` says.
 
+### ambientCG surfaces
+
+`scripts/fetch-assets.sh` downloads the colour, normal and roughness maps
+of five surfaces from [ambientCG](https://ambientcg.com): Bricks076C,
+Concrete034, Plaster001, Asphalt026C and PavingStones138, by Lennart
+Demes, under [CC0 1.0](https://creativecommons.org/publicdomain/zero/1.0/legalcode).
+
 ### Atkinson Hyperlegible
 
 `assets/fonts/atkinson/` holds the Atkinson Hyperlegible typeface,

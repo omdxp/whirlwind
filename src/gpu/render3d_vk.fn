@@ -252,6 +252,10 @@ pub compound GpuMaterial {
   f32[4] emissive;
   f32[4] params;
   f32[4] look;
+  // The base colour texture's mean linear colour, and in w the
+  // metal-roughness texture's mean metalness, for rays that shade what they
+  // meet without reading its textures; 1 for none.
+  f32[4] mean;
 }
 
 // A model on the GPU: its meshes, the images its materials read, its
@@ -280,6 +284,9 @@ compound MeshDraw {
   // the array path tracing reads, its normal map's scale, 1 when it has
   // one, and its look; all 0 for the plain textures.
   f32[4] textures;
+  // Its base colour texture's mean linear colour, 1 for none; 0 when
+  // unset.
+  f32[4] mean;
   InstanceData data;
   Vec3 center;
   f32 radius;
@@ -428,6 +435,8 @@ pub compound Render3D {
   Vec<u32> traced_layouts;
   Vec<num> traced_free;
   num traced_version;
+  // The version of the traced textures each frame slot's set points at.
+  num[2] frame_texture_versions;
   u64 plain_set;
   // Draws depth alone, from the light, into the shadow map.
   GpuPipeline shadow_pipe;
@@ -475,14 +484,19 @@ pub compound Render3D {
   f32 focal;
 }
 
+// The frame set's binding of every material's textures, as
+// `reflections.glsl` declares it.
+const u32 TRACED_TEXTURES_BINDING = 14;
+
 fun frame_descriptors(VkContext* c, Render3D* r) flag {
   // The frame's block, the shadow map, the instances, the point
   // lights, each cluster's light count and list, the kept shadow map, the
   // light probes, where rays are traced the scene's acceleration
   // structure in place of both shadow maps and what reflection rays meet
   // in it, the sky the atmosphere gives, the noise its clouds are made of,
-  // and the clouds as the camera sees them.
-  u32[14] kinds = [
+  // the clouds as the camera sees them, and where rays are traced every
+  // material's textures, for what their rays meet.
+  u32[15] kinds = [
     VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER,
     VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER,
     VK_DESCRIPTOR_TYPE_STORAGE_BUFFER,
@@ -497,11 +511,12 @@ fun frame_descriptors(VkContext* c, Render3D* r) flag {
     VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER,
     VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER,
     VK_DESCRIPTOR_TYPE_STORAGE_BUFFER,
+    VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER,
   ];
   u32 lit = VK_SHADER_STAGE_FRAGMENT_BIT | VK_SHADER_STAGE_COMPUTE_BIT;
   // The shadow maps and probes are read by the fog volume's compute pass
   // too.
-  u32[14] stages = [
+  u32[15] stages = [
     c.vertex_stages() | lit,
     lit,
     // Instances are read when shading from the visibility buffer too.
@@ -517,17 +532,24 @@ fun frame_descriptors(VkContext* c, Render3D* r) flag {
     lit,
     lit,
     lit,
+    lit,
   ];
-  // Every binding but the two only tracing uses.
-  VkDescriptorSetLayoutBinding[14] bindings;
+  // Every binding but the three only tracing uses.
+  VkDescriptorSetLayoutBinding[15] bindings;
   u32 binding_count = 0;
   u32 b = 0;
-  for b < 14 {
-    if c.traces() || (b != 8 && b != 9) {
+  for b < 15 {
+    if c.traces() || (b != 8 && b != 9 && b != TRACED_TEXTURES_BINDING) {
+      u32 count = 1;
+      if b == 7 {
+        count = 4;
+      } elif b == TRACED_TEXTURES_BINDING {
+        count = MAX_TRACED_TEXTURES as u32;
+      }
       bindings[binding_count] = VkDescriptorSetLayoutBinding{
         binding = b,
         descriptorType = kinds[b],
-        descriptorCount = b == 7 ? 4 : 1,
+        descriptorCount = count,
         stageFlags = stages[b],
       };
       binding_count += 1;
@@ -551,7 +573,7 @@ fun frame_descriptors(VkContext* c, Render3D* r) flag {
     },
     VkDescriptorPoolSize{
       kind = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER,
-      descriptorCount = (8 * sets) as u32,
+      descriptorCount = ((8 + (c.traces() ? MAX_TRACED_TEXTURES : 0)) * sets) as u32,
     },
     VkDescriptorPoolSize{
       kind = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER,
@@ -950,9 +972,13 @@ fun trace_probe_descriptors(VkContext* c, Render3D* r) flag {
 }
 
 // What a ray meeting a copy drawn with `data` and its material's
-// `textures` sees of its surface: its colour and metallic factor, what it
-// glows with and its roughness, and its textures.
-fun trace_surface(InstanceData* data, f32[4] textures) TraceSurface {
+// `textures`, its textures' means `mean` (colour, then metalness), sees of
+// its surface: its colour and metallic factor, what it glows with and its
+// roughness, its textures, and its colour and metalness with the
+// textures' means for rays that don't read textures. A draw with no
+// material leaves `mean` all 0.
+fun trace_surface(InstanceData* data, f32[4] textures, f32[4] mean) TraceSurface {
+  flag textured = mean[0] > 0 || mean[1] > 0 || mean[2] > 0 || mean[3] > 0;
   // Flowing water's emission holds its width and speed, not light.
   flag flowing = textures[3] == Look.Water.shader();
   ret TraceSurface{
@@ -965,6 +991,12 @@ fun trace_surface(InstanceData* data, f32[4] textures) TraceSurface {
     ],
     material = textures,
     look = data.look,
+    albedo = [
+      data.base[0] * (textured ? mean[0] : 1),
+      data.base[1] * (textured ? mean[1] : 1),
+      data.base[2] * (textured ? mean[2] : 1),
+      data.params[0] * (textured ? mean[3] : 1)
+    ],
   };
 }
 
@@ -1214,6 +1246,7 @@ pub fun render3d_new(VkContext* c) Result<Render3D*, str> {
     r.traced_layouts.push(VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
   }
   r.traced_version = 1;
+  r.frame_texture_versions = [0, 0];
   r.plain_set = r.material_set(
     [r.white.view, r.white.view, r.flat.view, r.white.view, r.white.view]
   );
@@ -1439,6 +1472,9 @@ impl Render3D {
   // Uploads `m` to the GPU.
   upload_gpu(MeshData* m) Result<GpuMesh, str> {
     VkContext* c = self.ctx;
+    if m.indices.len() == 0 {
+      ret .Err("a mesh has no triangles");
+    }
     let v = c.upload_buffer(
       m.vertices.data as raw*,
       (m.vertices.len() * 4) as u64,
@@ -1511,10 +1547,15 @@ impl Render3D {
   // The view of image `index` of `m` in `format`, decoded and uploaded the
   // first time it's asked for in that format; `fallback` when there is no
   // such image or it can't be decoded.
+  // The view of image `index` of `m` uploaded in `format`, uploaded on
+  // first use, or `fallback` for none. Its mean, linear, is kept in
+  // `means`, three floats an image: an sRGB image's from its colour.
+  // A linear image's from its values.
   image_view(
     Model* m,
     GpuModel* g,
     Vec<num>* uploaded,
+    Vec<f32>* means,
     num index,
     u32 format,
     u64 fallback
@@ -1534,6 +1575,29 @@ impl Render3D {
     }
     Image pixels = decoded.unwrap();
     defer pixels.free();
+    if pixels.width * pixels.height > 0 {
+      // Every seventh pixel is plenty for a mean.
+      flag srgb = format == VK_FORMAT_R8G8B8A8_SRGB;
+      f64[3] sum = [0, 0, 0];
+      num count = 0;
+      num p = 0;
+      for p < pixels.width * pixels.height {
+        u8* px = pixels.rgba.get_ptr(p * 4);
+        num c = 0;
+        for c < 3 {
+          f32 value = (px[c] as f32) / 255;
+          sum[c] += (srgb ? srgb_to_linear(value) : value) as f64;
+          c += 1;
+        }
+        count += 1;
+        p += 7;
+      }
+      num c = 0;
+      for c < 3 && count > 0 {
+        means.set(index * 3 + c, (sum[c] / (count as f64)) as f32);
+        c += 1;
+      }
+    }
     let made = self.ctx.upload_image(
       pixels.rgba.data,
       pixels.width,
@@ -1569,6 +1633,10 @@ impl Render3D {
     Vec<num> uploaded;
     uploaded.init(m.images.len() * 2);
     defer uploaded.free();
+    Vec<f32> means;
+    means.init(0);
+    means.resize(m.images.len() * 3, 1);
+    defer means.free();
     num i = 0;
     for i < m.images.len() * 2 {
       uploaded.push(-1);
@@ -1580,6 +1648,7 @@ impl Render3D {
         m,
         g,
         &uploaded,
+        &means,
         mm.base_texture,
         VK_FORMAT_R8G8B8A8_SRGB,
         self.white.view
@@ -1588,6 +1657,7 @@ impl Render3D {
         m,
         g,
         &uploaded,
+        &means,
         mm.metal_rough_texture,
         VK_FORMAT_R8G8B8A8_UNORM,
         self.white.view
@@ -1596,6 +1666,7 @@ impl Render3D {
         m,
         g,
         &uploaded,
+        &means,
         mm.normal_texture,
         VK_FORMAT_R8G8B8A8_UNORM,
         self.flat.view
@@ -1604,6 +1675,7 @@ impl Render3D {
         m,
         g,
         &uploaded,
+        &means,
         mm.emissive_texture,
         VK_FORMAT_R8G8B8A8_SRGB,
         self.white.view
@@ -1612,11 +1684,23 @@ impl Render3D {
         m,
         g,
         &uploaded,
+        &means,
         mm.sheen_texture,
         VK_FORMAT_R8G8B8A8_SRGB,
         self.white.view
       );
       u64[MATERIAL_TEXTURES] views = [base, mr, normal, emissive, sheen];
+      f32[4] mean = [1, 1, 1, 1];
+      if mm.base_texture >= 0 && mm.base_texture < m.images.len() {
+        num c = 0;
+        for c < 3 {
+          mean[c] = means.get(mm.base_texture * 3 + c);
+          c += 1;
+        }
+      }
+      if mm.metal_rough_texture >= 0 && mm.metal_rough_texture < m.images.len() {
+        mean[3] = means.get(mm.metal_rough_texture * 3 + 2);
+      }
       u64 set = self.material_set(views);
       if set == 0 {
         self.unload_gpu_model(g);
@@ -1630,6 +1714,7 @@ impl Render3D {
           emissive = [mm.emissive[0], mm.emissive[1], mm.emissive[2], mm.look.shader()],
           params = [mm.metallic, mm.roughness, mm.normal_scale, normal != self.flat.view ? 1 : 0],
           look = mm.look_params,
+          mean = mean,
         }
       );
     }
@@ -2289,6 +2374,15 @@ impl Render3D {
     VkContext* c = self.ctx;
     self.place_clouds();
     num slot = c.slot();
+    if c.traces() && self.frame_texture_versions[slot] != self.traced_version {
+      write_traced_textures(
+        c,
+        self.frame_sets[slot],
+        TRACED_TEXTURES_BINDING,
+        self.traced_textures()
+      );
+      self.frame_texture_versions[slot] = self.traced_version;
+    }
     u32 w = 0;
     u32 h = 0;
     self.render_size(&w, &h);
@@ -2530,6 +2624,17 @@ impl Render3D {
     ret changed;
   }
 
+  // Every material's textures as rays read them.
+  traced_textures() TracedTextures {
+    ret TracedTextures{
+      views = self.traced_views.data,
+      layouts = self.traced_layouts.data,
+      count = self.traced_views.len(),
+      sampler = self.sampler,
+      version = self.traced_version,
+    };
+  }
+
   // Records, in the compute pass being recorded, one more path a pixel,
   // started again when anything seen changed since last frame.
   pub record_reference_trace() {
@@ -2538,13 +2643,7 @@ impl Render3D {
     self.reference.record_trace(
       self.frame_sets[c.slot()],
       self.scene_changed(),
-      TracedTextures{
-        views = self.traced_views.data,
-        layouts = self.traced_layouts.data,
-        count = self.traced_views.len(),
-        sampler = self.sampler,
-        version = self.traced_version,
-      },
+      self.traced_textures(),
       self.aperture_metres(),
       self.focus
     );
@@ -2784,6 +2883,7 @@ impl Render3D {
       d.data.emissive = mat.emissive;
       d.data.params = mat.params;
       d.data.look = mat.look;
+      d.mean = mat.mean;
     } else {
       ModelMaterial plain = default_material();
       d.data.base = plain.color;
@@ -2913,15 +3013,23 @@ impl Render3D {
             triangle_count = m.index_count / 3,
           },
           &d.data.model[0],
-          trace_surface(&d.data, d.textures)
+          trace_surface(&d.data, d.textures, d.mean)
         );
         bent_slot += 1;
       } else {
-        self.accel.instance(m.blas, &d.data.model[0], trace_surface(&d.data, d.textures));
+        self.accel.instance(
+          m.blas,
+          &d.data.model[0],
+          trace_surface(&d.data, d.textures, d.mean)
+        );
       }
     }
     for v : self.virtual_draws {
-      self.accel.instance(v.mesh.blas, &v.data.model[0], trace_surface(&v.data, [0, 0, 0, 0]));
+      self.accel.instance(
+        v.mesh.blas,
+        &v.data.model[0],
+        trace_surface(&v.data, [0, 0, 0, 0], [0, 0, 0, 0])
+      );
     }
     if self.ocean_drawn {
       f32[16] placed;
@@ -2940,6 +3048,7 @@ impl Render3D {
           emissive = [0, 0, 0, OCEAN_WATER[3]],
           material = [self.sea_textures as f32, 0, 0, Look.Sea.shader()],
           look = [0, 0, 0, 0],
+          albedo = [OCEAN_WATER[0], OCEAN_WATER[1], OCEAN_WATER[2], 0],
         }
       );
     }

@@ -1,7 +1,8 @@
-// Reflections traced through the scene's acceleration structure: one ray
-// a pixel along a direction drawn from the surface's GGX lobe, a different
-// one each frame, which anti-aliasing's blend of frames turns into the
-// blur roughness gives. A ray that meets nothing sees the sky; one that
+// Reflections and diffuse light traced through the scene's acceleration
+// structure: one ray a pixel along a direction drawn from the surface's
+// GGX lobe, or by the cosine for its diffuse light, a different one each
+// frame, which anti-aliasing's blend of frames turns into the blur
+// roughness gives or the average a diffuse surface takes. A ray that meets nothing sees the sky; one that
 // meets a surface sees the light it gives back, as the light probes'
 // rays see it: its diffuse colour lit by the sun where a ray reaches the
 // sun from there and by the probes round it, what it glows with, and for
@@ -15,6 +16,9 @@
 layout(std430, set = 0, binding = 9) readonly buffer TracedSurfaces {
   TracedSurface traced_surfaces[];
 };
+
+// Every material's textures, as the path tracer reads them.
+layout(set = 0, binding = 14) uniform sampler2D ray_textures[TRACED_TEXTURES];
 
 layout(buffer_reference, std430, buffer_reference_align = 4) readonly buffer ReflectFloats {
   float v[];
@@ -30,6 +34,10 @@ const float TRACED_ROUGHNESS = 0.5;
 
 vec3 reflect_vertex(ReflectFloats vertices, uint v) {
   return vec3(vertices.v[v * 8u], vertices.v[v * 8u + 1u], vertices.v[v * 8u + 2u]);
+}
+
+vec2 reflect_uv(ReflectFloats vertices, uint v) {
+  return vec2(vertices.v[v * 8u + 6u], vertices.v[v * 8u + 7u]);
 }
 
 // How much the traced reflection counts at roughness `rough`, from 1 for
@@ -51,6 +59,142 @@ vec3 ggx_half(vec3 n, float rough, vec2 u) {
   return normalize(t * (cos(phi) * sin_t) + b * (sin(phi) * sin_t) + n * cos_t);
 }
 
+// What a ray from `origin` along `dir` meets: false where it meets
+// nothing, else the surface, where it was met and how far along, and its
+// own normal, taken to the world by the inverse transpose of its
+// instance's transform, facing back up the ray.
+bool traced_hit(vec3 origin, vec3 dir, out TracedSurface hit, out vec3 p, out vec3 nrm, out float dist, out vec2 uv, out float texels) {
+  rayQueryEXT q;
+  rayQueryInitializeEXT(q, scene, gl_RayFlagsOpaqueEXT, 0xFF, origin, 0.0, dir, 1e6);
+  while (rayQueryProceedEXT(q)) {
+  }
+  if (rayQueryGetIntersectionTypeEXT(q, true) == gl_RayQueryCommittedIntersectionNoneEXT) {
+    return false;
+  }
+  dist = rayQueryGetIntersectionTEXT(q, true);
+  hit = traced_surfaces[rayQueryGetIntersectionInstanceIdEXT(q, true)];
+  uint prim = rayQueryGetIntersectionPrimitiveIndexEXT(q, true);
+  ReflectIndices indices = ReflectIndices(hit.geometry.zw);
+  ReflectFloats vertices = ReflectFloats(hit.geometry.xy);
+  uint ia = indices.i[prim * 3u];
+  uint ib = indices.i[prim * 3u + 1u];
+  uint ic = indices.i[prim * 3u + 2u];
+  vec3 pa = reflect_vertex(vertices, ia);
+  vec3 pb = reflect_vertex(vertices, ib);
+  vec3 pc = reflect_vertex(vertices, ic);
+  vec2 ta = reflect_uv(vertices, ia);
+  vec2 tb = reflect_uv(vertices, ib);
+  vec2 tc = reflect_uv(vertices, ic);
+  vec2 bary = rayQueryGetIntersectionBarycentricsEXT(q, true);
+  uv = ta * (1.0 - bary.x - bary.y) + tb * bary.x + tc * bary.y;
+  // How many of a texture's widths the hit's texture coordinates move by
+  // a metre, from the triangle's area in each.
+  vec2 du = tb - ta;
+  vec2 dv = tc - ta;
+  float uv_area = abs(du.x * dv.y - du.y * dv.x);
+  float area = length(cross(pb - pa, pc - pa));
+  texels = sqrt(uv_area / max(area, 1e-12));
+  mat4x3 to_object = rayQueryGetIntersectionWorldToObjectEXT(q, true);
+  nrm = normalize(cross(pb - pa, pc - pa) * mat3(to_object));
+  if (dot(nrm, dir) > 0.0) {
+    nrm = -nrm;
+  }
+  p = origin + dir * dist;
+  return true;
+}
+
+// Texture `which` of a material's, the first at `first`, at `uv`, blurred
+// to what a pixel spans `dist` away where coordinates move `texels`
+// textures' widths a metre.
+vec4 ray_texture(uint first, uint which, vec2 uv, float dist, float texels) {
+  uint slot = min(first + which, TRACED_TEXTURES - 1u);
+  float size = float(textureSize(ray_textures[nonuniformEXT(slot)], 0).x);
+  float footprint = dist * 2.0 / frame.screen.y;
+  float lod = log2(max(footprint * texels * size, 1.0));
+  return textureLod(ray_textures[nonuniformEXT(slot)], uv, lod);
+}
+
+// The light surface `hit` gives back along `dir` from `p`, facing `nrm`,
+// `dist` from where it was seen, at texture coordinates `uv` moving
+// `texels` a metre, lit by the sun where a ray reaches it and from all
+// round by `around`, as a diffuse surface takes light. Its colour and
+// metalness are read from its textures, as the path tracer reads them;
+// the sea's slots hold its waves, so it takes its colour as it is.
+vec3 hit_light(TracedSurface hit, vec3 p, vec3 nrm, vec3 dir, float dist, vec2 uv, float texels, vec3 around) {
+  vec3 color = hit.albedo.rgb;
+  float metallic = hit.albedo.a;
+  if (abs(hit.material.w - 1.0) > 0.5) {
+    uint first = uint(hit.material.x);
+    color = hit.color.rgb * ray_texture(first, 0u, uv, dist, texels).rgb;
+    metallic = clamp(hit.color.a * ray_texture(first, 1u, uv, dist, texels).b, 0.0, 1.0);
+  }
+  vec3 diffuse = color * (1.0 - metallic);
+  vec3 sun = toward_sun();
+  float nl = max(dot(nrm, sun), 0.0);
+  // Off the surface by a little more the further away it is, as a float's
+  // precision there falls.
+  float reaches = nl > 0.0 ? sky_visible(p + nrm * max(1e-3, dist * 1e-4), sun, 0.0) * cloud_shadow(p) : 0.0;
+  vec3 mirrored = color * metallic * sky_color(reflect(dir, nrm));
+  return diffuse / 3.14159265 * frame.light_color.rgb * nl * reaches + diffuse * around + mirrored +
+    hit.emissive.rgb;
+}
+
+// The light from all round at `p`, facing `nrm`, as the probes have it
+// where they're on, the sky's otherwise.
+vec3 probes_around(vec3 p, vec3 nrm) {
+  vec3 around = sky_irradiance(nrm);
+  if (frame.gi_grid.w != 0) {
+    around = probes_light(p, nrm, around);
+  }
+  return around;
+}
+
+// A direction drawn by the cosine about `n` from `u1` and `u2`.
+vec3 cosine_dir(vec3 n, float u1, float u2) {
+  vec3 up = abs(n.y) < 0.999 ? vec3(0.0, 1.0, 0.0) : vec3(1.0, 0.0, 0.0);
+  vec3 t = normalize(cross(up, n));
+  vec3 b = cross(n, t);
+  float r = sqrt(u1);
+  float phi = 6.2831853 * u2;
+  return normalize(t * (r * cos(phi)) + b * (r * sin(phi)) + n * sqrt(max(0.0, 1.0 - u1)));
+}
+
+// The light arriving at `origin` from along `dir`: the sky, without the
+// sun's disk, where the ray meets nothing, else what the surface it meets
+// gives back toward it, lit from all round by the probes.
+vec3 traced_light(vec3 origin, vec3 dir) {
+  TracedSurface hit;
+  vec3 p;
+  vec3 nrm;
+  float dist;
+  vec2 uv;
+  float texels;
+  if (!traced_hit(origin, dir, hit, p, nrm, dist, uv, texels)) {
+    return sky_light(dir);
+  }
+  return hit_light(hit, p, nrm, dir, dist, uv, texels, probes_around(p, nrm));
+}
+
+// As `traced_light`, but what the ray meets is lit from all round by a
+// ray of its own, drawn by the cosine at `pixel` this frame, the probes
+// lighting what that one meets: what's close by and in shade stays as
+// dark as it is, where the probes nearby see more of the sky.
+vec3 traced_light_twice(vec3 origin, vec3 dir, vec2 pixel) {
+  TracedSurface hit;
+  vec3 p;
+  vec3 nrm;
+  float dist;
+  vec2 uv;
+  float texels;
+  if (!traced_hit(origin, dir, hit, p, nrm, dist, uv, texels)) {
+    return sky_light(dir);
+  }
+  float u1 = pixel_noise(pixel + vec2(91.0, 13.0), frame.trace.y);
+  float u2 = pixel_noise(pixel + vec2(7.0, 43.0), frame.trace.y);
+  vec3 around = traced_light(p + nrm * max(1e-3, dist * 1e-4), cosine_dir(nrm, u1, u2));
+  return hit_light(hit, p, nrm, dir, dist, uv, texels, around);
+}
+
 // The light reflected toward the eye along `v` from `world`, with shading
 // normal `n`, geometric normal `geometric` and roughness `rough`, seen by
 // one ray this frame at `pixel`.
@@ -65,44 +209,19 @@ vec3 traced_reflection(vec3 world, vec3 geometric, vec3 n, vec3 v, float rough, 
       return sky_irradiance(n);
     }
   }
-  vec3 origin = off_surface(world, geometric);
-  rayQueryEXT q;
-  rayQueryInitializeEXT(q, scene, gl_RayFlagsOpaqueEXT, 0xFF, origin, 0.0, dir, 1e6);
-  while (rayQueryProceedEXT(q)) {
+  return traced_light_twice(off_surface(world, geometric), dir, pixel);
+}
+
+// The light arriving at `world` from all round, facing `n` with geometric
+// normal `geometric`, as a diffuse surface takes it: one ray this frame at
+// `pixel`, drawn by the cosine about `n`, which anti-aliasing's blend of
+// frames averages. Its mean is the irradiance over pi.
+vec3 traced_diffuse(vec3 world, vec3 geometric, vec3 n, vec2 pixel) {
+  float u1 = pixel_noise(pixel + vec2(11.0, 71.0), frame.trace.y);
+  float u2 = pixel_noise(pixel + vec2(53.0, 29.0), frame.trace.y);
+  vec3 dir = cosine_dir(n, u1, u2);
+  if (dot(dir, geometric) <= 0.0) {
+    dir = geometric;
   }
-  if (rayQueryGetIntersectionTypeEXT(q, true) == gl_RayQueryCommittedIntersectionNoneEXT) {
-    // The sky without the sun's disk, which the surface's own specular
-    // gives.
-    return sky_light(dir);
-  }
-  float dist = rayQueryGetIntersectionTEXT(q, true);
-  TracedSurface hit = traced_surfaces[rayQueryGetIntersectionInstanceIdEXT(q, true)];
-  uint prim = rayQueryGetIntersectionPrimitiveIndexEXT(q, true);
-  ReflectIndices indices = ReflectIndices(hit.geometry.zw);
-  ReflectFloats vertices = ReflectFloats(hit.geometry.xy);
-  vec3 pa = reflect_vertex(vertices, indices.i[prim * 3u]);
-  vec3 pb = reflect_vertex(vertices, indices.i[prim * 3u + 1u]);
-  vec3 pc = reflect_vertex(vertices, indices.i[prim * 3u + 2u]);
-  // The triangle's own normal, taken to the world by the inverse transpose
-  // of its instance's transform, facing back up the ray.
-  mat4x3 to_object = rayQueryGetIntersectionWorldToObjectEXT(q, true);
-  vec3 nrm = normalize(cross(pb - pa, pc - pa) * mat3(to_object));
-  if (dot(nrm, dir) > 0.0) {
-    nrm = -nrm;
-  }
-  vec3 p = origin + dir * dist;
-  float metallic = hit.color.a;
-  vec3 diffuse = hit.color.rgb * (1.0 - metallic);
-  vec3 sun = toward_sun();
-  float nl = max(dot(nrm, sun), 0.0);
-  // Off the surface by a little more the further away it is, as a float's
-  // precision there falls.
-  float reaches = nl > 0.0 ? sky_visible(p + nrm * max(1e-3, dist * 1e-4), sun, 0.0) * cloud_shadow(p) : 0.0;
-  vec3 around = sky_irradiance(nrm);
-  if (frame.gi_grid.w != 0) {
-    around = probes_light(p, nrm, around);
-  }
-  vec3 mirrored = hit.color.rgb * metallic * sky_color(reflect(dir, nrm));
-  return diffuse / 3.14159265 * frame.light_color.rgb * nl * reaches + diffuse * around + mirrored +
-    hit.emissive.rgb;
+  return traced_light(off_surface(world, geometric), dir);
 }
