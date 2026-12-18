@@ -29,13 +29,16 @@
 // cell_size = 256
 //
 // A city grows from a seed, `size` metres across and centred on the
-// origin, its ground, streets and buildings solid; a `[[lot]]` changes
+// origin, its ground, streets and buildings solid, with as many cars and
+// people as it asks for; a `[[lot]]` changes
 // what the lot holding a point holds: "building", "park" or "empty", and
 // for a building its storeys and walls ("brick", "plaster" or "concrete"):
 //
 // [city]
 // seed = 7
 // size = 600
+// cars = 300
+// people = 800
 //
 // [[lot]]
 // at = [40, -25]
@@ -110,10 +113,13 @@ pub compound SceneTerrain {
   f32 cell_size;
 }
 
-// A city grown from `seed`, `size` metres across, centred on the origin.
+// A city grown from `seed`, `size` metres across, centred on the origin,
+// `cars` driving its streets and `people` walking its pavements.
 pub compound SceneCity {
   num seed;
   f32 size;
+  num cars;
+  num people;
 }
 
 // A hand edit to the city: the lot holding `x`, `z` holds `holds`
@@ -203,7 +209,7 @@ pub fun scene_new(str name) Scene {
   s.has_terrain = false;
   s.terrain = SceneTerrain{seed = 0, height = 0, scale = 1, octaves = 1, cells = 1, cell_size = 1};
   s.has_city = false;
-  s.city = SceneCity{seed = 7, size = 600};
+  s.city = SceneCity{seed = 7, size = 600, cars = 0, people = 0};
   s.lots.init(4);
   s.player = scene_player();
   ret s;
@@ -371,6 +377,12 @@ impl Scene {
       TomlTable t = toml_table_init(owned("city"));
       t.set(owned("seed"), .Int(self.city.seed));
       t.set(owned("size"), .Float(self.city.size as dec));
+      if self.city.cars > 0 {
+        t.set(owned("cars"), .Int(self.city.cars));
+      }
+      if self.city.people > 0 {
+        t.set(owned("people"), .Int(self.city.people));
+      }
       doc.add_table(t);
     }
     for l : self.lots {
@@ -693,7 +705,12 @@ pub fun scene_parse(str text, str origin) Result<Scene, str> {
     s.has_city = true;
     s.city = SceneCity{
       seed = t.get("seed").is_some() ? t.get("seed").unwrap().as_num().unwrap_or(7) as num : 7,
-      size = t.get("size").is_some() ? t.get("size").unwrap().as_num().unwrap_or(600) as f32 : 600
+      size = t.get("size").is_some() ? t.get("size").unwrap().as_num().unwrap_or(600) as f32 : 600,
+      cars = t.get("cars").is_some() ? max(t.get("cars").unwrap().as_num().unwrap_or(0) as num, 0) : 0,
+      people = t.get("people").is_some() ? max(
+        t.get("people").unwrap().as_num().unwrap_or(0) as num,
+        0
+      ) : 0
     };
     if s.city.size < 100 {
       s.free();
@@ -968,7 +985,7 @@ test "a scene's city and its lots write as TOML and read back the same" {
   Scene s = scene_new("city");
   defer s.free();
   s.has_city = true;
-  s.city = SceneCity{seed = 12, size = 800};
+  s.city = SceneCity{seed = 12, size = 800, cars = 40, people = 90};
   s.lots.push(
     SceneLot{x = 40, z = -25.5, holds = "building", storeys = 12, wall = "plaster"}
   );
@@ -980,6 +997,7 @@ test "a scene's city and its lots write as TOML and read back the same" {
   Scene r = back.unwrap();
   defer r.free();
   assert r.has_city && r.city.seed == 12 && r.city.size == 800, "expected the city kept";
+  assert r.city.cars == 40 && r.city.people == 90, "expected its cars and people kept";
   assert r.lots.len() == 2, "expected both lots";
   SceneLot a = r.lots.get(0);
   assert a.x == 40 && a.z == -25.5 && equals(a.holds, "building") && a.storeys == 12 &&
