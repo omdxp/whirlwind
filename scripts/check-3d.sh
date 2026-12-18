@@ -68,8 +68,8 @@ scene characters -frames 8 -shot characters.png
 
 # A city grown from a seed at golden hour, its street lit by what bounces
 # between the buildings, cells round the camera loaded in full.
-scene city -frames 64 -shot city.png
-scene city -frames 64 $fallback -shot city-fallback.png
+scene city -still -frames 64 -shot city.png
+scene city -still -frames 64 $fallback -shot city-fallback.png
 
 # Streamed ground flown over fast, so cells load and free; and walked.
 scene openworld -cooked fun-out/boulder.wwv -speed 600 -frames 32 -shot openworld.png
@@ -86,7 +86,7 @@ scene ocean -still -reference -frames 24 -shot ocean-reference.png
 scene world $lens -reference -frames 32 -shot camera-reference.png
 scene world -time 15 -clouds 0.9 -rain 0.8 -river -reference -frames 32 -shot rain-reference.png
 scene characters -reference -frames 32 -shot characters-reference.png
-scene city -reference -frames 256 -shot city-reference.png
+scene city -still -reference -frames 256 -shot city-reference.png
 
 "$ww" check picture *.png
 
@@ -111,7 +111,7 @@ same gi-fog.png gi-fog-fallback.png 0.08
 # The street's light traced a ray a pixel against the probes', and its
 # reflections traced against what was on screen and the reflection
 # probes down each street.
-same city.png city-fallback.png 0.15
+same city.png city-fallback.png 0.16
 
 # The drawn frames against the path-traced reference: the raster paths'
 # light where it should be. Golden hour against noon is the check telling

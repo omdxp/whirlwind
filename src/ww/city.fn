@@ -18,6 +18,8 @@ use ..whirlwind.cells;
 use ..whirlwind.jobs;
 use ..whirlwind.citygen;
 use ..whirlwind.city_view;
+use ..whirlwind.city_life;
+use ..whirlwind.traffic;
 use ..whirlwind.camera3d;
 use ..whirlwind.scene3d;
 use ..whirlwind.scene3d_host;
@@ -32,8 +34,9 @@ use std.c.mem;
 // How the scene runs: for `frames` frames, or until the window closes
 // when 0; `shot` saves the last frame; `uncapped` turns vsync off;
 // `profile` prints each render pass's time on the GPU; the sun where it
-// stands at `hour` on midsummer's day; `reference` path traces it; and
-// `seed` grows the city.
+// stands at `hour` on midsummer's day; `reference` path traces it;
+// `seed` grows the city; `cars` drive it and `people` walk it, held where
+// they are after a while when `still` is set, as the path tracer needs.
 pub compound CityOptions {
   num frames;
   str shot;
@@ -42,6 +45,9 @@ pub compound CityOptions {
   f32 hour;
   flag reference;
   u32 seed;
+  num cars;
+  num people;
+  flag still;
 }
 
 pub fun city_options() CityOptions {
@@ -52,7 +58,10 @@ pub fun city_options() CityOptions {
     profile = false,
     hour = 19.3,
     reference = false,
-    seed = 7
+    seed = 7,
+    cars = 5000,
+    people = 10000,
+    still = false
   };
 }
 
@@ -136,7 +145,7 @@ pub fun run_city(CityOptions o) CityStats {
   Street cross = plan.street_across(-450);
   // On the pavement, eye height, looking down the main street past the
   // crossing.
-  Vec3 eye = vec3(cross.at - 38, 1.7, main.at - main.half + 1.2);
+  Vec3 eye = vec3(cross.at - 38, 1.85, main.at - main.half - 0.3);
   Vec3 target = vec3(cross.at + 20, 4.5, main.at - main.half * 0.2);
   Vec3 ahead = (target - eye).normalize();
   Cam3D cam = cam3d(eye, atan2_f32(ahead.x(), -ahead.z()), asin_f32(ahead.y()));
@@ -148,6 +157,38 @@ pub fun run_city(CityOptions o) CityStats {
   // The camera stands still, so every cell round it is in from the first
   // frame.
   view.preload(viewers);
+  // Its traffic and people, twenty seconds on, so the lights have sorted
+  // the cars into queues and gaps.
+  let lived = city_life(r, plan, o.cars, o.people, o.seed as num);
+  if lived.is_err() {
+    view.free();
+    builders.free();
+    host.close();
+    stats.frames = NO_WINDOW;
+    stats.error = lived.unwrap_err();
+    ret stats;
+  }
+  CityLife* life = malloc(sizeof(CityLife));
+  defer free(life);
+  *life = lived.unwrap();
+  Vec<Vec3>* eyes = malloc(sizeof(Vec<Vec3>));
+  defer free(eyes);
+  eyes.init(1);
+  defer eyes.free();
+  eyes.push(eye);
+  // The camera, which cars stop for and people step round.
+  Vec<Obstacle>* camera = malloc(sizeof(Vec<Obstacle>));
+  defer free(camera);
+  camera.init(1);
+  defer camera.free();
+  camera.push(Obstacle{at = eye, radius = 0.5});
+  num warm = 0;
+  for warm < 600 {
+    life.step(1.0 / 30.0, eyes, camera);
+    warm += 1;
+  }
+  // A path-traced reference gathers while nothing moves.
+  flag held = o.still || o.reference;
   // The sun turned so the main street, along x, runs 35 degrees off its
   // bearing, the light raking along it: the same as turning the city,
   // with its streets kept square to the world's axes, as its reflection
@@ -188,13 +229,16 @@ pub fun run_city(CityOptions o) CityStats {
     }
   }
   let on_step = fun(f32 dt) {
-    _ = dt;
     view.update(viewers);
+    if !held {
+      life.step(dt, eyes, camera);
+    }
   };
   let on_draw = fun(f32 alpha) {
     _ = alpha;
     r.look(cam.view(), 0.9, gfx.width() / gfx.height(), 0.1, 2000, cam.position);
     view.draw();
+    life.draw(cam.position);
     str line1 = format("{num} fps on {str}", gfx.fps(), gfx.name());
     defer free(line1);
     str line2 = o.reference
@@ -213,6 +257,7 @@ pub fun run_city(CityOptions o) CityStats {
     print(passes);
     free(passes);
   }
+  life.free();
   view.free();
   builders.free();
   r.unload_model(looks);
