@@ -1,0 +1,164 @@
+// A scene's city drawn: its plan with the scene's edits made, a view
+// streaming its cells round a viewer, the workers building them, and the
+// city's materials. Kept in step with the scene as it's edited or
+// reloaded, rebuilding only what an edit changed.
+
+use vmath;
+use model;
+use cells;
+use jobs;
+use scene;
+use citygen;
+use city_view;
+use files;
+use scene3d;
+use scene3d_host;
+use std.vec;
+use std.result;
+use std.c.mem;
+
+// The size of the cells a scene's city streams in by, how far round the
+// viewer they load in full, in metres, and the threads that build them.
+const f32 SCENE_CITY_CELL = 100;
+const f32 SCENE_CITY_RADIUS = 250;
+const num SCENE_CITY_BUILDERS = 2;
+
+pub compound CityScene {
+  SceneRenderer* r;
+  // The city drawn, as the scene had it when its view opened; nil plan
+  // and view without one.
+  SceneCity drawn;
+  CityPlan* plan;
+  CityView* view;
+  JobSystem* workers;
+  // The city's materials, uploaded once the first city opens.
+  ModelId looks;
+  flag has_looks;
+  Vec<CellViewer> viewers;
+}
+
+// Nothing drawn yet, through `r`.
+pub fun city_scene(SceneRenderer* r) CityScene {
+  CityScene c;
+  memset(&c, 0, sizeof(CityScene));
+  c.r = r;
+  c.plan = nil;
+  c.view = nil;
+  c.workers = nil;
+  c.has_looks = false;
+  c.viewers.init(1);
+  c.viewers.push(CellViewer{x = 0, z = 0});
+  ret c;
+}
+
+impl CityScene {
+  // Whether a city is drawn.
+  pub on() flag {
+    ret self.view != nil;
+  }
+
+  // Closes the view and its plan, keeping the materials.
+  close() {
+    if self.view != nil {
+      self.view.free();
+      self.view = nil;
+    }
+    if self.plan != nil {
+      self.plan.free();
+      free(self.plan);
+      self.plan = nil;
+    }
+  }
+
+  // Draws `s`'s city from now on: none when it has none, the cells its
+  // edits changed built again, or a new view when its seed or size moved.
+  // Why it couldn't, or "".
+  pub sync(Scene* s) str {
+    if !s.has_city {
+      self.close();
+      ret "";
+    }
+    if !self.has_looks {
+      let found = city_materials(fun(str path) str {
+        ret shipped_file(path);
+      });
+      if found.is_err() {
+        ret found.unwrap_err();
+      }
+      Model m = found.unwrap();
+      defer m.free();
+      let up = self.r.upload_model(&m);
+      if up.is_err() {
+        ret up.unwrap_err();
+      }
+      self.looks = up.unwrap();
+      self.has_looks = true;
+    }
+    if self.workers == nil {
+      self.workers = job_system_new(SCENE_CITY_BUILDERS);
+    }
+    CityPlan* fresh = malloc(sizeof(CityPlan));
+    *fresh = scene_city_plan(s);
+    if self.view != nil && self.drawn.seed == s.city.seed && self.drawn.size == s.city.size {
+      self.view.refresh(fresh);
+      self.plan.free();
+      free(self.plan);
+      self.plan = fresh;
+      ret "";
+    }
+    self.close();
+    self.plan = fresh;
+    self.drawn = s.city;
+    let opened = city_view(
+      self.r,
+      self.plan,
+      self.looks,
+      SCENE_CITY_CELL,
+      SCENE_CITY_RADIUS,
+      self.workers
+    );
+    if opened.is_err() {
+      self.plan.free();
+      free(self.plan);
+      self.plan = nil;
+      ret opened.unwrap_err();
+    }
+    self.view = opened.unwrap();
+    ret "";
+  }
+
+  // Streams the cells round `at`, loading them in full before returning
+  // when `wait` is set, as a still view wants.
+  pub follow(Vec3 at, flag wait) {
+    if self.view == nil {
+      ret;
+    }
+    self.viewers.set(0, CellViewer{x = at.x(), z = at.z()});
+    if wait {
+      self.view.preload(&self.viewers);
+    } else {
+      self.view.update(&self.viewers);
+    }
+  }
+
+  // Queues the city to draw.
+  pub draw() {
+    if self.view != nil {
+      self.view.draw();
+    }
+  }
+
+  // Frees everything, the materials included.
+  pub free() {
+    self.close();
+    if self.workers != nil {
+      self.workers.free();
+      self.workers = nil;
+    }
+    if self.has_looks {
+      self.r.unload_model(self.looks);
+      self.has_looks = false;
+    }
+    self.viewers.free();
+  }
+}

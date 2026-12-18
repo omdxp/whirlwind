@@ -28,6 +28,7 @@ use scene;
 use level;
 use avatar;
 use props;
+use city_scene;
 use animation;
 use scene3d;
 use scene3d_host;
@@ -112,9 +113,12 @@ pub compound Game {
   str title;
   Gfx gfx;
   SceneRenderer* renderer;
-  // The models the scene's props show.
+  // The models the scene's props show, and its city.
   PropModels props;
+  CityScene city;
   PhysicsEngine* physics;
+  // How many bodies the physics world was opened with room for.
+  num body_room;
   // The scene as last loaded, and where it's read from.
   Scene scene;
   str scene_path;
@@ -310,6 +314,11 @@ impl Game {
     self.reload_error = "";
     self.reloads += 1;
     Scene fresh = next.unwrap();
+    if 4096 + city_room(&fresh) > self.body_room {
+      self.reload_error = "the city grew past the room physics opened with; restart the game to play it";
+      fresh.free();
+      ret;
+    }
     flag new_look = !same_look(&self.scene.player, &fresh.player);
     clear_level(self.physics, &self.level);
     self.scene.free();
@@ -320,6 +329,10 @@ impl Game {
     str missing = self.props.load(&self.scene);
     if len(missing) > 0 {
       self.reload_error = missing;
+    }
+    str city = self.city.sync(&self.scene);
+    if len(city) > 0 {
+      self.reload_error = city;
     }
     if new_look {
       self.free_avatar();
@@ -599,6 +612,10 @@ impl Game {
       }
     }
     self.props.draw(&self.scene);
+    // The first frame waits for the city round the player, so it starts
+    // in a city rather than among boxes.
+    self.city.follow(feet, self.frames == 0);
+    self.city.draw();
     level.end();
     Vec3 heading = vec3(self.player.velocity.x(), 0, self.player.velocity.z());
     if heading.length() > 0.2 {
@@ -674,7 +691,7 @@ fun open_net(Game* g, NetPlay net) str {
   u8[32] pin;
   if net.mode == .Host {
     g.server_world = malloc(sizeof(PhysicsEngine));
-    str failed = physics_open(g.server_world, 4096);
+    str failed = physics_open(g.server_world, 4096 + city_room(&g.scene));
     if len(failed) > 0 {
       free(g.server_world);
       g.server_world = nil;
@@ -816,9 +833,10 @@ pub fun game_play(GameDesc* d, Gameplay play, NetPlay net, RunOptions run) GameS
   g.notes.init(4);
   defer g.notes.free();
   defer g.clear_notes();
+  g.body_room = 4096 + city_room(&g.scene);
   if net.mode == .Solo {
     g.physics = malloc(sizeof(PhysicsEngine));
-    str failed = physics_open(g.physics, 4096);
+    str failed = physics_open(g.physics, g.body_room);
     if len(failed) > 0 {
       free(g.physics);
       stats.frames = NO_WINDOW;
@@ -884,6 +902,14 @@ pub fun game_play(GameDesc* d, Gameplay play, NetPlay net, RunOptions run) GameS
   if len(missing) > 0 {
     stats.frames = NO_WINDOW;
     stats.error = missing;
+    ret stats;
+  }
+  g.city = city_scene(g.renderer);
+  defer g.city.free();
+  str no_city = g.city.sync(&g.scene);
+  if len(no_city) > 0 {
+    stats.frames = NO_WINDOW;
+    stats.error = no_city;
     ret stats;
   }
   str look = g.load_avatar();
@@ -956,7 +982,7 @@ pub fun game_serve(GameDesc* d, NetPlay net, f64 seconds) num {
   defer scene.free();
   PhysicsEngine* world = malloc(sizeof(PhysicsEngine));
   defer free(world);
-  str failed = physics_open(world, 4096);
+  str failed = physics_open(world, 4096 + city_room(&scene));
   if len(failed) > 0 {
     log_now(log.error_r("could not start physics").str_field("why", failed));
     ret 1;

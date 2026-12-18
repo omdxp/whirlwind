@@ -1,11 +1,13 @@
 // A scene's boxes in a physics world: each a body, still or one that can be
 // shoved, kept with what it takes to draw it, and room to read where each
-// is every frame. A solid prop stands in it as a still box no one sees.
+// is every frame. A solid prop stands in it as a still box no one sees,
+// and so does a city's ground, every pavement, building and tree trunk.
 
 use vmath;
 use physics;
 use scene;
 use props;
+use citygen;
 use physics_host;
 use std.vec;
 use std.math;
@@ -24,7 +26,8 @@ pub compound Block {
 }
 
 // Adds every box of `scene` to the world, and to `level` to draw, in the
-// scene's order, then a still box for each solid prop.
+// scene's order, then a still box for each solid prop, then the city's
+// still boxes when it has one.
 pub fun build_scene(PhysicsEngine* p, Scene* scene, Vec<Block>* level) {
   for b : scene.boxes {
     Vec3 half = b.size.scale(0.5);
@@ -66,6 +69,58 @@ pub fun build_scene(PhysicsEngine* p, Scene* scene, Vec<Block>* level) {
       }
     );
   }
+  Vec<BodyDesc> city;
+  city.init(1024);
+  defer city.free();
+  city_bodies(scene, &city);
+  for d : city {
+    Vec3 half = vec3_splat(0);
+    fit d.collider {
+      .Box(h) -> { half = h; }
+      _ -> {}
+    }
+    level.push(
+      Block{
+        body = p.add(d),
+        half = half,
+        color = vec3_splat(0),
+        metallic = 0,
+        roughness = 1,
+        moves = false,
+        shown = false
+      }
+    );
+  }
+}
+
+// The still boxes of `scene`'s city into `out`: its ground, pavements,
+// buildings and tree trunks; none without a city.
+pub fun city_bodies(Scene* scene, Vec<BodyDesc>* out) {
+  if !scene.has_city {
+    ret;
+  }
+  CityPlan plan = scene_city_plan(scene);
+  defer plan.free();
+  Vec<CityBox> boxes;
+  boxes.init(1024);
+  defer boxes.free();
+  plan.boxes(&boxes);
+  for b : boxes {
+    Vec3 half = (b.hi - b.lo).scale(0.5);
+    BodyDesc d = body_desc(.Box(half), b.lo + half, .Static);
+    d.friction = 0.8;
+    out.push(d);
+  }
+}
+
+// How many bodies `scene`'s city adds to a physics world, for opening one
+// with room for them, with room to grow should its edits add more.
+pub fun city_room(Scene* scene) num {
+  Vec<BodyDesc> city;
+  city.init(1024);
+  defer city.free();
+  city_bodies(scene, &city);
+  ret city.len() * 2;
 }
 
 // The still box each solid prop of `scene` stands in, its model's bounds
@@ -170,4 +225,27 @@ test "a solid prop stands in the world as a still box the size of its model" {
   assert abs(half.y() * 2 - (hi.y() - lo.y()) * 0.5) < 0.001, "expected the box as tall as the scaled model";
   assert d.motion == .Static &&
     abs(d.position.x() - (4 + (lo.x() + hi.x()) * 0.25)) < 0.001, "expected a still box where the model is";
+}
+
+test "a scene's city stands in the world as still boxes, its ground first" {
+  Scene s = scene_new("city");
+  defer s.free();
+  Vec<BodyDesc> none;
+  none.init(4);
+  defer none.free();
+  city_bodies(&s, &none);
+  assert none.len() == 0 && city_room(&s) == 0, "expected no bodies without a city";
+  s.has_city = true;
+  s.city = SceneCity{seed = 2, size = 300};
+  Vec<BodyDesc> bodies;
+  bodies.init(256);
+  defer bodies.free();
+  city_bodies(&s, &bodies);
+  assert bodies.len() > 50, "expected the city's ground, pavements, buildings and trunks";
+  BodyDesc ground = bodies.get(0);
+  assert ground.motion == .Static && ground.position.y() < 0, "expected still ground under the streets";
+  assert city_room(&s) >= bodies.len(), "expected room for every body";
+  for d : bodies {
+    assert d.motion == .Static, "expected every body of the city still";
+  }
 }
