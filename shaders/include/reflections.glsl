@@ -117,16 +117,18 @@ vec4 ray_texture(uint first, uint which, vec2 uv, float dist, float texels) {
 // The light surface `hit` gives back along `dir` from `p`, facing `nrm`,
 // `dist` from where it was seen, at texture coordinates `uv` moving
 // `texels` a metre, lit by the sun where a ray reaches it and from all
-// round by `around`, as a diffuse surface takes light. Its colour and
-// metalness are read from its textures, as the path tracer reads them;
-// the sea's slots hold its waves, so it takes its colour as it is.
+// round by `around`, as a diffuse surface takes light. Its colour,
+// metalness and glow are read from its textures, as the path tracer reads
+// them; the sea's slots hold its waves, so it takes its colour as it is.
 vec3 hit_light(TracedSurface hit, vec3 p, vec3 nrm, vec3 dir, float dist, vec2 uv, float texels, vec3 around) {
   vec3 color = hit.albedo.rgb;
   float metallic = hit.albedo.a;
+  vec3 glow = hit.glow.rgb;
   if (abs(hit.material.w - 1.0) > 0.5) {
     uint first = uint(hit.material.x);
     color = hit.color.rgb * ray_texture(first, 0u, uv, dist, texels).rgb;
     metallic = clamp(hit.color.a * ray_texture(first, 1u, uv, dist, texels).b, 0.0, 1.0);
+    glow = hit.emissive.rgb * ray_texture(first, 3u, uv, dist, texels).rgb;
   }
   vec3 diffuse = color * (1.0 - metallic);
   vec3 sun = toward_sun();
@@ -135,8 +137,7 @@ vec3 hit_light(TracedSurface hit, vec3 p, vec3 nrm, vec3 dir, float dist, vec2 u
   // precision there falls.
   float reaches = nl > 0.0 ? sky_visible(p + nrm * max(1e-3, dist * 1e-4), sun, 0.0) * cloud_shadow(p) : 0.0;
   vec3 mirrored = color * metallic * sky_color(reflect(dir, nrm));
-  return diffuse / 3.14159265 * frame.light_color.rgb * nl * reaches + diffuse * around + mirrored +
-    hit.emissive.rgb;
+  return diffuse / 3.14159265 * frame.light_color.rgb * nl * reaches + diffuse * around + mirrored + glow;
 }
 
 // The light from all round at `p`, facing `nrm`, as the probes have it
