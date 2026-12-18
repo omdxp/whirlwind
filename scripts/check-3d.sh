@@ -94,8 +94,9 @@ scene city -reference -frames 32 -shot city-reference.png
 # against traced shadows, the index expansion against the visibility
 # buffer and mesh shaders; probes drawn as cube faces gather a little
 # differently from traced ones. Polished steel isn't compared, its
-# fallback reflecting only the sky.
-same world.png world-fallback.png 0.01
+# fallback reflecting only the sky. The world's rough ground reflects
+# what's round it where rays are traced, the sky's estimate elsewhere.
+same world.png world-fallback.png 0.02
 same clouds.png clouds-fallback.png 0.01
 same lights.png lights-fallback.png 0.01
 same dense.png dense-expanded.png 0.01
