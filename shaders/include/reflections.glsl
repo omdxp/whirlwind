@@ -28,10 +28,6 @@ layout(buffer_reference, std430, buffer_reference_align = 4) readonly buffer Ref
   uint i[];
 };
 
-// Surfaces this rough or smoother trace their reflections; rougher ones
-// keep the sky's estimate, the two blended over the last stretch.
-const float TRACED_ROUGHNESS = 0.5;
-
 vec3 reflect_vertex(ReflectFloats vertices, uint v) {
   return vec3(vertices.v[v * 8u], vertices.v[v * 8u + 1u], vertices.v[v * 8u + 2u]);
 }
@@ -40,23 +36,24 @@ vec2 reflect_uv(ReflectFloats vertices, uint v) {
   return vec2(vertices.v[v * 8u + 6u], vertices.v[v * 8u + 7u]);
 }
 
-// How much the traced reflection counts at roughness `rough`, from 1 for
-// a mirror down to 0 past TRACED_ROUGHNESS.
-float traced_share(float rough) {
-  return 1.0 - smoothstep(TRACED_ROUGHNESS * 0.7, TRACED_ROUGHNESS, rough);
-}
-
-// A half-way vector drawn from the GGX distribution of normals about `n`
-// for roughness `rough`, by two numbers from 0 to 1.
-vec3 ggx_half(vec3 n, float rough, vec2 u) {
+// A half-way vector drawn from the GGX normals about `n` that face `v`,
+// for roughness `rough`, by two numbers from 0 to 1: so few reflect `v`
+// under the surface, even seen edge on, that the mirror can stand in for
+// those. Dupuy and Benyoub, "Sampling Visible GGX Normals with Spherical
+// Caps", 2023.
+vec3 ggx_visible_half(vec3 n, vec3 v, float rough, vec2 u) {
   float a = rough * rough;
-  float phi = 2.0 * 3.14159265 * u.x;
-  float cos_t = sqrt((1.0 - u.y) / (1.0 + (a * a - 1.0) * u.y));
-  float sin_t = sqrt(max(0.0, 1.0 - cos_t * cos_t));
   vec3 up = abs(n.y) < 0.999 ? vec3(0.0, 1.0, 0.0) : vec3(1.0, 0.0, 0.0);
   vec3 t = normalize(cross(up, n));
   vec3 b = cross(n, t);
-  return normalize(t * (cos(phi) * sin_t) + b * (sin(phi) * sin_t) + n * cos_t);
+  vec3 local_v = vec3(dot(v, t), dot(v, b), dot(v, n));
+  vec3 stretched = normalize(vec3(local_v.xy * a, max(local_v.z, 1e-4)));
+  float phi = 2.0 * 3.14159265 * u.x;
+  float z = (1.0 - u.y) * (1.0 + stretched.z) - stretched.z;
+  float sin_t = sqrt(clamp(1.0 - z * z, 0.0, 1.0));
+  vec3 cap = vec3(sin_t * cos(phi), sin_t * sin(phi), z) + stretched;
+  vec3 h = normalize(vec3(cap.xy * a, max(cap.z, 0.0)));
+  return normalize(t * h.x + b * h.y + n * h.z);
 }
 
 // What a ray from `origin` along `dir` meets: false where it meets
@@ -117,16 +114,18 @@ vec4 ray_texture(uint first, uint which, vec2 uv, float dist, float texels) {
 // The light surface `hit` gives back along `dir` from `p`, facing `nrm`,
 // `dist` from where it was seen, at texture coordinates `uv` moving
 // `texels` a metre, lit by the sun where a ray reaches it and from all
-// round by `around`, as a diffuse surface takes light. Its colour and
-// metalness are read from its textures, as the path tracer reads them;
-// the sea's slots hold its waves, so it takes its colour as it is.
+// round by `around`, as a diffuse surface takes light. Its colour,
+// metalness and glow are read from its textures, as the path tracer reads
+// them; the sea's slots hold its waves, so it takes its colour as it is.
 vec3 hit_light(TracedSurface hit, vec3 p, vec3 nrm, vec3 dir, float dist, vec2 uv, float texels, vec3 around) {
   vec3 color = hit.albedo.rgb;
   float metallic = hit.albedo.a;
+  vec3 glow = hit.glow.rgb;
   if (abs(hit.material.w - 1.0) > 0.5) {
     uint first = uint(hit.material.x);
     color = hit.color.rgb * ray_texture(first, 0u, uv, dist, texels).rgb;
     metallic = clamp(hit.color.a * ray_texture(first, 1u, uv, dist, texels).b, 0.0, 1.0);
+    glow = hit.emissive.rgb * ray_texture(first, 3u, uv, dist, texels).rgb;
   }
   vec3 diffuse = color * (1.0 - metallic);
   vec3 sun = toward_sun();
@@ -135,8 +134,7 @@ vec3 hit_light(TracedSurface hit, vec3 p, vec3 nrm, vec3 dir, float dist, vec2 u
   // precision there falls.
   float reaches = nl > 0.0 ? sky_visible(p + nrm * max(1e-3, dist * 1e-4), sun, 0.0) * cloud_shadow(p) : 0.0;
   vec3 mirrored = color * metallic * sky_color(reflect(dir, nrm));
-  return diffuse / 3.14159265 * frame.light_color.rgb * nl * reaches + diffuse * around + mirrored +
-    hit.emissive.rgb;
+  return diffuse / 3.14159265 * frame.light_color.rgb * nl * reaches + diffuse * around + mirrored + glow;
 }
 
 // The light from all round at `p`, facing `nrm`, as the probes have it
@@ -200,7 +198,7 @@ vec3 traced_light_twice(vec3 origin, vec3 dir, vec2 pixel) {
 // one ray this frame at `pixel`.
 vec3 traced_reflection(vec3 world, vec3 geometric, vec3 n, vec3 v, float rough, vec2 pixel) {
   vec2 u = vec2(pixel_noise(pixel, frame.trace.y), pixel_noise(pixel + vec2(37.0, 17.0), frame.trace.y));
-  vec3 h = ggx_half(n, rough, u);
+  vec3 h = ggx_visible_half(n, v, rough, u);
   vec3 dir = reflect(-v, h);
   // A direction drawn under the surface is no reflection: take the mirror.
   if (dot(dir, geometric) <= 0.0) {

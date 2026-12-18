@@ -42,15 +42,18 @@ pub compound BlasInput {
 
 // What a ray meeting a copy sees of its surface: its diffuse colour with,
 // in the fourth, how metallic it is, and what it glows with, both linear,
-// with its roughness in the fourth; and its material's textures, the first
-// of its four in the array path tracing reads, its normal map's scale, and
-// 1 when it has one.
+// with its roughness in the fourth; its material's textures, the first of
+// its five in the array path tracing reads, its normal map's scale, and 1
+// when it has one; the parameters of its look; and its colour and
+// metalness, and its glow, with its textures' means, for rays that don't
+// read textures.
 pub compound TraceSurface {
   f32[4] color;
   f32[4] emissive;
   f32[4] material;
   f32[4] look;
   f32[4] albedo;
+  f32[4] glow;
 }
 
 // A copy's surface and where its triangles are, as rays read it from the
@@ -63,6 +66,7 @@ compound TraceInstance {
   f32[4] material;
   f32[4] look;
   f32[4] albedo;
+  f32[4] glow;
 }
 
 fun trace_instance(TraceSurface surface, BlasInput input) TraceInstance {
@@ -78,6 +82,7 @@ fun trace_instance(TraceSurface surface, BlasInput input) TraceInstance {
     material = surface.material,
     look = surface.look,
     albedo = surface.albedo,
+    glow = surface.glow,
   };
 }
 
@@ -925,9 +930,9 @@ test "an instance's transform is its model matrix's first three rows" {
 }
 
 test "what rays read of an instance is laid out as the shaders declare it, its addresses split in two" {
-  // std430: two vec4s, a uvec4 and three vec4s, as `traced.glsl` has
+  // std430: two vec4s, a uvec4 and four vec4s, as `traced.glsl` has
   // them.
-  assert sizeof(TraceInstance) == 96, "expected 96 bytes an instance";
+  assert sizeof(TraceInstance) == 112, "expected 112 bytes an instance";
   TraceSurface s = TraceSurface{
     color = [0.5, 0.25, 0.125, 1],
     emissive = [1, 2, 3, 0],

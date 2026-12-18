@@ -306,6 +306,23 @@ vec4 shade_surface(Surface s) {
   float a004 = min(rr.x * rr.x, exp2(-9.28 * nv)) * rr.x + rr.y;
   vec2 env_brdf = vec2(-1.04, 1.04) * a004 + rr.zw;
   vec3 reflected = reflect(-v, n);
+  // Light from all round: the probes' where they're on and captured, the
+  // sky's otherwise.
+  vec3 around = sky_irradiance(n);
+  if (frame.gi_grid.w != 0) {
+    around = probes_light(s.world, n, around);
+  }
+#ifdef RAY_QUERY
+  // Where rays are traced, what a surface reflects is what's there,
+  // however rough: the sky's estimate below can't tell a street walled
+  // off at its end from one open to the horizon.
+  vec3 env = traced_reflection(s.world, geometric, n, v, rough, s.pixel);
+  if (frame.gi_grid.w != 0) {
+    // What's really round this pixel: a ray a frame, the probes lighting
+    // what it meets.
+    around = traced_diffuse(s.world, geometric, n, s.pixel);
+  }
+#else
   // The sky without the sun's disk, whose light the sun's own specular
   // above already gives.
   vec3 env = mix(sky_light_rough(reflected, rough), sky_irradiance(reflected), rough * rough);
@@ -321,37 +338,19 @@ vec4 shade_surface(Surface s) {
     float occlusion = clamp(pow(nv + visible, exp2(-16.0 * rough - 1.0)) - 1.0 + visible, 0.0, 1.0);
     env *= occlusion;
   }
-#ifdef RAY_QUERY
-  // Where rays are traced, what a smooth surface reflects is what's there.
-  float share = traced_share(rough);
-  if (share > 0.0) {
-    env = mix(env, traced_reflection(s.world, geometric, n, v, rough, s.pixel), share);
-  }
-#else
-  // Elsewhere, what the reflection probe round it saw, then over that
-  // what it reflects that was on screen last frame; not on the sea, whose
-  // own waves a march from them keeps meeting.
-  float share = 1.0 - smoothstep(0.35, 0.5, rough);
-  if (share > 0.0 && frame.light_info.y == 0u && !look_is(kind, LOOK_SEA)) {
+  // Over that, what the reflection probe round it saw, however rough, and
+  // on a smooth surface what it reflects that was on screen last frame;
+  // not on the sea, whose own waves a march from them keeps meeting.
+  if (frame.light_info.y == 0u && !look_is(kind, LOOK_SEA)) {
     vec4 boxed = reflection_probe(s.world, reflected, rough);
-    env = mix(env, boxed.rgb, boxed.a * share);
-    if (frame.trace.w > 0.5) {
+    env = mix(env, boxed.rgb, boxed.a);
+    float share = 1.0 - smoothstep(0.35, 0.5, rough);
+    if (share > 0.0 && frame.trace.w > 0.5) {
       vec4 seen_there = screen_reflection(s.world, reflected);
       env = mix(env, seen_there.rgb, seen_there.a * share);
     }
   }
 #endif
-  // Light from all round: the probes' where they're on and captured, the
-  // sky's otherwise.
-  vec3 around = sky_irradiance(n);
-  if (frame.gi_grid.w != 0) {
-    around = probes_light(s.world, n, around);
-#ifdef RAY_QUERY
-    // Where rays are traced, what's really round this pixel: a ray a
-    // frame, the probes lighting what it meets.
-    around = traced_diffuse(s.world, geometric, n, s.pixel);
-#endif
-  }
   // The sheen's own share of the light from all round, broad as its lobe
   // is, over what it leaves of the layer beneath.
   // What the surface reflects of its surroundings is taken off what it

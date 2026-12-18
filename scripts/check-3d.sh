@@ -66,8 +66,8 @@ scene ocean -wind 16 -time 18.5 -clouds 0.5 -frames 24 -shot ocean-storm.png
 # its hair is millions of triangles for software Vulkan to draw.
 scene characters -frames 8 -shot characters.png
 
-# A city block at golden hour, its street lit by what bounces between
-# the buildings.
+# A city grown from a seed at golden hour, its street lit by what bounces
+# between the buildings, cells round the camera loaded in full.
 scene city -frames 64 -shot city.png
 scene city -frames 64 $fallback -shot city-fallback.png
 
@@ -86,7 +86,7 @@ scene ocean -still -reference -frames 24 -shot ocean-reference.png
 scene world $lens -reference -frames 32 -shot camera-reference.png
 scene world -time 15 -clouds 0.9 -rain 0.8 -river -reference -frames 32 -shot rain-reference.png
 scene characters -reference -frames 32 -shot characters-reference.png
-scene city -reference -frames 32 -shot city-reference.png
+scene city -reference -frames 64 -shot city-reference.png
 
 "$ww" check picture *.png
 
@@ -94,8 +94,9 @@ scene city -reference -frames 32 -shot city-reference.png
 # against traced shadows, the index expansion against the visibility
 # buffer and mesh shaders; probes drawn as cube faces gather a little
 # differently from traced ones. Polished steel isn't compared, its
-# fallback reflecting only the sky.
-same world.png world-fallback.png 0.01
+# fallback reflecting only the sky. The world's rough ground reflects
+# what's round it where rays are traced, the sky's estimate elsewhere.
+same world.png world-fallback.png 0.02
 same clouds.png clouds-fallback.png 0.01
 same lights.png lights-fallback.png 0.01
 same dense.png dense-expanded.png 0.01
@@ -110,7 +111,7 @@ same gi-fog.png gi-fog-fallback.png 0.08
 # The street's light traced a ray a pixel against the probes', and its
 # reflections traced against what was on screen and the reflection
 # probes down each street.
-same city.png city-fallback.png 0.15
+same city.png city-fallback.png 0.16
 
 # The drawn frames against the path-traced reference: the raster paths'
 # light where it should be. Golden hour against noon is the check telling
@@ -127,7 +128,7 @@ same camera.png camera-reference.png 0.05
 # light bled through its surface where it's drawn and walked under it
 # where it's traced.
 same characters.png characters-reference.png 0.05
-# A city block at golden hour, lit mostly by what bounces between its
+# The city at golden hour, lit mostly by what bounces between its
 # buildings.
 same city.png city-reference.png 0.1
 same rain.png rain-reference.png 0.1
