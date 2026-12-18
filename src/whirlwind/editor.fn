@@ -2,8 +2,9 @@
 // player starts and the stops of its tour picked with the mouse and moved,
 // turned and sized by a gizmo or typed into an inspector; boxes added,
 // copied and deleted; the player's look chosen from the models under
-// `assets/`; every change undoable; the file saved, and the game played
-// from it. A game running from the same file rebuilds its level each time
+// `assets/`; a city's lots made buildings, parks or empty and its
+// buildings raised or rebuilt; every change undoable; the file saved, and
+// the game played from it. A game running from the same file rebuilds its level each time
 // it's saved, so the two can sit side by side.
 
 use types;
@@ -22,6 +23,8 @@ use animation;
 use mesh;
 use ui;
 use gizmo;
+use citygen;
+use city_scene;
 use std.vec;
 use std.string;
 use std.math;
@@ -32,7 +35,8 @@ use std.process;
 use std.c.mem;
 
 // What can be picked: nothing, where the player starts, a box, a placed
-// model, a stop on the tour, or a marker.
+// model, a stop on the tour, a marker, or a lot of the city (its index in
+// the city's plan).
 pub enum PickKind {
   None,
   Spawn,
@@ -40,6 +44,7 @@ pub enum PickKind {
   Prop,
   Stop,
   Marker,
+  Lot,
 }
 
 pub compound Pick {
@@ -313,6 +318,49 @@ impl EditDoc {
     self.settle();
   }
 
+  // The hand edit to lot `lot` of `plan`, this scene's city's plan, or -1
+  // when it's as the city grew it.
+  pub lot_edit(CityPlan* plan, num lot) num {
+    num i = 0;
+    for i < self.scene.lots.len() {
+      SceneLot e = self.scene.lots.get(i);
+      if plan.lot_at(e.x, e.z) == lot {
+        ret i;
+      }
+      i += 1;
+    }
+    ret -1;
+  }
+
+  // Makes lot `lot` of `plan` hold `holds`, a building there `storeys`
+  // high with walls of `wall`, as a hand edit at its middle.
+  pub edit_lot(CityPlan* plan, num lot, LotUse holds, num storeys, CityMaterial wall) {
+    self.change();
+    Lot l = plan.lots.get(lot);
+    SceneLot e = SceneLot{
+      x = (l.x0 + l.x1) / 2,
+      z = (l.z0 + l.z1) / 2,
+      holds = lot_holds_name(holds),
+      storeys = storeys,
+      wall = lot_wall_name(wall)
+    };
+    num at = self.lot_edit(plan, lot);
+    if at >= 0 {
+      self.scene.lots.set(at, e);
+    } else {
+      self.scene.lots.push(e);
+    }
+  }
+
+  // Puts lot `lot` of `plan` back as the city grew it.
+  pub regrow_lot(CityPlan* plan, num lot) {
+    num at = self.lot_edit(plan, lot);
+    if at >= 0 {
+      self.change();
+      _ = self.scene.lots.remove_at(at);
+    }
+  }
+
   pub free() {
     self.scene.free();
     free(self.settled);
@@ -328,6 +376,31 @@ impl EditDoc {
   }
 }
 
+// What of `s` its city is drawn from, its city and its lots, as text to
+// compare.
+fun city_key(Scene* s) str {
+  if !s.has_city {
+    ret substr("none", 0, 4);
+  }
+  StringBuilder b = string_builder_init(64);
+  str head = format("{num} {dec}", s.city.seed, s.city.size as f64);
+  b.append(head);
+  free(head);
+  for l : s.lots {
+    str one = format(
+      ";{dec} {dec} {str} {num} {str}",
+      l.x as f64,
+      l.z as f64,
+      l.holds,
+      l.storeys,
+      l.wall
+    );
+    b.append(one);
+    free(one);
+  }
+  ret b.build();
+}
+
 // `name` without a number on its end: "crate 3" is "crate".
 fun base_name(str name) str {
   num end = len(name);
@@ -341,7 +414,8 @@ fun base_name(str name) str {
 }
 
 // How the editor opens: the scene file, the command that plays it, a box
-// or model to select to begin with (by name, or ""), and for a run that stops by
+// or model to select to begin with (by name, or "") or a city's lot (as
+// "lot:X,Z", the lot holding that point), and for a run that stops by
 // itself, how many frames and where the last is saved.
 pub compound EditOptions {
   str scene;
@@ -398,6 +472,10 @@ compound Editor {
   Pick selected;
   Pick hovered;
   flag snap;
+  // The scene's city drawn, and its city and lots as they were when it
+  // was last drawn, to see when they change.
+  CityScene city;
+  str city_seen;
   // The mouse's place when the left button went down in the world, to
   // tell a click from a drag.
   f32 press_x;
@@ -477,7 +555,16 @@ pub fun edit_run(EditOptions o, str* why) num {
   if len(missing) > 0 {
     e.say(missing);
   }
+  e.city = city_scene(e.renderer);
+  defer e.city.free();
+  e.city_seen = city_key(&e.doc.scene);
+  defer free(e.city_seen);
+  str no_city = e.city.sync(&e.doc.scene);
+  if len(no_city) > 0 {
+    e.say(no_city);
+  }
   e.frame_scene();
+  e.city.follow(e.orbit.pivot, true);
   if len(o.select) > 0 {
     num i = 0;
     for i < e.doc.scene.boxes.len() {
@@ -494,6 +581,18 @@ pub fun edit_run(EditOptions o, str* why) num {
         e.focus();
       }
       i += 1;
+    }
+    if e.city.on() && starts_with(o.select, "lot:") {
+      Vec<str> xz = split(substr(o.select, 4, len(o.select) - 4), ',');
+      if xz.len() == 2 {
+        num lot = e.city.plan.lot_at(parse_dec(xz.get(0)) as f32, parse_dec(xz.get(1)) as f32);
+        if lot >= 0 {
+          e.selected = Pick{kind = .Lot, index = lot};
+          e.focus();
+          e.city.follow(e.orbit.pivot, true);
+        }
+      }
+      xz.free();
     }
   }
   let on_step = fun(f32 dt) {
@@ -619,6 +718,12 @@ impl Editor {
           sizes = false
         };
       }
+      .Lot -> {
+        Vec3 middle = vec3_splat(0);
+        Vec3 size = vec3_splat(1);
+        self.lot_shape(self.selected.index, &middle, &size);
+        ret Held{at = middle, size = size, turn = vec3_splat(0), turns = false, sizes = false};
+      }
       .Prop -> {
         SceneProp pr = s.props.get(self.selected.index);
         ret Held{
@@ -697,6 +802,35 @@ impl Editor {
     prop_box(pr, lo, hi, middle, size);
   }
 
+  // The box lot `lot` of the city fills, for picking and outlining: its
+  // building, or a thin slab over its ground for a park or an empty lot.
+  lot_shape(num lot, Vec3* middle, Vec3* size) {
+    Lot l = self.city.plan.lots.get(lot);
+    f32 tall = l.holds == .Building ? (l.storeys as f32) * 3.2 + 0.5 : 0.4;
+    *middle = vec3((l.x0 + l.x1) / 2, tall / 2, (l.z0 + l.z1) / 2);
+    *size = vec3(l.x1 - l.x0, tall, l.z1 - l.z0);
+  }
+
+  // Keeps the city drawn in step with the scene: built again where its
+  // city or lots changed, by an edit, undo or redo.
+  sync_city() {
+    str key = city_key(&self.doc.scene);
+    if equals(key, self.city_seen) {
+      free(key);
+      ret;
+    }
+    free(self.city_seen);
+    self.city_seen = key;
+    str why = self.city.sync(&self.doc.scene);
+    if len(why) > 0 {
+      self.say(why);
+    }
+    if self.selected.kind == .Lot &&
+      (!self.city.on() || self.selected.index >= self.city.plan.lots.len()) {
+      self.selected = pick_none();
+    }
+  }
+
   // What's under the mouse in the world, nearest first.
   pick_at(f32 mx, f32 my) Pick {
     Vec3 o = vec3_splat(0);
@@ -757,6 +891,18 @@ impl Editor {
       }
       i += 1;
     }
+    i = 0;
+    for self.city.on() && i < self.city.plan.lots.len() {
+      Vec3 middle = vec3_splat(0);
+      Vec3 size = vec3_splat(0);
+      self.lot_shape(i, &middle, &size);
+      t = ray_box(o, d, middle, quat_identity(), size);
+      if t >= 0 && t < nearest {
+        nearest = t;
+        best = Pick{kind = .Lot, index = i};
+      }
+      i += 1;
+    }
     ret best;
   }
 
@@ -789,6 +935,7 @@ impl Editor {
     if !self.ui.wants_keys() {
       self.shortcuts();
     }
+    self.sync_city();
     self.draw_world();
     self.draw_marks();
     self.panels();
@@ -855,7 +1002,8 @@ impl Editor {
   world_input() {
     flag over_panels = self.ui.wants_mouse();
     flag snap = self.snap != (self.g.key_down(.LeftControl) || self.g.key_down(.RightControl));
-    if self.selected.kind != .None {
+    // A lot stays where the city grew it, so it has no handles.
+    if self.selected.kind != .None && self.selected.kind != .Lot {
       Held h = self.held();
       flag pressed = self.ui.pressed && !over_panels;
       flag down = self.ui.down && (self.gizmo.held != 0 || !over_panels);
@@ -971,6 +1119,7 @@ impl Editor {
       self.selected.kind == .Marker && self.selected.index >= self.doc.scene.markers.len() {
       self.selected = pick_none();
     }
+    self.sync_city();
     self.reload_look();
     str missing = self.props.load(&self.doc.scene);
     if len(missing) > 0 {
@@ -1027,6 +1176,10 @@ impl Editor {
     } elif self.selected.kind == .Marker {
       self.doc.delete_marker(self.selected.index);
       self.selected = pick_none();
+    } elif self.selected.kind == .Lot {
+      // Deleting a lot's building leaves it empty.
+      Lot l = self.city.plan.lots.get(self.selected.index);
+      self.doc.edit_lot(self.city.plan, self.selected.index, .Empty, l.storeys, l.wall);
     }
   }
 
@@ -1069,6 +1222,8 @@ impl Editor {
       );
     }
     self.props.draw(s);
+    self.city.follow(self.orbit.pivot, false);
+    self.city.draw();
     for m : s.markers {
       self.renderer.draw(
         self.cube,
@@ -1140,8 +1295,10 @@ impl Editor {
     }
     if self.selected.kind != .None {
       self.outline(self.selected, 2.5, rgba(255, 170, 40, 255));
-      Held h = self.held();
-      self.gizmo.draw(l, &self.view, &h);
+      if self.selected.kind != .Lot {
+        Held h = self.held();
+        self.gizmo.draw(l, &self.view, &h);
+      }
     }
   }
 
@@ -1189,6 +1346,12 @@ impl Editor {
           width,
           c
         );
+      }
+      .Lot -> {
+        Vec3 middle = vec3_splat(0);
+        Vec3 size = vec3_splat(0);
+        self.lot_shape(p.index, &middle, &size);
+        self.lines.box(&self.view, middle, quat_identity(), size, width, c);
       }
       _ -> {}
     }
@@ -1362,6 +1525,7 @@ impl Editor {
       .Spawn -> { self.player_inspector(); }
       .Stop -> { self.stop_inspector(); }
       .Marker -> { self.marker_inspector(); }
+      .Lot -> { self.lot_inspector(); }
       _ -> { self.scene_inspector(); }
     }
   }
@@ -1618,6 +1782,32 @@ impl Editor {
     if s.has_terrain {
       self.ui.label("Its rolling ground shows in the game.");
     }
+    self.ui.space(6);
+    self.ui.heading("City");
+    if s.has_city {
+      f32 seed = s.city.seed as f32;
+      if self.ui.number_field("city.seed", "Seed", &seed, 0.05) {
+        self.doc.change();
+        s.city.seed = max(seed as num, 0);
+      }
+      self.number("city.size", "Size (m)", &s.city.size, 1, 100);
+      str edits = format("{num} lots edited by hand", s.lots.len());
+      self.ui.label(edits);
+      free(edits);
+      self.ui.label("Click a building, park or lot");
+      self.ui.label("to change what it holds.");
+      if self.ui.button("Remove the city") {
+        self.doc.change();
+        s.has_city = false;
+      }
+    } else {
+      self.ui.label("Streets, buildings, parks and trees");
+      self.ui.label("grown from a seed.");
+      if self.ui.button("Grow a city") {
+        self.doc.change();
+        s.has_city = true;
+      }
+    }
     self.ui.space(8);
     self.ui.label("Click a thing to select it;");
     self.ui.label("drag its handles to move it,");
@@ -1631,6 +1821,52 @@ impl Editor {
       if self.ui.choice(m, false) {
         self.place(m);
       }
+    }
+  }
+
+  lot_inspector() {
+    num i = self.selected.index;
+    Lot l = self.city.plan.lots.get(i);
+    self.ui.heading("Lot");
+    str size = format("{num} by {num} m", (l.x1 - l.x0) as num, (l.z1 - l.z0) as num);
+    self.ui.label(size);
+    free(size);
+    flag edited = self.doc.lot_edit(self.city.plan, i) >= 0;
+    self.ui.label(edited ? "Edited by hand" : "As the city grew it");
+    self.ui.space(4);
+    self.ui.heading("Holds");
+    LotUse holds = l.holds;
+    if self.ui.choice("A building", holds == .Building) {
+      holds = .Building;
+    }
+    if self.ui.choice("A park", holds == .Park) {
+      holds = .Park;
+    }
+    if self.ui.choice("Nothing", holds == .Empty) {
+      holds = .Empty;
+    }
+    f32 storeys = l.storeys as f32;
+    CityMaterial wall = l.wall;
+    if holds == .Building {
+      self.ui.space(4);
+      self.ui.heading("Building");
+      _ = self.ui.number_field("lot.storeys", "Storeys", &storeys, 0.05);
+      storeys = clamp(storeys, 1, 60);
+      if self.ui.choice("Brick", wall == .Bricks) {
+        wall = .Bricks;
+      }
+      if self.ui.choice("Plaster", wall == .Plaster) {
+        wall = .Plaster;
+      }
+      if self.ui.choice("Concrete", wall == .Concrete) {
+        wall = .Concrete;
+      }
+    }
+    if holds != l.holds || storeys as num != l.storeys || wall != l.wall {
+      self.doc.edit_lot(self.city.plan, i, holds, storeys as num, wall);
+    }
+    if edited && self.ui.button("As the city grew it") {
+      self.doc.regrow_lot(self.city.plan, i);
     }
   }
 
@@ -1906,4 +2142,46 @@ test "markers are added a little above the ground, copied beside, and undone" {
   assert d.scene.markers.get(b).at.x() == 4 && equals(d.scene.markers.get(b).kind, "coin"), "expected the copy beside it";
   d.delete_marker(a);
   assert d.scene.markers.len() == 1 && d.undo_step() && d.scene.markers.len() == 2, "expected the delete undone";
+}
+
+test "a city's lot is edited by hand, put back as it grew, and undone" {
+  Scene s = scene_new("city test");
+  s.has_city = true;
+  s.city = SceneCity{seed = 3, size = 300};
+  str text = s.to_toml();
+  defer free(text);
+  s.free();
+  str path = "fun-out/editor-city-test.toml";
+  assert write_string(path, text), "expected the scene written";
+  defer remove_file(path);
+  let opened = edit_doc_open(path);
+  assert opened.is_ok(), "expected the scene opened";
+  EditDoc d = opened.unwrap();
+  defer d.free();
+  CityPlan plan = scene_city_plan(&d.scene);
+  defer plan.free();
+  num lot = 0;
+  for plan.lots.get(lot).holds != .Building {
+    lot += 1;
+  }
+  assert d.lot_edit(&plan, lot) == -1, "expected the lot as it grew";
+  d.edit_lot(&plan, lot, .Building, 30, .Concrete);
+  d.settle();
+  assert d.scene.lots.len() == 1 && d.lot_edit(&plan, lot) == 0, "expected one edit for the lot";
+  d.edit_lot(&plan, lot, .Park, 30, .Concrete);
+  d.settle();
+  assert d.scene.lots.len() == 1, "expected a second edit to the same lot to replace the first";
+  CityPlan edited = scene_city_plan(&d.scene);
+  defer edited.free();
+  assert edited.lots.get(lot).holds == .Park, "expected the lot a park";
+  d.regrow_lot(&plan, lot);
+  d.settle();
+  assert d.scene.lots.len() == 0, "expected the lot back as it grew";
+  assert d.undo_step() && d.scene.lots.len() == 1, "expected putting it back undone";
+  assert equals(d.scene.lots.get(0).holds, "park"), "expected the park back";
+  assert d.undo_step() && equals(d.scene.lots.get(0).holds, "building") &&
+    d.scene.lots.get(0).storeys == 30, "expected the building before it";
+  str key = city_key(&d.scene);
+  defer free(key);
+  assert len(key) > 0, "expected the city's key";
 }

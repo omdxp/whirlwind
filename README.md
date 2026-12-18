@@ -88,7 +88,8 @@ one, which is how CI runs it.
   scene file `assets/scenes/walk.toml`; `-scene FILE` loads another. WASD walks
   relative to the camera, the arrow keys turn it and space jumps; left
   alone, the character tours the level itself, jumping when stuck.
-  `-uncapped` works as in `swarm`.
+  `-scene assets/scenes/city.toml` walks a city instead. `-uncapped`
+  works as in `swarm`.
 - `ww cook IN OUT`: reads a glTF or glb model and writes it as a cooked
   model, which loads with no parsing:
   `ww cook assets/models/lantern/Lantern.gltf fun-out/lantern.wwm`.
@@ -143,6 +144,11 @@ moves, and each frame once the world is drawn. Here it's a small game:
 take every coin, then reach the goal. Coins and the goal are the scene's
 markers, which gameplay finds by kind and the editor places.
 
+A scene can also grow a city from a seed (`[city]` with `seed` and
+`size`): streets, buildings, parks and trees, solid to walk among and
+streamed in around the player. Each `[[lot]]` edits what a lot holds by
+hand, a building of so many storeys and walls, a park, or nothing.
+
 In the game's directory, `ww run` cooks every model under `assets/` that
 changed into `cooked/`, builds the game with `fun build`, puts the engine's
 font and Jolt's library beside it, and plays it; options after `run` go to
@@ -181,8 +187,9 @@ over the frame.
 
 `ww edit` opens the game's scene (or `-scene FILE`) in the editor: click
 to select, drag the handles to move, turn and size, edit by number in the
-inspector, place models from `assets/` as solid props, Ctrl+S to save and
-F5 to play beside it. `ww help` lists the keys.
+inspector, place models from `assets/` as solid props, grow a city and
+make any of its lots a building, a park or nothing, Ctrl+S to save and F5
+to play beside it. `ww help` lists the keys.
 
 ### Profiling
 
