@@ -1,0 +1,549 @@
+// A city grown from a seed: streets crossing at varied spacings, wide
+// avenues among them, the blocks between cut into lots along their
+// frontages, and a building on each lot, taller toward the middle, in
+// brick, plaster or concrete with glazed windows and shopfronts, over
+// asphalt and kerbed pavements with lamp posts. The same seed grows the
+// same city on every machine. Any square cell of it is built on its own,
+// as meshes in world space, one a material, so a city of any size streams
+// in a cell at a time; a coarse cell holds each building as a bare box,
+// for the skyline beyond what's loaded.
+
+use vmath;
+use mesh;
+use model;
+use std.vec;
+use std.math;
+use std.rand;
+use std.result;
+use std.string;
+use std.c.mem;
+
+// What each of a cell's meshes is made of, in `city_materials`' order.
+pub const num CITY_ASPHALT = 0;
+pub const num CITY_PAVING = 1;
+pub const num CITY_BRICKS = 2;
+pub const num CITY_PLASTER = 3;
+pub const num CITY_CONCRETE = 4;
+pub const num CITY_GLASS = 5;
+pub const num CITY_MATERIALS = 6;
+
+// The surfaces' texture maps under `assets/textures`, as
+// `scripts/fetch-assets.sh` fetches them, and how far each reaches before
+// it repeats, in metres.
+const str[5] SURFACES = ["asphalt", "paving", "bricks", "plaster", "concrete"];
+const f32[5] TILE = [4, 1.5, 1.6, 2.5, 2.5];
+// What a building's walls may be.
+const num[3] WALLS = [CITY_BRICKS, CITY_PLASTER, CITY_CONCRETE];
+// A storey's height, how high a kerb stands, and how deep a lot reaches
+// into its block at most, in metres.
+const f32 STOREY = 3.2;
+const f32 KERB = 0.15;
+const f32 LOT_DEPTH = 16;
+
+// One street of the plan: where its middle runs, half the width of its
+// carriageway, and the width of the pavement each side.
+pub compound Street {
+  f32 at;
+  f32 half;
+  f32 pavement;
+}
+
+// A lot and its building: the ground it stands on, how many storeys it
+// rises, what its walls are, and which way its front faces: 0 toward -z,
+// 1 toward +x, 2 toward +z, 3 toward -x.
+pub compound Lot {
+  f32 x0;
+  f32 z0;
+  f32 x1;
+  f32 z1;
+  num storeys;
+  num wall;
+  num facing;
+}
+
+// A city's plan: its streets running along z (at x positions) and along x
+// (at z positions), the blocks between them, and every lot.
+pub compound CityPlan {
+  u32 seed;
+  f32 half_size;
+  Vec<Street> across;
+  Vec<Street> along;
+  Vec<Lot> lots;
+}
+
+// Streets from -`half` to `half` at spacings from 70 to 130 metres, every
+// fifth or so an avenue: 8 metres of carriageway each side and 4 metres
+// of pavement against a street's 5 and 3.
+fun lay_streets(Rand* rng, f32 half, Vec<Street>* out) {
+  f32 at = 0 - half;
+  num since = rng.range(0, 4) as num;
+  for at <= half {
+    flag avenue = since >= 4 + rng.range(0, 2) as num;
+    since = avenue ? 0 : since + 1;
+    out.push(Street{at = at, half = avenue ? 8 : 5, pavement = avenue ? 4 : 3});
+    at += 70 + (rng.range(0, 6000) as f32) / 100;
+  }
+}
+
+// How tall buildings grow at `x`, `z`: from two to five storeys at the
+// city's edge to eight to thirty at its middle.
+fun storeys_at(Rand* rng, f32 x, f32 z, f32 half) num {
+  f32 out = clamp(sqrt_f32(x * x + z * z) / half, 0, 1);
+  f32 low = 2 + (1 - out) * 6;
+  f32 high = 5 + (1 - out) * (1 - out) * 25;
+  ret (low + (rng.range(0, 1000) as f32) / 1000 * (high - low)) as num;
+}
+
+// Cuts the frontage from `a` to `b` into lots of 9 to 22 metres.
+fun frontage(Rand* rng, f32 a, f32 b, closure(f32, f32) void lot) {
+  f32 x = a;
+  for b - x > 6 {
+    f32 w = 9 + (rng.range(0, 1300) as f32) / 100;
+    if b - x - w < 9 {
+      w = b - x;
+    }
+    lot(x, x + w);
+    x += w;
+  }
+}
+
+// The plan `seed` grows, `half_size` metres each way from its middle.
+pub fun city_plan(u32 seed, f32 half_size) CityPlan {
+  CityPlan p = CityPlan{seed = seed, half_size = half_size};
+  p.across.init(32);
+  p.along.init(32);
+  p.lots.init(1024);
+  Rand rng = rand_init(seed as num);
+  lay_streets(&rng, half_size, &p.across);
+  lay_streets(&rng, half_size, &p.along);
+  num i = 0;
+  for i + 1 < p.across.len() {
+    Street w = p.across.get(i);
+    Street e = p.across.get(i + 1);
+    f32 bx0 = w.at + w.half + w.pavement;
+    f32 bx1 = e.at - e.half - e.pavement;
+    num j = 0;
+    for j + 1 < p.along.len() {
+      Street s = p.along.get(j);
+      Street n = p.along.get(j + 1);
+      f32 bz0 = s.at + s.half + s.pavement;
+      f32 bz1 = n.at - n.half - n.pavement;
+      Rand block = rand_init(((seed as num) * 7919 + i * 104729 + j * 1299709) as num);
+      f32 deep_z = min(LOT_DEPTH, (bz1 - bz0) / 2);
+      f32 deep_x = min(LOT_DEPTH, (bx1 - bx0) / 2);
+      Vec<Lot>* lots = &p.lots;
+      Rand* r = &block;
+      f32 half = half_size;
+      // Along the south and north fronts, the full width, corners included.
+      frontage(r, bx0, bx1, fun(f32 a, f32 b) {
+        lots.push(
+          Lot{
+            x0 = a,
+            z0 = bz0,
+            x1 = b,
+            z1 = bz0 + deep_z,
+            storeys = storeys_at(r, (a + b) / 2, bz0, half),
+            wall = WALLS[min((r.range(0, 3000) as num) / 1000, 2)],
+            facing = 0
+          }
+        );
+      });
+      frontage(r, bx0, bx1, fun(f32 a, f32 b) {
+        lots.push(
+          Lot{
+            x0 = a,
+            z0 = bz1 - deep_z,
+            x1 = b,
+            z1 = bz1,
+            storeys = storeys_at(r, (a + b) / 2, bz1, half),
+            wall = WALLS[min((r.range(0, 3000) as num) / 1000, 2)],
+            facing = 2
+          }
+        );
+      });
+      // Along the west and east fronts, between those.
+      frontage(r, bz0 + deep_z, bz1 - deep_z, fun(f32 a, f32 b) {
+        lots.push(
+          Lot{
+            x0 = bx0,
+            z0 = a,
+            x1 = bx0 + deep_x,
+            z1 = b,
+            storeys = storeys_at(r, bx0, (a + b) / 2, half),
+            wall = WALLS[min((r.range(0, 3000) as num) / 1000, 2)],
+            facing = 3
+          }
+        );
+      });
+      frontage(r, bz0 + deep_z, bz1 - deep_z, fun(f32 a, f32 b) {
+        lots.push(
+          Lot{
+            x0 = bx1 - deep_x,
+            z0 = a,
+            x1 = bx1,
+            z1 = b,
+            storeys = storeys_at(r, bx1, (a + b) / 2, half),
+            wall = WALLS[min((r.range(0, 3000) as num) / 1000, 2)],
+            facing = 1
+          }
+        );
+      });
+      j += 1;
+    }
+    i += 1;
+  }
+  ret p;
+}
+
+impl CityPlan {
+  pub free() {
+    self.across.free();
+    self.along.free();
+    self.lots.free();
+  }
+
+  // The street running along z nearest `x`, or the first.
+  pub street_across(f32 x) Street {
+    Street best = self.across.get(0);
+    for s : self.across {
+      if abs(s.at - x) < abs(best.at - x) {
+        best = s;
+      }
+    }
+    ret best;
+  }
+
+  // The street running along x nearest `z`, or the first.
+  pub street_along(f32 z) Street {
+    Street best = self.along.get(0);
+    for s : self.along {
+      if abs(s.at - z) < abs(best.at - z) {
+        best = s;
+      }
+    }
+    ret best;
+  }
+}
+
+// A cell of the city built: its meshes, one a material in
+// `city_materials`' order, in world space.
+pub compound CityCell {
+  Vec<MeshData> meshes;
+}
+
+impl CityCell {
+  pub free() {
+    for m : self.meshes {
+      MeshData dead = m;
+      dead.free();
+    }
+    self.meshes.free();
+  }
+}
+
+// A building `width` along x, `depth` along z and `storeys` high, its walls
+// `wall`, its front on z = 0 facing -z, built into `meshes`: its walls, a
+// concrete cornice along its roof, windows a bay apart on every storey
+// above the ground and a shopfront along it.
+fun building(Vec<MeshData>* meshes, f32 width, f32 depth, num storeys, num wall) {
+  f32 h = (storeys as f32) * STOREY;
+  meshes.get_ptr(wall).box(vec3(0, 0, 0), vec3(width, h, depth), TILE[wall]);
+  meshes.get_ptr(CITY_CONCRETE)
+    .box(
+    vec3(-0.1, h, -0.35),
+    vec3(width + 0.1, h + 0.5, 0.6),
+    TILE[CITY_CONCRETE]
+  );
+  num bays = max((width / 3) as num, 1);
+  f32 bay = width / (bays as f32);
+  MeshData* glass = meshes.get_ptr(CITY_GLASS);
+  Vec3 n = vec3(0, 0, -1);
+  num s = 0;
+  for s < storeys {
+    num b = 0;
+    for b < bays {
+      f32 cx = bay * ((b as f32) + 0.5);
+      f32 half = s == 0 ? bay * 0.5 - 0.25 : 0.7;
+      f32 y0 = s == 0 ? 0.45 : (s as f32) * STOREY + 0.9;
+      f32 y1 = s == 0 ? 2.8 : y0 + 1.7;
+      // Counter-clockwise seen from the street, just proud of the wall.
+      glass.tiled_face(
+        vec3(cx + half, y0, -0.03),
+        vec3(cx - half, y0, -0.03),
+        vec3(cx - half, y1, -0.03),
+        vec3(cx + half, y1, -0.03),
+        n,
+        1
+      );
+      b += 1;
+    }
+    s += 1;
+  }
+}
+
+// Where a lot's building, built facing -z from its own corner, stands: its
+// front turned toward the lot's facing and set on the lot's street side.
+fun lot_place(Lot l) Mat4 {
+  f32 turn = 0;
+  Vec3 at = vec3(l.x0, 0, l.z0);
+  if l.facing == 1 {
+    turn = -1.5707963;
+    at = vec3(l.x1, 0, l.z0);
+  } elif l.facing == 2 {
+    turn = 3.14159265;
+    at = vec3(l.x1, 0, l.z1);
+  } elif l.facing == 3 {
+    turn = 1.5707963;
+    at = vec3(l.x0, 0, l.z1);
+  }
+  ret mat4_trs(at, quat_axis_angle(vec3(0, 1, 0), turn), vec3_splat(1));
+}
+
+// How wide a lot is along its front, and how deep behind it.
+fun lot_size(Lot l, f32* width, f32* depth) {
+  flag along_x = l.facing == 0 || l.facing == 2;
+  *width = along_x ? l.x1 - l.x0 : l.z1 - l.z0;
+  *depth = along_x ? l.z1 - l.z0 : l.x1 - l.x0;
+}
+
+// Whether the middle of lot `l` lies in the cell from `x0`, `z0` to `x1`,
+// `z1`, which builds it.
+fun lot_in(Lot l, f32 x0, f32 z0, f32 x1, f32 z1) flag {
+  f32 x = (l.x0 + l.x1) / 2;
+  f32 z = (l.z0 + l.z1) / 2;
+  ret x >= x0 && x < x1 && z >= z0 && z < z1;
+}
+
+// The asphalt and pavements of the cell from `x0`, `z0` to `x1`, `z1`,
+// each block's pavement a kerbed slab round it, cut to the cell, and lamp
+// posts along them every 25 metres.
+fun ground(CityPlan* p, Vec<MeshData>* meshes, f32 x0, f32 z0, f32 x1, f32 z1) {
+  meshes.get_ptr(CITY_ASPHALT)
+    .tiled_face(
+    vec3(x0, 0, z1),
+    vec3(x1, 0, z1),
+    vec3(x1, 0, z0),
+    vec3(x0, 0, z0),
+    vec3(0, 1, 0),
+    TILE[CITY_ASPHALT]
+  );
+  num i = 0;
+  for i + 1 < p.across.len() {
+    Street w = p.across.get(i);
+    Street e = p.across.get(i + 1);
+    f32 px0 = max(w.at + w.half, x0);
+    f32 px1 = min(e.at - e.half, x1);
+    num j = 0;
+    for j + 1 < p.along.len() && px0 < px1 {
+      Street s = p.along.get(j);
+      Street n = p.along.get(j + 1);
+      f32 pz0 = max(s.at + s.half, z0);
+      f32 pz1 = min(n.at - n.half, z1);
+      if pz0 < pz1 {
+        meshes.get_ptr(CITY_PAVING)
+          .box(vec3(px0, 0, pz0), vec3(px1, KERB, pz1), TILE[CITY_PAVING]);
+        // Posts along the kerb, half a metre in, where the cell has them.
+        f32 kx0 = w.at + w.half + 0.5;
+        f32 kz0 = s.at + s.half + 0.5;
+        f32 t = kx0;
+        for t < e.at - e.half {
+          lamp(meshes, t, kz0, x0, z0, x1, z1);
+          t += 25;
+        }
+        t = kz0 + 25;
+        for t < n.at - n.half {
+          lamp(meshes, kx0, t, x0, z0, x1, z1);
+          t += 25;
+        }
+      }
+      j += 1;
+    }
+    i += 1;
+  }
+}
+
+// A lamp post at `x`, `z` when the cell from `x0`, `z0` to `x1`, `z1`
+// holds it: a concrete pole with a short arm.
+fun lamp(Vec<MeshData>* meshes, f32 x, f32 z, f32 x0, f32 z0, f32 x1, f32 z1) {
+  if x < x0 || x >= x1 || z < z0 || z >= z1 {
+    ret;
+  }
+  MeshData* c = meshes.get_ptr(CITY_CONCRETE);
+  c.box(
+    vec3(x - 0.08, KERB, z - 0.08),
+    vec3(x + 0.08, 5.5, z + 0.08),
+    TILE[CITY_CONCRETE]
+  );
+  c.box(
+    vec3(x - 0.06, 5.3, z - 0.06),
+    vec3(x + 1.2, 5.45, z + 0.06),
+    TILE[CITY_CONCRETE]
+  );
+}
+
+// Cell `x0`, `z0` to `x1`, `z1` of plan `p` built: its streets, pavements
+// and lamps cut to it, and every building whose lot's middle lies in it.
+pub fun city_cell(CityPlan* p, f32 x0, f32 z0, f32 x1, f32 z1) CityCell {
+  CityCell c;
+  c.meshes.init(CITY_MATERIALS);
+  num k = 0;
+  for k < CITY_MATERIALS {
+    c.meshes.push(mesh_new());
+    k += 1;
+  }
+  ground(p, &c.meshes, x0, z0, x1, z1);
+  Vec<MeshData> one;
+  one.init(CITY_MATERIALS);
+  k = 0;
+  for k < CITY_MATERIALS {
+    one.push(mesh_new());
+    k += 1;
+  }
+  for l : p.lots {
+    if !lot_in(l, x0, z0, x1, z1) {
+      continue;
+    }
+    f32 width = 0;
+    f32 depth = 0;
+    lot_size(l, &width, &depth);
+    building(&one, width, depth, l.storeys, l.wall);
+    Mat4 place = lot_place(l);
+    k = 0;
+    for k < CITY_MATERIALS {
+      MeshData* part = one.get_ptr(k);
+      if part.indices.len() > 0 {
+        c.meshes.get_ptr(k).append(part, place);
+        part.vertices.clear();
+        part.indices.clear();
+      }
+      k += 1;
+    }
+  }
+  for m : one {
+    MeshData dead = m;
+    dead.free();
+  }
+  one.free();
+  ret c;
+}
+
+// The buildings whose lots' middles lie in cell `x0`, `z0` to `x1`, `z1`
+// as bare boxes, for drawing the cell from afar.
+pub fun city_coarse_cell(CityPlan* p, f32 x0, f32 z0, f32 x1, f32 z1) MeshData {
+  MeshData m = mesh_new();
+  for l : p.lots {
+    if lot_in(l, x0, z0, x1, z1) {
+      m.box(
+        vec3(l.x0, 0, l.z0),
+        vec3(l.x1, (l.storeys as f32) * STOREY + 0.5, l.z1),
+        TILE[CITY_CONCRETE]
+      );
+    }
+  }
+  ret m;
+}
+
+// A model holding the city's six materials and no meshes: asphalt,
+// paving, brick, plaster and concrete, their textures found by `find`
+// under `assets/textures`, and glass. Cells are drawn with them.
+pub fun city_materials(closure(str) str find) Result<Model, str> {
+  Model m = model_new();
+  num k = 0;
+  for k < 5 {
+    let added = m.add_surface(find(format("assets/textures/{str}", SURFACES[k])));
+    if added.is_err() {
+      m.free();
+      ret .Err(format("could not read {str}; run scripts/fetch-assets.sh", added.unwrap_err()));
+    }
+    k += 1;
+  }
+  ModelMaterial glass = default_material();
+  glass.color = [0.03, 0.035, 0.04, 1];
+  glass.metallic = 0;
+  glass.roughness = 0.05;
+  m.materials.push(glass);
+  ret .Ok(m);
+}
+
+test "the same seed grows the same city, its lots clear of every street" {
+  CityPlan a = city_plan(7, 600);
+  defer a.free();
+  CityPlan b = city_plan(7, 600);
+  defer b.free();
+  assert a.lots.len() > 100 && a.lots.len() == b.lots.len(), "expected the same lots twice";
+  assert a.lots.get(50).x0 == b.lots.get(50).x0 &&
+    a.lots.get(50).storeys == b.lots.get(50).storeys, "expected the same lot";
+  CityPlan c = city_plan(8, 600);
+  defer c.free();
+  assert c.lots.len() != a.lots.len() || c.lots.get(0).x1 != a.lots.get(0).x1, "expected another seed to grow another city";
+  for l : a.lots {
+    assert l.x1 > l.x0 && l.z1 > l.z0, "expected every lot to have ground";
+    for s : a.across {
+      assert l.x1 <= s.at - s.half || l.x0 >= s.at + s.half, "expected no lot on a street";
+    }
+    for s : a.along {
+      assert l.z1 <= s.at - s.half || l.z0 >= s.at + s.half, "expected no lot on a street";
+    }
+  }
+}
+
+test "the middle grows taller than the edge" {
+  CityPlan p = city_plan(3, 800);
+  defer p.free();
+  f32 middle = 0;
+  num middles = 0;
+  f32 edge = 0;
+  num edges = 0;
+  for l : p.lots {
+    f32 x = (l.x0 + l.x1) / 2;
+    f32 z = (l.z0 + l.z1) / 2;
+    f32 out = sqrt_f32(x * x + z * z);
+    if out < 200 {
+      middle += l.storeys as f32;
+      middles += 1;
+    } elif out > 650 {
+      edge += l.storeys as f32;
+      edges += 1;
+    }
+  }
+  assert middles > 0 && edges > 0, "expected lots at the middle and the edge";
+  assert middle / (middles as f32) > 2 * edge / (edges as f32), "expected the middle twice as tall";
+}
+
+test "a cell builds its own buildings, faced out to their streets" {
+  CityPlan p = city_plan(11, 300);
+  defer p.free();
+  CityCell c = city_cell(&p, -100, -100, 100, 100);
+  defer c.free();
+  assert c.meshes.len() == CITY_MATERIALS, "expected a mesh a material";
+  assert c.meshes.get(CITY_ASPHALT).indices.len() == 6, "expected the asphalt one face";
+  assert c.meshes.get(CITY_GLASS).indices.len() > 0, "expected windows";
+  num walls = c.meshes.get(CITY_BRICKS).indices.len() + c.meshes.get(CITY_PLASTER).indices.len() +
+    c.meshes.get(CITY_CONCRETE).indices.len();
+  assert walls > 0, "expected walls";
+  // Every window faces out of its lot toward a street: its normal points
+  // away from the lot's middle.
+  MeshData* glass = c.meshes.get_ptr(CITY_GLASS);
+  num v = 0;
+  for v < glass.vertex_count() {
+    Vec3 at = glass.position(v);
+    num o = v * MESH_FLOATS;
+    Vec3 n = vec3(glass.vertices.get(o + 3), 0, glass.vertices.get(o + 5));
+    flag outward = false;
+    for l : p.lots {
+      if at.x() >= l.x0 - 0.1 && at.x() <= l.x1 + 0.1 && at.z() >= l.z0 - 0.1 &&
+        at.z() <= l.z1 + 0.1 {
+        Vec3 middle = vec3((l.x0 + l.x1) / 2, 0, (l.z0 + l.z1) / 2);
+        Vec3 out = vec3(at.x(), 0, at.z()) - middle;
+        if out.dot(n) > 0 {
+          outward = true;
+        }
+      }
+    }
+    assert outward, "expected each window facing out of its lot";
+    v += 1;
+  }
+  MeshData far = city_coarse_cell(&p, -100, -100, 100, 100);
+  defer far.free();
+  assert far.indices.len() > 0, "expected the coarse cell's boxes";
+}
