@@ -1,0 +1,287 @@
+// Drawing a city grown from a plan: every cell's buildings as bare boxes,
+// built once, and the cells round viewers in full, built on worker
+// threads and uploaded a few a frame, so nothing stops for loading. Every
+// cell's meshes share one model's materials, uploaded once.
+
+use vmath;
+use mesh;
+use model;
+use cells;
+use citygen;
+use jobs;
+use scene3d;
+use scene3d_host;
+use std.vec;
+use std.sync;
+use std.c.mem;
+
+// Cells started building, and built cells uploaded, at most, an update.
+const num LOADS_PER_UPDATE = 4;
+const num UPLOADS_PER_UPDATE = 2;
+
+compound BuiltCell {
+  num cell;
+  num generation;
+  CityCell city;
+}
+
+// A loaded cell, drawn in full once its build has arrived: its meshes,
+// a material each, those with nothing left out.
+compound ViewCell {
+  flag ready;
+  // Goes up whenever the cell is loaded or freed, so a build finishing
+  // after its cell was freed is thrown away.
+  num generation;
+  MeshId[6] meshes;
+  flag[6] has;
+}
+
+// What the workers hand back, under a lock.
+compound CellsDone {
+  Mutex lock;
+  Vec<BuiltCell> done;
+  JobCounter pending;
+}
+
+pub compound CityView {
+  SceneRenderer* r;
+  CityPlan* plan;
+  JobSystem* workers;
+  ModelId materials;
+  CellStreamer streamer;
+  // Each cell's buildings as boxes, when it has any.
+  MeshId* coarse;
+  flag* has_coarse;
+  ViewCell* cells;
+  CellsDone* arrived;
+  num loads;
+  num unloads;
+}
+
+// The cell `cell` of `grid` covers, as its corners.
+fun cell_bounds(CellGrid* grid, num cell, f32* x0, f32* z0, f32* x1, f32* z1) {
+  *x0 = grid.origin_x + ((cell % grid.side) as f32) * grid.size;
+  *z0 = grid.origin_z + ((cell / grid.side) as f32) * grid.size;
+  *x1 = *x0 + grid.size;
+  *z1 = *z0 + grid.size;
+}
+
+// A view of `plan` cut into cells of `cell_size`, drawn through `r` with
+// the materials of model `materials` (`city_materials`' six), cells built
+// in full within `radius` metres of viewers on `workers`. The coarse boxes
+// are built and uploaded before it returns. `r`, `plan` and `workers`
+// must outlive it.
+pub fun city_view(
+  SceneRenderer* r,
+  CityPlan* plan,
+  ModelId materials,
+  f32 cell_size,
+  f32 radius,
+  JobSystem* workers
+) Result<CityView*, str> {
+  CityView* v = malloc(sizeof(CityView));
+  memset(v, 0, sizeof(CityView));
+  v.r = r;
+  v.plan = plan;
+  v.workers = workers;
+  v.materials = materials;
+  num side = ((plan.half_size * 2) / cell_size) as num + 1;
+  f32 origin = 0 - (side as f32) * cell_size / 2;
+  v.streamer = cell_streamer_new(
+    cell_grid(side, cell_size, origin, origin),
+    radius,
+    cell_size / 4
+  );
+  num count = v.streamer.grid.count();
+  v.cells = malloc(count * sizeof(ViewCell));
+  memset(v.cells, 0, count * sizeof(ViewCell));
+  v.coarse = malloc(count * sizeof(MeshId));
+  v.has_coarse = malloc(count * sizeof(flag));
+  memset(v.has_coarse, 0, count * sizeof(flag));
+  v.arrived = malloc(sizeof(CellsDone));
+  v.arrived.lock = mutex_new();
+  v.arrived.done.init(16);
+  v.arrived.pending = job_counter();
+  num k = 0;
+  for k < count {
+    f32 x0 = 0;
+    f32 z0 = 0;
+    f32 x1 = 0;
+    f32 z1 = 0;
+    cell_bounds(&v.streamer.grid, k, &x0, &z0, &x1, &z1);
+    MeshData boxes = city_coarse_cell(plan, x0, z0, x1, z1);
+    if boxes.indices.len() > 0 {
+      let up = r.upload_mesh(&boxes);
+      if up.is_err() {
+        boxes.free();
+        v.free();
+        ret .Err(up.unwrap_err());
+      }
+      v.coarse[k] = up.unwrap();
+      v.has_coarse[k] = true;
+    }
+    boxes.free();
+    k += 1;
+  }
+  ret .Ok(v);
+}
+
+impl CityView {
+  // Uploads `b`'s meshes into its cell, or frees it where the cell went
+  // since.
+  arrive(BuiltCell b) {
+    ViewCell* c = &self.cells[b.cell];
+    if b.generation != c.generation || !self.streamer.is_loaded(b.cell) {
+      b.city.free();
+      ret;
+    }
+    num k = 0;
+    for k < CITY_MATERIALS {
+      MeshData* m = b.city.meshes.get_ptr(k);
+      c.has[k] = false;
+      if m.indices.len() > 0 {
+        let up = self.r.upload_mesh(m);
+        if up.is_ok() {
+          c.meshes[k] = up.unwrap();
+          c.has[k] = true;
+        }
+      }
+      k += 1;
+    }
+    b.city.free();
+    c.ready = true;
+  }
+
+  // Frees cell `cell`'s meshes.
+  drop(num cell) {
+    ViewCell* c = &self.cells[cell];
+    c.generation += 1;
+    if c.ready {
+      c.ready = false;
+      num k = 0;
+      for k < CITY_MATERIALS {
+        if c.has[k] {
+          self.r.unload_mesh(c.meshes[k]);
+          c.has[k] = false;
+        }
+        k += 1;
+      }
+    }
+  }
+
+  // Streams the cells round `viewers`: frees those far from all of them,
+  // starts building those near, and uploads a few that are built.
+  pub update(Vec<CellViewer>* viewers) {
+    self.streamer.update(viewers, LOADS_PER_UPDATE);
+    for gone : self.streamer.to_unload {
+      self.drop(gone);
+      self.unloads += 1;
+    }
+    CellGrid* grid = &self.streamer.grid;
+    CityPlan* plan = self.plan;
+    CellsDone* arrived = self.arrived;
+    for cell : self.streamer.to_load {
+      ViewCell* c = &self.cells[cell];
+      c.generation += 1;
+      num generation = c.generation;
+      self.workers.submit(fun() {
+        f32 x0 = 0;
+        f32 z0 = 0;
+        f32 x1 = 0;
+        f32 z1 = 0;
+        cell_bounds(grid, cell, &x0, &z0, &x1, &z1);
+        BuiltCell b = BuiltCell{
+          cell = cell,
+          generation = generation,
+          city = city_cell(plan, x0, z0, x1, z1)
+        };
+        _ = arrived.lock.lock();
+        arrived.done.push(b);
+        _ = arrived.lock.unlock();
+      }, &arrived.pending);
+      self.loads += 1;
+    }
+    _ = arrived.lock.lock();
+    num uploads = 0;
+    for arrived.done.len() > 0 && uploads < UPLOADS_PER_UPDATE {
+      BuiltCell b = arrived.done.get(0);
+      _ = arrived.done.swap_remove(0);
+      self.arrive(b);
+      uploads += 1;
+    }
+    _ = arrived.lock.unlock();
+  }
+
+  // Loads every cell round `viewers` in full before returning, as a still
+  // view wants from its first frame.
+  pub preload(Vec<CellViewer>* viewers) {
+    num rounds = 0;
+    for rounds < 4096 {
+      self.update(viewers);
+      self.workers.wait(&self.arrived.pending);
+      _ = self.arrived.lock.lock();
+      for self.arrived.done.len() > 0 {
+        BuiltCell b = self.arrived.done.get(0);
+        _ = self.arrived.done.swap_remove(0);
+        self.arrive(b);
+      }
+      _ = self.arrived.lock.unlock();
+      if self.streamer.to_load.len() == 0 {
+        ret;
+      }
+      rounds += 1;
+    }
+  }
+
+  // Queues every cell: in full where loaded, its boxes elsewhere.
+  pub draw() {
+    num count = self.streamer.grid.count();
+    Mat4 here = mat4_identity();
+    num cell = 0;
+    for cell < count {
+      ViewCell* c = &self.cells[cell];
+      if c.ready {
+        num k = 0;
+        for k < CITY_MATERIALS {
+          if c.has[k] {
+            self.r.draw_material(c.meshes[k], self.materials, k, here);
+          }
+          k += 1;
+        }
+      } elif self.has_coarse[cell] {
+        self.r.draw_material(self.coarse[cell], self.materials, CITY_CONCRETE, here);
+      }
+      cell += 1;
+    }
+  }
+
+  // Cells drawn in full now.
+  pub loaded() num {
+    ret self.streamer.resident.len();
+  }
+
+  // Waits for cells still building, then frees everything, the view too.
+  pub free() {
+    self.workers.wait(&self.arrived.pending);
+    for b : self.arrived.done {
+      BuiltCell dead = b;
+      dead.city.free();
+    }
+    self.arrived.done.free();
+    free(self.arrived);
+    num count = self.streamer.grid.count();
+    num k = 0;
+    for k < count {
+      self.drop(k);
+      if self.has_coarse[k] {
+        self.r.unload_mesh(self.coarse[k]);
+      }
+      k += 1;
+    }
+    free(self.cells);
+    free(self.coarse);
+    free(self.has_coarse);
+    self.streamer.free();
+    free(self);
+  }
+}
