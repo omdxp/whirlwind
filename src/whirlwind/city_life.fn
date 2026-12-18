@@ -1,0 +1,149 @@
+// A city's traffic and the people on its pavements, stepped together and
+// drawn: cars as a painted body, a cabin and dark wheels, people as a
+// body in the colour they wear under a head. Only those near enough to
+// see are drawn.
+
+use vmath;
+use mesh;
+use citygen;
+use traffic;
+use crowd;
+use scene3d;
+use scene3d_host;
+use std.vec;
+use std.math;
+use std.result;
+
+// How far from the eye cars and people are drawn, in metres, and how high
+// a kerb stands.
+const f32 CARS_SEEN = 600;
+const f32 PEOPLE_SEEN = 220;
+const f32 PAVEMENT_UP = 0.15;
+
+pub compound CityLife {
+  SceneRenderer* r;
+  Traffic traffic;
+  Crowd crowd;
+  MeshId body;
+  MeshId wheels;
+  MeshId person;
+  MeshId head;
+  Vec<Obstacle> obstacles;
+}
+
+// Uploads `m` through `r`, freeing it; why it couldn't, or "".
+fun uploaded(SceneRenderer* r, MeshData m, MeshId* out) str {
+  let up = r.upload_mesh(&m);
+  m.free();
+  if up.is_err() {
+    ret up.unwrap_err();
+  }
+  *out = up.unwrap();
+  ret "";
+}
+
+// `cars` cars and `people` people in `plan`'s city, drawn through `r`,
+// the same ones for the same `seed`.
+pub fun city_life(SceneRenderer* r, CityPlan* plan, num cars, num people, num seed) Result<CityLife, str> {
+  CityLife l;
+  l.r = r;
+  l.traffic = traffic_new(plan, cars, seed);
+  l.crowd = crowd_new(&l.traffic.net, people, seed);
+  l.obstacles.init(4);
+  // A car four and a half metres long along x, its wheels apart from it.
+  MeshData body = mesh_new();
+  body.box(vec3(-2.2, 0.3, -0.88), vec3(2.2, 0.95, 0.88), 1);
+  body.box(vec3(-1.15, 0.95, -0.78), vec3(0.95, 1.5, 0.78), 1);
+  MeshData wheels = mesh_new();
+  for x : [-1.4, 1.4] {
+    for z : [-0.8, 0.8] {
+      wheels.box(
+        vec3(x - 0.33, 0, z - 0.12),
+        vec3(x + 0.33, 0.66, z + 0.12),
+        1
+      );
+    }
+  }
+  // A person 1.7 metres tall standing on the origin, the head apart.
+  MeshData person = mesh_capsule(0.21, 0.5, 8, 10);
+  MeshData head = mesh_sphere(0.12, 6, 8);
+  str why = uploaded(r, body, &l.body);
+  if len(why) == 0 {
+    why = uploaded(r, wheels, &l.wheels);
+  }
+  if len(why) == 0 {
+    why = uploaded(r, person, &l.person);
+  }
+  if len(why) == 0 {
+    why = uploaded(r, head, &l.head);
+  }
+  if len(why) > 0 {
+    l.traffic.free();
+    l.crowd.free();
+    l.obstacles.free();
+    ret .Err(why);
+  }
+  ret .Ok(l);
+}
+
+impl CityLife {
+  // Moves everyone on by `dt` seconds, minding `viewers` and stopping for
+  // and stepping round `obstacles`.
+  pub step(f32 dt, Vec<Vec3>* viewers, Vec<Obstacle>* obstacles) {
+    self.traffic.step(dt, viewers, obstacles);
+    self.crowd.step(&self.traffic.net, dt, self.traffic.seconds, viewers, obstacles);
+  }
+
+  // Queues the cars and people near enough `eye` to see.
+  pub draw(Vec3 eye) {
+    for c : self.traffic.cars {
+      Car car = c;
+      Vec3 at = vec3_splat(0);
+      Vec3 facing = vec3_splat(0);
+      self.traffic.pose(&car, &at, &facing);
+      if (at - eye).length() > CARS_SEEN {
+        continue;
+      }
+      Quat turn = quat_axis_angle(vec3(0, 1, 0), atan2_f32(0 - facing.z(), facing.x()));
+      Mat4 place = mat4_trs(at, turn, vec3_splat(1));
+      self.r.draw_surface(self.body, place, car.color, 0.4, 0.35);
+      self.r.draw_surface(self.wheels, place, vec3(0.04, 0.04, 0.045), 0, 0.8);
+    }
+    for w : self.crowd.people {
+      Pedestrian walker = w;
+      Vec3 at = vec3_splat(0);
+      Vec3 facing = vec3_splat(0);
+      self.crowd.pose(&self.traffic.net, &walker, &at, &facing);
+      if (at - eye).length() > PEOPLE_SEEN {
+        continue;
+      }
+      f32 up = walker.crossing ? 0 : PAVEMENT_UP;
+      f32 tall = walker.height / 1.7;
+      Quat turn = quat_axis_angle(vec3(0, 1, 0), atan2_f32(0 - facing.z(), facing.x()));
+      self.r.draw_surface(
+        self.person,
+        mat4_trs(at + vec3(0, up + 0.71 * tall, 0), turn, vec3(1, tall, 1)),
+        walker.shirt,
+        0,
+        0.8
+      );
+      self.r.draw_surface(
+        self.head,
+        mat4_trs(at + vec3(0, up + 1.55 * tall, 0), turn, vec3_splat(1)),
+        vec3(0.62, 0.45, 0.36),
+        0,
+        0.6
+      );
+    }
+  }
+
+  pub free() {
+    self.r.unload_mesh(self.body);
+    self.r.unload_mesh(self.wheels);
+    self.r.unload_mesh(self.person);
+    self.r.unload_mesh(self.head);
+    self.traffic.free();
+    self.crowd.free();
+    self.obstacles.free();
+  }
+}
