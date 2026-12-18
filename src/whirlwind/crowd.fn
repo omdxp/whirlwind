@@ -1,0 +1,345 @@
+// People walking a city's pavements: each round a block, a little in from
+// the kerb and clear of its trees, turning its corners or crossing the
+// street there once the signal lets walkers across that way. Near a
+// viewer they slow for whoever's ahead and step aside to pass, and stop
+// for obstacles; further out they step less often, so thousands cost
+// little.
+
+use vmath;
+use citygen;
+use traffic;
+use std.vec;
+use std.math;
+use std.rand;
+
+// Within these distances of a viewer a walker steps every step and minds
+// those round it, then every fourth step; beyond, every sixteenth.
+const f32 WALK_NEAR = 70;
+const f32 WALK_MIDDLE = 250;
+// How close walkers come before giving way, in metres.
+const f32 PERSONAL = 0.9;
+
+// A walker: the block they're walking round (crossing `i`, `j` at its
+// low corner), the side of it they're on (0 along +x, 1 along +z, 2 along
+// -x, 3 along -z, round it anticlockwise from above), how far along that
+// side, and which way round (1 anticlockwise, -1 clockwise). `inset` is
+// how far in from the kerb they walk, as a share of the pavement;
+// crossing, `across` is how far over the street they are, and `waiting`
+// says they're at the kerb for the green. Their pace, the
+// colours they wear and how tall they are; and the steps they've missed
+// far from any viewer.
+pub compound Pedestrian {
+  num i;
+  num j;
+  num side;
+  f32 along;
+  num way;
+  f32 inset;
+  flag crossing;
+  f32 across;
+  flag waiting;
+  f32 pace;
+  f32 speed;
+  Vec3 shirt;
+  f32 height;
+  f32 owed;
+}
+
+pub compound Crowd {
+  Vec<Pedestrian> people;
+  Rand rng;
+  num steps;
+}
+
+const f32[24] SHIRTS = [
+  0.15, 0.2, 0.35, 0.55, 0.12, 0.1, 0.85, 0.82, 0.75, 0.12, 0.12, 0.13,
+  0.3, 0.45, 0.25, 0.65, 0.55, 0.2, 0.45, 0.3, 0.5, 0.5, 0.52, 0.55
+];
+
+fun shirt(num k) Vec3 {
+  ret vec3(SHIRTS[k * 3], SHIRTS[k * 3 + 1], SHIRTS[k * 3 + 2]);
+}
+
+// `count` walkers round the blocks of `net`'s streets, the same ones for
+// the same `seed`.
+pub fun crowd_new(RoadNet* net, num count, num seed) Crowd {
+  Crowd c;
+  c.rng = rand_init(seed * 613 + 11);
+  c.steps = 0;
+  c.people.init(max(count, 1));
+  if net.nx < 2 || net.nz < 2 {
+    ret c;
+  }
+  num k = 0;
+  for k < count {
+    Pedestrian w = Pedestrian{
+      i = c.rng.range(0, net.nx - 2) as num,
+      j = c.rng.range(0, net.nz - 2) as num,
+      side = c.rng.range(0, 3) as num,
+      along = 0,
+      way = c.rng.range(0, 1) == 0 ? 1 : -1,
+      inset = 0.62 + (c.rng.range(0, 300) as f32) / 1000,
+      crossing = false,
+      across = 0,
+      waiting = false,
+      pace = 1.15 + (c.rng.range(0, 450) as f32) / 1000,
+      speed = 0,
+      shirt = shirt(c.rng.range(0, 7) as num),
+      height = 1.6 + (c.rng.range(0, 300) as f32) / 1000,
+      owed = 0
+    };
+    w.speed = w.pace;
+    w.along = (c.rng.range(0, 1000) as f32) / 1000 * side_length(net, &w);
+    c.people.push(w);
+    k += 1;
+  }
+  ret c;
+}
+
+// The corners of the path walker `w` walks round their block, from its
+// low corner anticlockwise.
+fun corners(RoadNet* net, Pedestrian* w, Vec3* c) {
+  f32 x0 = net.xs.get(w.i) + net.x_half.get(w.i) + w.inset * net.x_pave.get(w.i);
+  f32 x1 = net.xs.get(w.i + 1) - net.x_half.get(w.i + 1) - w.inset * net.x_pave.get(w.i + 1);
+  f32 z0 = net.zs.get(w.j) + net.z_half.get(w.j) + w.inset * net.z_pave.get(w.j);
+  f32 z1 = net.zs.get(w.j + 1) - net.z_half.get(w.j + 1) - w.inset * net.z_pave.get(w.j + 1);
+  c[0] = vec3(x0, 0, z0);
+  c[1] = vec3(x1, 0, z0);
+  c[2] = vec3(x1, 0, z1);
+  c[3] = vec3(x0, 0, z1);
+}
+
+// How long the side walker `w` is on is.
+fun side_length(RoadNet* net, Pedestrian* w) f32 {
+  Vec3[4] c;
+  corners(net, w, &c[0]);
+  ret max((c[(w.side + 1) % 4] - c[w.side]).length(), 0.1);
+}
+
+impl Crowd {
+  // Where walker `w` is, standing on the pavement or the street, and the
+  // way they face.
+  pub pose(RoadNet* net, Pedestrian* w, Vec3* at, Vec3* facing) {
+    Vec3[4] c;
+    corners(net, w, &c[0]);
+    Vec3 dir = heading(w.side).scale(w.way as f32);
+    if w.crossing {
+      // From the corner they reached over the street, straight on.
+      Vec3 from = c[w.way > 0 ? (w.side + 1) % 4 : w.side];
+      *at = from + dir.scale(w.across);
+      *facing = dir;
+      ret;
+    }
+    Vec3 a = c[w.side];
+    Vec3 b = c[(w.side + 1) % 4];
+    f32 len = max((b - a).length(), 0.1);
+    *at = a + (b - a).scale(clamp(w.along / len, 0, 1));
+    *facing = dir;
+  }
+
+  // How far walker `w` crossing must go to reach the next block's path,
+  // and that block; false when there's no block that way.
+  crossing_to(RoadNet* net, Pedestrian* w, num* ni, num* nj, f32* span) flag {
+    Vec3 d = heading(w.side).scale(w.way as f32);
+    *ni = w.i + (d.x() > 0.5 ? 1 : (d.x() < -0.5 ? -1 : 0));
+    *nj = w.j + (d.z() > 0.5 ? 1 : (d.z() < -0.5 ? -1 : 0));
+    if *ni < 0 || *nj < 0 || *ni >= net.nx - 1 || *nj >= net.nz - 1 {
+      ret false;
+    }
+    // Over the street between the two blocks, kerb to kerb and in to
+    // each path.
+    if d.x() > 0.5 {
+      *span = net.x_half.get(*ni) * 2 + w.inset * net.x_pave.get(*ni) * 2;
+    } elif d.x() < -0.5 {
+      *span = net.x_half.get(w.i) * 2 + w.inset * net.x_pave.get(w.i) * 2;
+    } elif d.z() > 0.5 {
+      *span = net.z_half.get(*nj) * 2 + w.inset * net.z_pave.get(*nj) * 2;
+    } else {
+      *span = net.z_half.get(w.j) * 2 + w.inset * net.z_pave.get(w.j) * 2;
+    }
+    ret true;
+  }
+
+  // The crossing walker `w`, at the end of their side, would cross the
+  // street at: the corner they've reached.
+  crossing_node(RoadNet* net, Pedestrian* w) num {
+    num k = w.way > 0 ? (w.side + 1) % 4 : w.side;
+    num ci = w.i + (k == 1 || k == 2 ? 1 : 0);
+    num cj = w.j + (k == 2 || k == 3 ? 1 : 0);
+    ret net.node(ci, cj);
+  }
+
+  // Moves the walkers on by `dt` seconds at `seconds` by the signals of
+  // `net`, minding each other and `obstacles` near `viewers`.
+  pub step(RoadNet* net, f32 dt, f32 seconds, Vec<Vec3>* viewers, Vec<Obstacle>* obstacles) {
+    self.steps += 1;
+    num n = self.people.len();
+    // Where everyone near stands, to give way to.
+    Vec<Vec3> near;
+    near.init(64);
+    defer near.free();
+    Vec<num> near_ids;
+    near_ids.init(64);
+    defer near_ids.free();
+    num id = 0;
+    for id < n {
+      Pedestrian* w = self.people.get_ptr(id);
+      Vec3 at = vec3_splat(0);
+      Vec3 facing = vec3_splat(0);
+      self.pose(net, w, &at, &facing);
+      f32 nearest = 1000000;
+      num vi = 0;
+      for vi < viewers.len() {
+        Vec3 v = viewers.get(vi);
+        nearest = min(nearest, (vec3(v.x(), 0, v.z()) - at).length());
+        vi += 1;
+      }
+      if nearest < WALK_NEAR {
+        near.push(at);
+        near_ids.push(id);
+      }
+      num every = nearest < WALK_NEAR ? 1 : (nearest < WALK_MIDDLE ? 4 : 16);
+      w.owed += dt;
+      if (self.steps + id) % every != 0 {
+        id += 1;
+        continue;
+      }
+      f32 h = w.owed;
+      w.owed = 0;
+      w.speed = w.pace;
+      if every == 1 {
+        // Slow for whoever stands just ahead, and step aside from them.
+        num k = 0;
+        for k < near.len() {
+          if near_ids.get(k) != id {
+            Vec3 to = near.get(k) - at;
+            f32 ahead = to.x() * facing.x() + to.z() * facing.z();
+            f32 aside = to.x() * facing.z() - to.z() * facing.x();
+            if ahead > 0 && ahead < PERSONAL * 1.5 && abs(aside) < PERSONAL * 0.7 {
+              w.speed = min(w.speed, w.pace * 0.4);
+              w.inset = clamp(
+                w.inset + (aside > 0 ? -0.6 : 0.6) * h,
+                0.55,
+                0.95
+              );
+            }
+          }
+          k += 1;
+        }
+        num oi = 0;
+        for oi < obstacles.len() {
+          Obstacle o = obstacles.get(oi);
+          Vec3 to = o.at - at;
+          f32 ahead = to.x() * facing.x() + to.z() * facing.z();
+          f32 aside = to.x() * facing.z() - to.z() * facing.x();
+          if ahead > 0 && ahead < o.radius + PERSONAL && abs(aside) < o.radius + 0.4 {
+            w.speed = 0;
+            w.inset = clamp(w.inset + (aside > 0 ? -0.8 : 0.8) * h, 0.55, 0.95);
+          }
+          oi += 1;
+        }
+      }
+      f32 moved = w.speed * h;
+      if w.crossing {
+        num ni = 0;
+        num nj = 0;
+        f32 span = 0;
+        _ = self.crossing_to(net, w, &ni, &nj, &span);
+        w.across += moved;
+        if w.across >= span {
+          // Over: on the next block's path, at the corner they walk on
+          // from, the same side and way round.
+          w.i = ni;
+          w.j = nj;
+          w.crossing = false;
+          w.across = 0;
+          w.along = w.way > 0 ? 0 : side_length(net, w);
+        }
+        id += 1;
+        continue;
+      }
+      f32 len = side_length(net, w);
+      w.along += moved * (w.way as f32);
+      flag at_end = w.way > 0 ? w.along >= len : w.along <= 0;
+      if at_end {
+        w.along = clamp(w.along, 0, len);
+        num ni = 0;
+        num nj = 0;
+        f32 span = 0;
+        flag can_cross = self.crossing_to(net, w, &ni, &nj, &span);
+        if !w.waiting {
+          w.waiting = can_cross && (self.rng.range(0, 99) as num) < 40;
+        }
+        if w.waiting {
+          // At the kerb until the green for walking this way.
+          Vec3 d = heading(w.side);
+          if net.light(self.crossing_node(net, w), abs(d.x()) > 0.5, seconds) == 2 {
+            w.waiting = false;
+            w.crossing = true;
+            w.across = 0;
+          }
+        } else {
+          // Round the corner.
+          w.side = (w.side + (w.way > 0 ? 1 : 3)) % 4;
+          w.along = w.way > 0 ? 0 : side_length(net, w);
+        }
+      }
+      id += 1;
+    }
+  }
+
+  pub free() {
+    self.people.free();
+  }
+}
+
+test "walkers keep to the pavements, cross streets, and keep apart" {
+  CityPlan p = city_plan(4, 300);
+  defer p.free();
+  RoadNet net = road_net(&p, 4);
+  defer net.free();
+  Crowd c = crowd_new(&net, 300, 4);
+  defer c.free();
+  Vec<Vec3> viewers;
+  viewers.init(1);
+  defer viewers.free();
+  viewers.push(vec3(0, 0, 0));
+  Vec<Obstacle> none;
+  none.init(1);
+  defer none.free();
+  Vec<num> blocks;
+  blocks.init(300);
+  defer blocks.free();
+  for w : c.people {
+    blocks.push(w.i * 1000 + w.j);
+  }
+  num steps = 0;
+  f32 seconds = 0;
+  for steps < 60 * 120 {
+    seconds += 1.0 / 60.0;
+    c.step(&net, 1.0 / 60.0, seconds, &viewers, &none);
+    steps += 1;
+  }
+  num moved_on = 0;
+  num i = 0;
+  for i < c.people.len() {
+    Pedestrian* w = c.people.get_ptr(i);
+    Vec3 at = vec3_splat(0);
+    Vec3 f = vec3_splat(0);
+    c.pose(&net, w, &at, &f);
+    if w.i * 1000 + w.j != blocks.get(i) {
+      moved_on += 1;
+    }
+    if !w.crossing {
+      // On a pavement: off every carriageway.
+      for s : p.across {
+        assert abs(at.x() - s.at) > s.half, "expected a walker off the street";
+      }
+      for s : p.along {
+        assert abs(at.z() - s.at) > s.half, "expected a walker off the street";
+      }
+    }
+    i += 1;
+  }
+  assert moved_on > 100, "expected many walkers to have crossed to another block in two minutes";
+}

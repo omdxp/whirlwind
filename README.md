@@ -118,7 +118,8 @@ one, which is how CI runs it.
 - `ww city`: a city two kilometres across grown from a seed (`-seed N`),
   at golden hour, the low sun raking down a street of brick, plaster and
   concrete buildings with glazed windows, cells streamed in round the
-  camera. Run `scripts/fetch-assets.sh` first; `-reference` path traces it.
+  camera. `-cars N` drive it and `-people N` walk it (5000 and 10000),
+  stopping at its signals; `-still` holds them where they are. Run `scripts/fetch-assets.sh` first; `-reference` path traces it.
 - `ww gi`: a room lit through a gap in its roof, red wall and green wall,
   the sun's light bounced about by light probes 1.5 m apart (`-spacing M`
   sets it; `-no-gi` lights it by the sky alone). `-fog` fills it with fog
@@ -146,7 +147,8 @@ markers, which gameplay finds by kind and the editor places.
 
 A scene can also grow a city from a seed (`[city]` with `seed` and
 `size`): streets, buildings, parks and trees, solid to walk among and
-streamed in around the player. Each `[[lot]]` edits what a lot holds by
+streamed in around the player, with `cars` driving it and `people`
+walking it, who stop for and step round the player. Each `[[lot]]` edits what a lot holds by
 hand, a building of so many storeys and walls, a park, or nothing.
 
 In the game's directory, `ww run` cooks every model under `assets/` that

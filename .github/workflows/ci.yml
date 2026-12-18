@@ -99,163 +99,22 @@ jobs:
       - name: Test
         run: fun test .
 
-      # The 2D scenes and Whirlwind's own GPU layers, each frame checked to be
-      # a picture. Hosted macOS runners have no GPU OpenGL can use, so the
-      # OpenGL scenes are skipped there.
-      - name: Draw the 2D scenes and check their frames
-        run: |
-          bash scripts/run-scene.sh demo -frames 30 -shot frame.png
-          bash scripts/run-scene.sh swarm -count 10000 -zoom 0.19 -frames 60 -shot swarm.png
-          bash scripts/run-scene.sh gl -frames 30 -shot gl.png
-          bash scripts/run-scene.sh batch -count 20000 -frames 30 -shot batch.png
-          bash scripts/run-scene.sh vk -frames 30 -shot vk.png
-          bash scripts/run-scene.sh swarm -gpu vulkan -count 10000 -zoom 0.19 -frames 60 -shot swarm-vk.png
-          bash scripts/run-scene.sh particles -count 200000 -frames 60 -shot particles.png
-          ls *.png
-          ./fun-out/bin/ww check picture *.png
-
-      # What the GPU offers past the baseline and the path each feature
-      # takes, with every fallback forced at once on the lit room.
-      - name: Report the GPU's capabilities and force every fallback
-        run: |
-          bash scripts/run-scene.sh caps
-          bash scripts/run-scene.sh gi -frames 30 -size 640x360 -paths draw-count=fallback,visibility-buffer=fallback,compute-raster=fallback,ray-query=fallback,mesh-shaders=fallback
-
       # A textured glTF model cooked, for the world to stand in its middle.
       - name: Cook the lantern
         run: ./fun-out/bin/ww cook assets/models/lantern/Lantern.gltf fun-out/lantern.wwm
 
-      # Every 3D scene drawn on this GPU's fast paths and with the
-      # fallbacks forced, and path traced where rays are; the frames of each
-      # view drawn different ways must agree, the drawn ones with the
-      # reference too. See scripts/check-3d.sh.
-      - name: Draw the 3D scenes on every path and check they agree
-        run: bash scripts/check-3d.sh
-
-      # Physics through the engine's port, Jolt underneath.
-      - name: Rain balls on a pyramid of crates
-        run: |
-          bash scripts/run-scene.sh physics -frames 120 -size 640x360 -shot physics.png
-          ./fun-out/bin/ww check picture physics.png
-
-      # A character walking a physics level, profiled as it goes, with the
-      # profile drawn over the frame and written as a trace; then on the
-      # fallback paths.
-      - name: Walk the level in third person
-        run: |
-          bash scripts/run-scene.sh walk -frames 300 -size 640x360 -profile -trace walk-trace.json -shot walk.png
-          ./fun-out/bin/ww check picture walk.png
-          head -c 40 walk-trace.json | grep -q traceEvents
-          tail -c 4 walk-trace.json | grep -q ']}'
-          grep -q '"name":"physics"' walk-trace.json
-          bash scripts/run-scene.sh walk -frames 60 -size 640x360 -paths ray-query=fallback -shot walk-fallback.png
-          ./fun-out/bin/ww check picture walk-fallback.png
-          # The city grown from a seed: its ground holds the walker up.
-          bash scripts/run-scene.sh walk -scene assets/scenes/city.toml -frames 240 -size 640x360 -shot walk-city.png | tee walk-city.txt
-          ./fun-out/bin/ww check picture walk-city.png
-          if grep -q 'ended at' walk-city.txt; then
-            grep 'ended at' walk-city.txt | sed 's/.*ended at ([^,]*, \([^,]*\),.*/\1/' | awk '{ exit !($1 > -0.1) }'
-          fi
-
-      # The scene editor on the walk's level, its lamp post selected and its handles
-      # drawn; and on the city, a tower edited by hand selected.
-      - name: Edit the walk's level and the city
-        run: |
-          bash scripts/run-scene.sh edit -select lamp -frames 30 -shot edit.png
-          bash scripts/run-scene.sh edit -scene assets/scenes/city.toml -select lot:30,20 -frames 30 -shot edit-city.png
-          ./fun-out/bin/ww check picture edit.png edit-city.png
-
-      # A new game made, cooked, built against the engine as a Fun
-      # dependency, and played.
-      - name: Make and play a new game
-        run: |
-          ./fun-out/bin/ww new hop -in fun-out
-          cd fun-out/hop
-          WW="$GITHUB_WORKSPACE/fun-out/bin/ww" bash "$GITHUB_WORKSPACE/scripts/run-scene.sh" run -frames 120 -size 640x360 -shot hop.png
-          test -s cooked/models/fox/Fox.wwm
-          WW="$GITHUB_WORKSPACE/fun-out/bin/ww" bash "$GITHUB_WORKSPACE/scripts/run-scene.sh" edit -frames 30 -shot hop-edit.png
-          if [ "$RUNNER_OS" != "macOS" ]; then
-            "$GITHUB_WORKSPACE/fun-out/bin/ww" check picture hop.png hop-edit.png
-          fi
-
-      # The new game's dedicated server, with no window, joined by the game.
-      # Hosted macOS runners can't open the game's window, so there only the
-      # server is checked.
-      - name: Serve the new game and join it
-        shell: bash
-        run: |
-          cd fun-out/hop
-          ww="$GITHUB_WORKSPACE/fun-out/bin/ww"
-          [ -x "$ww.exe" ] && ww="$ww.exe"
-          "$ww" serve -port 4071 -seconds 60 > server.log 2>&1 &
-          for i in $(seq 1 120); do grep -q "serving" server.log && break; sleep 1; done
-          cat server.log
-          WW="$ww" bash "$GITHUB_WORKSPACE/scripts/run-scene.sh" run -join 127.0.0.1:4071 -frames 300 -size 640x360 -shot hop-joined.png
-          wait
-          cat server.log
-          grep -q "served seconds=" server.log
-          [ "$RUNNER_OS" = "macOS" ] || grep -q "players joined=1 seats=8" server.log
-
-      # The new game packaged for this system and unzipped somewhere else by
-      # the system's own tools, then served and played from a directory with
-      # nothing of the project's in it.
-      - name: Package the new game and play the package
-        shell: bash
-        run: |
-          cd fun-out/hop
-          ww="$GITHUB_WORKSPACE/fun-out/bin/ww"
-          [ -x "$ww.exe" ] && ww="$ww.exe"
-          "$ww" package -out "$RUNNER_TEMP/dist"
-          ls -la "$RUNNER_TEMP/dist"
-          mkdir -p "$RUNNER_TEMP/shipped"
-          cd "$RUNNER_TEMP/shipped"
-          zip=$(ls ../dist/hop-*.zip)
-          # Windows' own tar reads zips; Git Bash's tar doesn't, and takes a
-          # drive letter for a remote host.
-          if [ "$RUNNER_OS" = "Windows" ]; then
-            /c/Windows/System32/tar.exe -xf "$zip"
-          else
-            unzip -q "$zip"
-          fi
-          find hop -type f | sort
-          exe="$PWD/hop/hop"
-          srv="$PWD/hop/hop_server"
-          if [ "$RUNNER_OS" = "Windows" ]; then
-            exe="$exe.exe"
-            srv="$srv.exe"
-          fi
-          "$srv" -port 4072 -seconds 3
-          mkdir -p elsewhere
-          cd elsewhere
-          WW="$exe" bash "$GITHUB_WORKSPACE/scripts/run-scene.sh" -frames 60 -size 640x360 -shot "$GITHUB_WORKSPACE/hop-packaged.png"
-          if [ "$RUNNER_OS" != "macOS" ]; then
-            "$ww" check picture "$GITHUB_WORKSPACE/hop-packaged.png"
-          fi
-
-      # Players walking one level together through a server,
-      # over a simulated 150 ms round trip losing 2% of packets. Exits
-      # nonzero unless every client agrees on where every crate ends up.
-      - name: Walk together over a bad network
-        shell: bash
-        run: |
-          ww=./fun-out/bin/ww
-          [ -x "$ww.exe" ] && ww="$ww.exe"
-          "$ww" netwalk -players 4 -frames 600 -latency 0.075 -loss 0.02
-          # Players a kilometre and more apart on streamed ground.
-          "$ww" netwalk -players 4 -frames 600 -latency 0.075 -loss 0.02 -scene assets/scenes/open.toml
-
-      - name: Watch the walk together from the first player's side
-        run: |
-          bash scripts/run-scene.sh netwalk -window -frames 420 -size 640x360 -shot netwalk.png
-          bash scripts/run-scene.sh netwalk -window -frames 300 -size 640x360 -scene assets/scenes/open.toml -shot netwalk-open.png
-          ./fun-out/bin/ww check picture netwalk.png netwalk-open.png
+      # The scenes drawn on every path and against the path tracer, then a
+      # game walked, edited, packaged, served, joined and played together.
+      # Windows' software GPU is the same lavapipe Linux draws the scenes
+      # on, several times slower there, so Windows checks the systems and
+      # draws the city alone. See scripts/check.sh.
+      - name: Check everything
+        run: bash scripts/check.sh ${{ runner.os == 'Windows' && 'systems' || 'all' }}
 
       - name: Upload the last frames
         if: always()
         uses: actions/upload-artifact@v4
         with:
           name: frames-${{ matrix.os }}
-          path: |
-            *.png
-            fun-out/hop/*.png
+          path: '*.png'
           if-no-files-found: ignore

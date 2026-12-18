@@ -1,0 +1,148 @@
+#!/usr/bin/env bash
+# Checks Whirlwind end to end, as CI does after building and testing it.
+# A few scenes, each covering many systems, drawn small on this GPU's
+# fast paths, again with every fallback forced, and path traced where
+# rays are traced: frames of one view drawn different ways must agree
+# (`ww check same`), every frame must be a picture (`ww check picture`).
+# Then a game is walked, edited, made, packaged, served and joined, and
+# players walk together over a bad network. `systems` leaves out the
+# scenes but the city, for a runner whose software GPU is slow. Run from
+# the repository root after building, cooking the lantern and fetching
+# the sample models.
+set -euo pipefail
+
+part="${1:-all}"
+
+ww="./fun-out/bin/ww"
+[ -x "$ww.exe" ] && ww="$ww.exe"
+scene() { bash scripts/run-scene.sh "$@" -size 320x180 -no-hud; }
+fallbacks="-paths draw-count=fallback,visibility-buffer=fallback,compute-raster=fallback,ray-query=fallback,mesh-shaders=fallback"
+
+# `same A B WITHIN`: A and B agree within WITHIN, skipped with a notice
+# when a scene was skipped because the GPU lacks what it needs.
+same() {
+  if [ ! -f "$1" ] || [ ! -f "$2" ]; then
+    echo "::notice::$1 and $2 weren't both drawn here, not compared"
+    return 0
+  fi
+  "$ww" check same "$1" "$2" -within "$3"
+}
+
+# What the GPU offers past the baseline and the path each feature takes;
+# then the 2D scenes, on OpenGL and Vulkan.
+bash scripts/run-scene.sh caps
+bash scripts/run-scene.sh demo -frames 10 -shot demo.png
+bash scripts/run-scene.sh swarm -gpu vulkan -count 10000 -zoom 0.19 -frames 20 -shot swarm.png
+bash scripts/run-scene.sh particles -count 200000 -frames 20 -shot particles.png
+
+if [ "$part" = "systems" ]; then
+  scene city -still -frames 8 -cars 2000 -people 4000 -shot city.png
+else
+# The world: the cooked lantern at golden hour under cloud and rain, a
+# river through it, 300 point lights, through an 85 mm lens at f/1.8.
+world="-model fun-out/lantern.wwm -time 19.3 -clouds 0.7 -rain 0.7 -river -lights 300 -aperture 1.8 -shutter 0.0002 -focus 10 -focal 85"
+scene world $world -still -frames 16 -shot world.png
+scene world $world -still -frames 16 $fallbacks -shot world-fallback.png
+scene world $world -reference -frames 32 -shot world-reference.png
+
+# The city: textured streets and buildings streamed in cells, parks and
+# trees, cars and people held still, lit by traced light or the probes
+# and reflection probes.
+scene city -still -frames 16 -cars 2000 -people 4000 -shot city.png
+scene city -still -frames 16 -cars 2000 -people 4000 $fallbacks -shot city-fallback.png
+scene city -still -cars 2000 -people 4000 -reference -frames 256 -shot city-reference.png
+
+# A room lit by bounced light through fog, its probes traced or drawn as
+# cube faces.
+scene gi -fog -frames 60 -shot gi.png
+scene gi -fog -frames 60 $fallbacks -shot gi-fallback.png
+scene gi -fog -reference -frames 32 -shot gi-reference.png
+
+# Virtual geometry streamed within a 1 MB budget, given frames enough for
+# its pages to arrive, then the sea, then skin, hair, eyes and cloth.
+dense="-side 12 -rings 96 -budget 1 -cooked fun-out/boulder.wwv -frames 32"
+scene dense $dense -shot dense.png
+scene dense $dense $fallbacks -shot dense-fallback.png
+scene ocean -still -frames 8 -shot ocean.png
+scene ocean -still -reference -frames 16 -shot ocean-reference.png
+scene characters -strands 6000 -frames 4 -shot characters.png
+scene characters -strands 6000 -reference -frames 16 -shot characters-reference.png
+
+# Streamed ground walked on through the physics world.
+scene openworld -walk -cooked fun-out/boulder.wwv -speed 60 -frames 60 -shot openworld.png
+fi
+
+"$ww" check picture *.png
+# Fast paths against fallbacks: shadow maps for traced shadows, the index
+# expansion for the visibility buffer and mesh shaders, probes drawn as
+# cube faces for traced ones, reflection probes and what was on screen for
+# traced reflections.
+same world.png world-fallback.png 0.03
+same city.png city-fallback.png 0.16
+same gi.png gi-fallback.png 0.08
+same dense.png dense-fallback.png 0.01
+# Drawn frames against the path-traced reference.
+same world.png world-reference.png 0.1
+same city.png city-reference.png 0.1
+same gi.png gi-reference.png 0.1
+same ocean.png ocean-reference.png 0.1
+same characters.png characters-reference.png 0.05
+# And two different pictures told apart.
+if [ -f world.png ] && "$ww" check same world.png city.png -within 0.1 > /dev/null; then
+  echo "the world and the city passed for the same picture"
+  exit 1
+fi
+
+# The city walked, profiled as it goes: its ground holds the walker up,
+# and the profile is written as a trace.
+scene walk -scene assets/scenes/city.toml -frames 60 -profile -trace fun-out/walk-trace.json -shot walk.png | tee fun-out/walk.txt
+if grep -q "ended at" fun-out/walk.txt; then
+  grep "ended at" fun-out/walk.txt | sed 's/.*ended at ([^,]*, \([^,]*\),.*/\1/' | awk '{ exit !($1 > -0.1) }'
+  head -c 40 fun-out/walk-trace.json | grep -q traceEvents
+  grep -q '"name":"physics"' fun-out/walk-trace.json
+fi
+
+# The editor on the city, a tower edited by hand selected.
+scene edit -scene assets/scenes/city.toml -select lot:30,20 -frames 8 -shot edit.png
+
+# A new game made, packaged, unzipped somewhere else by the system's own
+# tools, its dedicated server run from the package and joined by the game
+# from a directory with nothing of the project's in it. Hosted macOS
+# runners can't open the game's window, so there only the server is
+# checked.
+root="$PWD"
+temp="${RUNNER_TEMP:-$root/fun-out}"
+rm -rf fun-out/hop "$temp/dist" "$temp/shipped"
+"$ww" new hop -in fun-out
+(cd fun-out/hop && "$root/$ww" package -out "$temp/dist")
+mkdir -p "$temp/shipped/elsewhere"
+cd "$temp/shipped"
+zip=$(ls ../dist/hop-*.zip)
+# Windows' own tar reads zips; Git Bash's tar doesn't.
+if [ -x /c/Windows/System32/tar.exe ]; then
+  /c/Windows/System32/tar.exe -xf "$zip"
+else
+  unzip -q "$zip"
+fi
+exe="$PWD/hop/hop"
+srv="$PWD/hop/hop_server"
+[ -f "$exe.exe" ] && exe="$exe.exe" && srv="$srv.exe"
+"$srv" -port 4071 -seconds 600 > server.log 2>&1 &
+server=$!
+for i in $(seq 1 60); do grep -q "serving" server.log && break; sleep 1; done
+grep -q "serving" server.log
+if [ "${RUNNER_OS:-}" != "macOS" ]; then
+  cd elsewhere
+  WW="$exe" bash "$root/scripts/run-scene.sh" -join 127.0.0.1:4071 -frames 60 -size 320x180 -shot "$root/hop.png"
+  cd ..
+  grep -q "players joined=1" server.log
+  "$root/$ww" check picture "$root/hop.png" "$root/walk.png" "$root/edit.png"
+fi
+kill "$server" 2> /dev/null || true
+cat server.log
+cd "$root"
+
+# Four players walking streamed ground a kilometre and more apart through a
+# server, over a simulated 150 ms round trip losing 2% of packets; exits
+# nonzero unless every client agrees on where every crate ends up.
+"$ww" netwalk -players 4 -frames 600 -latency 0.075 -loss 0.02 -scene assets/scenes/open.toml

@@ -1,7 +1,8 @@
 // A scene's city drawn: its plan with the scene's edits made, a view
-// streaming its cells round a viewer, the workers building them, and the
-// city's materials. Kept in step with the scene as it's edited or
-// reloaded, rebuilding only what an edit changed.
+// streaming its cells round a viewer, the workers building them, the
+// city's materials, and where it's lively, the cars and people the scene
+// asks for. Kept in step with the scene as it's edited or reloaded,
+// rebuilding only what an edit changed.
 
 use vmath;
 use model;
@@ -10,6 +11,8 @@ use jobs;
 use scene;
 use citygen;
 use city_view;
+use city_life;
+use traffic;
 use files;
 use scene3d;
 use scene3d_host;
@@ -35,10 +38,17 @@ pub compound CityScene {
   ModelId looks;
   flag has_looks;
   Vec<CellViewer> viewers;
+  // Whether it has cars and people at all, and those it has; nil for
+  // none.
+  flag lively;
+  CityLife* life;
+  Vec<Vec3> eyes;
+  Vec<Obstacle> obstacles;
 }
 
-// Nothing drawn yet, through `r`.
-pub fun city_scene(SceneRenderer* r) CityScene {
+// Nothing drawn yet, through `r`; with the cars and people a scene asks
+// for when `lively` is set.
+pub fun city_scene(SceneRenderer* r, flag lively) CityScene {
   CityScene c;
   memset(&c, 0, sizeof(CityScene));
   c.r = r;
@@ -48,6 +58,11 @@ pub fun city_scene(SceneRenderer* r) CityScene {
   c.has_looks = false;
   c.viewers.init(1);
   c.viewers.push(CellViewer{x = 0, z = 0});
+  c.lively = lively;
+  c.life = nil;
+  c.eyes.init(1);
+  c.eyes.push(vec3_splat(0));
+  c.obstacles.init(1);
   ret c;
 }
 
@@ -57,8 +72,34 @@ impl CityScene {
     ret self.view != nil;
   }
 
+  // Lets the cars and people go.
+  still() {
+    if self.life != nil {
+      self.life.free();
+      free(self.life);
+      self.life = nil;
+    }
+  }
+
+  // Puts the cars and people `s` asks for in the city; why it couldn't,
+  // or "".
+  people(Scene* s) str {
+    self.still();
+    if !self.lively || s.city.cars + s.city.people == 0 {
+      ret "";
+    }
+    let made = city_life(self.r, self.plan, s.city.cars, s.city.people, s.city.seed);
+    if made.is_err() {
+      ret made.unwrap_err();
+    }
+    self.life = malloc(sizeof(CityLife));
+    *self.life = made.unwrap();
+    ret "";
+  }
+
   // Closes the view and its plan, keeping the materials.
   close() {
+    self.still();
     if self.view != nil {
       self.view.free();
       self.view = nil;
@@ -104,6 +145,12 @@ impl CityScene {
       self.plan.free();
       free(self.plan);
       self.plan = fresh;
+      // Edits move no streets, so the traffic drives on; new counts start
+      // it again.
+      if self.drawn.cars != s.city.cars || self.drawn.people != s.city.people {
+        self.drawn = s.city;
+        ret self.people(s);
+      }
       ret "";
     }
     self.close();
@@ -124,7 +171,19 @@ impl CityScene {
       ret opened.unwrap_err();
     }
     self.view = opened.unwrap();
-    ret "";
+    ret self.people(s);
+  }
+
+  // Moves the cars and people on by `dt` seconds round `at`, the player,
+  // whom cars stop for and people step round, `radius` wide.
+  pub live(f32 dt, Vec3 at, f32 radius) {
+    if self.life == nil {
+      ret;
+    }
+    self.eyes.set(0, at);
+    self.obstacles.clear();
+    self.obstacles.push(Obstacle{at = at, radius = radius});
+    self.life.step(dt, &self.eyes, &self.obstacles);
   }
 
   // Streams the cells round `at`, loading them in full before returning
@@ -141,10 +200,13 @@ impl CityScene {
     }
   }
 
-  // Queues the city to draw.
-  pub draw() {
+  // Queues the city to draw, and its cars and people near enough `eye`.
+  pub draw(Vec3 eye) {
     if self.view != nil {
       self.view.draw();
+    }
+    if self.life != nil {
+      self.life.draw(eye);
     }
   }
 
@@ -160,5 +222,7 @@ impl CityScene {
       self.has_looks = false;
     }
     self.viewers.free();
+    self.eyes.free();
+    self.obstacles.free();
   }
 }

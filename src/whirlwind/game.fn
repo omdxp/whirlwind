@@ -365,6 +365,9 @@ impl Game {
     ProfZone simulating = prof_zone("physics");
     self.physics.step(dt);
     simulating.end();
+    ProfZone living = prof_zone("city");
+    self.city.live(dt, self.player_position(), self.scene.player.radius);
+    living.end();
     ProfZone posing = prof_zone("animation");
     defer posing.end();
     if self.moves != nil {
@@ -413,6 +416,9 @@ impl Game {
     self.drawn = self.predicted.drawn_at(dt);
     self.player = self.predicted.walker;
     predicting.end();
+    ProfZone living = prof_zone("city");
+    self.city.live(dt, self.drawn, self.scene.player.radius);
+    living.end();
     ProfZone posing = prof_zone("animation");
     defer posing.end();
     if self.moves != nil {
@@ -615,7 +621,7 @@ impl Game {
     // The first frame waits for the city round the player, so it starts
     // in a city rather than among boxes.
     self.city.follow(feet, self.frames == 0);
-    self.city.draw();
+    self.city.draw(eye);
     level.end();
     Vec3 heading = vec3(self.player.velocity.x(), 0, self.player.velocity.z());
     if heading.length() > 0.2 {
@@ -904,7 +910,7 @@ pub fun game_play(GameDesc* d, Gameplay play, NetPlay net, RunOptions run) GameS
     stats.error = missing;
     ret stats;
   }
-  g.city = city_scene(g.renderer);
+  g.city = city_scene(g.renderer, true);
   defer g.city.free();
   str no_city = g.city.sync(&g.scene);
   if len(no_city) > 0 {
