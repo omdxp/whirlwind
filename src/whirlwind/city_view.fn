@@ -32,8 +32,8 @@ compound ViewCell {
   // Goes up whenever the cell is loaded or freed, so a build finishing
   // after its cell was freed is thrown away.
   num generation;
-  MeshId[6] meshes;
-  flag[6] has;
+  MeshId[CITY_MATERIALS] meshes;
+  flag[CITY_MATERIALS] has;
 }
 
 // What the workers hand back, under a lock.
@@ -67,7 +67,7 @@ fun cell_bounds(CellGrid* grid, num cell, f32* x0, f32* z0, f32* x1, f32* z1) {
 }
 
 // A view of `plan` cut into cells of `cell_size`, drawn through `r` with
-// the materials of model `materials` (`city_materials`' six), cells built
+// the materials of model `materials` (`city_materials`' own), cells built
 // in full within `radius` metres of viewers on `workers`. The coarse boxes
 // are built and uploaded before it returns. `r`, `plan` and `workers`
 // must outlive it.
@@ -104,29 +104,167 @@ pub fun city_view(
   v.arrived.pending = job_counter();
   num k = 0;
   for k < count {
-    f32 x0 = 0;
-    f32 z0 = 0;
-    f32 x1 = 0;
-    f32 z1 = 0;
-    cell_bounds(&v.streamer.grid, k, &x0, &z0, &x1, &z1);
-    MeshData boxes = city_coarse_cell(plan, x0, z0, x1, z1);
-    if boxes.indices.len() > 0 {
-      let up = r.upload_mesh(&boxes);
-      if up.is_err() {
-        boxes.free();
-        v.free();
-        ret .Err(up.unwrap_err());
-      }
-      v.coarse[k] = up.unwrap();
-      v.has_coarse[k] = true;
+    str failed = v.build_coarse(k);
+    if len(failed) > 0 {
+      v.free();
+      ret .Err(failed);
     }
-    boxes.free();
     k += 1;
   }
   ret .Ok(v);
 }
 
+// Whether lots `a` and `b` would be built the same.
+fun same_lot(Lot* a, Lot* b) flag {
+  ret a.x0 == b.x0 && a.z0 == b.z0 && a.x1 == b.x1 && a.z1 == b.z1 && a.holds == b.holds &&
+    a.storeys == b.storeys && a.wall == b.wall && a.facing == b.facing;
+}
+
+// Whether plans `a` and `b` lay the same streets.
+fun same_streets(CityPlan* a, CityPlan* b) flag {
+  if a.across.len() != b.across.len() || a.along.len() != b.along.len() {
+    ret false;
+  }
+  num i = 0;
+  for i < a.across.len() {
+    if a.across.get(i).at != b.across.get(i).at || a.across.get(i).half != b.across.get(i).half {
+      ret false;
+    }
+    i += 1;
+  }
+  i = 0;
+  for i < a.along.len() {
+    if a.along.get(i).at != b.along.get(i).at || a.along.get(i).half != b.along.get(i).half {
+      ret false;
+    }
+    i += 1;
+  }
+  ret true;
+}
+
 impl CityView {
+  // Builds and uploads cell `k`'s boxes in place of any it had; why it
+  // couldn't, or "".
+  build_coarse(num k) str {
+    if self.has_coarse[k] {
+      self.r.unload_mesh(self.coarse[k]);
+      self.has_coarse[k] = false;
+    }
+    f32 x0 = 0;
+    f32 z0 = 0;
+    f32 x1 = 0;
+    f32 z1 = 0;
+    cell_bounds(&self.streamer.grid, k, &x0, &z0, &x1, &z1);
+    MeshData boxes = city_coarse_cell(self.plan, x0, z0, x1, z1);
+    defer boxes.free();
+    if boxes.indices.len() == 0 {
+      ret "";
+    }
+    let up = self.r.upload_mesh(&boxes);
+    if up.is_err() {
+      ret up.unwrap_err();
+    }
+    self.coarse[k] = up.unwrap();
+    self.has_coarse[k] = true;
+    ret "";
+  }
+
+  // The cell holding `x`, `z`, or -1 outside the grid.
+  cell_at(f32 x, f32 z) num {
+    CellGrid* g = &self.streamer.grid;
+    if x < g.origin_x || z < g.origin_z {
+      ret -1;
+    }
+    num cx = ((x - g.origin_x) / g.size) as num;
+    num cz = ((z - g.origin_z) / g.size) as num;
+    if cx >= g.side || cz >= g.side {
+      ret -1;
+    }
+    ret cz * g.side + cx;
+  }
+
+  // Queues `mesh` drawn in `material` of the city's materials.
+  paint(MeshId mesh, CityMaterial material) {
+    self.r.draw_material(mesh, self.materials, material, mat4_identity());
+  }
+
+  // Starts building cell `cell` in full on a worker.
+  start(num cell) {
+    ViewCell* c = &self.cells[cell];
+    c.generation += 1;
+    num generation = c.generation;
+    CellGrid* grid = &self.streamer.grid;
+    CityPlan* plan = self.plan;
+    CellsDone* arrived = self.arrived;
+    self.workers.submit(fun() {
+      f32 x0 = 0;
+      f32 z0 = 0;
+      f32 x1 = 0;
+      f32 z1 = 0;
+      cell_bounds(grid, cell, &x0, &z0, &x1, &z1);
+      BuiltCell b = BuiltCell{
+        cell = cell,
+        generation = generation,
+        city = city_cell(plan, x0, z0, x1, z1)
+      };
+      _ = arrived.lock.lock();
+      arrived.done.push(b);
+      _ = arrived.lock.unlock();
+    }, &arrived.pending);
+  }
+
+  // Draws `fresh` from now on, a plan of the same size as the one before:
+  // the cells whose lots changed are built again, their boxes at once and,
+  // where loaded, in full on the workers; every cell when the streets
+  // moved. The plan before may be freed once this returns.
+  pub refresh(CityPlan* fresh) {
+    // Builds under way read the plan before, so they finish first, and
+    // what they built is thrown away.
+    self.workers.wait(&self.arrived.pending);
+    _ = self.arrived.lock.lock();
+    for b : self.arrived.done {
+      BuiltCell dead = b;
+      dead.city.free();
+    }
+    self.arrived.done.clear();
+    _ = self.arrived.lock.unlock();
+    num count = self.streamer.grid.count();
+    flag* dirty = malloc(count * sizeof(flag));
+    defer free(dirty);
+    CityPlan* old = self.plan;
+    flag all = !same_streets(old, fresh) || old.lots.len() != fresh.lots.len();
+    num k = 0;
+    for k < count {
+      dirty[k] = all;
+      k += 1;
+    }
+    num i = 0;
+    for !all && i < old.lots.len() {
+      Lot* a = old.lots.get_ptr(i);
+      Lot* b = fresh.lots.get_ptr(i);
+      if !same_lot(a, b) {
+        num cell = self.cell_at((a.x0 + a.x1) / 2, (a.z0 + a.z1) / 2);
+        if cell >= 0 {
+          dirty[cell] = true;
+        }
+      }
+      i += 1;
+    }
+    self.plan = fresh;
+    k = 0;
+    for k < count {
+      // A loaded cell whose build was thrown away above starts again too.
+      flag stalled = self.streamer.is_loaded(k) && !self.cells[k].ready;
+      if dirty[k] {
+        _ = self.build_coarse(k);
+      }
+      if self.streamer.is_loaded(k) && (dirty[k] || stalled) {
+        self.drop(k);
+        self.start(k);
+      }
+      k += 1;
+    }
+  }
   // Uploads `b`'s meshes into its cell, or frees it where the cell went
   // since.
   arrive(BuiltCell b) {
@@ -177,28 +315,9 @@ impl CityView {
       self.drop(gone);
       self.unloads += 1;
     }
-    CellGrid* grid = &self.streamer.grid;
-    CityPlan* plan = self.plan;
     CellsDone* arrived = self.arrived;
     for cell : self.streamer.to_load {
-      ViewCell* c = &self.cells[cell];
-      c.generation += 1;
-      num generation = c.generation;
-      self.workers.submit(fun() {
-        f32 x0 = 0;
-        f32 z0 = 0;
-        f32 x1 = 0;
-        f32 z1 = 0;
-        cell_bounds(grid, cell, &x0, &z0, &x1, &z1);
-        BuiltCell b = BuiltCell{
-          cell = cell,
-          generation = generation,
-          city = city_cell(plan, x0, z0, x1, z1)
-        };
-        _ = arrived.lock.lock();
-        arrived.done.push(b);
-        _ = arrived.lock.unlock();
-      }, &arrived.pending);
+      self.start(cell);
       self.loads += 1;
     }
     _ = arrived.lock.lock();
@@ -236,7 +355,6 @@ impl CityView {
   // Queues every cell: in full where loaded, its boxes elsewhere.
   pub draw() {
     num count = self.streamer.grid.count();
-    Mat4 here = mat4_identity();
     num cell = 0;
     for cell < count {
       ViewCell* c = &self.cells[cell];
@@ -244,12 +362,12 @@ impl CityView {
         num k = 0;
         for k < CITY_MATERIALS {
           if c.has[k] {
-            self.r.draw_material(c.meshes[k], self.materials, k, here);
+            self.paint(c.meshes[k], k as CityMaterial);
           }
           k += 1;
         }
       } elif self.has_coarse[cell] {
-        self.r.draw_material(self.coarse[cell], self.materials, CITY_CONCRETE, here);
+        self.paint(self.coarse[cell], .Concrete);
       }
       cell += 1;
     }

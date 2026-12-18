@@ -2,15 +2,17 @@
 // avenues among them, the blocks between cut into lots along their
 // frontages, and a building on each lot, taller toward the middle, in
 // brick, plaster or concrete with glazed windows and shopfronts, over
-// asphalt and kerbed pavements with lamp posts. The same seed grows the
-// same city on every machine. Any square cell of it is built on its own,
-// as meshes in world space, one a material, so a city of any size streams
-// in a cell at a time; a coarse cell holds each building as a bare box,
-// for the skyline beyond what's loaded.
+// asphalt and kerbed pavements with lamp posts and trees. Some blocks are
+// parks, grass under trees. The same seed grows the same city on every
+// machine, and hand edits change what a lot holds. Any square cell of it
+// is built on its own, as meshes in world space, one a material, so a
+// city of any size streams in a cell at a time; a coarse cell holds each
+// building as a bare box, for the skyline beyond what's loaded.
 
 use vmath;
 use mesh;
 use model;
+use scene;
 use std.vec;
 use std.math;
 use std.rand;
@@ -18,27 +20,60 @@ use std.result;
 use std.string;
 use std.c.mem;
 
-// What each of a cell's meshes is made of, in `city_materials`' order.
-pub const num CITY_ASPHALT = 0;
-pub const num CITY_PAVING = 1;
-pub const num CITY_BRICKS = 2;
-pub const num CITY_PLASTER = 3;
-pub const num CITY_CONCRETE = 4;
-pub const num CITY_GLASS = 5;
-pub const num CITY_MATERIALS = 6;
+// What each of a cell's meshes is made of, in `city_materials`' order: a
+// cell's meshes and the model's materials are both indexed by it.
+pub enum CityMaterial {
+  Asphalt,
+  Paving,
+  Bricks,
+  Plaster,
+  Concrete,
+  Glass,
+  Grass,
+  Bark,
+  Leaves,
+}
 
-// The surfaces' texture maps under `assets/textures`, as
-// `scripts/fetch-assets.sh` fetches them, and how far each reaches before
-// it repeats, in metres.
+// How many materials a city has, and so meshes a cell.
+pub const num CITY_MATERIALS = 9;
+
+// The textured materials' maps under `assets/textures`, as
+// `scripts/fetch-assets.sh` fetches them, the first five materials; and
+// how far each material's texture coordinates reach before they repeat,
+// in metres.
 const str[5] SURFACES = ["asphalt", "paving", "bricks", "plaster", "concrete"];
-const f32[5] TILE = [4, 1.5, 1.6, 2.5, 2.5];
+const f32[9] TILE = [4, 1.5, 1.6, 2.5, 2.5, 1, 4, 1, 1];
 // What a building's walls may be.
-const num[3] WALLS = [CITY_BRICKS, CITY_PLASTER, CITY_CONCRETE];
+const CityMaterial[3] WALLS = [.Bricks, .Plaster, .Concrete];
 // A storey's height, how high a kerb stands, and how deep a lot reaches
 // into its block at most, in metres.
 const f32 STOREY = 3.2;
 const f32 KERB = 0.15;
 const f32 LOT_DEPTH = 16;
+// The share of blocks that are parks, in thousandths; the ground a park's
+// tree has to itself, in square metres; and how far apart trees line a
+// pavement, in metres.
+const num PARK_SHARE = 90;
+const f32 PARK_TREE_ROOM = 90;
+const f32 STREET_TREE_SPACING = 15;
+
+// What a lot holds: a building, a park of grass and trees, or nothing but
+// paving.
+pub enum LotUse {
+  Building,
+  Park,
+  Empty,
+}
+
+// The mesh of `meshes`, a cell's, in material `m`.
+fun part(Vec<MeshData>* meshes, CityMaterial m) MeshData* {
+  ret meshes.get_ptr(m);
+}
+
+// How far material `m`'s texture reaches before it repeats, in metres.
+fun tile(CityMaterial m) f32 {
+  ret TILE[m];
+}
 
 // One street of the plan: where its middle runs, half the width of its
 // carriageway, and the width of the pavement each side.
@@ -48,17 +83,35 @@ pub compound Street {
   f32 pavement;
 }
 
-// A lot and its building: the ground it stands on, how many storeys it
-// rises, what its walls are, and which way its front faces: 0 toward -z,
-// 1 toward +x, 2 toward +z, 3 toward -x.
+// A lot and its building: the ground it stands on, what it holds, how
+// many storeys its building rises, what its walls are (bricks, plaster or
+// concrete), and which way its front faces: 0
+// toward -z, 1 toward +x, 2 toward +z, 3 toward -x.
 pub compound Lot {
   f32 x0;
   f32 z0;
   f32 x1;
   f32 z1;
+  LotUse holds;
   num storeys;
-  num wall;
+  CityMaterial wall;
   num facing;
+}
+
+// A hand edit to a city: the lot holding `x`, `z` holds `holds` and, built
+// on, rises `storeys` with walls `wall`, as a `Lot` has them.
+pub compound LotEdit {
+  f32 x;
+  f32 z;
+  LotUse holds;
+  num storeys;
+  CityMaterial wall;
+}
+
+// A still box of the city, for physics: from corner `lo` to corner `hi`.
+pub compound CityBox {
+  Vec3 lo;
+  Vec3 hi;
 }
 
 // A city's plan: its streets running along z (at x positions) and along x
@@ -129,6 +182,22 @@ pub fun city_plan(u32 seed, f32 half_size) CityPlan {
       f32 bz0 = s.at + s.half + s.pavement;
       f32 bz1 = n.at - n.half - n.pavement;
       Rand block = rand_init(((seed as num) * 7919 + i * 104729 + j * 1299709) as num);
+      if (block.range(0, 1000) as num) < PARK_SHARE {
+        p.lots.push(
+          Lot{
+            x0 = bx0,
+            z0 = bz0,
+            x1 = bx1,
+            z1 = bz1,
+            holds = .Park,
+            storeys = storeys_at(&block, (bx0 + bx1) / 2, (bz0 + bz1) / 2, half_size),
+            wall = .Concrete,
+            facing = 0
+          }
+        );
+        j += 1;
+        continue;
+      }
       f32 deep_z = min(LOT_DEPTH, (bz1 - bz0) / 2);
       f32 deep_x = min(LOT_DEPTH, (bx1 - bx0) / 2);
       Vec<Lot>* lots = &p.lots;
@@ -144,6 +213,7 @@ pub fun city_plan(u32 seed, f32 half_size) CityPlan {
             z1 = bz0 + deep_z,
             storeys = storeys_at(r, (a + b) / 2, bz0, half),
             wall = WALLS[min((r.range(0, 3000) as num) / 1000, 2)],
+            holds = .Building,
             facing = 0
           }
         );
@@ -157,6 +227,7 @@ pub fun city_plan(u32 seed, f32 half_size) CityPlan {
             z1 = bz1,
             storeys = storeys_at(r, (a + b) / 2, bz1, half),
             wall = WALLS[min((r.range(0, 3000) as num) / 1000, 2)],
+            holds = .Building,
             facing = 2
           }
         );
@@ -171,6 +242,7 @@ pub fun city_plan(u32 seed, f32 half_size) CityPlan {
             z1 = b,
             storeys = storeys_at(r, bx0, (a + b) / 2, half),
             wall = WALLS[min((r.range(0, 3000) as num) / 1000, 2)],
+            holds = .Building,
             facing = 3
           }
         );
@@ -184,6 +256,7 @@ pub fun city_plan(u32 seed, f32 half_size) CityPlan {
             z1 = b,
             storeys = storeys_at(r, bx1, (a + b) / 2, half),
             wall = WALLS[min((r.range(0, 3000) as num) / 1000, 2)],
+            holds = .Building,
             facing = 1
           }
         );
@@ -223,6 +296,166 @@ impl CityPlan {
     }
     ret best;
   }
+
+  // The lot holding `x`, `z`, or -1 for none.
+  pub lot_at(f32 x, f32 z) num {
+    num i = 0;
+    for i < self.lots.len() {
+      Lot* l = self.lots.get_ptr(i);
+      if x >= l.x0 && x < l.x1 && z >= l.z0 && z < l.z1 {
+        ret i;
+      }
+      i += 1;
+    }
+    ret -1;
+  }
+
+  // Makes each of `edits` to the lot it names; one naming no lot changes
+  // nothing.
+  pub apply(Vec<LotEdit>* edits) {
+    num i = 0;
+    for i < edits.len() {
+      LotEdit e = edits.get(i);
+      i += 1;
+      num at = self.lot_at(e.x, e.z);
+      if at < 0 {
+        continue;
+      }
+      Lot* l = self.lots.get_ptr(at);
+      l.holds = e.holds;
+      l.storeys = clamp(e.storeys, 1, 60);
+      if e.wall == .Bricks || e.wall == .Plaster || e.wall == .Concrete {
+        l.wall = e.wall;
+      }
+    }
+  }
+
+  // The city's still boxes, for physics, into `out`: the ground under it,
+  // a block's kerbed pavement each, each building, and each tree's trunk.
+  pub boxes(Vec<CityBox>* out) {
+    f32 h = self.half_size + 10;
+    out.push(CityBox{lo = vec3(0 - h, -1, 0 - h), hi = vec3(h, 0, h)});
+    num i = 0;
+    for i + 1 < self.across.len() {
+      Street w = self.across.get(i);
+      Street e = self.across.get(i + 1);
+      num j = 0;
+      for j + 1 < self.along.len() {
+        Street s = self.along.get(j);
+        Street n = self.along.get(j + 1);
+        out.push(
+          CityBox{
+            lo = vec3(w.at + w.half, 0, s.at + s.half),
+            hi = vec3(e.at - e.half, KERB, n.at - n.half)
+          }
+        );
+        j += 1;
+      }
+      i += 1;
+    }
+    for l : self.lots {
+      if l.holds == .Building {
+        out.push(
+          CityBox{
+            lo = vec3(l.x0, 0, l.z0),
+            hi = vec3(l.x1, (l.storeys as f32) * STOREY + 0.5, l.z1)
+          }
+        );
+      }
+    }
+    Vec<Tree> trees;
+    trees.init(256);
+    defer trees.free();
+    self.trees(0 - h, 0 - h, h, h, &trees);
+    for t : trees {
+      out.push(
+        CityBox{
+          lo = vec3(t.x - t.trunk, KERB, t.z - t.trunk),
+          hi = vec3(t.x + t.trunk, KERB + t.height - t.crown * 1.5, t.z + t.trunk)
+        }
+      );
+    }
+  }
+
+  // The trees standing in the cell from `x0`, `z0` to `x1`, `z1`, into
+  // `out`: along every block's pavements, and scattered over parks whose
+  // middles lie in it.
+  pub trees(f32 x0, f32 z0, f32 x1, f32 z1, Vec<Tree>* out) {
+    num i = 0;
+    for i + 1 < self.across.len() {
+      Street w = self.across.get(i);
+      Street e = self.across.get(i + 1);
+      num j = 0;
+      for j + 1 < self.along.len() {
+        Street s = self.along.get(j);
+        Street n = self.along.get(j + 1);
+        // A line of trees along each side of the block, in from its kerb,
+        // clear of its corners.
+        f32 bx0 = w.at + w.half + w.pavement * 0.45;
+        f32 bx1 = e.at - e.half - e.pavement * 0.45;
+        f32 bz0 = s.at + s.half + s.pavement * 0.45;
+        f32 bz1 = n.at - n.half - n.pavement * 0.45;
+        f32 t = bx0 + 8;
+        for t < bx1 - 6 {
+          street_tree(t, bz0, x0, z0, x1, z1, out);
+          street_tree(t, bz1, x0, z0, x1, z1, out);
+          t += STREET_TREE_SPACING;
+        }
+        t = bz0 + 8;
+        for t < bz1 - 6 {
+          street_tree(bx0, t, x0, z0, x1, z1, out);
+          street_tree(bx1, t, x0, z0, x1, z1, out);
+          t += STREET_TREE_SPACING;
+        }
+        j += 1;
+      }
+      i += 1;
+    }
+    for l : self.lots {
+      if l.holds != .Park || !lot_in(l, x0, z0, x1, z1) {
+        continue;
+      }
+      // As many as the park has room for, the same ones every time.
+      Rand rng = rand_init(((l.x0 * 31) as num) * 92821 + ((l.z0 * 17) as num));
+      num count = ((l.x1 - l.x0) * (l.z1 - l.z0) / PARK_TREE_ROOM) as num;
+      num k = 0;
+      for k < count {
+        f32 u = (rng.range(0, 1000) as f32) / 1000;
+        f32 v = (rng.range(0, 1000) as f32) / 1000;
+        f32 size = 0.8 + (rng.range(0, 600) as f32) / 1000;
+        out.push(
+          Tree{
+            x = l.x0 + 3 + u * (l.x1 - l.x0 - 6),
+            z = l.z0 + 3 + v * (l.z1 - l.z0 - 6),
+            height = 9 * size,
+            crown = 2.6 * size,
+            trunk = 0.18 * size
+          }
+        );
+        k += 1;
+      }
+    }
+  }
+}
+
+// A tree: where it stands, how tall it grows, how wide its crown spreads,
+// and half its trunk's width, in metres.
+pub compound Tree {
+  f32 x;
+  f32 z;
+  f32 height;
+  f32 crown;
+  f32 trunk;
+}
+
+// A street tree at `x`, `z` when the cell from `x0`, `z0` to `x1`, `z1`
+// holds it, sized a little differently by where it stands.
+fun street_tree(f32 x, f32 z, f32 x0, f32 z0, f32 x1, f32 z1, Vec<Tree>* out) {
+  if x < x0 || x >= x1 || z < z0 || z >= z1 {
+    ret;
+  }
+  f32 size = 0.85 + abs(sin_f32(x * 12.9898 + z * 78.233)) * 0.3;
+  out.push(Tree{x = x, z = z, height = 8 * size, crown = 1.7 * size, trunk = 0.13 * size});
 }
 
 // A cell of the city built: its meshes, one a material in
@@ -245,18 +478,18 @@ impl CityCell {
 // `wall`, its front on z = 0 facing -z, built into `meshes`: its walls, a
 // concrete cornice along its roof, windows a bay apart on every storey
 // above the ground and a shopfront along it.
-fun building(Vec<MeshData>* meshes, f32 width, f32 depth, num storeys, num wall) {
+fun building(Vec<MeshData>* meshes, f32 width, f32 depth, num storeys, CityMaterial wall) {
   f32 h = (storeys as f32) * STOREY;
-  meshes.get_ptr(wall).box(vec3(0, 0, 0), vec3(width, h, depth), TILE[wall]);
-  meshes.get_ptr(CITY_CONCRETE)
+  meshes.get_ptr(wall).box(vec3(0, 0, 0), vec3(width, h, depth), tile(wall));
+  part(meshes, .Concrete)
     .box(
     vec3(-0.1, h, -0.35),
     vec3(width + 0.1, h + 0.5, 0.6),
-    TILE[CITY_CONCRETE]
+    tile(.Concrete)
   );
   num bays = max((width / 3) as num, 1);
   f32 bay = width / (bays as f32);
-  MeshData* glass = meshes.get_ptr(CITY_GLASS);
+  MeshData* glass = part(meshes, .Glass);
   Vec3 n = vec3(0, 0, -1);
   num s = 0;
   for s < storeys {
@@ -318,14 +551,14 @@ fun lot_in(Lot l, f32 x0, f32 z0, f32 x1, f32 z1) flag {
 // each block's pavement a kerbed slab round it, cut to the cell, and lamp
 // posts along them every 25 metres.
 fun ground(CityPlan* p, Vec<MeshData>* meshes, f32 x0, f32 z0, f32 x1, f32 z1) {
-  meshes.get_ptr(CITY_ASPHALT)
+  part(meshes, .Asphalt)
     .tiled_face(
     vec3(x0, 0, z1),
     vec3(x1, 0, z1),
     vec3(x1, 0, z0),
     vec3(x0, 0, z0),
     vec3(0, 1, 0),
-    TILE[CITY_ASPHALT]
+    tile(.Asphalt)
   );
   num i = 0;
   for i + 1 < p.across.len() {
@@ -340,8 +573,8 @@ fun ground(CityPlan* p, Vec<MeshData>* meshes, f32 x0, f32 z0, f32 x1, f32 z1) {
       f32 pz0 = max(s.at + s.half, z0);
       f32 pz1 = min(n.at - n.half, z1);
       if pz0 < pz1 {
-        meshes.get_ptr(CITY_PAVING)
-          .box(vec3(px0, 0, pz0), vec3(px1, KERB, pz1), TILE[CITY_PAVING]);
+        part(meshes, .Paving)
+          .box(vec3(px0, 0, pz0), vec3(px1, KERB, pz1), tile(.Paving));
         // Posts along the kerb, half a metre in, where the cell has them.
         f32 kx0 = w.at + w.half + 0.5;
         f32 kz0 = s.at + s.half + 0.5;
@@ -368,16 +601,16 @@ fun lamp(Vec<MeshData>* meshes, f32 x, f32 z, f32 x0, f32 z0, f32 x1, f32 z1) {
   if x < x0 || x >= x1 || z < z0 || z >= z1 {
     ret;
   }
-  MeshData* c = meshes.get_ptr(CITY_CONCRETE);
+  MeshData* c = part(meshes, .Concrete);
   c.box(
     vec3(x - 0.08, KERB, z - 0.08),
     vec3(x + 0.08, 5.5, z + 0.08),
-    TILE[CITY_CONCRETE]
+    tile(.Concrete)
   );
   c.box(
     vec3(x - 0.06, 5.3, z - 0.06),
     vec3(x + 1.2, 5.45, z + 0.06),
-    TILE[CITY_CONCRETE]
+    tile(.Concrete)
   );
 }
 
@@ -403,6 +636,22 @@ pub fun city_cell(CityPlan* p, f32 x0, f32 z0, f32 x1, f32 z1) CityCell {
     if !lot_in(l, x0, z0, x1, z1) {
       continue;
     }
+    if l.holds == .Park {
+      // Grass over the park's paving, a hair above it.
+      part(&c.meshes, .Grass)
+        .tiled_face(
+        vec3(l.x0, KERB + 0.01, l.z1),
+        vec3(l.x1, KERB + 0.01, l.z1),
+        vec3(l.x1, KERB + 0.01, l.z0),
+        vec3(l.x0, KERB + 0.01, l.z0),
+        vec3(0, 1, 0),
+        4
+      );
+      continue;
+    }
+    if l.holds == .Empty {
+      continue;
+    }
     f32 width = 0;
     f32 depth = 0;
     lot_size(l, &width, &depth);
@@ -424,6 +673,32 @@ pub fun city_cell(CityPlan* p, f32 x0, f32 z0, f32 x1, f32 z1) CityCell {
     dead.free();
   }
   one.free();
+  Vec<Tree> trees;
+  trees.init(64);
+  defer trees.free();
+  p.trees(x0, z0, x1, z1, &trees);
+  MeshData crown = mesh_sphere(1, 8, 12);
+  defer crown.free();
+  for t : trees {
+    // The crown an upright oval half again as tall as it's wide, its top
+    // at the tree's height, the trunk running up into its middle.
+    f32 middle = KERB + t.height - t.crown * 1.5;
+    part(&c.meshes, .Bark)
+      .box(
+      vec3(t.x - t.trunk, KERB, t.z - t.trunk),
+      vec3(t.x + t.trunk, middle, t.z + t.trunk),
+      1
+    );
+    part(&c.meshes, .Leaves)
+      .append(
+      &crown,
+      mat4_trs(
+        vec3(t.x, middle, t.z),
+        quat_axis_angle(vec3(0, 1, 0), t.x + t.z),
+        vec3(t.crown, t.crown * 1.5, t.crown)
+      )
+    );
+  }
   ret c;
 }
 
@@ -432,20 +707,66 @@ pub fun city_cell(CityPlan* p, f32 x0, f32 z0, f32 x1, f32 z1) CityCell {
 pub fun city_coarse_cell(CityPlan* p, f32 x0, f32 z0, f32 x1, f32 z1) MeshData {
   MeshData m = mesh_new();
   for l : p.lots {
-    if lot_in(l, x0, z0, x1, z1) {
+    if l.holds == .Building && lot_in(l, x0, z0, x1, z1) {
       m.box(
         vec3(l.x0, 0, l.z0),
         vec3(l.x1, (l.storeys as f32) * STOREY + 0.5, l.z1),
-        TILE[CITY_CONCRETE]
+        tile(.Concrete)
       );
     }
   }
   ret m;
 }
 
-// A model holding the city's six materials and no meshes: asphalt,
-// paving, brick, plaster and concrete, their textures found by `find`
-// under `assets/textures`, and glass. Cells are drawn with them.
+// The plan of scene `s`'s city with its lots' hand edits made; `s` must
+// have a city.
+pub fun scene_city_plan(Scene* s) CityPlan {
+  CityPlan p = city_plan(s.city.seed as u32, s.city.size / 2);
+  Vec<LotEdit> edits;
+  edits.init(max(s.lots.len(), 1));
+  defer edits.free();
+  for l : s.lots {
+    LotUse holds = .Building;
+    if equals(l.holds, "park") {
+      holds = .Park;
+    } elif equals(l.holds, "empty") {
+      holds = .Empty;
+    }
+    CityMaterial wall = .Bricks;
+    if equals(l.wall, "plaster") {
+      wall = .Plaster;
+    } elif equals(l.wall, "concrete") {
+      wall = .Concrete;
+    }
+    edits.push(LotEdit{x = l.x, z = l.z, holds = holds, storeys = l.storeys, wall = wall});
+  }
+  p.apply(&edits);
+  ret p;
+}
+
+// What a lot holds and what its walls are, as a scene names them.
+pub fun lot_holds_name(LotUse holds) str {
+  fit holds {
+    .Park -> { ret "park"; }
+    .Empty -> { ret "empty"; }
+    _ -> { ret "building"; }
+  }
+}
+
+pub fun lot_wall_name(CityMaterial wall) str {
+  if wall == .Plaster {
+    ret "plaster";
+  }
+  if wall == .Concrete {
+    ret "concrete";
+  }
+  ret "brick";
+}
+
+// A model holding the city's materials and no meshes: asphalt, paving,
+// brick, plaster and concrete, their textures found by `find` under
+// `assets/textures`, then glass, grass, bark and leaves. Cells are drawn
+// with them.
 pub fun city_materials(closure(str) str find) Result<Model, str> {
   Model m = model_new();
   num k = 0;
@@ -462,6 +783,17 @@ pub fun city_materials(closure(str) str find) Result<Model, str> {
   glass.metallic = 0;
   glass.roughness = 0.05;
   m.materials.push(glass);
+  // Linear colours, matte.
+  f32[9] plain = [0.08, 0.15, 0.035, 0.09, 0.06, 0.04, 0.07, 0.13, 0.03];
+  k = 0;
+  for k < 3 {
+    ModelMaterial mm = default_material();
+    mm.color = [plain[k * 3], plain[k * 3 + 1], plain[k * 3 + 2], 1];
+    mm.metallic = 0;
+    mm.roughness = 0.85;
+    m.materials.push(mm);
+    k += 1;
+  }
   ret .Ok(m);
 }
 
@@ -516,14 +848,15 @@ test "a cell builds its own buildings, faced out to their streets" {
   CityCell c = city_cell(&p, -100, -100, 100, 100);
   defer c.free();
   assert c.meshes.len() == CITY_MATERIALS, "expected a mesh a material";
-  assert c.meshes.get(CITY_ASPHALT).indices.len() == 6, "expected the asphalt one face";
-  assert c.meshes.get(CITY_GLASS).indices.len() > 0, "expected windows";
-  num walls = c.meshes.get(CITY_BRICKS).indices.len() + c.meshes.get(CITY_PLASTER).indices.len() +
-    c.meshes.get(CITY_CONCRETE).indices.len();
+  assert part(&c.meshes, .Asphalt).indices.len() == 6, "expected the asphalt one face";
+  assert part(&c.meshes, .Glass).indices.len() > 0, "expected windows";
+  num walls = part(&c.meshes, .Bricks).indices.len() +
+    part(&c.meshes, .Plaster).indices.len() +
+    part(&c.meshes, .Concrete).indices.len();
   assert walls > 0, "expected walls";
   // Every window faces out of its lot toward a street: its normal points
   // away from the lot's middle.
-  MeshData* glass = c.meshes.get_ptr(CITY_GLASS);
+  MeshData* glass = part(&c.meshes, .Glass);
   num v = 0;
   for v < glass.vertex_count() {
     Vec3 at = glass.position(v);
@@ -546,4 +879,99 @@ test "a cell builds its own buildings, faced out to their streets" {
   MeshData far = city_coarse_cell(&p, -100, -100, 100, 100);
   defer far.free();
   assert far.indices.len() > 0, "expected the coarse cell's boxes";
+}
+
+test "a hand edit makes a lot a park, empty, or a building of its own" {
+  CityPlan p = city_plan(5, 400);
+  defer p.free();
+  num at = -1;
+  num i = 0;
+  for i < p.lots.len() && at < 0 {
+    if p.lots.get(i).holds == .Building {
+      at = i;
+    }
+    i += 1;
+  }
+  Lot l = p.lots.get(at);
+  f32 x = (l.x0 + l.x1) / 2;
+  f32 z = (l.z0 + l.z1) / 2;
+  assert p.lot_at(x, z) == at, "expected the lot found by a point on it";
+  assert p.lot_at(p.across.get(0).at, p.along.get(0).at) == -1, "expected no lot on a crossing";
+  Vec<LotEdit> edits;
+  edits.init(2);
+  defer edits.free();
+  edits.push(LotEdit{x = x, z = z, holds = .Building, storeys = 40, wall = .Plaster});
+  p.apply(&edits);
+  assert p.lots.get(at).storeys == 40 && p.lots.get(at).wall == .Plaster, "expected the lot rebuilt";
+  MeshData tall = city_coarse_cell(&p, l.x0, l.z0, l.x1 + 0.01, l.z1 + 0.01);
+  defer tall.free();
+  Vec3 lo = vec3_splat(0);
+  f32 r = 0;
+  tall.bounding_sphere(&lo, &r);
+  assert r > 40 * STOREY / 2, "expected the box as tall as its storeys";
+  edits.set(0, LotEdit{x = x, z = z, holds = .Park, storeys = 40, wall = .Plaster});
+  p.apply(&edits);
+  CityCell park = city_cell(&p, l.x0, l.z0, l.x1 + 0.01, l.z1 + 0.01);
+  defer park.free();
+  assert part(&park.meshes, .Grass).indices.len() == 6, "expected the park's grass";
+  assert part(&park.meshes, .Glass).indices.len() == 0, "expected no building on a park";
+  edits.set(0, LotEdit{x = x, z = z, holds = .Empty, storeys = 40, wall = .Plaster});
+  p.apply(&edits);
+  MeshData none = city_coarse_cell(&p, l.x0, l.z0, l.x1 + 0.01, l.z1 + 0.01);
+  defer none.free();
+  assert none.indices.len() == 0, "expected nothing on an empty lot";
+}
+
+test "trees line the pavements and fill the parks, and stand in the city's boxes" {
+  CityPlan p = city_plan(9, 500);
+  defer p.free();
+  num parks = 0;
+  for l : p.lots {
+    if l.holds == .Park {
+      parks += 1;
+    }
+  }
+  assert parks > 0, "expected some blocks to be parks";
+  Vec<Tree> trees;
+  trees.init(64);
+  defer trees.free();
+  p.trees(-500, -500, 500, 500, &trees);
+  assert trees.len() > 100, "expected trees";
+  for t : trees {
+    for l : p.lots {
+      if l.holds == .Building {
+        assert t.x < l.x0 || t.x > l.x1 || t.z < l.z0 || t.z > l.z1, "expected no tree in a building";
+      }
+    }
+  }
+  Vec<CityBox> boxes;
+  boxes.init(256);
+  defer boxes.free();
+  p.boxes(&boxes);
+  assert boxes.get(0).hi.y() == 0 && boxes.get(0).lo.x() < -500, "expected the ground under the city first";
+  num buildings = 0;
+  for l : p.lots {
+    if l.holds == .Building {
+      buildings += 1;
+    }
+  }
+  assert boxes.len() > buildings + trees.len(), "expected the pavements, buildings and trunks";
+}
+
+test "a scene's city grows its plan with the scene's edits made" {
+  Scene sc = scene_new("city");
+  defer sc.free();
+  sc.has_city = true;
+  sc.city = SceneCity{seed = 4, size = 400};
+  CityPlan plain = scene_city_plan(&sc);
+  defer plain.free();
+  Lot l = plain.lots.get(0);
+  f32 x = (l.x0 + l.x1) / 2;
+  f32 z = (l.z0 + l.z1) / 2;
+  sc.lots.push(SceneLot{x = x, z = z, holds = "building", storeys = 33, wall = "concrete"});
+  CityPlan edited = scene_city_plan(&sc);
+  defer edited.free();
+  Lot e = edited.lots.get(0);
+  assert e.holds == .Building && e.storeys == 33 && e.wall == .Concrete, "expected the edit made";
+  assert equals(lot_wall_name(e.wall), "concrete") && equals(lot_holds_name(.Park), "park"), "expected the names a scene uses";
 }
