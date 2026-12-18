@@ -58,9 +58,9 @@ scene gi -fog -frames 60 -shot gi.png
 scene gi -fog -frames 60 $fallbacks -shot gi-fallback.png
 scene gi -fog -reference -frames 32 -shot gi-reference.png
 
-# Virtual geometry streamed within a 1 MB budget, then the sea, then skin,
-# hair, eyes and cloth.
-dense="-side 12 -rings 96 -budget 1 -cooked fun-out/boulder.wwv -frames 16"
+# Virtual geometry streamed within a 1 MB budget, given frames enough for
+# its pages to arrive, then the sea, then skin, hair, eyes and cloth.
+dense="-side 12 -rings 96 -budget 1 -cooked fun-out/boulder.wwv -frames 32"
 scene dense $dense -shot dense.png
 scene dense $dense $fallbacks -shot dense-fallback.png
 scene ocean -still -frames 8 -shot ocean.png
