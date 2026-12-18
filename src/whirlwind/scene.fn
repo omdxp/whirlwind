@@ -27,6 +27,21 @@
 // octaves = 6
 // cells = 16
 // cell_size = 256
+//
+// A city grows from a seed, `size` metres across and centred on the
+// origin, its ground, streets and buildings solid; a `[[lot]]` changes
+// what the lot holding a point holds: "building", "park" or "empty", and
+// for a building its storeys and walls ("brick", "plaster" or "concrete"):
+//
+// [city]
+// seed = 7
+// size = 600
+//
+// [[lot]]
+// at = [40, -25]
+// holds = "building"
+// storeys = 12
+// wall = "plaster"
 
 use vmath;
 use std.toml;
@@ -95,6 +110,28 @@ pub compound SceneTerrain {
   f32 cell_size;
 }
 
+// A city grown from `seed`, `size` metres across, centred on the origin.
+pub compound SceneCity {
+  num seed;
+  f32 size;
+}
+
+// A hand edit to the city: the lot holding `x`, `z` holds `holds`
+// ("building", "park" or "empty"), and a building there rises `storeys`
+// with walls of `wall` ("brick", "plaster" or "concrete").
+pub compound SceneLot {
+  f32 x;
+  f32 z;
+  str holds;
+  num storeys;
+  str wall;
+}
+
+// What a lot may hold, and what a building's walls may be, as a scene
+// names them.
+pub const str[3] LOT_HOLDS = ["building", "park", "empty"];
+pub const str[3] LOT_WALLS = ["brick", "plaster", "concrete"];
+
 // Who a scene is played as, and how they move. `model` is the glTF or
 // cooked model they're drawn as, stood `height` meters tall, or "" for a
 // plain box; `idle` names the clip it plays standing still, and `gaits`
@@ -129,6 +166,9 @@ pub compound Scene {
   Vec<Vec3> tour;
   flag has_terrain;
   SceneTerrain terrain;
+  flag has_city;
+  SceneCity city;
+  Vec<SceneLot> lots;
   ScenePlayer player;
 }
 
@@ -162,6 +202,9 @@ pub fun scene_new(str name) Scene {
   s.tour.init(4);
   s.has_terrain = false;
   s.terrain = SceneTerrain{seed = 0, height = 0, scale = 1, octaves = 1, cells = 1, cell_size = 1};
+  s.has_city = false;
+  s.city = SceneCity{seed = 7, size = 600};
+  s.lots.init(4);
   s.player = scene_player();
   ret s;
 }
@@ -324,6 +367,26 @@ impl Scene {
       t.set(owned("cell_size"), .Float(self.terrain.cell_size as dec));
       doc.add_table(t);
     }
+    if self.has_city {
+      TomlTable t = toml_table_init(owned("city"));
+      t.set(owned("seed"), .Int(self.city.seed));
+      t.set(owned("size"), .Float(self.city.size as dec));
+      doc.add_table(t);
+    }
+    for l : self.lots {
+      TomlTable t = toml_table_init(owned("lot"));
+      Vec<TomlValue> at;
+      at.init(2);
+      at.push(.Float(l.x as dec));
+      at.push(.Float(l.z as dec));
+      t.set(owned("at"), toml_array(at));
+      t.set(owned("holds"), .Str(owned(l.holds)));
+      if equals(l.holds, "building") {
+        t.set(owned("storeys"), .Int(l.storeys));
+        t.set(owned("wall"), .Str(owned(l.wall)));
+      }
+      doc.add_array_table(t);
+    }
     ScenePlayer p = self.player;
     TomlTable t = toml_table_init(owned("player"));
     if len(p.model) > 0 {
@@ -374,6 +437,7 @@ impl Scene {
     self.props.free();
     self.markers.free();
     self.tour.free();
+    self.lots.free();
     self.player.gaits.free();
     self.player.gait_speeds.free();
   }
@@ -623,6 +687,58 @@ pub fun scene_parse(str text, str origin) Result<Scene, str> {
       ret .Err(format("{str}: terrain needs cells, cell_size and scale above zero", origin));
     }
   }
+  let city = doc.table("city");
+  if city.is_some() {
+    TomlTable t = city.unwrap();
+    s.has_city = true;
+    s.city = SceneCity{
+      seed = t.get("seed").is_some() ? t.get("seed").unwrap().as_num().unwrap_or(7) as num : 7,
+      size = t.get("size").is_some() ? t.get("size").unwrap().as_num().unwrap_or(600) as f32 : 600
+    };
+    if s.city.size < 100 {
+      s.free();
+      ret .Err(format("{str}: a city needs a size of 100 metres or more", origin));
+    }
+  }
+  Vec<TomlTable> lots = doc.array("lot");
+  defer lots.free();
+  i = 0;
+  for t : lots {
+    i += 1;
+    SceneLot l = SceneLot{
+      x = 0,
+      z = 0,
+      holds = owned(t.get_str("holds")),
+      storeys = 4,
+      wall = owned(t.get_str("wall"))
+    };
+    let at = t.get("at");
+    let pair = at.is_some() ? at.unwrap().as_array() : .None;
+    if pair.is_none() || pair.unwrap().len() != 2 {
+      s.free();
+      ret .Err(format("{str}: lot {num} needs `at`, two numbers", origin, i));
+    }
+    l.x = pair.unwrap().get(0).as_num().unwrap_or(0) as f32;
+    l.z = pair.unwrap().get(1).as_num().unwrap_or(0) as f32;
+    if len(l.wall) == 0 {
+      l.wall = "brick";
+    }
+    if !named(LOT_HOLDS, l.holds) || !named(LOT_WALLS, l.wall) {
+      s.free();
+      ret .Err(
+        format(
+          "{str}: lot {num} holds a building, a park or is empty, its walls brick, plaster or concrete",
+          origin,
+          i
+        )
+      );
+    }
+    let storeys = t.get("storeys");
+    if storeys.is_some() {
+      l.storeys = clamp(storeys.unwrap().as_num().unwrap_or(4) as num, 1, 60);
+    }
+    s.lots.push(l);
+  }
   let player = doc.table("player");
   if player.is_some() {
     str bad = read_player(player.unwrap(), &s.player);
@@ -632,6 +748,16 @@ pub fun scene_parse(str text, str origin) Result<Scene, str> {
     }
   }
   ret .Ok(s);
+}
+
+// Whether `name` is one of `names`.
+fun named(str[3] names, str name) flag {
+  for n : names {
+    if equals(n, name) {
+      ret true;
+    }
+  }
+  ret false;
 }
 
 // Reads the scene at `path`.
@@ -836,4 +962,31 @@ test "a box's surface writes as TOML and reads back, the everyday one left out" 
   defer b.free();
   assert b.boxes.get(0).metallic == 1 && b.boxes.get(0).roughness == 0.125, "expected the steel box polished";
   assert b.boxes.get(1).metallic == 0 && b.boxes.get(1).roughness == MATTE, "expected the plain box matte";
+}
+
+test "a scene's city and its lots write as TOML and read back the same" {
+  Scene s = scene_new("city");
+  defer s.free();
+  s.has_city = true;
+  s.city = SceneCity{seed = 12, size = 800};
+  s.lots.push(
+    SceneLot{x = 40, z = -25.5, holds = "building", storeys = 12, wall = "plaster"}
+  );
+  s.lots.push(SceneLot{x = -10, z = 3, holds = "park", storeys = 4, wall = "brick"});
+  str text = s.to_toml();
+  defer free(text);
+  let back = scene_parse(text, "city.toml");
+  assert back.is_ok(), "expected the scene to read back";
+  Scene r = back.unwrap();
+  defer r.free();
+  assert r.has_city && r.city.seed == 12 && r.city.size == 800, "expected the city kept";
+  assert r.lots.len() == 2, "expected both lots";
+  SceneLot a = r.lots.get(0);
+  assert a.x == 40 && a.z == -25.5 && equals(a.holds, "building") && a.storeys == 12 &&
+    equals(a.wall, "plaster"), "expected the building kept";
+  assert equals(r.lots.get(1).holds, "park"), "expected the park kept";
+  let bad = scene_parse("[[lot]]\nat = [1, 2]\nholds = \"castle\"\n", "bad.toml");
+  assert bad.is_err(), "expected a lot holding something unknown refused";
+  let small = scene_parse("[city]\nsize = 20\n", "small.toml");
+  assert small.is_err(), "expected a city too small refused";
 }
