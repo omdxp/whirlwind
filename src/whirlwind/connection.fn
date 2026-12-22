@@ -1239,7 +1239,9 @@ pub fun net_client_open_with(
     ret "could not make a key pair for the connection";
   }
   out.joining = true;
-  out.joining_since = now;
+  // Timed from the first request, sent on the first update, however long
+  // after opening that comes.
+  out.joining_since = -1;
   out.slot = -1;
   out.pinned = false;
   out.accepted = false;
@@ -1350,6 +1352,9 @@ impl NetClient {
       }
     }
     if self.joining {
+      if self.joining_since < 0 {
+        self.joining_since = now;
+      }
       if now - self.joining_since > NET_TIMEOUT {
         self.joining = false;
         push_event(events, .Disconnected, 0);
