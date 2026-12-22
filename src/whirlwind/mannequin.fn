@@ -1,0 +1,166 @@
+// A plain body built over any skeleton, for motion with no character of
+// its own, such as a motion capture: a tapered limb along each bone, its
+// thickness from what the bone's joint is called, a head where the neck
+// ends, and each part bound wholly to the joint it hangs from, so the
+// skeleton's poses move it as a skinned model.
+
+use vmath;
+use mesh;
+use model;
+use std.vec;
+use std.math;
+use std.string;
+
+// How thick a bone starting at joint `name` is, in metres: its radius.
+fun limb_radius(str name) f32 {
+  if contains(name, "Chest") || equals(name, "Hips") || contains(name, "Spine") {
+    ret 0.12;
+  }
+  if contains(name, "Neck") {
+    ret 0.05;
+  }
+  if contains(name, "Hip") || contains(name, "UpLeg") || contains(name, "Thigh") {
+    ret 0.075;
+  }
+  if contains(name, "Knee") || contains(name, "Leg") {
+    ret 0.055;
+  }
+  if contains(name, "Ankle") || contains(name, "Foot") {
+    ret 0.045;
+  }
+  if contains(name, "Toe") {
+    ret 0.035;
+  }
+  if contains(name, "Collar") || contains(name, "Shoulder") {
+    ret 0.05;
+  }
+  if contains(name, "Elbow") || contains(name, "ForeArm") {
+    ret 0.04;
+  }
+  ret 0.035;
+}
+
+// Binds every vertex of `m` from `first` on wholly to joint `joint`.
+fun bind_to(MeshData* m, num first, num joint) {
+  num v = first;
+  for v < m.vertex_count() {
+    num k = 0;
+    for k < 4 {
+      m.joints.push(k == 0 ? joint as u16 : 0);
+      m.weights.push(k == 0 ? 1 : 0);
+      k += 1;
+    }
+    v += 1;
+  }
+}
+
+// A body over `skeleton` at rest, its joints named `names`, as a skinned
+// model in plain `color`. The skeleton is copied in, its clips left to the
+// caller.
+pub fun mannequin(Skeleton* skeleton, Vec<str>* names, Vec3 color) Model {
+  Model m = model_new();
+  num n = skeleton.parents.len();
+  // Each joint's place at rest, its parents' worked out first.
+  Vec<Vec3> at;
+  at.init(n);
+  defer at.free();
+  num j = 0;
+  for j < n {
+    Mat4 world = skeleton.inverse_bind.get(j).inverse();
+    at.push(world.transform_point(vec3_splat(0)));
+    j += 1;
+  }
+  MeshData body = mesh_new();
+  j = 0;
+  for j < n {
+    num parent = skeleton.parents.get(j);
+    if parent < 0 {
+      j += 1;
+      continue;
+    }
+    str from = names.get(parent);
+    Vec3 a = at.get(parent);
+    Vec3 b = at.get(j);
+    f32 length = (b - a).length();
+    num first = body.vertex_count();
+    if contains(from, "Head") && !contains(from, "End") {
+      // The head, round, between the base of the skull and its top.
+      MeshData head = mesh_sphere(length * 0.55, 10, 14);
+      body.append(&head, mat4_translation((a + b).scale(0.5)));
+      head.free();
+      bind_to(&body, first, parent);
+    } elif length > 0.01 {
+      f32 r = min(limb_radius(from), length * 0.6);
+      MeshData limb = mesh_capsule(r, max(length / 2 - r * 0.5, 0.001), 6, 10);
+      Quat turn = quat_from_to(vec3(0, 1, 0), b - a);
+      body.append(&limb, mat4_trs((a + b).scale(0.5), turn, vec3_splat(1)));
+      limb.free();
+      bind_to(&body, first, parent);
+    }
+    j += 1;
+  }
+  m.meshes.push(body);
+  ModelMaterial plain = default_material();
+  plain.color = [color.x(), color.y(), color.z(), 1];
+  plain.roughness = 0.6;
+  m.materials.push(plain);
+  m.parts.push(ModelPart{mesh = 0, material = 0, world = mat4_identity()});
+  m.skeleton.parents.push_many(skeleton.parents.data, n);
+  m.skeleton.inverse_bind.push_many(skeleton.inverse_bind.data, n);
+  m.skeleton.rest.push_many(skeleton.rest.data, n);
+  m.skeleton.base = skeleton.base;
+  ret m;
+}
+
+test "a body built over a skeleton binds each limb to the joint it hangs from" {
+  Skeleton s;
+  s.parents.init(3);
+  s.rest.init(3);
+  s.inverse_bind.init(3);
+  s.base = mat4_identity();
+  defer s.parents.free();
+  defer s.rest.free();
+  defer s.inverse_bind.free();
+  // Hips a metre up, a knee half a metre below, an ankle below that.
+  f32[3] heights = [1, 0.5, 0.05];
+  num i = 0;
+  for i < 3 {
+    s.parents.push(i - 1);
+    s.rest.push(joint_pose_identity());
+    s.inverse_bind.push(mat4_translation(vec3(0, heights[i], 0)).inverse());
+    i += 1;
+  }
+  Vec<str> names;
+  names.init(3);
+  defer names.free();
+  names.push("LeftHip");
+  names.push("LeftKnee");
+  names.push("LeftAnkle");
+  Model m = mannequin(&s, &names, vec3_splat(0.6));
+  defer m.free();
+  MeshData body = m.meshes.get(0);
+  assert body.skinned() && body.joints.len() == body.vertex_count() * 4, "expected every vertex bound";
+  assert m.skeleton.parents.len() == 3, "expected the skeleton copied in";
+  // The thigh hangs from the hip, about it, the shin from the knee.
+  f32[2] sum = [0, 0];
+  num[2] count = [0, 0];
+  num v = 0;
+  for v < body.vertex_count() {
+    num joint = body.joints.get(v * 4) as num;
+    assert joint < 2, "expected nothing bound to the ankle, where no bone starts";
+    sum[joint] += body.position(v).y();
+    count[joint] += 1;
+    v += 1;
+  }
+  assert count[0] > 0 && count[1] > 0, "expected a thigh and a shin";
+  f32 thigh = sum[0] / (count[0] as f32);
+  f32 shin = sum[1] / (count[1] as f32);
+  assert thigh > 0.7 && thigh < 0.8, format(
+    "expected the thigh between hip and knee, at {f32}",
+    thigh
+  );
+  assert shin > 0.22 && shin < 0.33, format(
+    "expected the shin between knee and ankle, at {f32}",
+    shin
+  );
+}
