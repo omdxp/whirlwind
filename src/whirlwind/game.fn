@@ -29,6 +29,8 @@ use level;
 use avatar;
 use props;
 use city_scene;
+use vehicle;
+use mesh;
 use animation;
 use scene3d;
 use scene3d_host;
@@ -99,13 +101,22 @@ const f32 NET_INTEREST = 30;
 
 // What the player is asked to do this step: which way to walk, in the
 // world, as far as 1 for flat out; whether to jump; and how far to turn
-// the camera, in radians. Set from the keys before each step, for
-// gameplay to change.
+// the camera, in radians. Driving, the accelerator from -1 (brake, then
+// reverse) to 1, the wheel from -1 to 1, and the hand brake; and whether
+// to get into the nearest car or out of the one driven. Set from the keys
+// before each step, for gameplay to change.
 pub compound PlayerControl {
   Vec3 wish;
   flag jump;
   f32 turn;
+  f32 throttle;
+  f32 steer;
+  flag hand_brake;
+  flag get_in;
 }
+
+// How near a car the player must stand to get in, in metres.
+pub const f32 CAR_REACH = 5;
 
 // A game in play, for its gameplay to read and change.
 pub compound Game {
@@ -119,6 +130,14 @@ pub compound Game {
   PhysicsEngine* physics;
   // How many bodies the physics world was opened with room for.
   num body_room;
+  // The scene's cars and their paint, the one the player drives or -1,
+  // how far the player has driven, and what a car is drawn with.
+  Vec<Vehicle> cars;
+  Vec<Vec3> car_colors;
+  num driving;
+  f32 driven;
+  MeshId car_body;
+  MeshId car_wheel;
   // The scene as last loaded, and where it's read from.
   Scene scene;
   str scene_path;
@@ -179,11 +198,13 @@ pub shape Gameplay {
   draw(Game* g);
 }
 
-// How a game run went.
+// How a game run went: frames drawn, seconds, where the player ended,
+// how far they drove, and why it couldn't run, or "".
 pub compound GameStats {
   num frames;
   f64 seconds;
   Vec3 at;
+  f32 driven;
   str error;
 }
 
@@ -207,7 +228,129 @@ pub fun run_options() RunOptions {
 impl Game {
   // Where the player's feet are.
   pub player_position() Vec3 {
+    if self.driving >= 0 {
+      Vehicle* car = self.cars.get_ptr(self.driving);
+      ret self.physics.position(car.body) - vec3(0, 0.8, 0);
+    }
     ret self.player.position(self.physics);
+  }
+
+  // Whether the player drives a car.
+  pub at_the_wheel() flag {
+    ret self.driving >= 0;
+  }
+
+  // How far the player has driven, in metres.
+  pub distance_driven() f32 {
+    ret self.driven;
+  }
+
+  // Parks the scene's cars in the world, each on its wheels.
+  park_cars() {
+    for c : self.scene.cars {
+      Vehicle v = vehicle_new(
+        self.physics,
+        vehicle_desc(),
+        c.at + vec3(0, 1.0, 0),
+        c.yaw * 0.0174533
+      );
+      self.cars.push(v);
+      self.car_colors.push(c.color);
+    }
+  }
+
+  // Takes the cars out of the world, the player out of any first.
+  clear_cars() {
+    if self.driving >= 0 {
+      self.toggle_car();
+    }
+    for c : self.cars {
+      Vehicle v = c;
+      v.remove(self.physics);
+    }
+    self.cars.clear();
+    self.car_colors.clear();
+  }
+
+  // Gets the player into the nearest car within reach, or out of the one
+  // they drive, onto the road beside its door.
+  toggle_car() {
+    if self.driving >= 0 {
+      Vehicle* car = self.cars.get_ptr(self.driving);
+      Quat turn = self.physics.rotation(car.body);
+      Vec3 door = self.physics.position(car.body) + turn.rotate(vec3(0, 0, -2.2));
+      self.physics.set_character_position(
+        self.player.body,
+        vec3(door.x(), door.y() - 0.6, door.z())
+      );
+      self.driving = -1;
+      ret;
+    }
+    Vec3 at = self.player.position(self.physics);
+    num nearest = -1;
+    f32 best = CAR_REACH;
+    num i = 0;
+    for i < self.cars.len() {
+      f32 d = (self.physics.position(self.cars.get_ptr(i).body) - at).length();
+      if d < best {
+        best = d;
+        nearest = i;
+      }
+      i += 1;
+    }
+    if nearest < 0 {
+      ret;
+    }
+    self.driving = nearest;
+    // The walker waits out of the way, stepped by nothing, till they get
+    // out.
+    self.physics.set_character_position(self.player.body, vec3(at.x(), -100, at.z()));
+  }
+
+  // Steps every car: the one driven by the controls, the rest parked.
+  drive_cars(f32 dt) {
+    num i = 0;
+    for i < self.cars.len() {
+      Vehicle* car = self.cars.get_ptr(i);
+      if i == self.driving {
+        car.step(
+          self.physics,
+          self.control.throttle,
+          self.control.steer,
+          self.control.hand_brake ? 1 : 0,
+          dt
+        );
+      } else {
+        car.step(self.physics, 0, 0, 1, dt);
+      }
+      i += 1;
+    }
+  }
+
+  // Draws the cars, their wheels where they roll.
+  draw_cars() {
+    num i = 0;
+    for i < self.cars.len() {
+      Vehicle* car = self.cars.get_ptr(i);
+      Mat4 body = mat4_trs(
+        self.physics.position(car.body),
+        self.physics.rotation(car.body),
+        vec3_splat(1)
+      );
+      self.renderer.draw_surface(self.car_body, body, self.car_colors.get(i), 0.4, 0.35);
+      num w = 0;
+      for w < 4 {
+        self.renderer.draw_surface(
+          self.car_wheel,
+          car.wheel_place(self.physics, w),
+          vec3(0.04, 0.04, 0.045),
+          0,
+          0.8
+        );
+        w += 1;
+      }
+      i += 1;
+    }
   }
 
   // Whether the game is played over a network.
@@ -269,7 +412,11 @@ impl Game {
     ret PlayerControl{
       wish = wish,
       jump = self.gfx.key_down(.Space),
-      turn = key_axis(self.gfx, .Right, .Left) * self.scene.player.turn_speed
+      turn = key_axis(self.gfx, .Right, .Left) * self.scene.player.turn_speed,
+      throttle = ahead,
+      steer = aside,
+      hand_brake = self.gfx.key_down(.Space),
+      get_in = self.gfx.key_pressed(.E)
     };
   }
 
@@ -320,10 +467,12 @@ impl Game {
       ret;
     }
     flag new_look = !same_look(&self.scene.player, &fresh.player);
+    self.clear_cars();
     clear_level(self.physics, &self.level);
     self.scene.free();
     self.scene = fresh;
     build_scene(self.physics, &self.scene, &self.level);
+    self.park_cars();
     self.poses.fill(&self.level);
     self.tune_player();
     str missing = self.props.load(&self.scene);
@@ -358,15 +507,26 @@ impl Game {
     gameplay.end();
     // Gameplay may have changed how the player moves.
     self.tune_player();
-    self.yaw += self.control.turn * dt;
+    if self.control.get_in {
+      self.toggle_car();
+    }
+    Vec3 was = self.player_position();
     ProfZone moving = prof_zone("player");
-    self.player.step(self.physics, self.control.wish, self.control.jump, dt);
+    if self.driving < 0 {
+      self.yaw += self.control.turn * dt;
+      self.player.step(self.physics, self.control.wish, self.control.jump, dt);
+    }
+    self.drive_cars(dt);
     moving.end();
     ProfZone simulating = prof_zone("physics");
     self.physics.step(dt);
     simulating.end();
+    if self.driving >= 0 {
+      self.driven += (self.player_position() - was).length();
+    }
     ProfZone living = prof_zone("city");
-    self.city.live(dt, self.player_position(), self.scene.player.radius);
+    f32 room = self.driving >= 0 ? 2.4 : self.scene.player.radius;
+    self.city.live(dt, self.player_position(), room, self.physics);
     living.end();
     ProfZone posing = prof_zone("animation");
     defer posing.end();
@@ -417,7 +577,7 @@ impl Game {
     self.player = self.predicted.walker;
     predicting.end();
     ProfZone living = prof_zone("city");
-    self.city.live(dt, self.drawn, self.scene.player.radius);
+    self.city.live(dt, self.drawn, self.scene.player.radius, nil);
     living.end();
     ProfZone posing = prof_zone("animation");
     defer posing.end();
@@ -589,6 +749,16 @@ impl Game {
     Vec3 target = feet + vec3(0, self.scene.player.body_height * 0.8, 0);
     Vec3 eye = target - self.forward().scale(self.scene.player.camera_distance) +
       vec3(0, self.scene.player.camera_height, 0);
+    if self.driving >= 0 {
+      // Behind the car, looking the way it faces, the walk's camera turned
+      // to match for when the player gets out.
+      Vehicle* car = self.cars.get_ptr(self.driving);
+      Vec3 ahead = car.forward(self.physics);
+      Vec3 flat = vec3(ahead.x(), 0, ahead.z()).normalize();
+      self.yaw = atan2_f32(flat.x(), 0 - flat.z());
+      target = self.physics.position(car.body) + vec3(0, 1.2, 0);
+      eye = target - flat.scale(7.5) + vec3(0, 2.2, 0);
+    }
     self.renderer.look(
       mat4_look_at(eye, target, vec3(0, 1, 0)),
       0.95,
@@ -627,14 +797,19 @@ impl Game {
     if heading.length() > 0.2 {
       self.facing = atan2_f32(heading.x(), heading.z());
     }
-    self.avatar.draw(
-      self.renderer,
-      self.moves,
-      self.skin,
-      feet,
-      self.facing,
-      vec3(0.85, 0.45, 0.2)
-    );
+    if self.driving < 0 {
+      self.avatar.draw(
+        self.renderer,
+        self.moves,
+        self.skin,
+        feet,
+        self.facing,
+        vec3(0.85, 0.45, 0.2)
+      );
+    }
+    if !self.online() {
+      self.draw_cars();
+    }
     self.clear_notes();
     ProfZone gameplay = prof_zone("gameplay draw");
     play.draw(self);
@@ -802,7 +977,7 @@ fun close_net(Game* g) {
 // Plays `d` by `play`, alone or together as `net` says, run as `run`
 // says.
 pub fun game_play(GameDesc* d, Gameplay play, NetPlay net, RunOptions run) GameStats {
-  GameStats stats = GameStats{frames = 0, seconds = 0, at = vec3_splat(0), error = ""};
+  GameStats stats = GameStats{frames = 0, seconds = 0, at = vec3_splat(0), driven = 0, error = ""};
   str path = shipped_file(d.scene);
   let loaded = scene_load(path);
   if loaded.is_err() {
@@ -832,6 +1007,12 @@ pub fun game_play(GameDesc* d, Gameplay play, NetPlay net, RunOptions run) GameS
   g.physics = nil;
   g.moves = nil;
   g.skin = nil;
+  g.cars.init(2);
+  defer g.cars.free();
+  g.car_colors.init(2);
+  defer g.car_colors.free();
+  g.driving = -1;
+  g.driven = 0;
   g.level.init(64);
   defer g.level.free();
   g.poses = poses_new();
@@ -851,6 +1032,7 @@ pub fun game_play(GameDesc* d, Gameplay play, NetPlay net, RunOptions run) GameS
     }
     build_scene(g.physics, &g.scene, &g.level);
     g.poses.fill(&g.level);
+    g.park_cars();
     CharacterDesc body = character_desc(g.scene.spawn);
     body.height = g.scene.player.body_height;
     body.radius = g.scene.player.radius;
@@ -867,6 +1049,7 @@ pub fun game_play(GameDesc* d, Gameplay play, NetPlay net, RunOptions run) GameS
   }
   defer {
     if net.mode == .Solo {
+      g.clear_cars();
       clear_level(g.physics, &g.level);
       physics_close(g.physics);
       free(g.physics);
@@ -902,6 +1085,26 @@ pub fun game_play(GameDesc* d, Gameplay play, NetPlay net, RunOptions run) GameS
   }
   g.cube = up.unwrap();
   defer g.renderer.unload_mesh(g.cube);
+  // A car four and a half metres long along x round its middle, and a
+  // wheel round its hub.
+  MeshData car = mesh_new();
+  car.box(vec3(-2.2, -0.45, -0.88), vec3(2.2, 0.45, 0.88), 1);
+  car.box(vec3(-1.15, 0.45, -0.78), vec3(0.95, 1.0, 0.78), 1);
+  let car_up = g.renderer.upload_mesh(&car);
+  car.free();
+  MeshData wheel = mesh_new();
+  wheel.box(vec3(-0.33, -0.33, -0.12), vec3(0.33, 0.33, 0.12), 1);
+  let wheel_up = g.renderer.upload_mesh(&wheel);
+  wheel.free();
+  if car_up.is_err() || wheel_up.is_err() {
+    stats.frames = NO_WINDOW;
+    stats.error = "could not upload the cars";
+    ret stats;
+  }
+  g.car_body = car_up.unwrap();
+  defer g.renderer.unload_mesh(g.car_body);
+  g.car_wheel = wheel_up.unwrap();
+  defer g.renderer.unload_mesh(g.car_wheel);
   g.props = prop_models(g.renderer);
   defer g.props.free();
   str missing = g.props.load(&g.scene);
@@ -968,6 +1171,7 @@ pub fun game_play(GameDesc* d, Gameplay play, NetPlay net, RunOptions run) GameS
   );
   stats.seconds = g.gfx.time() - started;
   stats.at = g.online() ? g.drawn : g.player_position();
+  stats.driven = g.driven;
   on_step.free();
   on_draw.free();
   ret stats;

@@ -29,7 +29,8 @@ fetch_from() {
     return
   fi
   echo "downloading $url"
-  curl -fsSL "$url" -o "$dest.part"
+  # A server that doesn't answer is tried again before giving up.
+  curl -fsSL --connect-timeout 30 --retry 4 --retry-all-errors "$url" -o "$dest.part"
   if [ "$(sha256 "$dest.part")" != "$want" ]; then
     rm -f "$dest.part"
     echo "fetch-assets: $url doesn't match its checksum" >&2

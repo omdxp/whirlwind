@@ -88,8 +88,9 @@ one, which is how CI runs it.
   scene file `assets/scenes/walk.toml`; `-scene FILE` loads another. WASD walks
   relative to the camera, the arrow keys turn it and space jumps; left
   alone, the character tours the level itself, jumping when stuck.
-  `-scene assets/scenes/city.toml` walks a city instead. `-uncapped`
-  works as in `swarm`.
+  `-scene assets/scenes/city.toml` walks a city instead, where E gets
+  into the car at the kerb (WASD drives, space is the hand brake) and
+  `-drive` drives it. `-uncapped` works as in `swarm`.
 - `ww cook IN OUT`: reads a glTF or glb model and writes it as a cooked
   model, which loads with no parsing:
   `ww cook assets/models/lantern/Lantern.gltf fun-out/lantern.wwm`.
@@ -148,7 +149,8 @@ markers, which gameplay finds by kind and the editor places.
 A scene can also grow a city from a seed (`[city]` with `seed` and
 `size`): streets, buildings, parks and trees, solid to walk among and
 streamed in around the player, with `cars` driving it and `people`
-walking it, who stop for and step round the player. Each `[[lot]]` edits what a lot holds by
+walking it, who stop for and step round the player. A `[[car]]` parks a
+car the player can get into and drive. Each `[[lot]]` edits what a lot holds by
 hand, a building of so many storeys and walls, a park, or nothing.
 
 In the game's directory, `ww run` cooks every model under `assets/` that

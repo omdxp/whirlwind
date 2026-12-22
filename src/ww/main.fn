@@ -135,11 +135,13 @@ fun print_usage() {
     `      on the walk's level elsewhere: click to select, drag the handles to
     `      move, turn (E) and size (R), type into the inspector, N adds a box,
     `      Ctrl+Z undoes, Ctrl+S saves, F5 plays the game beside it
-    `  walk [-scene FILE] [-hot] [-frames N] [-uncapped] [-shot FILE] [-trace FILE]
-    `      [-profile]
+    `  walk [-scene FILE] [-hot] [-drive] [-frames N] [-uncapped] [-shot FILE]
+    `      [-trace FILE] [-profile]
     `      a fox walking a level in third person: WASD walks, arrows turn, space
-    `      jumps, F3 shows where each frame's time goes; left alone it tours the
-    `      level. -scene loads another level (default assets/scenes/walk.toml),
+    `      jumps, E gets into a car near and out again (then WASD drives and
+    `      space is the hand brake), F3 shows where each frame's time goes; left
+    `      alone it tours the level, or with -drive gets into a car and drives.
+    `      -scene loads another level (default assets/scenes/walk.toml),
     `      rebuilt whenever it's saved; -hot plays by the walkplay library,
     `      swapped in on every fun build; -trace writes a profile a trace viewer
     `      opens; -profile shows where the time goes and says so once it ends
@@ -795,16 +797,22 @@ fun main(str[] args) num {
     run.shot = cli.get_or("shot", "");
     run.trace = cli.get_or("trace", "");
     run.profile = cli.has("profile");
-    let stats = run_walk(run, cli.get_or("scene", "assets/scenes/walk.toml"), cli.has("hot"));
+    let stats = run_walk(
+      run,
+      cli.get_or("scene", "assets/scenes/walk.toml"),
+      cli.has("hot"),
+      cli.has("drive")
+    );
     if stats.frames == NO_WINDOW {
       println_fmt("ww: could not start ({str})", stats.error);
       ret EXIT_NO_WINDOW;
     }
     f64 fps = stats.seconds > 0 ? (stats.frames as f64) / stats.seconds : 0;
     println_fmt(
-      "ran {num} frames, {num} tour stops reached, ended at ({dec}, {dec}, {dec}), {dec} fps on average",
+      "ran {num} frames, {num} tour stops reached, drove {dec} m, ended at ({dec}, {dec}, {dec}), {dec} fps on average",
       stats.frames,
       stats.reached,
+      stats.driven as f64,
       stats.at.x() as f64,
       stats.at.y() as f64,
       stats.at.z() as f64,

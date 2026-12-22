@@ -93,11 +93,13 @@ if [ -f world.png ] && "$ww" check same world.png city.png -within 0.1 > /dev/nu
   exit 1
 fi
 
-# The city walked, profiled as it goes: its ground holds the walker up,
-# and the profile is written as a trace.
-scene walk -scene assets/scenes/city.toml -frames 60 -profile -trace fun-out/walk-trace.json -shot walk.png | tee fun-out/walk.txt
+# The city played, profiled as it goes: the player gets into the car at
+# the kerb and drives it off, holding to the road, and the profile is
+# written as a trace.
+scene walk -scene assets/scenes/city.toml -drive -frames 90 -profile -trace fun-out/walk-trace.json -shot walk.png | tee fun-out/walk.txt
 if grep -q "ended at" fun-out/walk.txt; then
   grep "ended at" fun-out/walk.txt | sed 's/.*ended at ([^,]*, \([^,]*\),.*/\1/' | awk '{ exit !($1 > -0.1) }'
+  grep "drove" fun-out/walk.txt | sed 's/.*drove \([0-9.]*\) m.*/\1/' | awk '{ exit !($1 > 1) }'
   head -c 40 fun-out/walk-trace.json | grep -q traceEvents
   grep -q '"name":"physics"' fun-out/walk-trace.json
 fi
