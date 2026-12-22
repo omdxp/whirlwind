@@ -91,6 +91,9 @@ pub fun clip_sample(AnimClip* clip, Skeleton* s, f32 time, Pose* out) {
     if ch.step {
       toward = 0;
     }
+    if ch.path == CHANNEL_WEIGHTS {
+      continue;
+    }
     JointPose* j = out.joints.get_ptr(ch.joint);
     if ch.path == CHANNEL_ROTATION {
       j.r = quat_key(&ch.values, k)
@@ -100,6 +103,33 @@ pub fun clip_sample(AnimClip* clip, Skeleton* s, f32 time, Pose* out) {
       j.t = vec3_key(&ch.values, k).lerp(vec3_key(&ch.values, next), toward);
     } else {
       j.s = vec3_key(&ch.values, k).lerp(vec3_key(&ch.values, next), toward);
+    }
+  }
+}
+
+// How far `clip` at `time` seconds blends the model's shaped meshes toward
+// each of their `count` shapes, into `out`; none for shapes it doesn't
+// move.
+pub fun clip_weights(AnimClip* clip, f32 time, f32* out, num count) {
+  memset(out, 0, count * 4);
+  for ch : clip.channels {
+    if ch.path != CHANNEL_WEIGHTS || ch.times.len() == 0 {
+      continue;
+    }
+    num width = ch.values.len() / ch.times.len();
+    num k = 0;
+    f32 toward = 0;
+    key_at(&ch.times, time, &k, &toward);
+    num next = k + 1 < ch.times.len() ? k + 1 : k;
+    if ch.step {
+      toward = 0;
+    }
+    num t = 0;
+    for t < min(width, count) {
+      f32 a = ch.values.get(k * width + t);
+      f32 b = ch.values.get(next * width + t);
+      out[t] = a + (b - a) * toward;
+      t += 1;
     }
   }
 }
@@ -589,4 +619,40 @@ test "blending two poses halfway lands between them" {
   s.parents.free();
   s.inverse_bind.free();
   s.rest.free();
+}
+
+test "a face loads its expression shapes and the performance moving them" {
+  let loaded = gltf_load("assets/models/face/Face.glb");
+  assert loaded.is_ok(), "expected the face to load";
+  Model m = loaded.unwrap();
+  defer m.free();
+  MeshData face = m.meshes.get(0);
+  assert face.targets == 52, format("expected the 52 expression shapes, got {num}", face.targets);
+  assert face.morphs.len() == 52 * face.vertex_count() * 6, "expected each shape's offsets for every vertex";
+  assert face.skinned(), "expected the shaped mesh bent as a skinned one";
+  assert m.clips.len() == 1 && m.clips.get(0).duration > 15, "expected the captured performance";
+  num jaw = m.find_shape("jawOpen");
+  assert jaw >= 0 && m.find_shape("eyeBlink_L") >= 0, "expected the shapes named";
+  // Somewhere in the performance the jaw opens.
+  f32[52] w;
+  f32 widest = 0;
+  f32 t = 0;
+  for t < m.clips.get(0).duration {
+    clip_weights(m.clips.get_ptr(0), t, &w[0], 52);
+    widest = max(widest, w[jaw]);
+    t += 0.25;
+  }
+  assert widest > 0.3, format("expected the jaw opened, at most {f32}", widest);
+  // Cooked and loaded again, the shapes and the performance survive.
+  str path = "fun-out/face-test.wwm";
+  assert m.save(path).is_ok(), "expected the face cooked";
+  let back = model_load(path);
+  assert back.is_ok(), "expected the cooked face to load";
+  Model cooked = back.unwrap();
+  defer cooked.free();
+  assert cooked.meshes.get(0).targets == 52 &&
+    cooked.meshes.get(0).morphs.len() == face.morphs.len(), "expected the shapes kept";
+  assert cooked.clips.get(0).channels.get(0).path == CHANNEL_WEIGHTS, "expected the weights kept";
+  assert cooked.find_shape("jawOpen") == jaw, "expected the shapes' names kept";
+  _ = remove_file(path);
 }
