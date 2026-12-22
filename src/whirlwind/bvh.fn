@@ -1,0 +1,449 @@
+// Motion capture read from BVH files: a hierarchy of named joints, each
+// an offset from its parent with the rotations, and for the root the
+// position, it's moved by; then frames, one per line, of those values in
+// that order. A capture becomes a skeleton and a clip the animation code
+// plays, joints at rest where the offsets put them. The ends a joint
+// chain closes with become joints too, moved by nothing, so a body built
+// over the skeleton reaches the hands, feet and head.
+
+use vmath;
+use model;
+use std.vec;
+use std.fs;
+use std.math;
+use std.string;
+use std.result;
+
+// A capture: its skeleton and the names of its joints in order, and its
+// frames as one clip, `frame_time` seconds apart.
+pub compound Capture {
+  Skeleton skeleton;
+  Vec<str> names;
+  AnimClip clip;
+  f32 frame_time;
+  num frames;
+}
+
+// The words of a BVH file, read one after another, and whether one was
+// asked for past the end.
+compound Words {
+  str text;
+  num length;
+  num at;
+  flag ran_out;
+}
+
+impl Words {
+  // The next word, or "" at the end.
+  next() str {
+    num n = self.length;
+    for self.at < n && is_space(self.text[self.at]) {
+      self.at += 1;
+    }
+    num start = self.at;
+    if start >= n {
+      self.ran_out = true;
+    }
+    for self.at < n && !is_space(self.text[self.at]) {
+      self.at += 1;
+    }
+    ret substr(self.text, start, self.at - start);
+  }
+
+  number() f32 {
+    str w = self.next();
+    defer free(w);
+    ret parse_dec(w) as f32;
+  }
+}
+
+fun is_space(chr c) flag {
+  ret c == ' ' || c == '\t' || c == '\n' || c == '\r';
+}
+
+// What a joint's channels move, in the order its frames give them.
+enum Axis {
+  PosX,
+  PosY,
+  PosZ,
+  RotX,
+  RotY,
+  RotZ,
+}
+
+// A joint as the hierarchy describes it.
+compound BvhJoint {
+  num parent;
+  Vec3 offset;
+  Vec<Axis> channels;
+}
+
+// The rotation `degrees` about `axis`.
+fun turn(Axis axis, f32 degrees) Quat {
+  f32 r = degrees * (PI as f32) / 180;
+  Vec3 around = axis == .RotX ? vec3(1, 0, 0) : (axis == .RotY ? vec3(0, 1, 0) : vec3(0, 0, 1));
+  ret quat_axis_angle(around, r);
+}
+
+// Reads joints from `w` under `parent` until the closing brace, after the
+// joint's name has been read; false when the hierarchy is malformed.
+fun read_joint(
+  Words* w,
+  str name,
+  num parent,
+  Vec<BvhJoint>* joints,
+  Vec<str>* names,
+  f32 scale
+) flag {
+  str open = w.next();
+  defer free(open);
+  if !equals(open, "{") {
+    ret false;
+  }
+  num index = joints.len();
+  BvhJoint j;
+  j.parent = parent;
+  j.offset = vec3_splat(0);
+  j.channels.init(6);
+  joints.push(j);
+  names.push(name);
+  for true {
+    str word = w.next();
+    if len(word) == 0 {
+      free(word);
+      ret false;
+    }
+    if equals(word, "}") {
+      free(word);
+      ret true;
+    }
+    if equals(word, "OFFSET") {
+      f32 x = w.number();
+      f32 y = w.number();
+      f32 z = w.number();
+      joints.get_ptr(index).offset = vec3(x, y, z).scale(scale);
+    } elif equals(word, "CHANNELS") {
+      str count = w.next();
+      num n = parse_int(count);
+      free(count);
+      num k = 0;
+      for k < n {
+        str c = w.next();
+        Axis a = .PosX;
+        if equals(c, "Xposition") {
+          a = .PosX;
+        } elif equals(c, "Yposition") {
+          a = .PosY;
+        } elif equals(c, "Zposition") {
+          a = .PosZ;
+        } elif equals(c, "Xrotation") {
+          a = .RotX;
+        } elif equals(c, "Yrotation") {
+          a = .RotY;
+        } else {
+          a = .RotZ;
+        }
+        free(c);
+        joints.get_ptr(index).channels.push(a);
+        k += 1;
+      }
+    } elif equals(word, "JOINT") {
+      str child = w.next();
+      if !read_joint(w, child, index, joints, names, scale) {
+        free(word);
+        ret false;
+      }
+    } elif equals(word, "End") {
+      // "End Site": a joint moved by nothing, named for its parent.
+      str site = w.next();
+      free(site);
+      str end = format("{str}End", name);
+      if !read_joint(w, end, index, joints, names, scale) {
+        free(word);
+        ret false;
+      }
+    }
+    free(word);
+  }
+  ret false;
+}
+
+// Reads a capture from BVH `text`, its lengths multiplied by `scale` (0.01
+// for one in centimetres); why it couldn't, as an error.
+pub fun bvh_parse(str text, f32 scale) Result<Capture, str> {
+  // The length once: measuring the text again for every word costs a
+  // pass over all of it.
+  Words w = Words{text = text, length = len(text), at = 0, ran_out = false};
+  str head = w.next();
+  str root = w.next();
+  flag starts = equals(head, "HIERARCHY") && equals(root, "ROOT");
+  free(head);
+  free(root);
+  if !starts {
+    ret .Err("not a BVH file: it doesn't start with a hierarchy and its root");
+  }
+  Vec<BvhJoint> joints;
+  joints.init(32);
+  defer {
+    for j : joints {
+      BvhJoint copy = j;
+      copy.channels.free();
+    }
+    joints.free();
+  }
+  Capture c;
+  c.names.init(32);
+  if !read_joint(&w, w.next(), -1, &joints, &c.names, scale) {
+    c.names.free();
+    ret .Err("the BVH file's hierarchy is cut short or malformed");
+  }
+  str motion = w.next();
+  str frames_word = w.next();
+  str frames_count = w.next();
+  num frames = parse_int(frames_count);
+  free(frames_count);
+  str frame_word = w.next();
+  str time_word = w.next();
+  c.frame_time = w.number();
+  flag shaped = equals(motion, "MOTION") && equals(frames_word, "Frames:") &&
+    equals(frame_word, "Frame") && equals(time_word, "Time:");
+  free(motion);
+  free(frames_word);
+  free(frame_word);
+  free(time_word);
+  if !shaped || frames <= 0 || c.frame_time <= 0 {
+    c.names.free();
+    ret .Err("the BVH file's motion has no frames, or no time between them");
+  }
+  c.frames = frames;
+  num n = joints.len();
+  c.skeleton.parents.init(n);
+  c.skeleton.rest.init(n);
+  c.skeleton.inverse_bind.init(n);
+  c.skeleton.base = mat4_identity();
+  // Each joint at rest: where its offset puts it, turned by nothing; and
+  // from the model's space into its own, as a body over it is bound.
+  Vec<Mat4> world;
+  world.init(n);
+  defer world.free();
+  num i = 0;
+  for i < n {
+    BvhJoint j = joints.get(i);
+    c.skeleton.parents.push(j.parent);
+    c.skeleton.rest.push(JointPose{t = j.offset, r = quat_identity(), s = vec3_splat(1)});
+    Mat4 local = mat4_translation(j.offset);
+    Mat4 placed = j.parent >= 0 ? world.get(j.parent) * local : local;
+    world.push(placed);
+    c.skeleton.inverse_bind.push(placed.inverse());
+    i += 1;
+  }
+  // A channel for the root's position, and one for each turning joint's
+  // rotation, a key a frame.
+  c.clip.name = "capture";
+  c.clip.duration = ((frames - 1) as f32) * c.frame_time;
+  c.clip.channels.init(n + 1);
+  Vec<num> position_of;
+  position_of.init(n);
+  defer position_of.free();
+  Vec<num> rotation_of;
+  rotation_of.init(n);
+  defer rotation_of.free();
+  i = 0;
+  for i < n {
+    BvhJoint j = joints.get(i);
+    flag moves = false;
+    flag turns = false;
+    for a : j.channels {
+      if a == .PosX || a == .PosY || a == .PosZ {
+        moves = true;
+      } else {
+        turns = true;
+      }
+    }
+    position_of.push(moves ? c.clip.channels.len() : -1);
+    if moves {
+      c.clip.channels.push(capture_channel(i, CHANNEL_TRANSLATION, frames, c.frame_time, 3));
+    }
+    rotation_of.push(turns ? c.clip.channels.len() : -1);
+    if turns {
+      c.clip.channels.push(capture_channel(i, CHANNEL_ROTATION, frames, c.frame_time, 4));
+    }
+    i += 1;
+  }
+  num f = 0;
+  for f < frames {
+    i = 0;
+    for i < n {
+      BvhJoint j = joints.get(i);
+      Vec3 at = j.offset;
+      Quat r = quat_identity();
+      for a : j.channels {
+        f32 v = w.number();
+        if a == .PosX {
+          at = vec3(v * scale, at.y(), at.z());
+        } elif a == .PosY {
+          at = vec3(at.x(), v * scale, at.z());
+        } elif a == .PosZ {
+          at = vec3(at.x(), at.y(), v * scale);
+        } else {
+          // Each rotation turns within the ones before it.
+          r = r * turn(a, v);
+        }
+      }
+      if position_of.get(i) >= 0 {
+        AnimChannel* ch = c.clip.channels.get_ptr(position_of.get(i));
+        ch.values.push(at.x());
+        ch.values.push(at.y());
+        ch.values.push(at.z());
+      }
+      if rotation_of.get(i) >= 0 {
+        Quat q = r.normalize();
+        AnimChannel* ch = c.clip.channels.get_ptr(rotation_of.get(i));
+        ch.values.push(q.v[0]);
+        ch.values.push(q.v[1]);
+        ch.values.push(q.v[2]);
+        ch.values.push(q.v[3]);
+      }
+      i += 1;
+    }
+    f += 1;
+  }
+  if w.ran_out {
+    c.free();
+    ret .Err("the BVH file's frames end early");
+  }
+  ret .Ok(c);
+}
+
+// A channel moving joint `joint` along `path`, keyed every `frame_time`
+// seconds for `frames` frames, `width` floats a key, its values to come.
+fun capture_channel(num joint, num path, num frames, f32 frame_time, num width) AnimChannel {
+  AnimChannel ch;
+  ch.joint = joint;
+  ch.path = path;
+  ch.step = false;
+  ch.times.init(frames);
+  ch.values.init(frames * width);
+  num f = 0;
+  for f < frames {
+    ch.times.push((f as f32) * frame_time);
+    f += 1;
+  }
+  ret ch;
+}
+
+// Reads the capture in the BVH file at `path`, as `bvh_parse` does.
+pub fun bvh_load(str path, f32 scale) Result<Capture, str> {
+  if !exists(path) {
+    ret .Err(format("no capture at {str}", path));
+  }
+  str text = read_to_string(path);
+  defer free(text);
+  ret bvh_parse(text, scale);
+}
+
+impl Capture {
+  // Which joint is named `name`, or -1.
+  pub joint(str name) num {
+    num i = 0;
+    for i < self.names.len() {
+      if equals(self.names.get(i), name) {
+        ret i;
+      }
+      i += 1;
+    }
+    ret -1;
+  }
+
+  pub free() {
+    self.skeleton.parents.free();
+    self.skeleton.rest.free();
+    self.skeleton.inverse_bind.free();
+    for ch : self.clip.channels {
+      AnimChannel copy = ch;
+      copy.times.free();
+      copy.values.free();
+    }
+    self.clip.channels.free();
+    for name : self.names {
+      free(name);
+    }
+    self.names.free();
+  }
+}
+
+test "a capture reads its joints, where they stand at rest, and how its frames move them" {
+  str text = `HIERARCHY
+  `ROOT Hips
+  `{
+  `  OFFSET 0 0 0
+  `  CHANNELS 6 Xposition Yposition Zposition Yrotation Xrotation Zrotation
+  `  JOINT Knee
+  `  {
+  `    OFFSET 0 -50 0
+  `    CHANNELS 3 Yrotation Xrotation Zrotation
+  `    End Site
+  `    {
+  `      OFFSET 0 -45 0
+  `    }
+  `  }
+  `}
+  `MOTION
+  `Frames: 2
+  `Frame Time: 0.5
+  `0 100 0 0 0 0 0 0 0
+  `10 100 0 90 0 0 0 90 0`;
+  let read = bvh_parse(text, 0.01);
+  assert read.is_ok(), "expected the capture read";
+  Capture c = read.unwrap();
+  defer c.free();
+  assert c.names.len() == 3 && c.joint("Knee") == 1 && c.joint("KneeEnd") == 2, "expected the hips, the knee and its end";
+  assert c.skeleton.parents.get(2) == 1 && c.skeleton.parents.get(0) == -1, "expected the chain";
+  assert c.skeleton.rest.get(1).t.y() < -0.49 && c.skeleton.rest.get(1).t.y() > -0.51, "expected the knee half a metre below the hips";
+  assert c.frames == 2 && c.clip.duration == 0.5, "expected two frames half a second apart";
+  // The second frame moves the hips 10 cm along x and turns them a
+  // quarter round y; the knee turns a quarter round x.
+  AnimChannel moves = c.clip.channels.get(0);
+  assert moves.path == CHANNEL_TRANSLATION && moves.values.get(3) > 0.099 &&
+    moves.values.get(4) > 0.99, "expected the hips moved";
+  AnimChannel hips = c.clip.channels.get(1);
+  Quat q = quat(hips.values.get(4), hips.values.get(5), hips.values.get(6), hips.values.get(7));
+  Vec3 ahead = q.rotate(vec3(0, 0, 1));
+  assert ahead.x() > 0.99, "expected the hips turned a quarter round y";
+  AnimChannel knee = c.clip.channels.get(2);
+  assert knee.joint == 1 && knee.path == CHANNEL_ROTATION, "expected the knee's rotation";
+  str unclosed = `HIERARCHY
+  `ROOT Hips
+  `{`;
+  let bad = bvh_parse(unclosed, 0.01);
+  assert bad.is_err(), "expected a hierarchy cut short refused";
+  str one_frame_short = `HIERARCHY
+  `ROOT Hips
+  `{
+  `  OFFSET 0 0 0
+  `  CHANNELS 3 Xrotation Yrotation Zrotation
+  `}
+  `MOTION
+  `Frames: 2
+  `Frame Time: 0.1
+  `1 2 3`;
+  let cut = bvh_parse(one_frame_short, 1);
+  assert cut.is_err(), "expected frames cut short refused";
+}
+
+test "a 100STYLE capture reads whole, a walker standing about a metre tall" {
+  str path = "assets/mocap/100style/Neutral_FW.bvh";
+  if !exists(path) {
+    // Not fetched here: scripts/fetch-assets.sh downloads it.
+    ret;
+  }
+  let read = bvh_load(path, 0.01);
+  assert read.is_ok(), "expected the capture read";
+  Capture c = read.unwrap();
+  defer c.free();
+  assert c.frames > 7000 && c.frame_time > 0.016 && c.frame_time < 0.017, "expected minutes of it at 60 frames a second";
+  assert c.joint("Hips") == 0 && c.joint("LeftAnkle") > 0 && c.joint("HeadEnd") > 0, "expected the joints named";
+  // The hips start about a metre up.
+  f32 hips = c.clip.channels.get(0).values.get(1);
+  assert hips > 0.8 && hips < 1.1, format("expected the hips about a metre up, at {f32}", hips);
+}
