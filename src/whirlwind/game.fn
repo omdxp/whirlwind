@@ -30,6 +30,7 @@ use avatar;
 use props;
 use city_scene;
 use vehicle;
+use car_look;
 use mesh;
 use animation;
 use scene3d;
@@ -129,9 +130,6 @@ pub compound PlayerControl {
   flag get_in;
 }
 
-// How near a car the player must stand to get in, in metres.
-pub const f32 CAR_REACH = 5;
-
 // A game in play, for its gameplay to read and change.
 pub compound Game {
   // Its name, over the frame.
@@ -150,8 +148,7 @@ pub compound Game {
   Vec<Vec3> car_colors;
   num driving;
   f32 driven;
-  MeshId car_body;
-  MeshId car_wheel;
+  CarLook car_look;
   // The scene as last loaded, and where it's read from.
   Scene scene;
   str scene_path;
@@ -254,7 +251,30 @@ impl Game {
 
   // Whether the player drives a car.
   pub at_the_wheel() flag {
-    ret self.driving >= 0;
+    ret self.online() ? self.client.riding() >= 0 : self.driving >= 0;
+  }
+
+  // The car the player drives: where its body is and how it's turned;
+  // false when they walk. Played together, where the server last had it.
+  wheel_at(Vec3* at, Quat* turn) flag {
+    if self.online() {
+      num k = self.client.riding();
+      VehicleState state;
+      num driver = -1;
+      if k < 0 || !self.client.ride(k, &state, &driver) {
+        ret false;
+      }
+      *at = state.at;
+      *turn = state.turn;
+      ret true;
+    }
+    if self.driving < 0 {
+      ret false;
+    }
+    Vehicle* car = self.cars.get_ptr(self.driving);
+    *at = self.physics.position(car.body);
+    *turn = self.physics.rotation(car.body);
+    ret true;
   }
 
   // How far the player has driven, in metres.
@@ -349,22 +369,20 @@ impl Game {
     num i = 0;
     for i < self.cars.len() {
       Vehicle* car = self.cars.get_ptr(i);
-      Mat4 body = mat4_trs(
-        self.physics.position(car.body),
-        self.physics.rotation(car.body),
-        vec3_splat(1)
-      );
-      self.renderer.draw_surface(self.car_body, body, self.car_colors.get(i), 0.4, 0.35);
-      num w = 0;
-      for w < 4 {
-        self.renderer.draw_surface(
-          self.car_wheel,
-          car.wheel_place(self.physics, w),
-          vec3(0.04, 0.04, 0.045),
-          0,
-          0.8
-        );
-        w += 1;
+      self.car_look.draw(car.desc, car.state(self.physics), self.car_colors.get(i));
+      i += 1;
+    }
+  }
+
+  // Draws the scene's cars where the servers last had them, played
+  // together.
+  draw_rides() {
+    num i = 0;
+    for i < self.scene.cars.len() {
+      VehicleState state;
+      num driver = -1;
+      if self.client.ride(i, &state, &driver) {
+        self.car_look.draw(vehicle_desc(), state, self.scene.cars.get(i).color);
       }
       i += 1;
     }
@@ -579,11 +597,24 @@ impl Game {
     joining.end();
     ProfZone predicting = prof_zone("prediction");
     if self.client.connected() {
-      self.client.send(self.control.wish, self.control.jump);
+      PlayerControl c = self.control;
+      PlayerInput input = walking(0, c.wish, c.jump);
+      input.throttle = c.throttle;
+      input.steer = c.steer;
+      input.brake = c.hand_brake;
+      input.get_in = c.get_in;
+      self.client.send_input(input);
       self.predicted.advance(self.client.sent.get(self.client.sent.len() - 1), dt);
     }
     self.predicted.reconcile(self.client);
+    Vec3 was = self.drawn;
     self.drawn = self.predicted.drawn_at(dt);
+    Vec3 car = vec3_splat(0);
+    Quat turn = quat_identity();
+    if self.wheel_at(&car, &turn) {
+      self.drawn = car - vec3(0, 0.8, 0);
+      self.driven += (self.drawn - was).length();
+    }
     self.player = self.predicted.walker;
     predicting.end();
     // The city's cars and walkers move on the servers, the same for every
@@ -647,7 +678,8 @@ impl Game {
     }
     for other : self.seen {
       num k = self.slots.slot(other.number);
-      if k >= 0 {
+      // One driving is in its car.
+      if k >= 0 && other.riding < 0 {
         self.avatar.draw(
           self.renderer,
           self.others.get(k),
@@ -764,14 +796,15 @@ impl Game {
     Vec3 target = feet + vec3(0, self.scene.player.body_height * 0.8, 0);
     Vec3 eye = target - self.forward().scale(self.scene.player.camera_distance) +
       vec3(0, self.scene.player.camera_height, 0);
-    if self.driving >= 0 {
+    Vec3 car = vec3_splat(0);
+    Quat car_turn = quat_identity();
+    if self.wheel_at(&car, &car_turn) {
       // Behind the car, looking the way it faces, the walk's camera turned
       // to match for when the player gets out.
-      Vehicle* car = self.cars.get_ptr(self.driving);
-      Vec3 ahead = car.forward(self.physics);
+      Vec3 ahead = car_turn.rotate(vec3(1, 0, 0));
       Vec3 flat = vec3(ahead.x(), 0, ahead.z()).normalize();
       self.yaw = atan2_f32(flat.x(), 0 - flat.z());
-      target = self.physics.position(car.body) + vec3(0, 1.2, 0);
+      target = car + vec3(0, 1.2, 0);
       eye = target - flat.scale(7.5) + vec3(0, 2.2, 0);
     }
     self.renderer.look(
@@ -816,7 +849,7 @@ impl Game {
     if heading.length() > 0.2 {
       self.facing = atan2_f32(heading.x(), heading.z());
     }
-    if self.driving < 0 {
+    if !self.at_the_wheel() {
       self.avatar.draw(
         self.renderer,
         self.moves,
@@ -826,7 +859,9 @@ impl Game {
         vec3(0.85, 0.45, 0.2)
       );
     }
-    if !self.online() {
+    if self.online() {
+      self.draw_rides();
+    } else {
       self.draw_cars();
     }
     self.clear_notes();
@@ -1101,26 +1136,14 @@ pub fun game_play(GameDesc* d, Gameplay play, NetPlay net, RunOptions run) GameS
   }
   g.cube = up.unwrap();
   defer g.renderer.unload_mesh(g.cube);
-  // A car four and a half metres long along x round its middle, and a
-  // wheel round its hub.
-  MeshData car = mesh_new();
-  car.box(vec3(-2.2, -0.45, -0.88), vec3(2.2, 0.45, 0.88), 1);
-  car.box(vec3(-1.15, 0.45, -0.78), vec3(0.95, 1.0, 0.78), 1);
-  let car_up = g.renderer.upload_mesh(&car);
-  car.free();
-  MeshData wheel = mesh_new();
-  wheel.box(vec3(-0.33, -0.33, -0.12), vec3(0.33, 0.33, 0.12), 1);
-  let wheel_up = g.renderer.upload_mesh(&wheel);
-  wheel.free();
-  if car_up.is_err() || wheel_up.is_err() {
+  let cars_look = car_look(g.renderer);
+  if cars_look.is_err() {
     stats.frames = NO_WINDOW;
-    stats.error = "could not upload the cars";
+    stats.error = cars_look.unwrap_err();
     ret stats;
   }
-  g.car_body = car_up.unwrap();
-  defer g.renderer.unload_mesh(g.car_body);
-  g.car_wheel = wheel_up.unwrap();
-  defer g.renderer.unload_mesh(g.car_wheel);
+  g.car_look = cars_look.unwrap();
+  defer g.car_look.free();
   g.props = prop_models(g.renderer);
   defer g.props.free();
   str missing = g.props.load(&g.scene);

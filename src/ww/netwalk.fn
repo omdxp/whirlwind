@@ -38,6 +38,8 @@ use ..whirlwind.netgame;
 use ..whirlwind.city_scene;
 use ..whirlwind.city_sim;
 use ..whirlwind.traffic;
+use ..whirlwind.vehicle;
+use ..whirlwind.car_look;
 use std.net;
 use std.vec;
 use std.bytes;
@@ -87,8 +89,17 @@ pub compound NetWalkStats {
   num city_handed;
   num city_seen;
   num city_agreed;
+  // How far the driving bot drove, in metres, and how many times its car
+  // was handed from one region's server to another's.
+  f32 drove;
+  num rides_handed;
   str error;
 }
+
+// How far the driving bot drives before it brakes, in metres.
+const f32 DRIVE_FOR = 40;
+// How near a car a bot goes before getting in.
+const f32 BESIDE_CAR = 3.5;
 
 // One bot player: its client, and the tour it walks.
 compound Bot {
@@ -100,9 +111,46 @@ compound Bot {
   flag steered;
   Vec3 wish;
   flag jump;
+  // The first bot drives the scene's first car instead of touring: to the
+  // car, in, and off down the road `DRIVE_FOR` metres, where it brakes.
+  // Where it started driving, how far it has driven, and how long it has
+  // waited to be let in.
+  flag drives;
+  flag driving;
+  Vec3 started;
+  f32 drove;
+  f32 waited;
 }
 
 impl Bot {
+  // The driving bot's step, from where it stands now, `at`.
+  drive(Scene* scene, Vec3 at, flag idle, f32 dt) {
+    PlayerInput input = walking(0, vec3_splat(0), false);
+    if self.client.riding() >= 0 {
+      if !self.driving {
+        self.driving = true;
+        self.started = at;
+      }
+      self.drove = (at - self.started).length();
+      input.throttle = !idle && self.drove < DRIVE_FOR ? 0.6 : 0;
+      input.brake = idle || self.drove >= DRIVE_FOR;
+    } elif !self.driving {
+      Vec3 to = scene.cars.get(0).at - at;
+      Vec3 flat = vec3(to.x(), 0, to.z());
+      if flat.length() > BESIDE_CAR {
+        input.wish = flat.normalize();
+      } else {
+        // Beside it: in, asking again now and then until let in.
+        self.waited -= dt;
+        if self.waited <= 0 {
+          input.get_in = true;
+          self.waited = 1;
+        }
+      }
+    }
+    self.client.send_input(input);
+  }
+
   // Reads what arrived and sends what this player wants: what a person
   // steering it asked for, or else a walk toward the next tour stop, or
   // standing still when `idle`.
@@ -114,6 +162,10 @@ impl Bot {
     Vec3 wish = vec3_splat(0);
     flag jump = false;
     let me = self.client.me();
+    if self.drives && !self.steered && me.is_some() && scene.cars.len() > 0 {
+      self.drive(scene, read_position(me.unwrap()), idle, dt);
+      ret;
+    }
     if self.steered {
       wish = self.wish;
       jump = self.jump;
@@ -165,6 +217,8 @@ pub compound NetWalkSetup {
   // first listed).
   str directory;
   str name;
+  // The first bot drives the scene's first car rather than touring.
+  flag drive;
 }
 
 // A whole run: the servers when hosting, every region's for a world cut
@@ -259,6 +313,11 @@ fun netwalk_open(NetWalk* nw, NetWalkSetup setup) str {
     b.steered = false;
     b.wish = vec3_splat(0);
     b.jump = false;
+    b.drives = i == 0 && setup.drive && nw.scene.cars.len() > 0;
+    b.driving = false;
+    b.started = vec3_splat(0);
+    b.drove = 0;
+    b.waited = 0;
     nw.bots.push(b);
     i += 1;
   }
@@ -315,9 +374,17 @@ impl NetWalk {
 }
 
 // Runs `players` bots for `frames` frames over a connection taking
-// `latency` seconds each way and losing `loss` of its packets, then lets
-// the world settle and checks every client agrees with the server.
-pub fun run_netwalk(num players, num frames, f64 latency, f64 loss, str scene_path) NetWalkStats {
+// `latency` seconds each way and losing `loss` of its packets, the first
+// driving the scene's first car when `drive`, then lets the world settle
+// and checks every client agrees with the server.
+pub fun run_netwalk(
+  num players,
+  num frames,
+  f64 latency,
+  f64 loss,
+  str scene_path,
+  flag drive
+) NetWalkStats {
   NetWalkStats stats = NetWalkStats{
     frames = 0,
     players = players,
@@ -338,6 +405,8 @@ pub fun run_netwalk(num players, num frames, f64 latency, f64 loss, str scene_pa
     city_handed = 0,
     city_seen = 0,
     city_agreed = 0,
+    drove = 0,
+    rides_handed = 0,
     error = ""
   };
   NetWalk* nw = malloc(sizeof(NetWalk));
@@ -355,7 +424,8 @@ pub fun run_netwalk(num players, num frames, f64 latency, f64 loss, str scene_pa
       scene_path = scene_path,
       interest = 0,
       directory = "",
-      name = ""
+      name = "",
+      drive = drive
     }
   );
   if len(failed) > 0 {
@@ -389,6 +459,10 @@ pub fun run_netwalk(num players, num frames, f64 latency, f64 loss, str scene_pa
   stats.handed = nw.world.handed();
   stats.crates_handed = nw.world.crates_handed();
   stats.city_handed = nw.world.city_handed();
+  stats.drove = nw.bots.get(0).drove;
+  for h : nw.world.hosts {
+    stats.rides_handed += h.server.rides_handed;
+  }
   stats.city = nw.scene.has_city ? nw.scene.city.cars + nw.scene.city.people : 0;
   for h : nw.world.hosts {
     if h.server.ground != nil {
@@ -458,6 +532,8 @@ pub fun run_netwalk_window(
     city_handed = 0,
     city_seen = 0,
     city_agreed = 0,
+    drove = 0,
+    rides_handed = 0,
     error = ""
   };
   NetWalk* nw = malloc(sizeof(NetWalk));
@@ -581,6 +657,10 @@ pub fun run_netwalk_window(
   defer free(city);
   *city = city_scene(r, true);
   str no_city = city.sync(&nw.scene);
+  let cars_look = car_look(r);
+  if len(no_city) == 0 && cars_look.is_err() {
+    no_city = cars_look.unwrap_err();
+  }
   if len(no_city) > 0 {
     city.free();
     host.close();
@@ -588,6 +668,10 @@ pub fun run_netwalk_window(
     stats.error = no_city;
     ret stats;
   }
+  // The scene's cars, drawn where the servers have them.
+  CarLook* look_of_cars = malloc(sizeof(CarLook));
+  defer free(look_of_cars);
+  *look_of_cars = cars_look.unwrap();
   num* drawn_frames = malloc(sizeof(num));
   defer free(drawn_frames);
   *drawn_frames = 0;
@@ -620,6 +704,12 @@ pub fun run_netwalk_window(
     }
     predicted.reconcile(&me.client);
     *mine = predicted.drawn_at(dt);
+    // Driving, where the car is.
+    VehicleState car;
+    num driver = -1;
+    if me.client.riding() >= 0 && me.client.ride(me.client.riding(), &car, &driver) {
+      *mine = car.at - vec3(0, 0.8, 0);
+    }
     me.client.city_poses(CAR_ID, cars_seen);
     me.client.city_poses(PERSON_ID, people_seen);
     if !me.steered {
@@ -695,6 +785,15 @@ pub fun run_netwalk_window(
     }
     city.follow(*mine, *drawn_frames == 0);
     city.draw_shared(eye, cars_seen, people_seen);
+    num ride = 0;
+    for ride < nw.scene.cars.len() {
+      VehicleState state;
+      num driver = -1;
+      if me.client.ride(ride, &state, &driver) {
+        look_of_cars.draw(vehicle_desc(), state, nw.scene.cars.get(ride).color);
+      }
+      ride += 1;
+    }
     *drawn_frames += 1;
     num k = 0;
     for b : nw.scene.boxes {
@@ -717,13 +816,14 @@ pub fun run_netwalk_window(
       }
       k += 1;
     }
-    if predicted.ready {
+    if predicted.ready && me.client.riding() < 0 {
       // Your own, where it's predicted, not where it was.
       look.draw(r, moves.get(0), skin, *mine, facing.get(0), PLAYER_TINT);
     }
     for s : *seen {
       num slot = slots.slot(s.number);
-      if slot >= 0 {
+      // One driving is in its car.
+      if slot >= 0 && s.riding < 0 {
         look.draw(r, moves.get(slot + 1), skin, s.at, facing.get(slot + 1), PLAYER_TINT);
       }
     }
@@ -785,8 +885,9 @@ pub fun run_netwalk_window(
   }
   r.unload_mesh(cube);
   look.free(r);
-  // The city lets its materials go through the renderer, so before the
-  // window closes.
+  // The city and cars let their meshes go through the renderer, so before
+  // the window closes.
+  look_of_cars.free();
   city.free();
   host.close();
   ret stats;

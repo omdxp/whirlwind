@@ -146,13 +146,14 @@ fun print_usage() {
     `      swapped in on every fun build; -trace writes a profile a trace viewer
     `      opens; -profile shows where the time goes and says so once it ends
     `  netwalk [-window] [-players N] [-frames N] [-latency SECONDS] [-loss SHARE]
-    `      [-scene FILE] [-uncapped] [-shot FILE]
+    `      [-scene FILE] [-drive] [-uncapped] [-shot FILE]
     `      players walking a level together through a server, over a simulated
     `      connection (default 4 players, 0.075 s each way, 2% loss). Without
     `      -window, bots walk and it checks every client agrees with the server
     `      on where the crates end up; with it, you steer the first player. A
     `      scene cut into [regions] runs a server for each, handing players and
-    `      crates between them as they cross
+    `      crates between them as they cross; -drive has the first player get
+    `      into the scene's first car and drive it off
     `  host [-port N] [-players N] [-bots N] [-frames N] [-shot FILE]
     `      hosts the walk for players on other machines (port 4040 by default) and
     `      plays it in a window; -bots fills seats with players touring by themselves;
@@ -701,7 +702,8 @@ fun main(str[] args) num {
         cli.get_or("interest", equals(command, "host") ? "30" : "0")
       ) as f32,
       directory = cli.get_or("directory", ""),
-      name = cli.get_or("name", "")
+      name = cli.get_or("name", ""),
+      drive = cli.has("drive")
     };
     if joining && len(setup.address) == 0 && len(setup.directory) == 0 {
       println("ww: join needs -address host:port or -directory host:port");
@@ -732,7 +734,8 @@ fun main(str[] args) num {
       parse_int(cli.get_or("frames", "600")),
       parse_dec(cli.get_or("latency", "0.075")) as f64,
       parse_dec(cli.get_or("loss", "0.02")) as f64,
-      cli.get_or("scene", "assets/scenes/walk.toml")
+      cli.get_or("scene", "assets/scenes/walk.toml"),
+      cli.has("drive")
     );
     if len(stats.error) > 0 {
       println_fmt("ww: could not start ({str})", stats.error);
@@ -782,6 +785,16 @@ fun main(str[] args) num {
       );
       // Every player sees the same city, and sees some of it.
       shared = shared && stats.city_agreed == stats.players && stats.city_seen > 0;
+    }
+    if cli.has("drive") {
+      println_fmt(
+        "the first player drove {dec} m, its car handed between regions {num} times",
+        stats.drove as dec,
+        stats.rides_handed
+      );
+      // It got in and drove off, and where the world is cut into regions,
+      // its car went over a line with it.
+      shared = shared && stats.drove > 10 && (stats.regions < 2 || stats.rides_handed > 0);
     }
     ret stats.agreed == stats.players && stats.joined == stats.players && grounded &&
       shared ? 0 : 1;

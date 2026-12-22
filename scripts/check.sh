@@ -150,8 +150,9 @@ cd "$root"
 # nonzero unless every client agrees on where every crate ends up.
 "$ww" netwalk -players 4 -frames 600 -latency 0.075 -loss 0.02 -scene assets/scenes/open.toml
 
-# Four players touring a city cut into four regions, each region's server
-# in a physics world of its own: players, crates, cars and people handed
-# across the lines between them. Exits nonzero unless players were handed
-# over and every client agrees with the servers on the crates and the city.
-"$ww" netwalk -players 4 -frames 900 -latency 0.075 -loss 0.02 -scene assets/scenes/city.toml
+# Four players in a city cut into four regions, each region's server in a
+# physics world of its own, the first driving the parked car off down the
+# avenue: players, crates, cars and people handed across the lines between
+# them. Exits nonzero unless players and the driven car were handed over
+# and every client agrees with the servers on the crates and the city.
+"$ww" netwalk -players 4 -frames 900 -latency 0.075 -loss 0.02 -drive -scene assets/scenes/city.toml
