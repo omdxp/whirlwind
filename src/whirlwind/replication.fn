@@ -10,21 +10,27 @@
 // A lost snapshot costs nothing but freshness: the next one is measured
 // against a snapshot the client is known to have.
 //
-// A snapshot message on `CHANNEL_REPLICATION`:
+// A snapshot is sent in as many parts as it takes, up to `MAX_PARTS`
+// packets, each a message on `CHANNEL_REPLICATION`:
 //
 // u32 tick       this snapshot's number
 // u32 baseline   the snapshot it's measured against, or NO_BASELINE
+// u8 part        which part this is, from 0
+// u8 parts       how many parts the snapshot has
 // u16 removed    then that many u32 ids
 // u16 changed    then that many: u32 id, u16 length, that many bytes
 //
-// and the acknowledgement back is just the u32 tick.
+// The client takes a snapshot in once every part has arrived, and the
+// acknowledgement back is just the u32 tick. What doesn't fit waits for
+// the next snapshot, the objects nearest the client going first.
 //
 // Interest: an object given a place with `place` reaches a client only
-// while it's within that client's radius of its focus (`focus`); out of
-// it, the object is removed on that client, and comes back when it's near
-// again. It must come a little closer to appear than it went to vanish,
-// so one hovering at the edge doesn't flicker. Objects without a place
-// reach every client, as does everything for a client without a focus.
+// while it's within that client's radius of its focus (`focus`), or the
+// object's own reach when it has one; out of it, the object is removed on
+// that client, and comes back when it's near again. It must come a little
+// closer to appear than it went to vanish, so one hovering at the edge
+// doesn't flicker. Objects without a place reach every client, as does
+// everything else for a client without a focus.
 
 use connection;
 use transport;
@@ -42,6 +48,11 @@ const num HISTORY = 32;
 // Bytes a snapshot message may take.
 // Sealed packets carry 20 bytes more than their payload.
 const num SNAPSHOT_ROOM = MAX_PACKET - 14 - 20;
+// The most packets one snapshot is sent in.
+pub const num MAX_PARTS = 8;
+// Bytes of a part's header: tick, baseline, part, parts, and the two
+// counts.
+const num PART_HEAD = 14;
 
 // One replicated object's state: its network id and bytes.
 pub compound Blob {
@@ -182,6 +193,12 @@ impl History {
   }
 }
 
+// Writes `n` as the two bytes at `at` in `w`, as `put_u16` would have.
+fun put_u16_at(ByteWriter* w, num at, num n) {
+  w.ptr()[at] = (n & 255) as u8;
+  w.ptr()[at + 1] = ((n >> 8) & 255) as u8;
+}
+
 // Takes the events on `CHANNEL_REPLICATION` out of `events`, calling
 // `each` with them, and leaves the game's.
 fun take_replication(Vec<NetEvent>* events, closure(NetEvent) void each) {
@@ -211,10 +228,12 @@ compound PeerView {
   flag muted;
 }
 
-// Where a placed object is.
+// Where a placed object is, and how far from a client's focus it's sent,
+// 0 for the client's own radius.
 compound Placed {
   num id;
   Vec3 at;
+  f32 reach;
 }
 
 // How much further an object shown to a client may go before it's taken
@@ -227,7 +246,8 @@ pub compound ReplicationServer {
   Vec<PeerView> peers;
   // Placed objects, by id.
   Vec<Placed> places;
-  ByteWriter out;
+  // A snapshot's parts as they're written.
+  Vec<ByteWriter> outs;
   // The size of the last snapshot sent to each client, for tests and tools.
   Vec<num> last_size;
 }
@@ -254,18 +274,31 @@ pub fun replication_server(num max_clients) ReplicationServer {
     i += 1;
   }
   r.places.init(64);
-  r.out = byte_writer(MAX_PACKET);
+  r.outs.init(MAX_PARTS);
+  i = 0;
+  for i < MAX_PARTS {
+    r.outs.push(byte_writer(MAX_PACKET));
+    i += 1;
+  }
   ret r;
 }
 
 impl ReplicationServer {
   // Gives object `id` a place, so only clients near it are sent it.
   pub place(num id, Vec3 at) {
+    self.place_within(id, at, 0);
+  }
+
+  // Gives object `id` a place and a reach of its own: it's sent to
+  // clients whose focus is within `reach` of it, whatever their radius.
+  pub place_within(num id, Vec3 at, f32 reach) {
     num i = self.place_index(id);
     if i >= 0 {
-      self.places.get_ptr(i).at = at;
+      Placed* pl = self.places.get_ptr(i);
+      pl.at = at;
+      pl.reach = reach;
     } else {
-      self.places.insert(-1 - i, Placed{id = id, at = at});
+      self.places.insert(-1 - i, Placed{id = id, at = at, reach = reach});
     }
   }
 
@@ -309,15 +342,24 @@ impl ReplicationServer {
   // True when object `id` should be on client `p`, which has it already
   // when `shown`.
   relevant(PeerView* p, num id, flag shown) flag {
-    if p.radius <= 0 {
-      ret true;
-    }
     num i = self.place_index(id);
     if i < 0 {
       ret true;
     }
-    f32 reach = shown ? p.radius * LEAVE_FACTOR : p.radius;
-    ret (self.places.get(i).at - p.focus).length() <= reach;
+    Placed pl = self.places.get(i);
+    f32 radius = pl.reach > 0 ? pl.reach : p.radius;
+    if radius <= 0 {
+      ret true;
+    }
+    f32 reach = shown ? radius * LEAVE_FACTOR : radius;
+    ret (pl.at - p.focus).length() <= reach;
+  }
+
+  // How far object `id` is from client `p`'s focus, 0 when it has no
+  // place, for sending the nearest first.
+  distance(PeerView* p, num id) f32 {
+    num i = self.place_index(id);
+    ret i < 0 ? 0 : (self.places.get(i).at - p.focus).length();
   }
   // Sets object `id`'s state to the `len` bytes at `data`.
   pub set(num id, raw* data, num len) {
@@ -409,48 +451,86 @@ impl ReplicationServer {
     }
     // What the client will have once it takes this snapshot in.
     Snapshot after = snapshot_clone(base, self.tick);
-    ByteWriter* w = &self.out;
-    w.clear();
-    w.put_u32(self.tick);
-    w.put_u32(has_base ? base.tick : NO_BASELINE);
-    num removed_at = w.len();
-    w.put_u16(0);
-    num removed = 0;
+    // What's gone, then what changed, nearest the client first.
+    Vec<num> removed;
+    removed.init(16);
+    defer removed.free();
     for b : base.items {
-      flag gone = self.current.find(b.id) < 0 || !self.relevant(p, b.id, true);
-      if gone && w.len() + 4 <= SNAPSHOT_ROOM - 2 {
-        w.put_u32(b.id);
-        after.take_out(b.id);
-        removed += 1;
+      if self.current.find(b.id) < 0 || !self.relevant(p, b.id, true) {
+        removed.push(b.id);
       }
     }
-    w.ptr()[removed_at] = (removed & 255) as u8;
-    w.ptr()[removed_at + 1] = ((removed >> 8) & 255) as u8;
-    num changed_at = w.len();
-    w.put_u16(0);
-    num changed = 0;
-    for b : self.current.items {
+    Vec<num> changed;
+    changed.init(64);
+    defer changed.free();
+    num i = 0;
+    for i < self.current.items.len() {
+      Blob b = self.current.items.get(i);
       num was = base.find(b.id);
-      if !self.relevant(p, b.id, was >= 0) {
-        continue;
+      if self.relevant(p, b.id, was >= 0) &&
+        !(was >= 0 && blob_same(base.items.get(was), b.data, b.len)) {
+        changed.push(i);
       }
-      if was >= 0 && blob_same(base.items.get(was), b.data, b.len) {
-        continue;
-      }
-      if w.len() + 6 + b.len > SNAPSHOT_ROOM {
-        continue;
-      }
-      w.put_u32(b.id);
-      w.put_u16(b.len);
-      w.put_bytes(b.data as raw*, b.len);
-      after.put(b.id, b.data, b.len);
-      changed += 1;
+      i += 1;
     }
-    w.ptr()[changed_at] = (changed & 255) as u8;
-    w.ptr()[changed_at + 1] = ((changed >> 8) & 255) as u8;
+    Vec<Blob>* items = &self.current.items;
+    changed.sort_by(fun(num a, num b) num {
+      f32 da = self.distance(p, items.get(a).id);
+      f32 db = self.distance(p, items.get(b).id);
+      ret da < db ? -1 : (da > db ? 1 : 0);
+    });
+    // Parts filled in turn: what's gone first, then what changed, as much
+    // as fits in `MAX_PARTS` packets.
+    num parts = 0;
+    num r = 0;
+    num c = 0;
+    num total = 0;
+    for parts < MAX_PARTS && (parts == 0 || r < removed.len() || c < changed.len()) {
+      ByteWriter* w = self.outs.get_ptr(parts);
+      w.clear();
+      w.put_u32(self.tick);
+      w.put_u32(has_base ? base.tick : NO_BASELINE);
+      w.put_u8(parts);
+      w.put_u8(0);
+      num count_at = w.len();
+      w.put_u16(0);
+      num n = 0;
+      for r < removed.len() && w.len() + 4 + 2 <= SNAPSHOT_ROOM {
+        num id = removed.get(r);
+        w.put_u32(id);
+        after.take_out(id);
+        r += 1;
+        n += 1;
+      }
+      put_u16_at(w, count_at, n);
+      count_at = w.len();
+      w.put_u16(0);
+      n = 0;
+      for c < changed.len() {
+        Blob b = self.current.items.get(changed.get(c));
+        if w.len() + 6 + b.len > SNAPSHOT_ROOM {
+          break;
+        }
+        w.put_u32(b.id);
+        w.put_u16(b.len);
+        w.put_bytes(b.data as raw*, b.len);
+        after.put(b.id, b.data, b.len);
+        c += 1;
+        n += 1;
+      }
+      put_u16_at(w, count_at, n);
+      total += w.len();
+      parts += 1;
+    }
     p.sent.keep(after);
-    *self.last_size.get_ptr(peer) = w.len();
-    _ = server.send_on(peer, CHANNEL_REPLICATION, w.ptr() as raw*, w.len());
+    *self.last_size.get_ptr(peer) = total;
+    num k = 0;
+    for k < parts {
+      ByteWriter* w = self.outs.get_ptr(k);
+      w.ptr()[9] = parts as u8;
+      _ = server.send_on(peer, CHANNEL_REPLICATION, w.ptr() as raw*, w.len());
+      k += 1;
+    }
   }
 
   pub free() {
@@ -462,7 +542,11 @@ impl ReplicationServer {
     self.peers.free();
     self.places.free();
     self.last_size.free();
-    self.out.free();
+    for w : self.outs {
+      ByteWriter copy = w;
+      copy.free();
+    }
+    self.outs.free();
   }
 }
 
@@ -477,6 +561,9 @@ pub compound Moment {
 
 pub compound ReplicationClient {
   History got;
+  // The parts of the snapshot arriving now, by part, and its tick, or -1.
+  num gathering;
+  Vec<Blob> parts;
   // The newest snapshot rebuilt, or -1 before any.
   num latest;
   // When the newest arrived, by the monotonic clock, and its size as sent.
@@ -488,6 +575,8 @@ pub compound ReplicationClient {
 pub fun replication_client() ReplicationClient {
   ReplicationClient r;
   r.got = history_new();
+  r.gathering = -1;
+  r.parts.init(MAX_PARTS);
   r.latest = -1;
   r.latest_at = 0;
   r.last_bytes = 0;
@@ -502,6 +591,7 @@ impl ReplicationClient {
     for e : *events {
       if e.kind == .Disconnected {
         self.got.forget();
+        self.drop_parts();
         self.latest = -1;
       }
     }
@@ -521,13 +611,53 @@ impl ReplicationClient {
     ret s == nil ? 0 : s.items.len();
   }
 
+  // Lets the parts gathered so far go.
+  drop_parts() {
+    for b : self.parts {
+      free(b.data);
+    }
+    self.parts.clear();
+    self.gathering = -1;
+  }
+
+  // Keeps part of a snapshot, and once every part is here, takes the
+  // snapshot in.
   take_in(NetClient* client, u8* data, num len) {
     ByteReader r = byte_reader(data, len);
     num tick = r.get_u32();
-    num baseline = r.get_u32();
-    if !r.ok() || (self.latest >= 0 && tick <= self.latest) {
+    _ = r.get_u32();
+    num part = r.get_u8();
+    num count = r.get_u8();
+    if !r.ok() || count < 1 || count > MAX_PARTS || part >= count ||
+      (self.latest >= 0 && tick <= self.latest) {
       ret;
     }
+    if tick != self.gathering {
+      if self.gathering > tick {
+        // A part of a snapshot older than the one gathering.
+        ret;
+      }
+      self.drop_parts();
+      self.gathering = tick;
+    }
+    for b : self.parts {
+      if b.id == part {
+        ret;
+      }
+    }
+    self.parts.push(blob_copy(part, data, len));
+    if self.parts.len() < count {
+      ret;
+    }
+    self.rebuild(client, tick);
+  }
+
+  // Rebuilds snapshot `tick` from its gathered parts and acknowledges it.
+  rebuild(NetClient* client, num tick) {
+    defer self.drop_parts();
+    ByteReader first = byte_reader(self.parts.get(0).data, self.parts.get(0).len);
+    first.at = 4;
+    num baseline = first.get_u32();
     Snapshot none = snapshot_empty(-1);
     defer none.free();
     Snapshot* base = &none;
@@ -539,33 +669,39 @@ impl ReplicationClient {
       }
     }
     Snapshot next = snapshot_clone(base, tick);
-    num removed = r.get_u16();
-    num i = 0;
-    for i < removed && r.ok() {
-      next.take_out(r.get_u32());
-      i += 1;
-    }
-    num changed = r.get_u16();
-    i = 0;
-    for i < changed && r.ok() {
-      num id = r.get_u32();
-      num n = r.get_u16();
-      if n > r.remaining() {
-        r.failed = true;
-        break;
+    num total = 0;
+    for b : self.parts {
+      ByteReader r = byte_reader(b.data, b.len);
+      r.at = PART_HEAD - 4;
+      total += b.len;
+      num removed = r.get_u16();
+      num i = 0;
+      for i < removed && r.ok() {
+        next.take_out(r.get_u32());
+        i += 1;
       }
-      next.put(id, r.data + r.at, n);
-      r.at += n;
-      i += 1;
-    }
-    if !r.ok() {
-      next.free();
-      ret;
+      num changed = r.get_u16();
+      i = 0;
+      for i < changed && r.ok() {
+        num id = r.get_u32();
+        num n = r.get_u16();
+        if n > r.remaining() {
+          r.failed = true;
+          break;
+        }
+        next.put(id, r.data + r.at, n);
+        r.at += n;
+        i += 1;
+      }
+      if !r.ok() {
+        next.free();
+        ret;
+      }
     }
     self.got.keep(next);
     self.latest = tick;
     self.latest_at = monotonic_seconds();
-    self.last_bytes = len;
+    self.last_bytes = total;
     self.out.clear();
     self.out.put_u32(tick);
     _ = client.send_on(
@@ -656,6 +792,8 @@ impl ReplicationClient {
   }
 
   pub free() {
+    self.drop_parts();
+    self.parts.free();
     self.got.free();
     self.out.free();
   }
@@ -755,8 +893,8 @@ test "with nothing changing, a snapshot holds no objects" {
   }
   run_frames(&server, &client, &rep, &view, 60);
   assert view.count() == 20, "expected every object";
-  // Tick, baseline, and two empty counts.
-  assert rep.last_size.get(0) == 12, format(
+  // Tick, baseline, its one part of one, and two empty counts.
+  assert rep.last_size.get(0) == 14, format(
     "expected a bare snapshot, got {num} bytes",
     rep.last_size.get(0)
   );
@@ -834,4 +972,65 @@ test "a client is sent only what's near its focus, and what comes near later" {
   rep.focus(client.slot, vec3(2 + 23, 0, 0), 20);
   run_frames(&server, &client, &rep, &view, 40);
   assert holds(&view, 1, "near crate"), "expected a shown crate kept at 23";
+}
+
+test "a snapshot too big for one packet arrives whole in parts, nearest first" {
+  NetServer server;
+  assert len(net_server_open(&server, 0, 1)) == 0, "expected the server open";
+  defer server.close();
+  NetClient client;
+  NetAddr at = net_addr("127.0.0.1", server.port()).unwrap();
+  assert len(net_client_open(&client, at)) == 0, "expected the client open";
+  defer client.close();
+  ReplicationServer rep = replication_server(1);
+  defer rep.free();
+  ReplicationClient view = replication_client();
+  defer view.free();
+  // 150 objects of 40 bytes each: about six packets' worth.
+  num id = 0;
+  for id < 150 {
+    set_str(&rep, id, "forty bytes of an object's state, padded");
+    rep.place(id, vec3(id as f32, 0, 0));
+    id += 1;
+  }
+  run_frames(&server, &client, &rep, &view, 20);
+  assert view.count() == 150, format("expected all 150 objects, got {num}", view.count());
+  // Twelve times as many: the first snapshot holds the nearest, and the
+  // rest follow in later ones.
+  for id < 1800 {
+    set_str(&rep, id, "forty bytes of an object's state, padded");
+    rep.place(id, vec3(id as f32, 0, 0));
+    id += 1;
+  }
+  rep.focus(client.slot, vec3(0, 0, 0), 5000);
+  run_frames(&server, &client, &rep, &view, 6);
+  assert holds(&view, 151, "forty bytes of an object's state, padded") && view.count() < 1800, "expected the nearest new objects first, not everything at once";
+  run_frames(&server, &client, &rep, &view, 60);
+  assert view.count() == 1800, format(
+    "expected all 1800 objects in the end, got {num}",
+    view.count()
+  );
+}
+
+test "an object with a reach of its own is sent past a client's radius" {
+  NetServer server;
+  assert len(net_server_open(&server, 0, 1)) == 0, "expected the server open";
+  defer server.close();
+  NetClient client;
+  NetAddr at = net_addr("127.0.0.1", server.port()).unwrap();
+  assert len(net_client_open(&client, at)) == 0, "expected the client open";
+  defer client.close();
+  ReplicationServer rep = replication_server(1);
+  defer rep.free();
+  ReplicationClient view = replication_client();
+  defer view.free();
+  set_str(&rep, 1, "a car down the street");
+  rep.place_within(1, vec3(60, 0, 0), 100);
+  set_str(&rep, 2, "a crate as far");
+  rep.place(2, vec3(60, 0, 0));
+  run_frames(&server, &client, &rep, &view, 20);
+  rep.focus(client.slot, vec3(0, 0, 0), 20);
+  run_frames(&server, &client, &rep, &view, 40);
+  assert holds(&view, 1, "a car down the street"), "expected the car sent within its own reach";
+  assert view.get(2).is_none(), "expected the crate left out past the client's radius";
 }
