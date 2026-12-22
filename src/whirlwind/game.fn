@@ -156,7 +156,7 @@ pub compound Game {
   Poses poses;
   Walker player;
   Avatar avatar;
-  Animator* moves;
+  Mover* moves;
   Mat4* skin;
   MeshId cube;
   // The camera's heading round the player, and the way the player last
@@ -188,7 +188,7 @@ pub compound Game {
   // The city's cars and walkers as the servers sent them.
   Vec<CityPose> cars_seen;
   Vec<CityPose> people_seen;
-  Vec<Animator*> others;
+  Vec<Mover*> others;
   Vec<f32> others_facing;
   // The window's host, for the GPU's pass times; whether the profiler is
   // drawn over the frame, as F3 switches it, and whether F3 was down the
@@ -471,7 +471,7 @@ impl Game {
     if len(why) > 0 {
       ret why;
     }
-    self.moves = self.avatar.animator(&self.scene.player);
+    self.moves = self.avatar.mover(&self.scene.player);
     self.skin = self.avatar.skin_buffer();
     ret "";
   }
@@ -568,9 +568,10 @@ impl Game {
     ProfZone posing = prof_zone("animation");
     defer posing.end();
     if self.moves != nil {
-      self.moves.set(
-        "speed",
-        vec3(self.player.velocity.x(), 0, self.player.velocity.z()).length()
+      self.moves.steer(
+        self.player.velocity,
+        self.control.wish.scale(self.scene.player.walk_speed),
+        self.facing
       );
       self.moves.update(dt);
     }
@@ -628,9 +629,10 @@ impl Game {
     ProfZone posing = prof_zone("animation");
     defer posing.end();
     if self.moves != nil {
-      self.moves.set(
-        "speed",
-        vec3(self.player.velocity.x(), 0, self.player.velocity.z()).length()
+      self.moves.steer(
+        self.player.velocity,
+        self.control.wish.scale(self.scene.player.walk_speed),
+        self.facing
       );
       self.moves.update(dt);
     }
@@ -642,18 +644,18 @@ impl Game {
       if k < 0 {
         continue;
       }
-      Animator* a = self.others.get(k);
+      Mover* a = self.others.get(k);
       if a == nil {
-        a = self.avatar.animator(&self.scene.player);
+        a = self.avatar.mover(&self.scene.player);
         self.others.set(k, a);
       }
       Vec3 flat = vec3(other.velocity.x(), 0, other.velocity.z());
-      if a != nil {
-        a.set("speed", flat.length());
-        a.update(dt);
-      }
       if flat.length() > 0.2 {
         self.others_facing.set(k, atan2_f32(flat.x(), flat.z()));
+      }
+      if a != nil {
+        a.steer(flat, flat, self.others_facing.get(k));
+        a.update(dt);
       }
     }
     self.steps += 1;

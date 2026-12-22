@@ -158,9 +158,12 @@ pub const str[3] LOT_WALLS = ["brick", "plaster", "concrete"];
 // cooked model they're drawn as, stood `height` meters tall, or "" for a
 // plain box; `idle` names the clip it plays standing still, and `gaits`
 // those it blends through as it moves, at the speeds in `gait_speeds`.
-// The body that walks the world is `body_height` tall and `radius` wide.
+// Or `motion` names a folder of motion capture, and the player is a plain
+// body over its skeleton moved by motion matching, at its own size. The
+// body that walks the world is `body_height` tall and `radius` wide.
 pub compound ScenePlayer {
   str model;
+  str motion;
   f32 height;
   str idle;
   Vec<str> gaits;
@@ -203,6 +206,7 @@ pub compound Scene {
 pub fun scene_player() ScenePlayer {
   ScenePlayer p = ScenePlayer{
     model = "",
+    motion = "",
     height = 1.8,
     idle = "",
     body_height = 1.8,
@@ -451,6 +455,9 @@ impl Scene {
     if len(p.model) > 0 {
       t.set(owned("model"), .Str(owned(p.model)));
     }
+    if len(p.motion) > 0 {
+      t.set(owned("motion"), .Str(owned(p.motion)));
+    }
     t.set(owned("height"), .Float(p.height as dec));
     if len(p.idle) > 0 {
       t.set(owned("idle"), .Str(owned(p.idle)));
@@ -515,6 +522,10 @@ fun read_player(TomlTable t, ScenePlayer* p) str {
   let idle = t.get("idle");
   if idle.is_some() {
     p.idle = owned(idle.unwrap().as_str().unwrap_or(""));
+  }
+  let motion = t.get("motion");
+  if motion.is_some() {
+    p.motion = owned(motion.unwrap().as_str().unwrap_or(""));
   }
   let gaits = t.get("gaits");
   let speeds = t.get("gait_speeds");
@@ -1006,6 +1017,7 @@ test "a scene's player writes as TOML and reads back the same, and a bad one say
   s.player.gait_speeds.push(4.5);
   s.player.body_height = 1;
   s.player.camera_distance = 7;
+  s.player.motion = "assets/mocap/100style";
   str text = s.to_toml();
   defer free(text);
   let back = scene_parse(text, "played");
@@ -1017,6 +1029,7 @@ test "a scene's player writes as TOML and reads back the same, and a bad one say
     near(b.player.gait_speeds.get(1), 4.5), "expected the gaits";
   assert near(b.player.height, 0.9) && near(b.player.body_height, 1) &&
     near(b.player.camera_distance, 7), "expected the sizes";
+  assert equals(b.player.motion, "assets/mocap/100style"), "expected the motion capture's folder";
   Scene plain = scene_parse("name = \"plain\"", "plain").unwrap();
   defer plain.free();
   assert equals(plain.player.model, "") && near(plain.player.walk_speed, 4.5), "expected a box player walking by default";

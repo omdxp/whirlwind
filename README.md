@@ -156,6 +156,14 @@ walking it, who stop for and step round the player. A `[[car]]` parks a
 car the player can get into and drive. Each `[[lot]]` edits what a lot holds by
 hand, a building of so many storeys and walls, a park, or nothing.
 
+The player is a model with clips blended by speed, or, with `motion =
+"assets/mocap/100style"` in `[player]`, a plain body moved by motion
+matching: every frame of 100STYLE's motion capture (fetched with the
+assets) is described by its feet, hips and the path ahead, and a few
+times a second the frame best matching the pose and the way the player
+is steered takes over, the jump smoothed out. The city's player moves
+this way.
+
 In the game's directory, `ww run` cooks every model under `assets/` that
 changed into `cooked/`, builds the game with `fun build`, puts the engine's
 font and Jolt's library beside it, and plays it; options after `run` go to
