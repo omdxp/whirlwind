@@ -18,7 +18,9 @@ case "$(uname -s)" in
   *) echo "fetch-jolt: unsupported OS $(uname -s)" >&2; exit 1 ;;
 esac
 
-if [ -f "$DEST/.version" ] && [ "$(cat "$DEST/.version")" = "$JOLTC_REV" ] &&
+# The revision and how it's built, so a change to either builds it again.
+STAMP="$JOLTC_REV deterministic"
+if [ -f "$DEST/.version" ] && [ "$(cat "$DEST/.version")" = "$STAMP" ] &&
   [ -f "$DEST/lib/$LIB" ]; then
   echo "joltc ${JOLTC_REV:0:7} already in $DEST"
   exit 0
@@ -31,9 +33,12 @@ git -C "$TMP/src" fetch -q --depth 1 "$JOLTC_REPO" "$JOLTC_REV"
 git -C "$TMP/src" checkout -q FETCH_HEAD
 
 # Jolt's GPU compute backends and their shader compilers aren't needed:
-# Whirlwind steps physics on the CPU.
+# Whirlwind steps physics on the CPU. Built deterministic, with strict
+# floating point: the same steps give the same world on every machine,
+# and MSVC's fast floating point otherwise drops the sign flips in Jolt's
+# quaternion products, turning bodies the wrong way.
 cmake -S "$TMP/src" -B "$TMP/build" -DCMAKE_BUILD_TYPE=Release \
-  -DJPH_BUILD_SHARED=ON -DJPH_SAMPLES=OFF \
+  -DJPH_BUILD_SHARED=ON -DJPH_SAMPLES=OFF -DCROSS_PLATFORM_DETERMINISTIC=ON \
   -DJPH_USE_DX12=OFF -DJPH_USE_VK=OFF -DJPH_USE_MTL=OFF >/dev/null
 cmake --build "$TMP/build" --config Release --parallel --target joltc >/dev/null
 
@@ -48,5 +53,5 @@ cp "$BUILT" "$DEST/lib/"
 cp "$TMP/src/include/joltc.h" "$DEST/include/"
 cp "$TMP/src/LICENSE" "$DEST/LICENSE.joltc"
 cp "$(find "$TMP/build" -path '*joltphysics-src/LICENSE' | head -1)" "$DEST/LICENSE.jolt"
-echo "$JOLTC_REV" > "$DEST/.version"
+echo "$STAMP" > "$DEST/.version"
 echo "joltc ${JOLTC_REV:0:7} ready in $DEST"
