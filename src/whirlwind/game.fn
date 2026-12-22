@@ -37,6 +37,7 @@ use scene3d_host;
 use watch;
 use files;
 use netgame;
+use regions;
 use city_sim;
 use traffic;
 use connection;
@@ -1225,11 +1226,22 @@ pub fun game_serve(GameDesc* d, NetPlay net, f64 seconds) num {
     log_now(log.error_r("could not open the server").str_field("why", opened));
     ret 1;
   }
+  // Which regions it serves, counting from 1, of how many.
+  RegionMap map = region_map(&scene);
+  num regions = map.count();
+  map.free();
+  num first = host.hosts.get(0).server.region + 1;
+  str serves = host.hosts.len() == regions ? format("all {num}", regions) : format(
+    "{num} of {num}",
+    first,
+    regions
+  );
+  defer free(serves);
   log_now(
     log.info_r("serving").str_field("scene", scene.name).num_field("port", host.port()).num_field(
       "seats",
       seats
-    ).num_field("regions", host.hosts.len())
+    ).str_field("regions", serves)
   );
   f64 started = monotonic_seconds();
   f64 next = started;
