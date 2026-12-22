@@ -150,7 +150,9 @@ fun print_usage() {
     `      players walking a level together through a server, over a simulated
     `      connection (default 4 players, 0.075 s each way, 2% loss). Without
     `      -window, bots walk and it checks every client agrees with the server
-    `      on where the crates end up; with it, you steer the first player
+    `      on where the crates end up; with it, you steer the first player. A
+    `      scene cut into [regions] runs a server for each, handing players and
+    `      crates between them as they cross
     `  host [-port N] [-players N] [-bots N] [-frames N] [-shot FILE]
     `      hosts the walk for players on other machines (port 4040 by default) and
     `      plays it in a window; -bots fills seats with players touring by themselves;
@@ -758,7 +760,19 @@ fun main(str[] args) num {
       grounded = stats.ground_cells > 0 && stats.ground_cells < stats.world_cells / 2 &&
         stats.sank_cm <= 5;
     }
-    ret stats.agreed == stats.players && stats.joined == stats.players && grounded ? 0 : 1;
+    flag shared = true;
+    if stats.regions > 1 {
+      println_fmt(
+        "{num} region servers shared the world, handing players from one to another {num} times and crates {num}",
+        stats.regions,
+        stats.handed,
+        stats.crates_handed
+      );
+      // A world cut into regions must have handed players across its lines.
+      shared = stats.handed > 0;
+    }
+    ret stats.agreed == stats.players && stats.joined == stats.players && grounded &&
+      shared ? 0 : 1;
   }
   if equals(command, "edit") {
     // In a game's directory the editor opens the game's scene and plays

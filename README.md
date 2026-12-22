@@ -128,7 +128,8 @@ one, which is how CI runs it.
 - `ww netwalk`: players walking a level together through a server, over a
   simulated connection with latency and loss. Without `-window`, bots walk
   and it checks every client agrees with the server on where the crates
-  end up; with it, you steer the first player.
+  end up; with it, you steer the first player. A scene cut into regions
+  runs a server for each, and it checks players were handed across.
 - `ww host`, `ww join` and `ww directory`: the same walk across machines.
   `host` serves it and plays in a window, `join -address HOST:PORT` plays
   a hosted walk, and `directory` lists hosted games for `join -directory`
@@ -170,6 +171,13 @@ directory` under `-name`, and a player with no address finds it there by
 that name. The server owns the world; each player's game moves its own
 player at once by predicting where the server will put it, and draws the
 crates and everyone else from the server's snapshots.
+
+A scene cut into regions (`[regions]` with lines at `x` and `z`) is
+shared by a server for each region. A player or crate crossing a line is
+handed to the next region's server, and each server keeps its
+neighbours' players and crates near the line as moving stand-ins. A host
+serves every region; `ww serve -region N -directory HOST:PORT` serves one,
+finding the others in the directory.
 
 `ww package` ships a game: it cooks the models, builds the game for
 release, and zips it into `dist/NAME-VERSION-OS-ARCH.zip`, one folder
@@ -250,7 +258,8 @@ gameplay can time its own with `prof_zone("name")` and the zone's `end()`.
   `avatar` a player drawn as their model, posed by speed, or as a box.
 - `netgame`: playing together: the authoritative server, a player's
   client and the prediction of its own player, the snapshots they share,
-  and finding a game in a directory. The game runtime and the networked
+  finding a game in a directory, and a world shared by region servers
+  (`regions` cuts it). The game runtime and the networked
   walk both play through it.
 - `props`: models placed in scenes, the boxes solid ones stand in, and
   the models a renderer draws them with.

@@ -207,6 +207,8 @@ compound PeerView {
   // means everything.
   Vec3 focus;
   f32 radius;
+  // Sent nothing: a connection that isn't a player's.
+  flag muted;
 }
 
 // Where a placed object is.
@@ -240,7 +242,13 @@ pub fun replication_server(num max_clients) ReplicationServer {
   num i = 0;
   for i < max_clients {
     r.peers.push(
-      PeerView{sent = history_new(), acked = -1, focus = vec3_splat(0), radius = 0}
+      PeerView{
+        sent = history_new(),
+        acked = -1,
+        focus = vec3_splat(0),
+        radius = 0,
+        muted = false
+      }
     );
     r.last_size.push(0);
     i += 1;
@@ -268,6 +276,14 @@ impl ReplicationServer {
       PeerView* p = self.peers.get_ptr(peer);
       p.focus = at;
       p.radius = radius;
+    }
+  }
+
+  // Sends client `peer` nothing while `muted`, as for a connection that
+  // isn't a player's; a client joining or leaving starts unmuted.
+  pub mute(num peer, flag muted) {
+    if peer >= 0 && peer < self.peers.len() {
+      self.peers.get_ptr(peer).muted = muted;
     }
   }
 
@@ -332,6 +348,7 @@ impl ReplicationServer {
         p.sent.forget();
         p.acked = -1;
         p.radius = 0;
+        p.muted = false;
       }
     }
     let on_ack = fun(NetEvent e) {
@@ -373,7 +390,7 @@ impl ReplicationServer {
       Link* l = server.link(peer);
       // A congested client gets one tick in three: still current, at a
       // third of the traffic, until its link recovers.
-      if l.up && (!l.is_congested() || self.tick % 3 == 0) {
+      if l.up && !self.peers.get(peer).muted && (!l.is_congested() || self.tick % 3 == 0) {
         self.send_to(server, peer);
       }
       peer += 1;
