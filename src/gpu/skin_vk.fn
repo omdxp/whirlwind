@@ -1,10 +1,11 @@
-// Skinned meshes bent on the GPU: a compute pass moves each one's
-// vertices by its joints into a buffer of the frame's own, in the layout
-// rigid meshes have, so the shadow and world passes draw them like any
-// other mesh.
+// Skinned meshes bent on the GPU: a compute pass blends each one's
+// vertices toward the shapes it's given weights for, then moves them by
+// its joints into a buffer of the frame's own, in the layout rigid meshes
+// have, so the shadow and world passes draw them like any other mesh.
 //
 // Every skinned mesh's rest vertices and influences sit in two shared
-// buffers, a range each; ranges freed by an unloaded mesh are used again.
+// buffers, a range each, and a shaped mesh's offsets in a third; ranges
+// freed by an unloaded mesh are used again.
 
 use vkcontext;
 use vkpipeline;
@@ -22,29 +23,47 @@ use std.c.mem;
 pub const num MAX_SKIN_VERTICES = 131072;
 // Joint matrices a frame may use, across every skinned draw.
 pub const num MAX_SKIN_JOINTS = 4096;
+// Shape offsets the shared buffer holds, a vertex's for one shape each,
+// across every shaped mesh; and the shape weights a frame may use.
+pub const num MAX_SHAPE_OFFSETS = 1048576;
+pub const num MAX_SHAPE_WEIGHTS = 4096;
+// A vertex's position and normal offset.
+const num OFFSET_BYTES = 24;
+// A shape weight as the shader reads it: which shape, and how much.
+const num WEIGHT_BYTES = 8;
 const num SKIN_VERTEX_BYTES = 32;
 // Four joints and four weights.
 const num INFLUENCE_BYTES = 32;
 
-// One mesh bent this frame, as the shader's push constants lay it out.
+// One mesh bent this frame, as the shader's push constants lay it out:
+// its vertices, where they go, its joints, where its shape offsets start
+// and the weights blending them.
 compound SkinJob {
   u32 src_first;
   u32 count;
   u32 dst_first;
   u32 joint_base;
+  u32 offset_first;
+  u32 weight_first;
+  u32 weight_count;
 }
 
 pub compound GpuSkinning {
   VkContext* ctx;
   GpuBuffer source;
   GpuBuffer influences;
-  // Which vertices of the shared buffers meshes hold.
+  GpuBuffer offsets;
+  // Which vertices of the shared buffers meshes hold, and which shape
+  // offsets.
   Ranges slots;
-  // Each frame slot's joints and bent vertices, and how much of each this
-  // frame has used.
+  Ranges offset_slots;
+  // Each frame slot's joints, shape weights and bent vertices, and how
+  // much of each this frame has used.
   GpuBuffer[2] joints;
+  GpuBuffer[2] weights;
   GpuBuffer[2] bent;
   num joints_used;
+  num weights_used;
   num bent_used;
   u64 layout;
   u64 pool;
@@ -54,9 +73,9 @@ pub compound GpuSkinning {
 }
 
 fun skin_descriptors(VkContext* c, GpuSkinning* s) flag {
-  VkDescriptorSetLayoutBinding[4] bindings;
+  VkDescriptorSetLayoutBinding[6] bindings;
   u32 b = 0;
-  for b < 4 {
+  for b < 6 {
     bindings[b] = VkDescriptorSetLayoutBinding{
       binding = b,
       descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER,
@@ -67,7 +86,7 @@ fun skin_descriptors(VkContext* c, GpuSkinning* s) flag {
   }
   VkDescriptorSetLayoutCreateInfo layout_info = VkDescriptorSetLayoutCreateInfo{
     sType = VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO,
-    bindingCount = 4,
+    bindingCount = 6,
     pBindings = &bindings[0],
   };
   if c.vk.CreateDescriptorSetLayout(c.device, &layout_info, nil, &s.layout) != 0 {
@@ -75,7 +94,7 @@ fun skin_descriptors(VkContext* c, GpuSkinning* s) flag {
   }
   VkDescriptorPoolSize size = VkDescriptorPoolSize{
     kind = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER,
-    descriptorCount = 4 * FRAMES_IN_FLIGHT as u32,
+    descriptorCount = 6 * FRAMES_IN_FLIGHT as u32,
   };
   VkDescriptorPoolCreateInfo pool_info = VkDescriptorPoolCreateInfo{
     sType = VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO,
@@ -97,7 +116,7 @@ fun skin_descriptors(VkContext* c, GpuSkinning* s) flag {
     if c.vk.AllocateDescriptorSets(c.device, &alloc, &s.sets[f]) != 0 {
       ret false;
     }
-    VkDescriptorBufferInfo[4] infos = [
+    VkDescriptorBufferInfo[6] infos = [
       VkDescriptorBufferInfo{buffer = s.source.buffer, offset = 0, range = VK_WHOLE_SIZE},
       VkDescriptorBufferInfo{
         buffer = s.influences.buffer,
@@ -113,11 +132,17 @@ fun skin_descriptors(VkContext* c, GpuSkinning* s) flag {
         buffer = s.bent[f].buffer,
         offset = 0,
         range = VK_WHOLE_SIZE
+      },
+      VkDescriptorBufferInfo{buffer = s.offsets.buffer, offset = 0, range = VK_WHOLE_SIZE},
+      VkDescriptorBufferInfo{
+        buffer = s.weights[f].buffer,
+        offset = 0,
+        range = VK_WHOLE_SIZE
       }
     ];
-    VkWriteDescriptorSet[4] writes;
+    VkWriteDescriptorSet[6] writes;
     b = 0;
-    for b < 4 {
+    for b < 6 {
       writes[b] = VkWriteDescriptorSet{
         sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET,
         dstSet = s.sets[f],
@@ -128,7 +153,7 @@ fun skin_descriptors(VkContext* c, GpuSkinning* s) flag {
       };
       b += 1;
     }
-    c.vk.UpdateDescriptorSets(c.device, 4, &writes[0], 0, nil);
+    c.vk.UpdateDescriptorSets(c.device, 6, &writes[0], 0, nil);
     f += 1;
   }
   ret true;
@@ -139,20 +164,27 @@ pub fun gpu_skinning_new(VkContext* c) Result<GpuSkinning*, str> {
   memset(s, 0, sizeof(GpuSkinning));
   s.ctx = c;
   s.slots = ranges(MAX_SKIN_VERTICES);
+  s.offset_slots = ranges(MAX_SHAPE_OFFSETS);
   s.jobs.init(8);
   u32 arena = VK_BUFFER_USAGE_STORAGE_BUFFER_BIT | VK_BUFFER_USAGE_TRANSFER_DST_BIT;
   let source = c.device_buffer((MAX_SKIN_VERTICES* SKIN_VERTEX_BYTES) as u64, arena);
   let influences = c.device_buffer((MAX_SKIN_VERTICES* INFLUENCE_BYTES) as u64, arena);
-  if source.is_err() || influences.is_err() {
+  let offsets = c.device_buffer((MAX_SHAPE_OFFSETS* OFFSET_BYTES) as u64, arena);
+  if source.is_err() || influences.is_err() || offsets.is_err() {
     s.free();
     ret .Err("no GPU memory for skinned meshes");
   }
   s.source = source.unwrap();
   s.influences = influences.unwrap();
+  s.offsets = offsets.unwrap();
   num f = 0;
   for f < FRAMES_IN_FLIGHT {
     let joints = c.host_buffer(
       (MAX_SKIN_JOINTS * 64) as u64,
+      VK_BUFFER_USAGE_STORAGE_BUFFER_BIT
+    );
+    let weights = c.host_buffer(
+      (MAX_SHAPE_WEIGHTS* WEIGHT_BYTES) as u64,
       VK_BUFFER_USAGE_STORAGE_BUFFER_BIT
     );
     // Read too by the bottom levels rays meet skinned copies through.
@@ -160,11 +192,12 @@ pub fun gpu_skinning_new(VkContext* c) Result<GpuSkinning*, str> {
       (MAX_SKIN_VERTICES* SKIN_VERTEX_BYTES) as u64,
       c.build_input_usage(VK_BUFFER_USAGE_STORAGE_BUFFER_BIT | VK_BUFFER_USAGE_VERTEX_BUFFER_BIT)
     );
-    if joints.is_err() || bent.is_err() {
+    if joints.is_err() || weights.is_err() || bent.is_err() {
       s.free();
       ret .Err("no GPU memory for bent vertices");
     }
     s.joints[f] = joints.unwrap();
+    s.weights[f] = weights.unwrap();
     s.bent[f] = bent.unwrap();
     f += 1;
   }
@@ -189,6 +222,35 @@ pub fun gpu_skinning_new(VkContext* c) Result<GpuSkinning*, str> {
 }
 
 impl GpuSkinning {
+  // Places `m`'s shape offsets in the shared buffer, and returns where
+  // they start, or -1 when it has none or there's no room.
+  pub add_shapes(MeshData* m) num {
+    num n = m.vertex_count() * m.targets;
+    if n == 0 || m.morphs.len() != n * 6 {
+      ret -1;
+    }
+    num first = self.offset_slots.take(n);
+    if first < 0 {
+      ret -1;
+    }
+    str why = self.ctx.upload_into(
+      &self.offsets,
+      (first * OFFSET_BYTES) as u64,
+      m.morphs.data as raw*,
+      (n * OFFSET_BYTES) as u64
+    );
+    if len(why) > 0 {
+      self.offset_slots.give(first, n);
+      ret -1;
+    }
+    ret first;
+  }
+
+  // Gives back a mesh's shape offsets once no frame bends it any more.
+  pub release_shapes(num first, num count) {
+    self.offset_slots.give(first, count);
+  }
+
   // Places `m`'s rest vertices and influences in the shared buffers, and
   // returns where they start, or -1 when there's no room.
   pub add(MeshData* m) num {
@@ -242,7 +304,31 @@ impl GpuSkinning {
   pub begin_frame() {
     self.jobs.clear();
     self.joints_used = 0;
+    self.weights_used = 0;
     self.bent_used = 0;
+  }
+
+  // Copies this frame's weights for `count` shapes, those that blend at
+  // all, and returns where they start; how many there are goes in
+  // `used`. Past the frame's room, none blend.
+  pub put_weights(f32* weights, num count, num* used) num {
+    num base = self.weights_used;
+    u8* slots = self.weights[self.ctx.slot()].mapped as u8*;
+    *used = 0;
+    num t = 0;
+    for t < count && self.weights_used < MAX_SHAPE_WEIGHTS {
+      if weights[t] != 0 {
+        u8* at = &slots[self.weights_used * WEIGHT_BYTES];
+        u32 which = t as u32;
+        f32 w = weights[t];
+        memcpy(at, &which, 4);
+        memcpy(&at[4], &w, 4);
+        self.weights_used += 1;
+        *used += 1;
+      }
+      t += 1;
+    }
+    ret base;
   }
 
   // Copies `count` joint matrices for this frame and returns where they
@@ -258,10 +344,19 @@ impl GpuSkinning {
     ret base;
   }
 
-  // Bends `count` vertices from `src_first` by the joints from
-  // `joint_base` this frame, and returns where in `bent_buffer()` they'll
-  // be, or -1 when the frame has no room left.
-  pub bend(num src_first, num count, num joint_base) num {
+  // Bends `count` vertices from `src_first` this frame: toward their
+  // shapes, offsets from `offset_first`, by the `weight_count` weights
+  // from `weight_first`, then by the joints from `joint_base`. Returns
+  // where in `bent_buffer()` they'll be, or -1 when the frame has no room
+  // left.
+  pub bend(
+    num src_first,
+    num count,
+    num joint_base,
+    num offset_first,
+    num weight_first,
+    num weight_count
+  ) num {
     if self.bent_used + count > MAX_SKIN_VERTICES {
       ret -1;
     }
@@ -272,7 +367,10 @@ impl GpuSkinning {
         src_first = src_first as u32,
         count = count as u32,
         dst_first = dst as u32,
-        joint_base = joint_base as u32
+        joint_base = joint_base as u32,
+        offset_first = max(offset_first, 0) as u32,
+        weight_first = weight_first as u32,
+        weight_count = (offset_first < 0 ? 0 : weight_count) as u32
       }
     );
     ret dst;
@@ -328,13 +426,16 @@ impl GpuSkinning {
     }
     c.free_buffer(&self.source);
     c.free_buffer(&self.influences);
+    c.free_buffer(&self.offsets);
     num f = 0;
     for f < FRAMES_IN_FLIGHT {
       c.free_buffer(&self.joints[f]);
+      c.free_buffer(&self.weights[f]);
       c.free_buffer(&self.bent[f]);
       f += 1;
     }
     self.slots.free();
+    self.offset_slots.free();
     self.jobs.free();
     free(self);
   }

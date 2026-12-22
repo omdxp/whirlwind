@@ -12,6 +12,7 @@ use ..whirlwind.vmath;
 use ..whirlwind.mesh;
 use ..whirlwind.model;
 use ..whirlwind.gltf;
+use ..whirlwind.animation;
 use ..whirlwind.image;
 use ..whirlwind.jpeg;
 use ..whirlwind.png;
@@ -31,8 +32,9 @@ use std.c.mem;
 // How the scene runs: for `frames` frames, or until the window closes
 // when 0; `shot` saves the last frame; `uncapped` turns vsync off;
 // `profile` prints each render pass's time on the GPU; the sun where it
-// stands at `hour` on midsummer's day; `reference` path traces it; and
-// `strands` hairs grow on the head.
+// stands at `hour` on midsummer's day; `reference` path traces it;
+// `strands` hairs grow on the head; and the face plays its performance,
+// or holds it `moment` seconds in when that isn't below zero.
 pub compound CharactersOptions {
   num frames;
   str shot;
@@ -41,6 +43,7 @@ pub compound CharactersOptions {
   f32 hour;
   flag reference;
   num strands;
+  f32 moment;
 }
 
 pub fun characters_options() CharactersOptions {
@@ -51,7 +54,8 @@ pub fun characters_options() CharactersOptions {
     profile = false,
     hour = 15.5,
     reference = false,
-    strands = 70000
+    strands = 70000,
+    moment = -1
   };
 }
 
@@ -64,6 +68,7 @@ pub compound CharactersStats {
 }
 
 const str HEAD_DIR = "assets/models/lee-perry-smith/";
+const str FACE = "assets/models/face/Face.glb";
 const str CLOTH = "assets/models/sheen-cloth/SheenCloth.gltf";
 
 // The head's scan is in units of about two centimetres.
@@ -81,6 +86,29 @@ fun image_file(str rel) Result<ModelImage, str> {
     ret .Err(format("could not read {str}; run scripts/fetch-assets.sh", rel));
   }
   ret .Ok(ModelImage{encoded = read.unwrap()});
+}
+
+// The scanned face with its expressions, as skin of one colour: the scan
+// has no textures.
+fun load_face() Result<Model, str> {
+  let loaded = gltf_load(shipped_file(FACE));
+  if loaded.is_err() {
+    ret .Err(format("could not load {str}", FACE));
+  }
+  Model m = loaded.unwrap();
+  ModelMaterial skin = default_material();
+  skin.color = [0.72, 0.5, 0.4, 1];
+  skin.roughness = 0.5;
+  skin.look = .Skin;
+  skin.look_params = [SKIN_SCATTER[0], SKIN_SCATTER[1], SKIN_SCATTER[2], 0];
+  m.materials.clear();
+  m.materials.push(skin);
+  num p = 0;
+  for p < m.parts.len() {
+    m.parts.get_ptr(p).material = 0;
+    p += 1;
+  }
+  ret .Ok(m);
 }
 
 // The scanned head as skin: its colour and normal maps, and its specular
@@ -368,6 +396,19 @@ pub fun run_characters(CharactersOptions o) CharactersStats {
   }
   Model cloth = cloth_loaded.unwrap();
   defer cloth.free();
+  let face_loaded = load_face();
+  if face_loaded.is_err() {
+    stats.frames = NO_WINDOW;
+    stats.error = face_loaded.unwrap_err();
+    ret stats;
+  }
+  Model face = face_loaded.unwrap();
+  defer face.free();
+  num shapes = face.meshes.get(0).targets;
+  // The face's expression this frame: how far toward each shape.
+  f32* expression = malloc(max(shapes, 1) * 4);
+  defer free(expression);
+  memset(expression, 0, max(shapes, 1) * 4);
   GfxHost* host = malloc(sizeof(GfxHost));
   defer free(host);
   str failed = gfx_open(host, "vulkan", 1280, 720, "Whirlwind characters", !o.uncapped);
@@ -394,11 +435,12 @@ pub fun run_characters(CharactersOptions o) CharactersStats {
   let up_hair = r.upload_model(&hair);
   let up_eyes = r.upload_model(&eyes);
   let up_cloth = r.upload_model(&cloth);
+  let up_face = r.upload_model(&face);
   MeshData block = mesh_cube(1);
   defer block.free();
   let up_block = r.upload_mesh(&block);
   if up_head.is_err() || up_hair.is_err() || up_eyes.is_err() || up_cloth.is_err() ||
-    up_block.is_err() {
+    up_face.is_err() || up_block.is_err() {
     host.close();
     stats.frames = NO_WINDOW;
     stats.error = "could not upload the scene";
@@ -408,6 +450,7 @@ pub fun run_characters(CharactersOptions o) CharactersStats {
   ModelId hair_id = up_hair.unwrap();
   ModelId eyes_id = up_eyes.unwrap();
   ModelId cloth_id = up_cloth.unwrap();
+  ModelId face_id = up_face.unwrap();
   MeshId plinth = up_block.unwrap();
   Vec3 toward = sun_toward(o.hour, 172, 40);
   r.light(toward.scale(-1), vec3(3.2, 3.2, 3.2));
@@ -431,6 +474,12 @@ pub fun run_characters(CharactersOptions o) CharactersStats {
     quat_axis_angle(vec3(0, 1, 0), -0.2),
     vec3_splat(1)
   );
+  // The face beside the head, turned toward the camera.
+  Mat4 face_at = mat4_trs(
+    vec3(0.36, 1.25, -0.2),
+    quat_axis_angle(vec3(0, 1, 0), -0.6),
+    vec3_splat(0.5)
+  );
   Mat4 cloth_at = mat4_trs(
     vec3(-0.2, 1.2, 0.05),
     quat_axis_angle(vec3(0, 1, 0), 0.6),
@@ -440,8 +489,17 @@ pub fun run_characters(CharactersOptions o) CharactersStats {
   Vec3 target = vec3(0.0, 1.27, 0);
   Vec3 ahead = (target - eye).normalize();
   Cam3D cam = cam3d(eye, atan2_f32(ahead.x(), -ahead.z()), asin_f32(ahead.y()));
+  f64 began = gfx.time();
+  AnimClip* performance = face.clips.len() > 0 ? face.clips.get_ptr(0) : nil;
   let on_step = fun(f32 dt) {
     _ = dt;
+    if performance != nil && performance.duration > 0 {
+      f32 t = o.moment >= 0 ? o.moment : ((gfx.time() - began) as f32);
+      for t > performance.duration {
+        t -= performance.duration;
+      }
+      clip_weights(performance, t, expression, shapes);
+    }
   };
   let on_draw = fun(f32 alpha) {
     _ = alpha;
@@ -450,6 +508,7 @@ pub fun run_characters(CharactersOptions o) CharactersStats {
     r.draw_model(hair_id, head_at);
     r.draw_model(eyes_id, eyes_at);
     r.draw_model(cloth_id, cloth_at);
+    r.draw_skinned(face_id, face_at, nil, 0, expression, shapes);
     r.draw_surface(
       plinth,
       mat4_trs(vec3(0, 0.6, 0), quat_identity(), vec3(0.62, 1.2, 0.4)),
@@ -459,7 +518,7 @@ pub fun run_characters(CharactersOptions o) CharactersStats {
     );
     str line1 = format("{num} fps on {str}", gfx.fps(), gfx.name());
     defer free(line1);
-    str line2 = o.reference ? format("{num} paths a pixel, path traced", r.reference_paths()) : "skin, hair, eyes and cloth";
+    str line2 = o.reference ? format("{num} paths a pixel, path traced", r.reference_paths()) : "skin, hair, eyes, cloth and a face's expressions";
     hud(gfx, line1, [line2], 1);
   };
   f64 started = gfx.time();
@@ -476,6 +535,7 @@ pub fun run_characters(CharactersOptions o) CharactersStats {
   r.unload_model(hair_id);
   r.unload_model(eyes_id);
   r.unload_model(cloth_id);
+  r.unload_model(face_id);
   r.unload_mesh(plinth);
   host.close();
   ret stats;

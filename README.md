@@ -113,9 +113,11 @@ one, which is how CI runs it.
   walk it on each cell's ground in the physics world; `-speed M` and
   `-radius M` set how fast it goes and how far cells load.
 - `ww characters`: a scanned head lit as skin, its light bled through
-  the surface, with short hair grown over it, a pair of eyes and a swatch
-  of cloth with sheen. Run `scripts/fetch-assets.sh` first; `-reference`
-  path traces it, following light under the skin.
+  the surface, with short hair grown over it, a pair of eyes, a swatch
+  of cloth with sheen, and a scanned face playing a captured performance
+  through its 52 expression shapes, blended on the GPU (`-moment S` holds
+  it). Run `scripts/fetch-assets.sh` first; `-reference` path traces it,
+  following light under the skin.
 - `ww city`: a city two kilometres across grown from a seed (`-seed N`),
   at golden hour, the low sun raking down a street of brick, plaster and
   concrete buildings with glazed windows, cells streamed in round the

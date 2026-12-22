@@ -60,14 +60,16 @@ scene gi -fog -frames 60 $fallbacks -shot gi-fallback.png
 scene gi -fog -reference -frames 32 -shot gi-reference.png
 
 # Virtual geometry streamed within a 1 MB budget, given frames enough for
-# its pages to arrive, then the sea, then skin, hair, eyes and cloth.
+# its pages to arrive, then the sea, then skin, hair, eyes, cloth and a
+# face held at two moments of its performance.
 dense="-side 12 -rings 96 -budget 1 -cooked fun-out/boulder.wwv -frames 32"
 scene dense $dense -shot dense.png
 scene dense $dense $fallbacks -shot dense-fallback.png
 scene ocean -still -frames 8 -shot ocean.png
 scene ocean -still -reference -frames 16 -shot ocean-reference.png
-scene characters -strands 6000 -frames 4 -shot characters.png
-scene characters -strands 6000 -reference -frames 16 -shot characters-reference.png
+scene characters -strands 6000 -moment 11 -frames 4 -shot characters.png
+scene characters -strands 6000 -moment 4.5 -frames 4 -shot characters-smile.png
+scene characters -strands 6000 -moment 11 -reference -frames 16 -shot characters-reference.png
 
 # Streamed ground walked on through the physics world.
 scene openworld -walk -cooked fun-out/boulder.wwv -speed 60 -frames 60 -shot openworld.png
@@ -88,9 +90,14 @@ same city.png city-reference.png 0.1
 same gi.png gi-reference.png 0.1
 same ocean.png ocean-reference.png 0.1
 same characters.png characters-reference.png 0.05
-# And two different pictures told apart.
+# And different pictures told apart: the world from the city, and the
+# face open-mouthed from the face smiling.
 if [ -f world.png ] && "$ww" check same world.png city.png -within 0.1 > /dev/null; then
   echo "the world and the city passed for the same picture"
+  exit 1
+fi
+if [ -f characters.png ] && "$ww" check same characters.png characters-smile.png -within 0.0001 > /dev/null; then
+  echo "the face looked the same at two moments of its performance"
   exit 1
 fi
 
