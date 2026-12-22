@@ -5,7 +5,8 @@
 # rays are traced: frames of one view drawn different ways must agree
 # (`ww check same`), every frame must be a picture (`ww check picture`).
 # Then a game is walked, edited, made, packaged, served and joined, and
-# players walk together over a bad network. `systems` leaves out the
+# players walk together over a bad network, on streamed ground and in a
+# city shared by a server for each region. `systems` leaves out the
 # scenes but the city, for a runner whose software GPU is slow. Run from
 # the repository root after building, cooking the lantern and fetching
 # the sample models.
@@ -148,3 +149,10 @@ cd "$root"
 # server, over a simulated 150 ms round trip losing 2% of packets; exits
 # nonzero unless every client agrees on where every crate ends up.
 "$ww" netwalk -players 4 -frames 600 -latency 0.075 -loss 0.02 -scene assets/scenes/open.toml
+
+# Four players in a city cut into four regions, each region's server in a
+# physics world of its own, the first driving the parked car off down the
+# avenue: players, crates, cars and people handed across the lines between
+# them. Exits nonzero unless players and the driven car were handed over
+# and every client agrees with the servers on the crates and the city.
+"$ww" netwalk -players 4 -frames 900 -latency 0.075 -loss 0.02 -drive -scene assets/scenes/city.toml

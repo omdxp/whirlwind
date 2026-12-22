@@ -27,7 +27,9 @@ const f32 PERSONAL = 0.9;
 // crossing, `across` is how far over the street they are, and `waiting`
 // says they're at the kerb for the green. Their pace, the
 // colours they wear and how tall they are; and the steps they've missed
-// far from any viewer.
+// far from any viewer. Where servers share the city, a walker another
+// server moves is `away`, kept for those near to give way to, and `gone`
+// once nothing's said of them lately.
 pub compound Pedestrian {
   num i;
   num j;
@@ -43,6 +45,8 @@ pub compound Pedestrian {
   Vec3 shirt;
   f32 height;
   f32 owed;
+  flag away;
+  flag gone;
 }
 
 pub compound Crowd {
@@ -86,7 +90,9 @@ pub fun crowd_new(RoadNet* net, num count, num seed) Crowd {
       speed = 0,
       shirt = shirt(c.rng.range(0, 7) as num),
       height = 1.6 + (c.rng.range(0, 300) as f32) / 1000,
-      owed = 0
+      owed = 0,
+      away = false,
+      gone = false
     };
     w.speed = w.pace;
     w.along = (c.rng.range(0, 1000) as f32) / 1000 * side_length(net, &w);
@@ -184,6 +190,10 @@ impl Crowd {
     num id = 0;
     for id < n {
       Pedestrian* w = self.people.get_ptr(id);
+      if w.gone {
+        id += 1;
+        continue;
+      }
       Vec3 at = vec3_splat(0);
       Vec3 facing = vec3_splat(0);
       self.pose(net, w, &at, &facing);
@@ -197,6 +207,10 @@ impl Crowd {
       if nearest < WALK_NEAR {
         near.push(at);
         near_ids.push(id);
+      }
+      if w.away {
+        id += 1;
+        continue;
       }
       num every = nearest < WALK_NEAR ? 1 : (nearest < WALK_MIDDLE ? 4 : 16);
       w.owed += dt;

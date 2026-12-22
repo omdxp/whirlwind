@@ -1,0 +1,98 @@
+// A shared world cut into regions, each simulated by its own server. Lines
+// across x and z cut the world into a grid; region `ix + iz * columns`
+// holds what lies between lines `ix - 1` and `ix` across x and `iz - 1`
+// and `iz` across z, the outermost reaching to the world's edge.
+
+use scene;
+use std.vec;
+use std.math;
+
+pub compound RegionMap {
+  Vec<f32> x;
+  Vec<f32> z;
+}
+
+// The regions `scene` is cut into.
+pub fun region_map(Scene* scene) RegionMap {
+  RegionMap m;
+  m.x.init(scene.region_x.len() + 1);
+  m.z.init(scene.region_z.len() + 1);
+  for x : scene.region_x {
+    m.x.push(x);
+  }
+  for z : scene.region_z {
+    m.z.push(z);
+  }
+  ret m;
+}
+
+// How many of `cuts` lie at or below `at`: the band `at` falls in.
+fun band(Vec<f32>* cuts, f32 at) num {
+  num n = 0;
+  for c : *cuts {
+    if at >= c {
+      n += 1;
+    }
+  }
+  ret n;
+}
+
+// How far `at` lies outside band `k` of `cuts`, 0 inside it.
+fun outside(Vec<f32>* cuts, num k, f32 at) f32 {
+  if k > 0 && at < cuts.get(k - 1) {
+    ret cuts.get(k - 1) - at;
+  }
+  if k < cuts.len() && at >= cuts.get(k) {
+    ret at - cuts.get(k);
+  }
+  ret 0;
+}
+
+impl RegionMap {
+  // How many regions there are.
+  pub count() num {
+    ret (self.x.len() + 1) * (self.z.len() + 1);
+  }
+
+  // The region holding the point at `x`, `z`.
+  pub at(f32 x, f32 z) num {
+    ret band(&self.x, x) + band(&self.z, z) * (self.x.len() + 1);
+  }
+
+  // How far the point at `x`, `z` lies outside region `k`, 0 inside it.
+  pub distance(num k, f32 x, f32 z) f32 {
+    num columns = self.x.len() + 1;
+    f32 dx = outside(&self.x, k % columns, x);
+    f32 dz = outside(&self.z, k / columns, z);
+    ret sqrt_f32(dx * dx + dz * dz);
+  }
+
+  pub free() {
+    self.x.free();
+    self.z.free();
+  }
+}
+
+test "points fall in the region their lines put them in, and lie outside the rest by how far" {
+  Scene s = scene_new("cut");
+  defer s.free();
+  s.region_x.push(50);
+  s.region_z.push(-10);
+  s.region_z.push(70);
+  RegionMap m = region_map(&s);
+  defer m.free();
+  assert m.count() == 6, "expected two columns by three rows";
+  assert m.at(0, 0) == 2, "expected the first column of the middle row";
+  assert m.at(60, 0) == 3, "expected the second column of the middle row";
+  assert m.at(-500, -500) == 0 && m.at(500, 500) == 5, "expected the corners at the world's edge";
+  assert m.at(50, 70) == 5, "expected a point on a line in the region above it";
+  assert m.distance(2, 10, 20) == 0, "expected a point inside its own region";
+  assert m.distance(3, 40, 20) == 10, "expected ten metres short of the line";
+  f32 corner = m.distance(5, 47, 66);
+  assert corner > 4.99 && corner < 5.01, "expected the distance to the region's corner";
+  Scene one = scene_new("whole");
+  defer one.free();
+  RegionMap whole = region_map(&one);
+  defer whole.free();
+  assert whole.count() == 1 && whole.at(1000, -1000) == 0, "expected an uncut world one region";
+}

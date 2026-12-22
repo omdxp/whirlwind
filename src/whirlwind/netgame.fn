@@ -4,6 +4,14 @@
 // snapshots. A client moves its own player at once by predicting where the
 // server will put it, and draws everyone else a little behind the newest
 // snapshot, blended between the two around that moment.
+//
+// A world cut into regions is shared by several servers, each moving the
+// players and crates in its own region. One that crosses a line into
+// another region is handed to that region's server, and each server keeps
+// what its neighbours move near the line as moving stand-ins, so nothing
+// walks through anything across it. A client stays connected to every
+// region near its player, sending each its inputs and drawing what each
+// sends, so a handover changes only which server moves it.
 
 use vmath;
 use physics;
@@ -15,6 +23,10 @@ use connection;
 use replication;
 use transport_sim;
 use matchmaking;
+use regions;
+use city_sim;
+use traffic;
+use vehicle;
 use terrain;
 use cells;
 use ground;
@@ -26,6 +38,7 @@ use std.option;
 use std.time;
 use std.math;
 use std.io;
+use std.rand;
 use std.string;
 use std.c.mem;
 
@@ -33,8 +46,11 @@ use std.c.mem;
 pub const f64 TICK_SECONDS = 1.0 / 30.0;
 // Simulation steps a second.
 pub const f64 STEP_SECONDS = 1.0 / 60.0;
-// Network ids: crates by their place in the level, players above these.
+// Network ids: crates by their place in the level, players above these by
+// their player number, and the scene's cars above those by their place
+// in the scene.
 pub const num PLAYER_ID = 100000;
+pub const num RIDE_ID = 200000;
 // On a scene's terrain: how far around each player the server keeps the
 // ground in its physics world, and how finely; a client keeps its own
 // player's the same way, so it predicts where the server will hold it.
@@ -42,39 +58,379 @@ pub const f32 GROUND_RADIUS = 200;
 pub const num GROUND_QUADS = 64;
 // How far ahead a player's ground must be loaded for it to walk on.
 pub const f32 GROUND_AHEAD = 4;
+// Player numbers each region gives out: region `k` numbers its players
+// from `k * PLAYER_SPAN`.
+pub const num PLAYER_SPAN = 4096;
+// How far past a region's line a player or crate goes before it's handed
+// over, so one walking along the line isn't handed back and forth.
+pub const f32 HANDOVER = 2;
+// How near a neighbour's region what a server moves must be for the
+// neighbour to keep it as a stand-in, and how long a stand-in lasts
+// without news of it.
+pub const f32 STAND_IN_REACH = 6;
+pub const f64 STAND_IN_LASTS = 0.5;
+// Bytes a message of stand-ins may take, inside one packet.
+const num STAND_INS_ROOM = 1100;
+// How many of the city's cars nearest the players stand in a server's
+// world, for drivers and walkers to bump into.
+const num TRAFFIC_STANDING = 24;
+// How near a neighbour's region the city's cars and walkers must be for
+// the neighbour to be told where they are: as far as a car looks ahead,
+// and as far as walkers give way.
+const f32 CARS_TOLD = 60;
+const f32 PEOPLE_TOLD = 5;
+// How near a region a client's player must be for the client to connect
+// to it, and how far away before it lets go.
+pub const f32 REGION_REACH = 60;
+// A player number nobody has: what a client asks with for a new player.
+const num NO_PLAYER = 0xFFFFFFFF;
 
-// What a player asked to do for one step, numbered in the order asked.
+// What a message on the game channel is, its first byte.
+pub enum Say {
+  // A client to a server, reliably: u32 player number (`NO_PLAYER` for a
+  // new player) and u32 token.
+  Hello,
+  // A client to every server it's connected to: where its player is
+  // (three f32), then its last few inputs.
+  Input,
+  // A server to a client, reliably: u32 player number, u32 token, u8
+  // region and where it spawns (three f32); this server moves its new
+  // player.
+  Welcome,
+  // A server to a client, reliably: this server moves its player now.
+  Owned,
+  // A server to a client, reliably: u8 regions, then for each u8 known,
+  // u32 address, u16 port and its 32-byte identity.
+  Regions,
+  // A server to a neighbour, reliably, on connecting: u8 its region.
+  Neighbour,
+  // A server to a neighbour, reliably: a player handed over: u32 number,
+  // u32 token, its feet and velocity (three f32 each), u32 last input
+  // applied, then the inputs it hadn't applied yet.
+  HandPlayer,
+  // A server to a neighbour, reliably: a crate handed over: u32 its place
+  // in the level, where it is, its turn, velocity and spin.
+  HandCrate,
+  // A server to a neighbour: what it moves near the neighbour's region:
+  // u16 players, each u32 number and its feet; u16 crates, each u32
+  // place, where it is and its turn.
+  StandIns,
+  // A server to a neighbour, reliably: a car of the city handed over, as
+  // `CitySim.write_car` writes it.
+  HandCar,
+  // A server to a neighbour, reliably: a walker handed over, as
+  // `CitySim.write_person` writes them.
+  HandPerson,
+  // A server to a neighbour: the cars and walkers it moves near the
+  // neighbour's region: u16 cars, then u16 walkers, each as handed over.
+  CityNear,
+  // A server to a neighbour, reliably: one of the scene's cars handed
+  // over: u16 its place in the scene, then its state and driver as
+  // players are sent them.
+  HandRide
+}
+
+// What a player asked to do for one step, numbered in the order asked:
+// walking, which way and whether to jump; driving, the accelerator and
+// the wheel, each from -1 to 1, and the hand brake; and whether to get
+// into the nearest car or out of the one driven.
 pub compound PlayerInput {
   num seq;
   Vec3 wish;
   flag jump;
+  f32 throttle;
+  f32 steer;
+  flag brake;
+  flag get_in;
+}
+
+// Walking `wish` and jumping when `jump`, numbered `seq`.
+pub fun walking(num seq, Vec3 wish, flag jump) PlayerInput {
+  ret PlayerInput{
+    seq = seq,
+    wish = wish,
+    jump = jump,
+    throttle = 0,
+    steer = 0,
+    brake = false,
+    get_in = false
+  };
+}
+
+// `x` from -1 to 1 as a byte, and back.
+fun put_unit(ByteWriter* w, f32 x) {
+  w.put_u8((clamp(x, -1, 1) * 127 + 128) as num);
+}
+
+fun get_unit(ByteReader* r) f32 {
+  ret ((r.get_u8() - 128) as f32) / 127;
 }
 
 // Inputs a client repeats in each message, so one lost costs nothing.
 const num INPUTS_SENT = 4;
 // Inputs the server holds for a player before dropping the oldest.
 const num INPUTS_QUEUED = 10;
+// Inputs kept for a player on its way from another region, a second's
+// worth, and how many of them a server leaves waiting once it has caught
+// the player up.
+const num INPUTS_KEPT = 60;
+const num INPUTS_LEFT = 2;
 
-// One player's walker on the server, and the inputs waiting to move it.
+fun put_vec3(ByteWriter* w, Vec3 v) {
+  w.put_f32(v.x());
+  w.put_f32(v.y());
+  w.put_f32(v.z());
+}
+
+fun get_vec3(ByteReader* r) Vec3 {
+  f32 x = r.get_f32();
+  f32 y = r.get_f32();
+  f32 z = r.get_f32();
+  ret vec3(x, y, z);
+}
+
+fun put_quat(ByteWriter* w, Quat q) {
+  w.put_f32(q.v[0]);
+  w.put_f32(q.v[1]);
+  w.put_f32(q.v[2]);
+  w.put_f32(q.v[3]);
+}
+
+fun get_quat(ByteReader* r) Quat {
+  f32 x = r.get_f32();
+  f32 y = r.get_f32();
+  f32 z = r.get_f32();
+  f32 w = r.get_f32();
+  ret quat(x, y, z, w);
+}
+
+// Writes the inputs of `inputs` from `from` on, counted.
+fun put_inputs(ByteWriter* w, Vec<PlayerInput>* inputs, num from) {
+  w.put_u8(inputs.len() - from);
+  num k = from;
+  for k < inputs.len() {
+    PlayerInput in = inputs.get(k);
+    w.put_u32(in.seq);
+    w.put_f32(in.wish.x());
+    w.put_f32(in.wish.z());
+    put_unit(w, in.throttle);
+    put_unit(w, in.steer);
+    w.put_u8((in.jump ? 1 : 0) + (in.brake ? 2 : 0) + (in.get_in ? 4 : 0));
+    k += 1;
+  }
+}
+
+// Reads counted inputs into `out`, as `put_inputs` wrote them.
+fun read_inputs(ByteReader* r, Vec<PlayerInput>* out) {
+  num count = r.get_u8();
+  num k = 0;
+  for k < count {
+    PlayerInput in = walking(r.get_u32(), vec3_splat(0), false);
+    f32 x = r.get_f32();
+    f32 z = r.get_f32();
+    in.wish = vec3(x, 0, z);
+    in.throttle = get_unit(r);
+    in.steer = get_unit(r);
+    num flags = r.get_u8();
+    if !r.ok() {
+      ret;
+    }
+    in.jump = (flags & 1) != 0;
+    in.brake = (flags & 2) != 0;
+    in.get_in = (flags & 4) != 0;
+    out.push(in);
+    k += 1;
+  }
+}
+
+// Adds `input` to `queue` unless it's no newer than `applied` or already
+// there, keeping the queue in order and no longer than `keep`.
+fun enqueue(Vec<PlayerInput>* queue, PlayerInput input, num applied, num keep) {
+  if input.seq <= applied {
+    ret;
+  }
+  num at = queue.len();
+  for at > 0 && queue.get(at - 1).seq >= input.seq {
+    if queue.get(at - 1).seq == input.seq {
+      ret;
+    }
+    at -= 1;
+  }
+  queue.insert(at, input);
+  if queue.len() > keep {
+    _ = queue.remove_at(0);
+  }
+}
+
+// What a connection to a server is: not yet known, a player's client, or
+// a neighbouring region's server.
+pub enum PeerRole {
+  Unknown,
+  Player,
+  Neighbour
+}
+
+// One connection to the server.
+compound Peer {
+  PeerRole role;
+  // A player's client: its player's number and token.
+  num player;
+  num token;
+  // A neighbour: its region.
+  num region;
+  // Where the client says its player is, once it has.
+  flag located;
+  Vec3 at;
+  // Inputs for a player another region moves, kept in case it's handed
+  // here.
+  Vec<PlayerInput> early;
+}
+
+// A player this server moves, and the inputs waiting to move it.
 pub compound Player {
-  flag here;
-  // On terrain, a player joins before its walker exists: it's placed at
+  num number;
+  num token;
+  // Its client's connection here, -1 until it has one.
+  num peer;
+  // When it came, so one whose client never connects here is let go.
+  f64 since;
+  // On terrain, a player arrives before its walker exists: it's placed at
   // `spawn` once the ground there is loaded.
   flag placed;
   Vec3 spawn;
+  Vec3 arrive_velocity;
   Walker walker;
+  // The scene car it drives, or -1 walking.
+  num riding;
   Vec<PlayerInput> queue;
   // The input it's moving by, and the newest one received.
   PlayerInput current;
   num newest;
 }
 
+// One of the scene's cars, for players to drive: moved by this server, or
+// a stand-in for the one a neighbour moves; who drives it, and when a
+// neighbour last said where it is.
+compound Ride {
+  flag here;
+  Vehicle car;
+  num driver;
+  f64 seen;
+}
+
+// A car's state and driver as players are sent them.
+pub fun write_ride(ByteWriter* w, VehicleState s, num driver) {
+  w.clear();
+  put_vec3(w, s.at);
+  put_quat(w, s.turn);
+  put_vec3(w, s.velocity);
+  put_vec3(w, s.spin);
+  w.put_f32(s.steer);
+  num k = 0;
+  for k < 4 {
+    w.put_f32(s.rolled[k]);
+    w.put_f32(s.reach[k]);
+    k += 1;
+  }
+  w.put_u32(driver);
+}
+
+// Reads a car `write_ride` wrote; false when the bytes don't make one.
+fun read_ride_from(ByteReader* r, VehicleState* s, num* driver) flag {
+  s.at = get_vec3(r);
+  s.turn = get_quat(r);
+  s.velocity = get_vec3(r);
+  s.spin = get_vec3(r);
+  s.steer = r.get_f32();
+  num k = 0;
+  for k < 4 {
+    s.rolled[k] = r.get_f32();
+    s.reach[k] = r.get_f32();
+    k += 1;
+  }
+  *driver = r.get_u32();
+  ret r.ok();
+}
+
+pub fun read_ride(Blob b, VehicleState* s, num* driver) flag {
+  ByteReader r = byte_reader(b.data, b.len);
+  ret read_ride_from(&r, s, driver);
+}
+
+// A box standing in for one of the scene's cars a neighbour moves, kept
+// below the world until the neighbour says where it is.
+fun ride_stand_in(PhysicsEngine* p, VehicleDesc d) Vehicle {
+  Vehicle c;
+  c.body = p.add(body_desc(.Box(d.half), vec3(0, -1000, 0), .Kinematic));
+  c.desc = d;
+  c.steer = 0;
+  num k = 0;
+  for k < 4 {
+    c.rolled[k] = 0;
+    c.reach[k] = d.rest;
+    c.grounded[k] = false;
+    k += 1;
+  }
+  ret c;
+}
+
+// The connection to a neighbouring region's server, once the directory
+// says where it is.
+compound RegionLink {
+  flag known;
+  NetAddr addr;
+  u8[32] identity;
+  NetClient* net;
+  Vec<NetEvent> events;
+  flag introduced;
+  // A message to it as it's written.
+  ByteWriter out;
+}
+
+// A neighbour's player standing in this server's world.
+compound StandIn {
+  num number;
+  BodyId body;
+  f64 seen;
+}
+
 pub compound GameServer {
   NetServer net;
   ReplicationServer rep;
+  Vec<Peer> peers;
   Vec<Player> players;
+  num seats;
   Vec<NetEvent> events;
   f64 next_send;
+  // The regions the world is cut into, and which of them this server
+  // moves; a link to each other region's server, by region.
+  RegionMap regions;
+  num region;
+  Vec<RegionLink> links;
+  // The level's crates: whether this server moves each, by its place in
+  // the level, and when a neighbour last said where one it moves is.
+  Vec<flag> moves_crate;
+  Vec<f64> crate_seen;
+  Vec<StandIn> stand_ins;
+  // The scene's cars, by their place in the scene.
+  Vec<Ride> rides;
+  num rides_handed;
+  // The city's cars and walkers this server moves, the traffic nearest
+  // the players standing in its world, and the players they mind; nil when
+  // the scene's city has none.
+  CitySim* city;
+  TrafficStandIns traffic;
+  Vec<Vec3> minding;
+  Vec<Obstacle> obstacles;
+  // Players handed over and taken in, and crates, cars and walkers
+  // handed over.
+  num handed;
+  num taken;
+  num crates_handed;
+  num cars_handed;
+  num people_handed;
+  num next_player;
+  Rand rng;
   // On a scene's terrain, the ground streamed around every player, and
   // where they are for it; nil without terrain.
   Terrain* terrain;
@@ -89,22 +445,32 @@ pub compound GameServer {
   f32 walk_speed;
   f32 jump_speed;
   f32 grip;
-  // When listed in a directory: where, and how; nil when not.
+  // When listed in a directory: where, under what name, and how; nil
+  // when not. Regions find each other there.
   DirectoryMatchmaker* mm;
   ServerListing listing;
+  str name;
+  f64 next_look;
+  flag table_changed;
 }
 
-// A player as replicated: where its feet are, how it's moving, and the
-// last of its inputs the server has moved it by.
-pub fun write_player(ByteWriter* w, Vec3 at, Vec3 velocity, num applied) {
+// A player as replicated: where its feet are, how it's moving, the last
+// of its inputs the server has moved it by, and the scene car it drives,
+// or -1.
+pub fun write_player(ByteWriter* w, Vec3 at, Vec3 velocity, num applied, num riding) {
   w.clear();
-  w.put_f32(at.x());
-  w.put_f32(at.y());
-  w.put_f32(at.z());
-  w.put_f32(velocity.x());
-  w.put_f32(velocity.y());
-  w.put_f32(velocity.z());
+  put_vec3(w, at);
+  put_vec3(w, velocity);
   w.put_u32(applied);
+  w.put_u16(riding >= 0 ? riding : 0xFFFF);
+}
+
+// The scene car a replicated player drives, or -1.
+pub fun read_riding(Blob b) num {
+  ByteReader r = byte_reader(b.data, b.len);
+  r.at = 28;
+  num riding = r.get_u16();
+  ret !r.ok() || riding == 0xFFFF ? -1 : riding;
 }
 
 pub fun read_applied(Blob b) num {
@@ -115,10 +481,13 @@ pub fun read_applied(Blob b) num {
 
 pub fun read_position(Blob b) Vec3 {
   ByteReader r = byte_reader(b.data, b.len);
-  f32 x = r.get_f32();
-  f32 y = r.get_f32();
-  f32 z = r.get_f32();
-  ret vec3(x, y, z);
+  ret get_vec3(&r);
+}
+
+pub fun read_velocity(Blob b) Vec3 {
+  ByteReader r = byte_reader(b.data, b.len);
+  r.at = 12;
+  ret get_vec3(&r);
 }
 
 // `wish`, or standing still when the ground a step ahead of `at` hasn't
@@ -130,71 +499,452 @@ pub fun held(GroundStreamer* ground, Vec3 at, Vec3 wish) Vec3 {
   ret wish;
 }
 
+// The name region `k` of the game `name` is listed under.
+pub fun region_name(str name, num k) str {
+  ret format("{str} region {num}", name, k + 1);
+}
+
 impl GameServer {
-  // Takes in what arrived: players joining and leaving, and their inputs.
-  pub listen(PhysicsEngine* p, Scene* scene) {
+  // The player numbered `number` this server moves, or nil.
+  player(num number) Player* {
+    num i = 0;
+    for i < self.players.len() {
+      Player* pl = self.players.get_ptr(i);
+      if pl.number == number {
+        ret pl;
+      }
+      i += 1;
+    }
+    ret nil;
+  }
+
+  // Sends `w`'s bytes reliably to connection `peer`.
+  tell(num peer, ByteWriter* w) {
+    _ = self.net.send_reliable(peer, w.ptr() as raw*, w.len());
+  }
+
+  // Sends client `peer` where every region's server is, as far as this
+  // one knows.
+  tell_regions(num peer, ByteWriter* w) {
+    w.clear();
+    w.put_u8(Say.Regions);
+    w.put_u8(self.links.len());
+    num k = 0;
+    for k < self.links.len() {
+      RegionLink* l = self.links.get_ptr(k);
+      // Its own region it marks with no address: the one the client is
+      // talking to.
+      w.put_u8(l.known || k == self.region ? 1 : 0);
+      w.put_u32(k == self.region ? 0 : l.addr.ip);
+      w.put_u16(k == self.region ? self.net.port() : l.addr.port);
+      w.put_bytes(
+        k == self.region ? self.net.identity_public() as raw * : &l.identity[0] as raw*,
+        32
+      );
+      k += 1;
+    }
+    self.tell(peer, w);
+  }
+
+  // Binds player `pl` to connection `peer` and tells its client.
+  claim(Player* pl, num peer, ByteWriter* w) {
+    pl.peer = peer;
+    w.clear();
+    w.put_u8(Say.Owned);
+    self.tell(peer, w);
+  }
+
+  // Takes a new player in for client `peer`, at the scene's spawn.
+  welcome(PhysicsEngine* p, Scene* scene, num peer, ByteWriter* w) {
+    num n = self.next_player;
+    self.next_player += 1;
+    Player pl;
+    pl.number = self.region * PLAYER_SPAN + n;
+    pl.token = self.rng.range(1, 0x7FFFFFFF);
+    pl.peer = peer;
+    pl.since = monotonic_seconds();
+    // Spread out so nobody spawns inside anybody: along x by the order
+    // they came in, along z by the region that took them in. On terrain,
+    // each at its own stop of the tour.
+    pl.spawn = scene.spawn +
+      vec3((n as f32) * 1.2 - 1.8, 0, (self.region as f32) * 1.2);
+    if self.ground != nil && scene.tour.len() > 0 {
+      pl.spawn = scene.tour.get((n * self.regions.count() + self.region) % scene.tour.len());
+    }
+    pl.arrive_velocity = vec3_splat(0);
+    pl.placed = false;
+    pl.riding = -1;
+    pl.queue.init(INPUTS_QUEUED + 1);
+    pl.current = walking(0, vec3_splat(0), false);
+    pl.newest = 0;
+    self.players.push(pl);
+    Player* added = self.players.get_ptr(self.players.len() - 1);
+    if self.ground == nil {
+      self.place(p, added);
+    }
+    Peer* c = self.peers.get_ptr(peer);
+    c.player = pl.number;
+    c.token = pl.token;
+    w.clear();
+    w.put_u8(Say.Welcome);
+    w.put_u32(pl.number);
+    w.put_u32(pl.token);
+    w.put_u8(self.region);
+    put_vec3(w, pl.spawn);
+    self.tell(peer, w);
+    self.tell_regions(peer, w);
+  }
+
+  // Lets player `i` go, out of the world and the snapshots, and out of
+  // any car it drove.
+  drop(PhysicsEngine* p, num i) {
+    Player* pl = self.players.get_ptr(i);
+    if pl.riding >= 0 {
+      self.rides.get_ptr(pl.riding).driver = NO_PLAYER;
+    }
+    if pl.placed {
+      p.remove_character(pl.walker.body);
+    }
+    self.rep.remove(PLAYER_ID + pl.number);
+    pl.queue.free();
+    _ = self.players.remove_at(i);
+  }
+
+  // A message from client `peer`.
+  heard_player(PhysicsEngine* p, Scene* scene, num peer, ByteReader* r, Say say, ByteWriter* w) {
+    Peer* c = self.peers.get_ptr(peer);
+    if say == .Hello {
+      num number = r.get_u32();
+      num token = r.get_u32();
+      if !r.ok() || c.role != .Unknown {
+        ret;
+      }
+      c.role = .Player;
+      if number == NO_PLAYER {
+        self.welcome(p, scene, peer, w);
+        ret;
+      }
+      c.player = number;
+      c.token = token;
+      self.tell_regions(peer, w);
+      Player* pl = self.player(number);
+      if pl != nil && pl.token == token && pl.peer < 0 {
+        self.claim(pl, peer, w);
+      }
+    } elif say == .Input && c.role == .Player {
+      Vec3 at = get_vec3(r);
+      Vec<PlayerInput> got;
+      got.init(INPUTS_SENT);
+      defer got.free();
+      read_inputs(r, &got);
+      if !r.ok() {
+        ret;
+      }
+      c.located = true;
+      c.at = at;
+      Player* pl = self.player(c.player);
+      if pl != nil && pl.peer == peer {
+        for input : got {
+          enqueue(&pl.queue, input, pl.newest, INPUTS_QUEUED);
+          pl.newest = max(pl.newest, input.seq);
+        }
+      } else {
+        for input : got {
+          enqueue(&c.early, input, 0, INPUTS_KEPT);
+        }
+      }
+    }
+  }
+
+  // A message from the neighbour at connection `peer`.
+  heard_neighbour(
+    PhysicsEngine* p,
+    Scene* scene,
+    Vec<Block>* level,
+    num peer,
+    ByteReader* r,
+    Say say,
+    ByteWriter* w
+  ) {
+    Peer* c = self.peers.get_ptr(peer);
+    if say == .Neighbour {
+      num k = r.get_u8();
+      if r.ok() && c.role == .Unknown {
+        c.role = .Neighbour;
+        c.region = k;
+        self.rep.mute(peer, true);
+      }
+      ret;
+    }
+    if c.role != .Neighbour {
+      ret;
+    }
+    if say == .HandPlayer {
+      self.take_player(p, r, w);
+    } elif say == .HandCrate {
+      self.take_crate(p, scene, level, r);
+    } elif say == .StandIns {
+      self.stand_ins_from(p, level, r);
+    } elif say == .HandRide {
+      self.take_ride(p, r);
+    } elif self.city != nil && say == .HandCar {
+      _ = self.city.read_car(r, true);
+    } elif self.city != nil && say == .HandPerson {
+      _ = self.city.read_person(r, true);
+    } elif self.city != nil && say == .CityNear {
+      num cars = r.get_u16();
+      num k = 0;
+      for k < cars && r.ok() {
+        _ = self.city.read_car(r, false);
+        k += 1;
+      }
+      num people = r.get_u16();
+      k = 0;
+      for k < people && r.ok() {
+        _ = self.city.read_person(r, false);
+        k += 1;
+      }
+    }
+  }
+
+  // A player handed over by a neighbour.
+  take_player(PhysicsEngine* p, ByteReader* r, ByteWriter* w) {
+    Player pl;
+    pl.number = r.get_u32();
+    pl.token = r.get_u32();
+    pl.spawn = get_vec3(r);
+    pl.arrive_velocity = get_vec3(r);
+    num applied = r.get_u32();
+    num riding = r.get_u16();
+    pl.riding = riding < self.rides.len() && self.rides.get(riding).here ? riding : -1;
+    pl.queue.init(INPUTS_KEPT + 1);
+    Vec<PlayerInput> waiting;
+    waiting.init(INPUTS_QUEUED);
+    defer waiting.free();
+    read_inputs(r, &waiting);
+    if !r.ok() || self.player(pl.number) != nil {
+      pl.queue.free();
+      ret;
+    }
+    pl.peer = -1;
+    pl.since = monotonic_seconds();
+    pl.placed = false;
+    pl.current = walking(applied, vec3_splat(0), false);
+    pl.newest = applied;
+    for input : waiting {
+      enqueue(&pl.queue, input, applied, INPUTS_KEPT);
+      pl.newest = max(pl.newest, input.seq);
+    }
+    self.taken += 1;
+    // Its stand-in here gives way to it.
+    num s = self.stand_ins.len() - 1;
+    for s >= 0 {
+      if self.stand_ins.get(s).number == pl.number {
+        p.remove(self.stand_ins.get(s).body);
+        _ = self.stand_ins.remove_at(s);
+      }
+      s -= 1;
+    }
+    self.players.push(pl);
+    Player* added = self.players.get_ptr(self.players.len() - 1);
+    // Its client is likely connected here already, its inputs kept.
+    num k = 0;
+    for k < self.peers.len() {
+      Peer* c = self.peers.get_ptr(k);
+      if c.role == .Player && c.player == added.number && c.token == added.token {
+        for input : c.early {
+          enqueue(&added.queue, input, applied, INPUTS_KEPT);
+          added.newest = max(added.newest, input.seq);
+        }
+        c.early.clear();
+        self.claim(added, k, w);
+      }
+      k += 1;
+    }
+    if added.riding >= 0 {
+      self.rides.get_ptr(added.riding).driver = added.number;
+    }
+    if self.ground == nil || self.ground.ready_at(added.spawn.x(), added.spawn.z()) {
+      self.place(p, added);
+      self.catch_up(p, added);
+    }
+  }
+
+  // One of the scene's cars handed over by a neighbour: its stand-in
+  // becomes the car.
+  take_ride(PhysicsEngine* p, ByteReader* r) {
+    num k = r.get_u16();
+    VehicleState state;
+    num driver = NO_PLAYER;
+    if !read_ride_from(r, &state, &driver) || k >= self.rides.len() || self.rides.get(k).here {
+      ret;
+    }
+    Ride* ride = self.rides.get_ptr(k);
+    VehicleDesc d = ride.car.desc;
+    p.remove(ride.car.body);
+    ride.car = vehicle_new(p, d, state.at, 0);
+    ride.car.restore(p, state);
+    ride.here = true;
+    ride.driver = NO_PLAYER;
+  }
+
+  // Moves `pl` at once by the inputs that piled up while it was on its
+  // way here, all but the last few, so it's as far on as its client
+  // predicted it.
+  catch_up(PhysicsEngine* p, Player* pl) {
+    // A car moves only as the world steps, so it catches up step by step.
+    if pl.riding >= 0 {
+      ret;
+    }
+    for pl.queue.len() > INPUTS_LEFT {
+      pl.current = pl.queue.get(0);
+      _ = pl.queue.remove_at(0);
+      Vec3 wish = pl.current.wish;
+      if self.ground != nil {
+        wish = held(self.ground, pl.walker.position(p), wish);
+      }
+      pl.walker.step(p, wish, pl.current.jump, STEP_SECONDS as f32);
+    }
+  }
+
+  // A crate handed over by a neighbour: its stand-in becomes the crate.
+  take_crate(PhysicsEngine* p, Scene* scene, Vec<Block>* level, ByteReader* r) {
+    num i = r.get_u32();
+    Vec3 at = get_vec3(r);
+    Quat turn = get_quat(r);
+    Vec3 velocity = get_vec3(r);
+    Vec3 spin = get_vec3(r);
+    if !r.ok() || i < 0 || i >= self.moves_crate.len() || self.moves_crate.get(i) {
+      ret;
+    }
+    Block* b = level.get_ptr(i);
+    p.remove(b.body);
+    SceneBox sb = scene.boxes.get(i);
+    BodyDesc d = body_desc(.Box(b.half), at, .Dynamic);
+    d.rotation = turn;
+    d.friction = sb.friction;
+    d.mass = sb.mass;
+    d.velocity = velocity;
+    b.body = p.add(d);
+    p.set_spin(b.body, spin);
+    self.moves_crate.set(i, true);
+  }
+
+  // Where a neighbour's players and crates near this region are: their
+  // stand-ins move there.
+  stand_ins_from(PhysicsEngine* p, Vec<Block>* level, ByteReader* r) {
+    f64 now = monotonic_seconds();
+    num players = r.get_u16();
+    num k = 0;
+    for k < players && r.ok() {
+      num number = r.get_u32();
+      Vec3 feet = get_vec3(r);
+      k += 1;
+      if !r.ok() || self.player(number) != nil {
+        continue;
+      }
+      Vec3 middle = feet + vec3(0, self.body_height / 2, 0);
+      num found = -1;
+      num i = 0;
+      for i < self.stand_ins.len() {
+        if self.stand_ins.get(i).number == number {
+          found = i;
+        }
+        i += 1;
+      }
+      if found < 0 {
+        BodyDesc d = body_desc(
+          .Capsule(max(self.body_height / 2 - self.body_radius, 0.01), self.body_radius),
+          middle,
+          .Kinematic
+        );
+        self.stand_ins.push(StandIn{number = number, body = p.add(d), seen = now});
+      } else {
+        StandIn* s = self.stand_ins.get_ptr(found);
+        p.move_kinematic(s.body, middle, quat_identity(), TICK_SECONDS as f32);
+        s.seen = now;
+      }
+    }
+    num crates = r.get_u16();
+    k = 0;
+    for k < crates && r.ok() {
+      num i = r.get_u32();
+      Vec3 at = get_vec3(r);
+      Quat turn = get_quat(r);
+      k += 1;
+      if !r.ok() || i < 0 || i >= self.moves_crate.len() || self.moves_crate.get(i) {
+        continue;
+      }
+      BodyId body = level.get_ptr(i).body;
+      if now - self.crate_seen.get(i) > STAND_IN_LASTS {
+        p.teleport(body, at, turn);
+      } else {
+        p.move_kinematic(body, at, turn, TICK_SECONDS as f32);
+      }
+      self.crate_seen.set(i, now);
+    }
+    num rides = r.get_u16();
+    k = 0;
+    for k < rides && r.ok() {
+      num i = r.get_u16();
+      Vec3 at = get_vec3(r);
+      Quat turn = get_quat(r);
+      k += 1;
+      if !r.ok() || i >= self.rides.len() || self.rides.get(i).here {
+        continue;
+      }
+      Ride* ride = self.rides.get_ptr(i);
+      if now - ride.seen > STAND_IN_LASTS {
+        p.teleport(ride.car.body, at, turn);
+      } else {
+        p.move_kinematic(ride.car.body, at, turn, TICK_SECONDS as f32);
+      }
+      ride.seen = now;
+    }
+  }
+
+  // Takes in what arrived: players joining and leaving, their inputs, and
+  // what neighbouring regions say.
+  pub listen(PhysicsEngine* p, Scene* scene, Vec<Block>* level, ByteWriter* w) {
     self.net.update(&self.events);
     self.rep.absorb(&self.events);
     for e : self.events {
-      if e.peer < 0 || e.peer >= self.players.len() {
+      if e.peer < 0 || e.peer >= self.peers.len() {
         continue;
       }
-      Player* pl = self.players.get_ptr(e.peer);
-      if e.kind == .Connected && !pl.here {
-        // Spread out along x so nobody spawns inside anybody; on terrain,
-        // each at its own stop of the tour, far apart.
-        pl.spawn = scene.spawn + vec3((e.peer as f32) * 1.2 - 1.8, 0, 0);
-        if self.ground != nil && scene.tour.len() > 0 {
-          pl.spawn = scene.tour.get(e.peer % scene.tour.len());
-        }
-        pl.placed = false;
-        if self.ground == nil {
-          self.place(p, pl);
-        }
-        pl.here = true;
-        pl.queue.clear();
-        pl.current = PlayerInput{seq = 0, wish = vec3_splat(0), jump = false};
-        pl.newest = 0;
-        self.rep.remove(PLAYER_ID + e.peer);
-      } elif e.kind == .Disconnected && pl.here {
-        if pl.placed {
-          p.remove_character(pl.walker.body);
-        }
-        pl.here = false;
-        self.rep.remove(PLAYER_ID + e.peer);
-      } elif e.kind == .Message && e.channel == CHANNEL_GAME && pl.here {
-        // The last few inputs, oldest first; only new ones are kept.
-        ByteReader r = byte_reader(e.data, e.len);
-        num count = r.get_u8();
-        num k = 0;
-        for k < count {
-          num seq = r.get_u32();
-          f32 x = r.get_f32();
-          f32 z = r.get_f32();
-          flag jump = r.get_u8() == 1;
-          if !r.ok() {
-            break;
-          }
-          if seq > pl.newest {
-            pl.newest = seq;
-            pl.queue.push(PlayerInput{seq = seq, wish = vec3(x, 0, z), jump = jump});
-            if pl.queue.len() > INPUTS_QUEUED {
-              _ = pl.queue.remove_at(0);
+      Peer* c = self.peers.get_ptr(e.peer);
+      if e.kind == .Connected || e.kind == .Disconnected {
+        if c.role == .Player {
+          num i = self.players.len() - 1;
+          for i >= 0 {
+            if self.players.get(i).peer == e.peer {
+              self.drop(p, i);
             }
+            i -= 1;
           }
-          k += 1;
+        }
+        c.role = .Unknown;
+        c.located = false;
+        c.early.clear();
+      } elif e.kind == .Message && e.channel == CHANNEL_GAME && e.len > 0 {
+        ByteReader r = byte_reader(e.data, e.len);
+        Say say = r.get_u8() as Say;
+        if say == .Hello || say == .Input {
+          self.heard_player(p, scene, e.peer, &r, say, w);
+        } else {
+          self.heard_neighbour(p, scene, level, e.peer, &r, say, w);
         }
       }
     }
     net_events_clear(&self.events);
   }
 
-  // Gives `pl` its walker at its spawn, on the ground there when there's
-  // terrain.
+  // Gives `pl` its walker where it arrives, on the ground there when
+  // there's terrain.
   place(PhysicsEngine* p, Player* pl) {
     Vec3 at = pl.spawn;
     if self.terrain != nil {
-      at = vec3(at.x(), self.terrain.height_at(at.x(), at.z()) + 0.5, at.z());
+      at = vec3(at.x(), max(at.y(), self.terrain.height_at(at.x(), at.z()) + 0.5), at.z());
     }
     CharacterDesc body = character_desc(at);
     body.height = self.body_height;
@@ -203,31 +953,114 @@ impl GameServer {
     pl.walker.speed = self.walk_speed;
     pl.walker.jump_speed = self.jump_speed;
     pl.walker.grip = self.grip;
+    pl.walker.velocity = pl.arrive_velocity;
     pl.placed = true;
+    if pl.riding >= 0 {
+      // Driving, the walker waits out of the way until it gets out.
+      p.set_character_position(pl.walker.body, vec3(at.x(), -100, at.z()));
+    }
+  }
+
+  // Where player `pl`'s feet are: in the car it drives, on its walker, or
+  // where it arrives before its walker exists.
+  feet(PhysicsEngine* p, Player* pl) Vec3 {
+    if !pl.placed {
+      ret pl.spawn;
+    }
+    if pl.riding >= 0 {
+      ret p.position(self.rides.get_ptr(pl.riding).car.body) - vec3(0, 0.8, 0);
+    }
+    ret pl.walker.position(p);
+  }
+
+  // How fast player `pl` moves: its car's speed while it drives.
+  pace(PhysicsEngine* p, Player* pl) Vec3 {
+    if pl.riding >= 0 {
+      ret p.velocity(self.rides.get_ptr(pl.riding).car.body);
+    }
+    ret pl.walker.velocity;
+  }
+
+  // Gets player `pl` into the nearest car within reach nobody drives, or
+  // out of the one it drives, onto the road beside its door.
+  board(PhysicsEngine* p, Player* pl) {
+    if pl.riding >= 0 {
+      Ride* ride = self.rides.get_ptr(pl.riding);
+      Quat turn = p.rotation(ride.car.body);
+      Vec3 door = p.position(ride.car.body) + turn.rotate(vec3(0, 0, -2.2));
+      p.set_character_position(pl.walker.body, vec3(door.x(), door.y() - 0.6, door.z()));
+      pl.walker.velocity = vec3_splat(0);
+      ride.driver = NO_PLAYER;
+      pl.riding = -1;
+      ret;
+    }
+    Vec3 at = pl.walker.position(p);
+    num nearest = -1;
+    f32 best = CAR_REACH;
+    num k = 0;
+    for k < self.rides.len() {
+      Ride* ride = self.rides.get_ptr(k);
+      f32 d = (p.position(ride.car.body) - at).length();
+      if ride.here && ride.driver == NO_PLAYER && d < best {
+        best = d;
+        nearest = k;
+      }
+      k += 1;
+    }
+    if nearest < 0 {
+      ret;
+    }
+    pl.riding = nearest;
+    self.rides.get_ptr(nearest).driver = pl.number;
+    p.set_character_position(pl.walker.body, vec3(at.x(), -100, at.z()));
+  }
+
+  // Moves player `pl` one step by its next input: on its walker, or in
+  // the car it drives.
+  move_player(PhysicsEngine* p, Player* pl, f32 dt) {
+    // One input a step, as the client stepped it. With none waiting, it
+    // keeps going the way it was, without jumping or getting in again.
+    if pl.queue.len() > 0 {
+      pl.current = pl.queue.get(0);
+      _ = pl.queue.remove_at(0);
+      if pl.current.get_in {
+        self.board(p, pl);
+      }
+    } else {
+      pl.current.jump = false;
+      pl.current.get_in = false;
+    }
+    if pl.riding >= 0 {
+      PlayerInput in = pl.current;
+      self.rides.get_ptr(pl.riding).car.step(p, in.throttle, in.steer, in.brake ? 1 : 0, dt);
+      ret;
+    }
+    Vec3 wish = pl.current.wish;
+    if self.ground != nil {
+      wish = held(self.ground, pl.walker.position(p), wish);
+    }
+    pl.walker.step(p, wish, pl.current.jump, dt);
   }
 
   // On terrain: streams the ground around every player, places those
   // whose spawn has loaded, and notes how deep anyone has sunk.
   keep_ground(PhysicsEngine* p) {
     self.viewers.clear();
-    num i = 0;
-    for i < self.players.len() {
-      Player* pl = self.players.get_ptr(i);
-      if pl.here {
-        Vec3 at = pl.placed ? pl.walker.position(p) : pl.spawn;
-        self.viewers.push(CellViewer{x = at.x(), z = at.z()});
-      }
-      i += 1;
+    num k = 0;
+    for k < self.players.len() {
+      Vec3 at = self.feet(p, self.players.get_ptr(k));
+      self.viewers.push(CellViewer{x = at.x(), z = at.z()});
+      k += 1;
     }
     self.ground.update(&self.viewers);
     self.most_cells = max(self.most_cells, self.ground.ready_cells());
-    i = 0;
+    num i = 0;
     for i < self.players.len() {
       Player* pl = self.players.get_ptr(i);
-      if pl.here && !pl.placed && self.ground.ready_at(pl.spawn.x(), pl.spawn.z()) {
+      if !pl.placed && self.ground.ready_at(pl.spawn.x(), pl.spawn.z()) {
         self.place(p, pl);
       }
-      if pl.here && pl.placed {
+      if pl.placed && pl.riding < 0 {
         Vec3 feet = pl.walker.position(p);
         RayHit under = p.raycast(feet + vec3(0, 3, 0), vec3(0, -6, 0));
         if under.hit {
@@ -246,81 +1079,543 @@ impl GameServer {
     num i = 0;
     for i < self.players.len() {
       Player* pl = self.players.get_ptr(i);
-      if pl.here && pl.placed {
-        // One input a step, as the client stepped it. With none waiting,
-        // it keeps walking the way it was, without jumping again.
-        if pl.queue.len() > 0 {
-          pl.current = pl.queue.get(0);
-          _ = pl.queue.remove_at(0);
-        } else {
-          pl.current.jump = false;
-        }
-        Vec3 wish = pl.current.wish;
-        if self.ground != nil {
-          wish = held(self.ground, pl.walker.position(p), wish);
-        }
-        pl.walker.step(p, wish, pl.current.jump, dt);
+      if pl.placed {
+        self.move_player(p, pl, dt);
       }
       i += 1;
+    }
+    // Cars nobody drives stand with their hand brake on.
+    i = 0;
+    for i < self.rides.len() {
+      Ride* ride = self.rides.get_ptr(i);
+      if ride.here && ride.driver == NO_PLAYER {
+        ride.car.step(p, 0, 0, 1, dt);
+      }
+      i += 1;
+    }
+    if self.city != nil {
+      self.mind_players(p);
+      self.city.step(dt, &self.minding, &self.obstacles);
+      self.traffic.update(p, &self.city.traffic, &self.minding, dt);
     }
     p.step(dt);
   }
 
-  // Puts every player and crate in this tick's snapshot and sends it.
-  // Each player is sent what's within `interest` meters of it; 0 sends
-  // everything.
-  pub publish(PhysicsEngine* p, Vec<Block>* level, ByteWriter* w, f32 interest) {
+  // Every player near this region, for the city's cars to stop for and
+  // its walkers to step round: those this server moves, and those its
+  // neighbours move whose clients say where they are.
+  mind_players(PhysicsEngine* p) {
+    self.minding.clear();
+    self.obstacles.clear();
     num i = 0;
     for i < self.players.len() {
       Player* pl = self.players.get_ptr(i);
-      if pl.here && pl.placed {
-        Vec3 at = pl.walker.position(p);
-        write_player(w, at, pl.walker.velocity, pl.current.seq);
-        self.rep.set(PLAYER_ID + i, w.ptr() as raw*, w.len());
-        self.rep.place(PLAYER_ID + i, at);
-        self.rep.focus(i, at, interest);
+      if pl.placed {
+        Vec3 at = self.feet(p, pl);
+        self.minding.push(at);
+        // A car driven is a wider thing to stop for.
+        self.obstacles.push(
+          Obstacle{at = at, radius = pl.riding >= 0 ? 2.4 : self.body_radius}
+        );
+      }
+      i += 1;
+    }
+    for c : self.peers {
+      if c.role == .Player && c.located && self.player(c.player) == nil {
+        self.minding.push(c.at);
+        self.obstacles.push(Obstacle{at = c.at, radius = self.body_radius});
+      }
+    }
+  }
+
+  // The link to region `k`'s server when it's up, or nil.
+  link_to(num k) RegionLink* {
+    if k < 0 || k >= self.links.len() || k == self.region {
+      ret nil;
+    }
+    RegionLink* l = self.links.get_ptr(k);
+    ret l.net != nil && l.net.connected() && l.introduced ? l : nil;
+  }
+
+  // Hands over every player and crate gone far enough past this region's
+  // lines to the region it's in, once that region's server is linked.
+  pub migrate(PhysicsEngine* p, Vec<Block>* level, ByteWriter* w) {
+    if self.regions.count() < 2 {
+      ret;
+    }
+    num i = self.players.len() - 1;
+    for i >= 0 {
+      Player* pl = self.players.get_ptr(i);
+      Vec3 at = self.feet(p, pl);
+      num to = self.regions.at(at.x(), at.z());
+      RegionLink* l = self.link_to(to);
+      if l != nil && self.regions.distance(self.region, at.x(), at.z()) > HANDOVER {
+        // A driver goes with its car, the car first.
+        num riding = pl.riding;
+        Vec3 velocity = pl.placed ? self.pace(p, pl) : pl.arrive_velocity;
+        if riding >= 0 {
+          self.hand_ride(p, riding, l, w);
+        }
+        w.clear();
+        w.put_u8(Say.HandPlayer);
+        w.put_u32(pl.number);
+        w.put_u32(pl.token);
+        put_vec3(w, at);
+        put_vec3(w, velocity);
+        w.put_u32(pl.current.seq);
+        w.put_u16(riding >= 0 ? riding : 0xFFFF);
+        put_inputs(w, &pl.queue, 0);
+        _ = l.net.send_reliable(w.ptr() as raw*, w.len());
+        self.handed += 1;
+        pl.riding = -1;
+        self.drop(p, i);
+      }
+      i -= 1;
+    }
+    // Cars nobody drives, rolled over a line.
+    i = 0;
+    for i < self.rides.len() {
+      Ride* ride = self.rides.get_ptr(i);
+      if ride.here && ride.driver == NO_PLAYER {
+        Vec3 at = p.position(ride.car.body);
+        RegionLink* l = self.link_to(self.regions.at(at.x(), at.z()));
+        if l != nil && self.regions.distance(self.region, at.x(), at.z()) > HANDOVER {
+          self.hand_ride(p, i, l, w);
+        }
       }
       i += 1;
     }
     i = 0;
+    for i < self.moves_crate.len() {
+      if self.moves_crate.get(i) {
+        Block* b = level.get_ptr(i);
+        Vec3 at = p.position(b.body);
+        num to = self.regions.at(at.x(), at.z());
+        RegionLink* l = self.link_to(to);
+        if l != nil && self.regions.distance(self.region, at.x(), at.z()) > HANDOVER {
+          Quat turn = p.rotation(b.body);
+          w.clear();
+          w.put_u8(Say.HandCrate);
+          w.put_u32(i);
+          put_vec3(w, at);
+          put_quat(w, turn);
+          put_vec3(w, p.velocity(b.body));
+          put_vec3(w, p.spin(b.body));
+          _ = l.net.send_reliable(w.ptr() as raw*, w.len());
+          // It stays here as the neighbour's stand-in.
+          p.remove(b.body);
+          BodyDesc d = body_desc(.Box(b.half), at, .Kinematic);
+          d.rotation = turn;
+          b.body = p.add(d);
+          self.moves_crate.set(i, false);
+          self.crate_seen.set(i, monotonic_seconds());
+          self.rep.remove(i);
+          self.crates_handed += 1;
+        }
+      }
+      i += 1;
+    }
+    if self.city != nil {
+      self.migrate_city(w);
+    }
+  }
+
+  // Hands over every car and walker of the city gone far enough into
+  // another region.
+  migrate_city(ByteWriter* w) {
+    CitySim* c = self.city;
+    num i = 0;
+    for i < c.traffic.cars.len() {
+      if !c.traffic.cars.get(i).away {
+        Vec3 at = c.car_at(i);
+        RegionLink* l = self.link_to(self.regions.at(at.x(), at.z()));
+        if l != nil && self.regions.distance(self.region, at.x(), at.z()) > HANDOVER {
+          w.clear();
+          w.put_u8(Say.HandCar);
+          c.write_car(w, i);
+          _ = l.net.send_reliable(w.ptr() as raw*, w.len());
+          c.traffic.cars.get_ptr(i).away = true;
+          c.car_heard.set(i, monotonic_seconds());
+          self.rep.remove(CAR_ID + i);
+          self.cars_handed += 1;
+        }
+      }
+      i += 1;
+    }
+    i = 0;
+    for i < c.crowd.people.len() {
+      if !c.crowd.people.get(i).away {
+        Vec3 at = c.person_at(i);
+        RegionLink* l = self.link_to(self.regions.at(at.x(), at.z()));
+        if l != nil && self.regions.distance(self.region, at.x(), at.z()) > HANDOVER {
+          w.clear();
+          w.put_u8(Say.HandPerson);
+          c.write_person(w, i);
+          _ = l.net.send_reliable(w.ptr() as raw*, w.len());
+          c.crowd.people.get_ptr(i).away = true;
+          c.person_heard.set(i, monotonic_seconds());
+          self.rep.remove(PERSON_ID + i);
+          self.people_handed += 1;
+        }
+      }
+      i += 1;
+    }
+  }
+
+  // Tells the neighbour at `l`, of region `to`, where the cars and
+  // walkers this server moves near its region are, in as many messages as
+  // that takes.
+  city_near_out(RegionLink* l, num to, ByteWriter* w) {
+    CitySim* c = self.city;
+    num car = 0;
+    num person = 0;
+    num cars = c.traffic.cars.len();
+    num people = c.crowd.people.len();
+    for car < cars || person < people {
+      w.clear();
+      w.put_u8(Say.CityNear);
+      num count_at = w.len();
+      w.put_u16(0);
+      num n = 0;
+      for car < cars && w.len() + 40 < STAND_INS_ROOM {
+        if !c.traffic.cars.get(car).away {
+          Vec3 at = c.car_at(car);
+          if self.regions.distance(to, at.x(), at.z()) < CARS_TOLD {
+            c.write_car(w, car);
+            n += 1;
+          }
+        }
+        car += 1;
+      }
+      w.ptr()[count_at] = (n & 255) as u8;
+      w.ptr()[count_at + 1] = ((n >> 8) & 255) as u8;
+      count_at = w.len();
+      w.put_u16(0);
+      n = 0;
+      for car >= cars && person < people && w.len() + 40 < STAND_INS_ROOM {
+        if !c.crowd.people.get(person).away {
+          Vec3 at = c.person_at(person);
+          if self.regions.distance(to, at.x(), at.z()) < PEOPLE_TOLD {
+            c.write_person(w, person);
+            n += 1;
+          }
+        }
+        person += 1;
+      }
+      w.ptr()[count_at] = (n & 255) as u8;
+      w.ptr()[count_at + 1] = ((n >> 8) & 255) as u8;
+      if w.len() > 5 {
+        _ = l.net.send(w.ptr() as raw*, w.len());
+      }
+    }
+  }
+
+  // Hands scene car `k` to the neighbour at `l`, keeping a stand-in for
+  // it here.
+  hand_ride(PhysicsEngine* p, num k, RegionLink* l, ByteWriter* w) {
+    Ride* ride = self.rides.get_ptr(k);
+    VehicleState state = ride.car.state(p);
+    write_ride(w, state, ride.driver);
+    // The car's bytes, its kind and place in the scene before them.
+    ByteWriter* out = &l.out;
+    out.clear();
+    out.put_u8(Say.HandRide);
+    out.put_u16(k);
+    out.put_bytes(w.ptr() as raw*, w.len());
+    _ = l.net.send_reliable(out.ptr() as raw*, out.len());
+    VehicleDesc d = ride.car.desc;
+    p.remove(ride.car.body);
+    ride.car = ride_stand_in(p, d);
+    p.teleport(ride.car.body, state.at, state.turn);
+    ride.here = false;
+    ride.driver = NO_PLAYER;
+    ride.seen = monotonic_seconds();
+    self.rep.remove(RIDE_ID + k);
+    self.rides_handed += 1;
+  }
+
+  // Tells each linked neighbour where what this server moves near its
+  // region is, and lets go of stand-ins nobody has mentioned lately.
+  stand_ins_out(PhysicsEngine* p, Vec<Block>* level, ByteWriter* w) {
+    num region = 0;
+    for region < self.links.len() {
+      RegionLink* l = self.link_to(region);
+      region += 1;
+      if l == nil {
+        continue;
+      }
+      num to = region - 1;
+      w.clear();
+      w.put_u8(Say.StandIns);
+      num count_at = w.len();
+      w.put_u16(0);
+      num n = 0;
+      for pl : self.players {
+        // A driver stands in as its car.
+        if pl.placed && pl.riding < 0 && w.len() + 16 < STAND_INS_ROOM / 2 {
+          Vec3 at = pl.walker.position(p);
+          if self.regions.distance(to, at.x(), at.z()) < STAND_IN_REACH {
+            w.put_u32(pl.number);
+            put_vec3(w, at);
+            n += 1;
+          }
+        }
+      }
+      w.ptr()[count_at] = (n & 255) as u8;
+      w.ptr()[count_at + 1] = ((n >> 8) & 255) as u8;
+      count_at = w.len();
+      w.put_u16(0);
+      n = 0;
+      num i = 0;
+      for i < self.moves_crate.len() {
+        if self.moves_crate.get(i) && w.len() + 32 < STAND_INS_ROOM {
+          BodyId body = level.get_ptr(i).body;
+          Vec3 at = p.position(body);
+          if self.regions.distance(to, at.x(), at.z()) < STAND_IN_REACH {
+            w.put_u32(i);
+            put_vec3(w, at);
+            put_quat(w, p.rotation(body));
+            n += 1;
+          }
+        }
+        i += 1;
+      }
+      w.ptr()[count_at] = (n & 255) as u8;
+      w.ptr()[count_at + 1] = ((n >> 8) & 255) as u8;
+      count_at = w.len();
+      w.put_u16(0);
+      n = 0;
+      i = 0;
+      for i < self.rides.len() {
+        Ride* ride = self.rides.get_ptr(i);
+        if ride.here && w.len() + 32 < STAND_INS_ROOM {
+          Vec3 at = p.position(ride.car.body);
+          if self.regions.distance(to, at.x(), at.z()) < STAND_IN_REACH {
+            w.put_u16(i);
+            put_vec3(w, at);
+            put_quat(w, p.rotation(ride.car.body));
+            n += 1;
+          }
+        }
+        i += 1;
+      }
+      w.ptr()[count_at] = (n & 255) as u8;
+      w.ptr()[count_at + 1] = ((n >> 8) & 255) as u8;
+      if w.len() > 7 {
+        _ = l.net.send(w.ptr() as raw*, w.len());
+      }
+      if self.city != nil {
+        self.city_near_out(l, to, w);
+      }
+    }
+    f64 now = monotonic_seconds();
+    num i = self.stand_ins.len() - 1;
+    for i >= 0 {
+      if now - self.stand_ins.get(i).seen > STAND_IN_LASTS {
+        p.remove(self.stand_ins.get(i).body);
+        _ = self.stand_ins.remove_at(i);
+      }
+      i -= 1;
+    }
+    // A car a neighbour moves and no longer mentions waits below the world
+    // too.
+    i = 0;
+    for i < self.rides.len() {
+      Ride* ride = self.rides.get_ptr(i);
+      if !ride.here && ride.seen > 0 && now - ride.seen > STAND_IN_LASTS {
+        p.teleport(ride.car.body, vec3(0, -1000, 0), quat_identity());
+        ride.seen = 0;
+      }
+      i += 1;
+    }
+    // A crate a neighbour moves and no longer mentions is out of reach:
+    // it waits below the world.
+    i = 0;
+    for i < self.moves_crate.len() {
+      if !self.moves_crate.get(i) && level.get_ptr(i).moves && self.crate_seen.get(i) > 0 &&
+        now - self.crate_seen.get(i) > STAND_IN_LASTS {
+        p.teleport(level.get_ptr(i).body, vec3(0, -1000, 0), quat_identity());
+        self.crate_seen.set(i, 0);
+      }
+      i += 1;
+    }
+  }
+
+  // Puts every player and crate this server moves in this tick's snapshot
+  // and sends it. Each player is sent what's within `interest` meters of
+  // it; 0 sends everything.
+  pub publish(PhysicsEngine* p, Vec<Block>* level, ByteWriter* w, f32 interest) {
+    num j = 0;
+    for j < self.players.len() {
+      Player* pl = self.players.get_ptr(j);
+      if pl.placed {
+        Vec3 at = self.feet(p, pl);
+        write_player(w, at, self.pace(p, pl), pl.current.seq, pl.riding);
+        self.rep.set(PLAYER_ID + pl.number, w.ptr() as raw*, w.len());
+        self.rep.place(PLAYER_ID + pl.number, at);
+        if pl.peer >= 0 {
+          self.rep.focus(pl.peer, at, interest);
+        }
+      }
+      j += 1;
+    }
+    j = 0;
+    for j < self.rides.len() {
+      Ride* ride = self.rides.get_ptr(j);
+      if ride.here {
+        write_ride(w, ride.car.state(p), ride.driver);
+        self.rep.set(RIDE_ID + j, w.ptr() as raw*, w.len());
+        self.rep.place(RIDE_ID + j, p.position(ride.car.body));
+      }
+      j += 1;
+    }
+    num k = 0;
+    for k < self.peers.len() {
+      Peer c = self.peers.get(k);
+      if c.role == .Player && c.located && self.player(c.player) == nil {
+        self.rep.focus(k, c.at, interest);
+      }
+      k += 1;
+    }
+    num i = 0;
     for i < level.len() {
       Block* b = level.get_ptr(i);
-      if b.moves {
+      if b.moves && self.moves_crate.get(i) {
         Vec3 at = p.position(b.body);
         Quat turn = p.rotation(b.body);
         w.clear();
-        w.put_f32(at.x());
-        w.put_f32(at.y());
-        w.put_f32(at.z());
-        w.put_f32(turn.v[0]);
-        w.put_f32(turn.v[1]);
-        w.put_f32(turn.v[2]);
-        w.put_f32(turn.v[3]);
+        put_vec3(w, at);
+        put_quat(w, turn);
         self.rep.set(i, w.ptr() as raw*, w.len());
         self.rep.place(i, at);
       }
       i += 1;
     }
+    if self.city != nil {
+      CitySim* c = self.city;
+      i = 0;
+      for i < c.traffic.cars.len() {
+        if !c.traffic.cars.get(i).away {
+          c.car_pose(w, i);
+          self.rep.set(CAR_ID + i, w.ptr() as raw*, w.len());
+          self.rep.place_within(CAR_ID + i, c.car_at(i), CARS_SENT);
+        }
+        i += 1;
+      }
+      i = 0;
+      for i < c.crowd.people.len() {
+        if !c.crowd.people.get(i).away {
+          c.person_pose(w, i);
+          self.rep.set(PERSON_ID + i, w.ptr() as raw*, w.len());
+          self.rep.place_within(PERSON_ID + i, c.person_at(i), PEOPLE_SENT);
+        }
+        i += 1;
+      }
+    }
     self.rep.send(&self.net);
+    self.stand_ins_out(p, level, w);
+  }
+
+  // Keeps the links to the other regions' servers: finds them in the
+  // directory, connects, introduces itself, and tells players when a
+  // region's server is first found.
+  keep_links(ByteWriter* w) {
+    if self.regions.count() < 2 {
+      ret;
+    }
+    num k = 0;
+    for k < self.links.len() {
+      RegionLink* l = self.links.get_ptr(k);
+      if l.net != nil {
+        l.net.update(&l.events);
+        for e : l.events {
+          if e.kind == .Connected && !l.introduced {
+            w.clear();
+            w.put_u8(Say.Neighbour);
+            w.put_u8(self.region);
+            _ = l.net.send_reliable(w.ptr() as raw*, w.len());
+            l.introduced = true;
+          }
+        }
+        net_events_clear(&l.events);
+      }
+      k += 1;
+    }
+    if self.mm == nil {
+      ret;
+    }
+    f64 now = monotonic_seconds();
+    flag missing = false;
+    k = 0;
+    for k < self.links.len() {
+      if k != self.region && !self.links.get(k).known {
+        missing = true;
+      }
+      k += 1;
+    }
+    if missing && now >= self.next_look {
+      self.next_look = now + 0.5;
+      self.mm.refresh();
+    }
+    for found : *self.mm.listings() {
+      k = 0;
+      for k < self.links.len() {
+        RegionLink* l = self.links.get_ptr(k);
+        str wanted = region_name(self.name, k);
+        flag match = k != self.region && !l.known && equals(found.name, wanted);
+        free(wanted);
+        if match {
+          l.known = true;
+          l.addr = found.addr;
+          memcpy(&l.identity[0], &found.identity[0], 32);
+          l.net = malloc(sizeof(NetClient));
+          str why = net_client_open_pinned(l.net, l.addr, &l.identity[0]);
+          if len(why) > 0 {
+            free(l.net);
+            l.net = nil;
+          }
+          self.table_changed = true;
+        }
+        k += 1;
+      }
+    }
+    if self.table_changed {
+      self.table_changed = false;
+      k = 0;
+      for k < self.peers.len() {
+        if self.peers.get(k).role == .Player {
+          self.tell_regions(k, w);
+        }
+        k += 1;
+      }
+    }
+  }
+
+  // Lets go of players handed here whose client never connected.
+  forget_unclaimed(PhysicsEngine* p) {
+    f64 now = monotonic_seconds();
+    num i = self.players.len() - 1;
+    for i >= 0 {
+      Player pl = self.players.get(i);
+      if pl.peer < 0 && now - pl.since > NET_TIMEOUT {
+        self.drop(p, i);
+      }
+      i -= 1;
+    }
   }
 }
 
-pub fun read_velocity(Blob b) Vec3 {
-  ByteReader r = byte_reader(b.data, b.len);
-  r.at = 12;
-  f32 x = r.get_f32();
-  f32 y = r.get_f32();
-  f32 z = r.get_f32();
-  ret vec3(x, y, z);
-}
-
-// True when `view`'s newest snapshot holds every crate the server's does,
-// with the same bytes.
-pub fun crates_agree(ReplicationServer* rep, ReplicationClient* view, Vec<Block>* level) flag {
+// True when every crate `server` moves that `client` is sent agrees, byte
+// for byte, with the server's; how many it compared goes in `compared`.
+pub fun crates_agree(GameServer* server, GameClient* client, Vec<Block>* level, num* compared) flag {
+  ReplicationClient* view = client.view_of(server.region);
+  if view == nil {
+    ret true;
+  }
   num i = 0;
   for i < level.len() {
-    if level.get_ptr(i).moves {
-      let theirs_now = rep.get(i);
+    if level.get_ptr(i).moves && server.moves_crate.get(i) {
+      let theirs_now = server.rep.get(i);
       let mine = view.get(i);
       if theirs_now.is_none() || mine.is_none() {
         ret false;
@@ -330,14 +1625,44 @@ pub fun crates_agree(ReplicationServer* rep, ReplicationClient* view, Vec<Block>
       if theirs.len != got.len || memcmp(theirs.data, got.data, got.len) != 0 {
         ret false;
       }
+      *compared += 1;
     }
     i += 1;
   }
   ret true;
 }
 
+// True when every car and walker of the city that `client` is sent by
+// `server` agrees, byte for byte, with the server's; how many it compared
+// goes in `compared`.
+pub fun city_agrees(GameServer* server, GameClient* client, num* compared) flag {
+  ReplicationClient* view = client.view_of(server.region);
+  if view == nil || server.city == nil {
+    ret true;
+  }
+  num i = 0;
+  for i < view.count() {
+    Blob got = view.at(i);
+    i += 1;
+    if got.id < CAR_ID || got.id >= PERSON_ID + CITY_SPAN {
+      continue;
+    }
+    let theirs_now = server.rep.get(got.id);
+    if theirs_now.is_none() {
+      ret false;
+    }
+    Blob theirs = theirs_now.unwrap();
+    if theirs.len != got.len || memcmp(theirs.data, got.data, got.len) != 0 {
+      ret false;
+    }
+    *compared += 1;
+  }
+  ret true;
+}
+
 // Finds the game named `name` (or any, for "") in the directory at
-// `directory`, waiting up to a few seconds. Why it couldn't, or "".
+// `directory`, waiting up to a few seconds; for a world shared by regions,
+// any of its regions. Why it couldn't, or "".
 pub fun find_listed(str directory, str name, ServerListing* out) str {
   NetAddr dir_at = NetAddr{ip = 0, port = 0};
   str bad = parse_host_port(directory, &dir_at);
@@ -352,11 +1677,13 @@ pub fun find_listed(str directory, str name, ServerListing* out) str {
   }
   defer mm.close();
   mm.refresh();
+  str region_prefix = format("{str} region ", name);
+  defer free(region_prefix);
   f64 until = monotonic_seconds() + 5;
   for monotonic_seconds() < until {
     mm.update();
     for l : *mm.listings() {
-      if len(name) == 0 || equals(l.name, name) {
+      if len(name) == 0 || equals(l.name, name) || starts_with(l.name, region_prefix) {
         *out = l;
         out.name = substr(l.name, 0, len(l.name));
         ret "";
@@ -411,15 +1738,8 @@ pub fun blend_player(ReplicationClient* view, Moment m, num id, Vec3* at, Vec3* 
 
 pub fun read_crate(Blob b, Vec3* at, Quat* turn) {
   ByteReader r = byte_reader(b.data, b.len);
-  f32 x = r.get_f32();
-  f32 y = r.get_f32();
-  f32 z = r.get_f32();
-  *at = vec3(x, y, z);
-  f32 qx = r.get_f32();
-  f32 qy = r.get_f32();
-  f32 qz = r.get_f32();
-  f32 qw = r.get_f32();
-  *turn = quat(qx, qy, qz, qw);
+  *at = get_vec3(&r);
+  *turn = get_quat(&r);
 }
 
 // A crate drawn between its two snapshots, its turn blended the short way
@@ -467,8 +1787,9 @@ pub compound Predictor {
   Vec<CellViewer> viewers;
   Walker walker;
   flag ready;
-  // The snapshot last caught up with.
+  // The snapshot last caught up with, and the region whose it was.
   num known;
+  num known_region;
   // Added to where it's drawn, shrinking to nothing.
   Vec3 offset;
   // How far off the last correction found it, and the worst, in meters.
@@ -476,7 +1797,22 @@ pub compound Predictor {
   f32 worst_error;
   // Snapshots caught up with.
   num caught_up;
+  // Whether the player drives a car, as the server last said; its walker
+  // waits meanwhile, and the car is predicted instead: which of the
+  // scene's it is, driven in this world as the server will drive it.
+  flag riding;
+  flag has_car;
+  num car_index;
+  Vehicle car;
+  // The traffic nearest the car as the servers last had it, standing in
+  // this world as boxes for the car to meet as the server's meets it.
+  Vec<BodyId> traffic;
+  Vec<CityPose> traffic_seen;
 }
+
+// How many of the traffic cars nearest a driven car stand in its
+// prediction.
+const num TRAFFIC_PREDICTED = 12;
 
 pub fun predictor_open(Predictor* pr, Scene* scene) str {
   pr.world = malloc(sizeof(PhysicsEngine));
@@ -537,10 +1873,21 @@ pub fun predictor_open(Predictor* pr, Scene* scene) str {
   pr.walker.grip = scene.player.grip;
   pr.ready = false;
   pr.known = -1;
+  pr.known_region = -1;
   pr.offset = vec3_splat(0);
   pr.last_error = 0;
   pr.worst_error = 0;
   pr.caught_up = 0;
+  pr.riding = false;
+  pr.has_car = false;
+  pr.car_index = -1;
+  pr.traffic.init(TRAFFIC_PREDICTED);
+  num k = 0;
+  for k < TRAFFIC_PREDICTED {
+    pr.traffic.push(pr.world.add(body_desc(.Box(TRAFFIC_HALF), vec3(0, -500, 0), .Kinematic)));
+    k += 1;
+  }
+  pr.traffic_seen.init(64);
   ret "";
 }
 
@@ -561,22 +1908,129 @@ impl Predictor {
       self.viewers.set(0, CellViewer{x = at.x(), z = at.z()});
       self.ground.update(&self.viewers);
     }
-    if self.ready {
+    if self.ready && self.riding && self.has_car {
+      self.drive(input, dt);
+    } elif self.ready && !self.riding {
       self.walker.step(self.world, self.holding(input.wish), input.jump, dt);
     }
   }
 
-  // Catches up with a newly arrived snapshot of `me`.
-  pub reconcile(GameClient* me) {
-    num tick = me.view.tick();
-    if tick < 0 || tick == self.known {
+  // Drives the predicted car by `input` for `dt` seconds, the world with it.
+  drive(PlayerInput input, f32 dt) {
+    self.car.step(self.world, input.throttle, input.steer, input.brake ? 1 : 0, dt);
+    self.world.step(dt);
+  }
+
+  // Lets the predicted car go.
+  drop_car() {
+    if self.has_car {
+      self.car.remove(self.world);
+      self.has_car = false;
+      self.car_index = -1;
+    }
+  }
+
+  // Catches up with car `k`, driven by this player, as the server had it
+  // in the snapshot `mine` came in: back to where it was, then on by the
+  // inputs the server hadn't driven it by yet.
+  reconcile_car(GameClient* me, Blob mine, num k) {
+    VehicleState there;
+    if !me.ride_now(k, &there) {
+      // Its car hasn't come yet: wait for it.
       ret;
     }
-    let mine = me.view.get(PLAYER_ID + me.net.slot);
+    // Its walker waits out of the car's way, for when it gets out.
+    self.walker.reset(self.world, vec3(there.at.x(), -100, there.at.z()), vec3_splat(0));
+    flag was = self.has_car && self.car_index == k && self.riding;
+    Vec3 before = was ? self.world.position(self.car.body) : there.at;
+    if !self.has_car || self.car_index != k {
+      self.drop_car();
+      self.car = vehicle_new(self.world, vehicle_desc(), there.at, 0);
+      self.has_car = true;
+      self.car_index = k;
+    }
+    self.car.restore(self.world, there);
+    self.stand_traffic(me, there.at);
+    num applied = read_applied(mine);
+    for input : me.sent {
+      if input.seq > applied {
+        self.drive(input, STEP_SECONDS as f32);
+      }
+    }
+    Vec3 after = self.world.position(self.car.body);
+    if was {
+      self.offset = self.offset + (before - after);
+      self.last_error = (before - after).length();
+      self.worst_error = max(self.worst_error, self.last_error);
+      self.caught_up += 1;
+    } else {
+      self.offset = vec3_splat(0);
+    }
+    self.riding = true;
+    self.ready = true;
+  }
+
+  // Stands the traffic cars nearest `near` where the servers last had
+  // them, the rest out of the way below the world.
+  stand_traffic(GameClient* me, Vec3 near) {
+    me.city_poses_now(CAR_ID, &self.traffic_seen);
+    Vec<CityPose>* seen = &self.traffic_seen;
+    seen.sort_by(fun(CityPose a, CityPose b) num {
+      f32 da = (a.at - near).length();
+      f32 db = (b.at - near).length();
+      ret da < db ? -1 : (da > db ? 1 : 0);
+    });
+    num k = 0;
+    for k < self.traffic.len() {
+      if k < seen.len() {
+        Vec3 middle = vec3_splat(0);
+        Quat turn = quat_identity();
+        CityPose c = seen.get(k);
+        traffic_box(c.at, c.facing, &middle, &turn);
+        self.world.teleport(self.traffic.get(k), middle, turn);
+      } else {
+        self.world.teleport(self.traffic.get(k), vec3(0, -500, 0), quat_identity());
+      }
+      k += 1;
+    }
+  }
+
+  // The car this player drives as it's drawn: where it's predicted, the
+  // last correction easing out; false when it walks.
+  pub car_drawn(VehicleState* out) flag {
+    if !self.riding || !self.has_car {
+      ret false;
+    }
+    *out = self.car.state(self.world);
+    out.at = out.at + self.offset;
+    ret true;
+  }
+
+  // Catches up with a newly arrived snapshot of `me`.
+  pub reconcile(GameClient* me) {
+    ReplicationClient* view = me.owner_view();
+    if view == nil {
+      ret;
+    }
+    num tick = view.tick();
+    num region = me.owner_region();
+    if tick < 0 || tick == self.known && region == self.known_region {
+      ret;
+    }
+    let mine = me.me();
     if mine.is_none() {
       ret;
     }
     self.known = tick;
+    self.known_region = region;
+    num riding = read_riding(mine.unwrap());
+    if riding >= 0 {
+      self.reconcile_car(me, mine.unwrap(), riding);
+      ret;
+    }
+    flag got_out = self.riding;
+    self.riding = false;
+    self.drop_car();
     Vec3 before = self.walker.position(self.world);
     num applied = read_applied(mine.unwrap());
     self.walker.reset(
@@ -590,7 +2044,9 @@ impl Predictor {
       }
     }
     Vec3 after = self.walker.position(self.world);
-    if self.ready {
+    if got_out {
+      self.offset = vec3_splat(0);
+    } elif self.ready {
       self.offset = self.offset + (before - after);
       self.last_error = (before - after).length();
       self.worst_error = max(self.worst_error, self.last_error);
@@ -602,6 +2058,9 @@ impl Predictor {
   // Where to draw it, easing the last correction out.
   pub drawn_at(f32 dt) Vec3 {
     self.offset = self.offset.scale(exp((0 - 12 * dt) as f64) as f32);
+    if self.riding && self.has_car {
+      ret self.world.position(self.car.body) + self.offset - vec3(0, 0.8, 0);
+    }
     ret self.walker.position(self.world) + self.offset;
   }
 
@@ -612,6 +2071,12 @@ impl Predictor {
       free(self.terrain);
     }
     self.viewers.free();
+    self.drop_car();
+    for b : self.traffic {
+      self.world.remove(b);
+    }
+    self.traffic.free();
+    self.traffic_seen.free();
     self.world.remove_character(self.walker.body);
     physics_close(self.world);
     free(self.world);
@@ -625,26 +2090,121 @@ impl Predictor {
 pub const f64 DRAW_BEHIND = 0.1;
 
 // Opens a server for `scene` on `port` (0 picks a free one), seating
-// `seats` players at most, its world `p` already holding the scene's
-// boxes. Every connection is simulated through `link` on top of the real
-// network, its randomness from `seed`. Why it couldn't, or "".
+// `seats` players at most, moving region `region` of the regions the
+// scene is cut into. Its world `p` already holds `level`, the scene built
+// in it; the crates of other regions it keeps as their stand-ins. Every
+// connection is simulated through `link` on top of the real network, its
+// randomness from `seed`. Why it couldn't, or "".
 pub fun game_server_open(
   GameServer* server,
   PhysicsEngine* p,
   Scene* scene,
+  Vec<Block>* level,
+  num region,
   num port,
   num seats,
   NetConditions link,
   num seed
 ) str {
-  str opened = net_server_open_with(&server.net, port, seats, link, seed);
+  server.regions = region_map(scene);
+  if region < 0 || region >= server.regions.count() {
+    num count = server.regions.count();
+    server.regions.free();
+    ret format("the scene has {num} regions, so no region {num}", count, region + 1);
+  }
+  // Room for every player's client, the clients of players near this
+  // region that another moves, and every other region's server.
+  num connections = seats * 2 + server.regions.count();
+  str opened = net_server_open_with(&server.net, port, connections, link, seed);
   if len(opened) > 0 {
+    server.regions.free();
     ret opened;
   }
-  server.rep = replication_server(seats);
+  server.region = region;
+  server.seats = seats;
+  server.rep = replication_server(connections);
+  server.peers.init(connections);
+  num i = 0;
+  for i < connections {
+    Peer c;
+    c.role = .Unknown;
+    c.player = NO_PLAYER;
+    c.token = 0;
+    c.region = -1;
+    c.located = false;
+    c.at = vec3_splat(0);
+    c.early.init(INPUTS_QUEUED + 1);
+    server.peers.push(c);
+    i += 1;
+  }
   server.players.init(seats);
   server.events.init(32);
   server.next_send = 0;
+  server.links.init(server.regions.count());
+  i = 0;
+  for i < server.regions.count() {
+    RegionLink l;
+    l.known = false;
+    l.addr = NetAddr{ip = 0, port = 0};
+    l.net = nil;
+    l.events.init(8);
+    l.introduced = false;
+    l.out = byte_writer(128);
+    server.links.push(l);
+    i += 1;
+  }
+  server.moves_crate.init(level.len());
+  server.crate_seen.init(level.len());
+  i = 0;
+  for i < level.len() {
+    Block* b = level.get_ptr(i);
+    flag mine = true;
+    if b.moves && server.regions.count() > 1 {
+      Vec3 at = p.position(b.body);
+      mine = server.regions.at(at.x(), at.z()) == region;
+      if !mine {
+        // Another region's crate waits below the world, kinematic, until
+        // that region says it's near.
+        Quat turn = p.rotation(b.body);
+        p.remove(b.body);
+        BodyDesc d = body_desc(.Box(b.half), vec3(0, -1000, 0), .Kinematic);
+        d.rotation = turn;
+        b.body = p.add(d);
+      }
+    }
+    server.moves_crate.push(b.moves && mine);
+    server.crate_seen.push(0);
+    i += 1;
+  }
+  server.stand_ins.init(8);
+  server.rides.init(scene.cars.len());
+  server.rides_handed = 0;
+  for c : scene.cars {
+    Vec3 at = c.at + vec3(0, 1.0, 0);
+    f32 yaw = c.yaw * 0.0174533;
+    Ride ride;
+    ride.here = server.regions.at(at.x(), at.z()) == region;
+    ride.car = ride.here ? vehicle_new(p, vehicle_desc(), at, yaw) : ride_stand_in(
+      p,
+      vehicle_desc()
+    );
+    ride.driver = NO_PLAYER;
+    ride.seen = 0;
+    server.rides.push(ride);
+  }
+  server.handed = 0;
+  server.taken = 0;
+  server.crates_handed = 0;
+  server.cars_handed = 0;
+  server.people_handed = 0;
+  server.city = city_sim(scene, &server.regions, region);
+  if server.city != nil {
+    server.traffic = traffic_stand_ins(p, TRAFFIC_STANDING);
+  }
+  server.minding.init(seats);
+  server.obstacles.init(seats);
+  server.next_player = 0;
+  server.rng = rand_init(seed * 31 + region + 1);
   server.terrain = nil;
   server.workers = nil;
   server.ground = nil;
@@ -657,6 +2217,9 @@ pub fun game_server_open(
   server.jump_speed = scene.player.jump_speed;
   server.grip = scene.player.grip;
   server.mm = nil;
+  server.name = "";
+  server.next_look = 0;
+  server.table_changed = false;
   if scene.has_terrain {
     SceneTerrain st = scene.terrain;
     server.terrain = malloc(sizeof(Terrain));
@@ -673,23 +2236,14 @@ pub fun game_server_open(
       server.workers
     );
   }
-  num i = 0;
-  for i < seats {
-    Player none;
-    none.here = false;
-    none.placed = false;
-    none.queue.init(INPUTS_QUEUED + 1);
-    none.newest = 0;
-    server.players.push(none);
-    i += 1;
-  }
   ret "";
 }
 
 impl GameServer {
   // Lists the game in the directory at `directory` ("host:port") under
-  // `name`, kept up to date as players join and leave. Why it couldn't,
-  // or "".
+  // `name`, kept up to date as players join and leave; a region lists
+  // itself under its region's name, and finds the other regions there.
+  // Why it couldn't, or "".
   pub list(str directory, str name) str {
     NetAddr dir_at = NetAddr{ip = 0, port = 0};
     str bad = parse_host_port(directory, &dir_at);
@@ -703,18 +2257,20 @@ impl GameServer {
       self.mm = nil;
       ret why;
     }
-    self.listing.name = name;
+    self.name = name;
+    self.listing.name = self.regions.count() > 1 ? region_name(name, self.region) : name;
     self.listing.addr = NetAddr{ip = 0, port = self.net.port()};
     self.listing.players = 0;
-    self.listing.seats = self.players.len();
+    self.listing.seats = self.seats;
     memcpy(&self.listing.identity[0], self.net.identity_public(), 32);
     ret "";
   }
 
   // One step of the game: takes in what arrived, moves the world on unless
-  // `frozen`, sends a snapshot when one is due, each player sent what's
-  // within `interest` meters of it (0 for everything), and keeps the
-  // directory's listing current.
+  // `frozen` and hands over what crossed into another region, sends a
+  // snapshot when one is due, each player sent what's within `interest`
+  // meters of it (0 for everything), and keeps the directory's listing
+  // and the links to other regions current.
   pub serve(
     PhysicsEngine* p,
     Scene* scene,
@@ -723,47 +2279,97 @@ impl GameServer {
     f32 interest,
     flag frozen
   ) {
-    self.listen(p, scene);
+    self.keep_links(w);
+    self.listen(p, scene, level, w);
     if !frozen {
       self.step(p, STEP_SECONDS as f32);
+      self.migrate(p, level, w);
     }
+    self.forget_unclaimed(p);
     if monotonic_seconds() >= self.next_send {
       self.next_send = monotonic_seconds() + TICK_SECONDS;
       self.publish(p, level, w, interest);
     }
     if self.mm != nil {
       self.mm.update();
-      self.listing.players = self.net.connected();
+      self.listing.players = self.players.len();
       self.mm.advertise(&self.listing);
     }
   }
 
-  // Players connected now.
+  // Players this server moves now.
   pub joined() num {
-    ret self.net.connected();
+    ret self.players.len();
   }
 
-  // Closes the server, taking its players out of the world `p`.
+  // Whether every other region's server is linked.
+  pub linked() flag {
+    num k = 0;
+    for k < self.links.len() {
+      if k != self.region && self.link_to(k) == nil {
+        ret false;
+      }
+      k += 1;
+    }
+    ret true;
+  }
+
+  // Closes the server, taking its players and stand-ins out of the world
+  // `p`.
   pub close(PhysicsEngine* p) {
     if self.mm != nil {
       self.mm.close();
       free(self.mm);
       self.mm = nil;
     }
-    num i = 0;
-    for i < self.players.len() {
-      Player* pl = self.players.get_ptr(i);
-      if pl.here && pl.placed {
-        p.remove_character(pl.walker.body);
+    for pl : self.players {
+      Player copy = pl;
+      if copy.placed {
+        p.remove_character(copy.walker.body);
       }
-      pl.queue.free();
-      i += 1;
+      copy.queue.free();
     }
+    for s : self.stand_ins {
+      p.remove(s.body);
+    }
+    for ride : self.rides {
+      p.remove(ride.car.body);
+    }
+    self.rides.free();
+    for c : self.peers {
+      Peer copy = c;
+      copy.early.free();
+    }
+    num k = 0;
+    for k < self.links.len() {
+      RegionLink* l = self.links.get_ptr(k);
+      if l.net != nil {
+        l.net.close();
+        free(l.net);
+      }
+      net_events_clear(&l.events);
+      l.events.free();
+      l.out.free();
+      k += 1;
+    }
+    self.links.free();
     self.net.close();
     self.rep.free();
     self.players.free();
+    self.peers.free();
     self.events.free();
     self.viewers.free();
+    self.stand_ins.free();
+    self.moves_crate.free();
+    self.crate_seen.free();
+    self.regions.free();
+    if self.city != nil {
+      self.traffic.free(p);
+      self.city.free();
+      free(self.city);
+    }
+    self.minding.free();
+    self.obstacles.free();
     if self.ground != nil {
       self.ground.free();
       free(self.ground);
@@ -773,93 +2379,791 @@ impl GameServer {
   }
 }
 
-// A player's client: its connection, the world as the server last sent
-// it, and the inputs it has sent, newest last.
-pub compound GameClient {
+// Where a region's server is, as a client heard it.
+compound RegionPlace {
+  flag known;
+  NetAddr addr;
+  u8[32] identity;
+}
+
+// A client's connection to one region's server, and the world as that
+// server last sent it.
+compound RegionView {
+  // Its region, -1 until the server says.
+  num region;
   NetClient net;
   ReplicationClient view;
   Vec<NetEvent> events;
+}
+
+// Another player as a client draws it, and the scene car it drives, or
+// -1.
+pub compound SeenPlayer {
+  num number;
+  Vec3 at;
+  Vec3 velocity;
+  num riding;
+}
+
+// A player's client: its connections to the regions near its player, the
+// world as each last sent it, and the inputs it has sent, newest last.
+pub compound GameClient {
+  Vec<RegionView*> views;
+  // Which of `views` moves this client's player, -1 until welcomed.
+  num owner;
+  num number;
+  num token;
+  RegionMap regions;
+  Vec<RegionPlace> places;
+  // Where its player was last sent as being, kept while it's between
+  // servers; false before it was ever sent.
+  flag located;
+  Vec3 at;
+  NetConditions link;
+  num seed;
   ByteWriter out;
   Vec<PlayerInput> sent;
   // The next input's number.
   num next_seq;
 }
 
-fun client_init(GameClient* c) {
-  c.view = replication_client();
-  c.events.init(16);
-  c.out = byte_writer(16);
-  c.sent.init(128);
-  c.next_seq = 1;
+// Connects a view to `at` as `link` and `seed` say, pinned to `identity`
+// when it isn't nil. Why it couldn't, or "".
+fun view_open(GameClient* c, NetAddr at, u8* identity, num region) str {
+  RegionView* v = malloc(sizeof(RegionView));
+  str why = identity != nil ? net_client_open_pinned_with(
+    &v.net,
+    at,
+    identity,
+    c.link,
+    c.seed + c.views.len()
+  ) : net_client_open_with(&v.net, at, c.link, c.seed);
+  if len(why) > 0 {
+    free(v);
+    ret why;
+  }
+  v.region = region;
+  v.view = replication_client();
+  v.events.init(16);
+  c.views.push(v);
+  ret "";
 }
 
-// Joins the server at `at`, the connection simulated through `link` on top
-// of the real network, its randomness from `seed`. Why it couldn't, or "".
-pub fun game_client_open(GameClient* c, NetAddr at, NetConditions link, num seed) str {
-  str joining = net_client_open_with(&c.net, at, link, seed);
-  if len(joining) > 0 {
-    ret joining;
+fun view_close(RegionView* v) {
+  v.view.free();
+  net_events_clear(&v.events);
+  v.events.free();
+  v.net.close();
+  free(v);
+}
+
+fun client_open(
+  GameClient* c,
+  Scene* scene,
+  NetAddr at,
+  u8* identity,
+  NetConditions link,
+  num seed
+) str {
+  c.views.init(4);
+  c.owner = -1;
+  c.number = NO_PLAYER;
+  c.token = 0;
+  c.regions = region_map(scene);
+  c.places.init(c.regions.count());
+  num k = 0;
+  for k < c.regions.count() {
+    c.places.push(RegionPlace{known = false, addr = NetAddr{ip = 0, port = 0}});
+    k += 1;
   }
-  client_init(c);
-  ret "";
+  c.located = false;
+  c.at = vec3_splat(0);
+  c.link = link;
+  c.seed = seed;
+  c.out = byte_writer(64);
+  c.sent.init(128);
+  c.next_seq = 1;
+  str why = view_open(c, at, identity, -1);
+  if len(why) > 0 {
+    c.views.free();
+    c.regions.free();
+    c.places.free();
+    c.out.free();
+    c.sent.free();
+  }
+  ret why;
+}
+
+// Joins the server at `at` with a new player, in a world cut into
+// `scene`'s regions; the connection simulated through `link` on top of the
+// real network, its randomness from `seed`. Why it couldn't, or "".
+pub fun game_client_open(GameClient* c, Scene* scene, NetAddr at, NetConditions link, num seed) str {
+  ret client_open(c, scene, at, nil, link, seed);
 }
 
 // Joins the server at `at` only if it proves it holds `identity`, the key
 // a directory listed it under. Why it couldn't, or "".
-pub fun game_client_open_pinned(GameClient* c, NetAddr at, u8* identity) str {
-  str joining = net_client_open_pinned(&c.net, at, identity);
-  if len(joining) > 0 {
-    ret joining;
-  }
-  client_init(c);
-  ret "";
+pub fun game_client_open_pinned(GameClient* c, Scene* scene, NetAddr at, u8* identity) str {
+  ret client_open(c, scene, at, identity, net_perfect(), 1);
 }
 
 impl GameClient {
-  // Takes in what arrived.
+  // The view of region `k`'s server, or nil when not connected to it.
+  pub view_of(num k) ReplicationClient* {
+    for v : self.views {
+      if v.region == k && v.net.connected() {
+        ret &v.view;
+      }
+    }
+    ret nil;
+  }
+
+  // The view of the server moving this client's player, or nil.
+  pub owner_view() ReplicationClient* {
+    ret self.owner < 0 ? nil : &self.views.get(self.owner).view;
+  }
+
+  // The region moving this client's player, or -1.
+  pub owner_region() num {
+    ret self.owner < 0 ? -1 : self.views.get(self.owner).region;
+  }
+
+  // The link to the server moving this client's player, or to the first
+  // one it joined before then.
+  pub link() Link* {
+    ret &self.views.get(max(self.owner, 0)).net.server;
+  }
+
+  // What every connection has carried.
+  pub traffic() NetTraffic {
+    NetTraffic t = net_traffic_none();
+    for v : self.views {
+      t = t.plus(v.net.traffic());
+    }
+    ret t;
+  }
+
+  // Takes in what each server said, and connects to regions near its
+  // player and lets go of those far from it.
   pub update() {
-    self.net.update(&self.events);
-    self.view.absorb(&self.net, &self.events);
-    net_events_clear(&self.events);
+    num i = 0;
+    for i < self.views.len() {
+      RegionView* v = self.views.get(i);
+      v.net.update(&v.events);
+      v.view.absorb(&v.net, &v.events);
+      for e : v.events {
+        if e.kind == .Connected {
+          self.out.clear();
+          self.out.put_u8(Say.Hello);
+          self.out.put_u32(self.number);
+          self.out.put_u32(self.token);
+          _ = v.net.send_reliable(self.out.ptr() as raw*, self.out.len());
+        } elif e.kind == .Message && e.reliable && e.len > 0 {
+          ByteReader r = byte_reader(e.data, e.len);
+          Say say = r.get_u8() as Say;
+          if say == .Welcome {
+            num number = r.get_u32();
+            num token = r.get_u32();
+            num region = r.get_u8();
+            Vec3 spawn = get_vec3(&r);
+            if r.ok() {
+              self.number = number;
+              self.token = token;
+              v.region = region;
+              self.owner = i;
+              self.at = spawn;
+              self.located = true;
+            }
+          } elif say == .Owned {
+            self.owner = i;
+          } elif say == .Regions {
+            self.heard_regions(v, &r);
+          }
+        }
+      }
+      net_events_clear(&v.events);
+      i += 1;
+    }
+    let mine = self.me();
+    if mine.is_some() {
+      self.at = read_position(mine.unwrap());
+      self.located = true;
+    }
+    self.reach();
   }
 
+  // Notes where each region's server is, from server `v`.
+  heard_regions(RegionView* v, ByteReader* r) {
+    num count = r.get_u8();
+    num k = 0;
+    for k < count && k < self.places.len() {
+      flag known = r.get_u8() == 1;
+      num ip = r.get_u32();
+      num port = r.get_u16();
+      RegionPlace* place = self.places.get_ptr(k);
+      _ = r.get_bytes(&place.identity[0] as raw*, 32);
+      if !r.ok() {
+        ret;
+      }
+      if known && !place.known {
+        place.known = true;
+        // No address: the server it came from.
+        place.addr = ip == 0 ? NetAddr{ip = v.net.server.addr.ip, port = port} : NetAddr{
+          ip = ip,
+          port = port
+        };
+      }
+      k += 1;
+    }
+  }
+
+  // Connects to every region whose server is known within `REGION_REACH`
+  // of its player, and lets go of the others well beyond it.
+  reach() {
+    if self.owner < 0 || self.regions.count() < 2 || !self.located {
+      ret;
+    }
+    Vec3 at = self.at;
+    num k = 0;
+    for k < self.regions.count() {
+      flag open = false;
+      for v : self.views {
+        if v.region == k {
+          open = true;
+        }
+      }
+      RegionPlace* place = self.places.get_ptr(k);
+      if !open && place.known && self.regions.distance(k, at.x(), at.z()) < REGION_REACH {
+        _ = view_open(self, place.addr, &place.identity[0], k);
+      }
+      k += 1;
+    }
+    num i = self.views.len() - 1;
+    for i >= 0 {
+      RegionView* v = self.views.get(i);
+      if i != self.owner && v.region >= 0 &&
+        self.regions.distance(v.region, at.x(), at.z()) > REGION_REACH * 1.5 {
+        view_close(v);
+        _ = self.views.remove_at(i);
+        if self.owner > i {
+          self.owner -= 1;
+        }
+      }
+      i -= 1;
+    }
+  }
+
+  // Whether a server has taken this client's player in.
   pub connected() flag {
-    ret self.net.connected();
+    ret self.owner >= 0 && self.views.get(self.owner).net.connected();
   }
 
-  // This client's own player as the server last sent it, once it has.
+  // This client's player number, counting from 1, or 0 before it has one.
+  pub number_shown() num {
+    ret self.owner < 0 ? 0 : self.number + 1;
+  }
+
+  // This client's own player as the server moving it last sent it, once
+  // it has.
   pub me() Option<Blob> {
-    ret self.view.get(PLAYER_ID + self.net.slot);
+    if self.owner < 0 {
+      ret .None;
+    }
+    ret self.views.get(self.owner).view.get(PLAYER_ID + self.number);
+  }
+
+  // Every other player each server sent, drawn between its snapshots
+  // around a moment `DRAW_BEHIND` in the past, each once.
+  pub others(Vec<SeenPlayer>* out) {
+    out.clear();
+    for v : self.views {
+      Moment m = v.view.moment(TICK_SECONDS, DRAW_BEHIND);
+      num i = 0;
+      for i < v.view.count() {
+        num id = v.view.at(i).id;
+        i += 1;
+        num number = id - PLAYER_ID;
+        if id < PLAYER_ID || number == self.number {
+          continue;
+        }
+        flag seen = false;
+        for s : *out {
+          if s.number == number {
+            seen = true;
+          }
+        }
+        Vec3 at = vec3_splat(0);
+        Vec3 velocity = vec3_splat(0);
+        if !seen && blend_player(&v.view, m, id, &at, &velocity) {
+          out.push(
+            SeenPlayer{
+              number = number,
+              at = at,
+              velocity = velocity,
+              riding = read_riding(v.view.at(i - 1))
+            }
+          );
+        }
+      }
+    }
+  }
+
+  // The scene car this client's player drives, or -1.
+  pub riding() num {
+    let mine = self.me();
+    ret mine.is_none() ? -1 : read_riding(mine.unwrap());
+  }
+
+  // Scene car `k` as the server moving this client's player sent it last;
+  // false when it didn't.
+  pub ride_now(num k, VehicleState* out) flag {
+    ReplicationClient* view = self.owner_view();
+    if view == nil {
+      ret false;
+    }
+    let got = view.get(RIDE_ID + k);
+    num driver = NO_PLAYER;
+    ret got.is_some() && read_ride(got.unwrap(), out, &driver);
+  }
+
+  // Scene car `k` drawn between its snapshots, from whichever server
+  // moves it, and who drives it; false when none sends it.
+  pub ride(num k, VehicleState* out, num* driver) flag {
+    for v : self.views {
+      Moment m = v.view.moment(TICK_SECONDS, DRAW_BEHIND);
+      let a = v.view.get_at(m.older, RIDE_ID + k);
+      let b = v.view.get_at(m.newer, RIDE_ID + k);
+      if a.is_none() && b.is_none() {
+        continue;
+      }
+      VehicleState from;
+      VehicleState to;
+      num was = NO_PLAYER;
+      if !read_ride(a.is_some() ? a.unwrap() : b.unwrap(), &from, &was) ||
+        !read_ride(b.is_some() ? b.unwrap() : a.unwrap(), &to, driver) {
+        continue;
+      }
+      *out = to;
+      out.at = from.at + (to.at - from.at).scale(m.t);
+      f32 dot = from.turn.v[0] * to.turn.v[0] + from.turn.v[1] * to.turn.v[1] +
+        from.turn.v[2] * to.turn.v[2] + from.turn.v[3] * to.turn.v[3];
+      f32 sign = dot < 0 ? -1 : 1;
+      f32 s = 1 - m.t;
+      f32 t = m.t * sign;
+      out.turn = quat(
+        from.turn.v[0] * s + to.turn.v[0] * t,
+        from.turn.v[1] * s + to.turn.v[1] * t,
+        from.turn.v[2] * s + to.turn.v[2] * t,
+        from.turn.v[3] * s + to.turn.v[3] * t
+      ).normalize();
+      if *driver == NO_PLAYER {
+        *driver = -1;
+      }
+      ret true;
+    }
+    ret false;
+  }
+
+  // Every car (`first` of `CAR_ID`) or walker (`PERSON_ID`) of the city
+  // where each server last had it, each once.
+  pub city_poses_now(num first, Vec<CityPose>* out) {
+    out.clear();
+    for v : self.views {
+      num i = 0;
+      for i < v.view.count() {
+        Blob b = v.view.at(i);
+        i += 1;
+        if b.id < first || b.id >= first + CITY_SPAN {
+          continue;
+        }
+        flag seen = false;
+        for c : *out {
+          if c.index == b.id - first {
+            seen = true;
+          }
+        }
+        if !seen {
+          out.push(read_city_pose(b.data, b.len, b.id - first));
+        }
+      }
+    }
+  }
+
+  // Every car (`first` of `CAR_ID`) or walker (`PERSON_ID`) of the city
+  // each server sent, drawn between its snapshots around a moment
+  // `DRAW_BEHIND` in the past, each once.
+  pub city_poses(num first, Vec<CityPose>* out) {
+    out.clear();
+    for v : self.views {
+      Moment m = v.view.moment(TICK_SECONDS, DRAW_BEHIND);
+      num i = 0;
+      for i < v.view.count() {
+        num id = v.view.at(i).id;
+        i += 1;
+        if id < first || id >= first + CITY_SPAN {
+          continue;
+        }
+        num index = id - first;
+        flag seen = false;
+        for c : *out {
+          if c.index == index {
+            seen = true;
+          }
+        }
+        let a = v.view.get_at(m.older, id);
+        let b = v.view.get_at(m.newer, id);
+        if seen || a.is_none() && b.is_none() {
+          continue;
+        }
+        Blob from = a.is_some() ? a.unwrap() : b.unwrap();
+        Blob to = b.is_some() ? b.unwrap() : from;
+        CityPose pa = read_city_pose(from.data, from.len, index);
+        CityPose pb = read_city_pose(to.data, to.len, index);
+        Vec3 facing = pa.facing.lerp(pb.facing, m.t);
+        out.push(
+          CityPose{
+            index = index,
+            at = pa.at + (pb.at - pa.at).scale(m.t),
+            facing = facing.length() > 0.001 ? facing.normalize() : pb.facing,
+            raised = pb.raised
+          }
+        );
+      }
+    }
+  }
+
+  // Crate `i` drawn between its snapshots, from whichever server moves
+  // it; false when none sends it.
+  pub crate(num i, Vec3* at, Quat* turn) flag {
+    for v : self.views {
+      Moment m = v.view.moment(TICK_SECONDS, DRAW_BEHIND);
+      if blend_crate(&v.view, m, i, at, turn) {
+        ret true;
+      }
+    }
+    ret false;
   }
 
   // Sends `wish` and `jump` as the next input, with the few before it, so
-  // one lost costs nothing.
+  // one lost costs nothing, to every server it's connected to: the one
+  // moving its player moves it by them, and the rest keep them in case
+  // it's handed to them.
   pub send(Vec3 wish, flag jump) {
-    self.sent.push(PlayerInput{seq = self.next_seq, wish = wish, jump = jump});
+    self.send_input(walking(0, wish, jump));
+  }
+
+  // Sends `input` as the next input, its number given here, as `send`
+  // sends one: for driving as well as walking.
+  pub send_input(PlayerInput input) {
+    input.seq = self.next_seq;
+    self.sent.push(input);
     self.next_seq += 1;
     if self.sent.len() > 120 {
       _ = self.sent.remove_at(0);
     }
-    num from = max(self.sent.len() - INPUTS_SENT, 0);
     self.out.clear();
-    self.out.put_u8(self.sent.len() - from);
-    num k = from;
-    for k < self.sent.len() {
-      PlayerInput in = self.sent.get(k);
-      self.out.put_u32(in.seq);
-      self.out.put_f32(in.wish.x());
-      self.out.put_f32(in.wish.z());
-      self.out.put_u8(in.jump ? 1 : 0);
-      k += 1;
+    self.out.put_u8(Say.Input);
+    put_vec3(&self.out, self.at);
+    put_inputs(&self.out, &self.sent, max(self.sent.len() - INPUTS_SENT, 0));
+    for v : self.views {
+      if v.net.connected() {
+        _ = v.net.send(self.out.ptr() as raw*, self.out.len());
+      }
     }
-    _ = self.net.send(self.out.ptr() as raw*, self.out.len());
   }
 
   pub close() {
-    self.view.free();
+    for v : self.views {
+      view_close(v);
+    }
+    self.views.free();
+    self.regions.free();
+    self.places.free();
     self.out.free();
-    self.events.free();
     self.sent.free();
-    self.net.close();
   }
+}
+
+// One region's server, in a physics world of its own holding the scene.
+pub compound RegionHost {
+  PhysicsEngine* p;
+  Vec<Block> level;
+  GameServer server;
+}
+
+// The servers one program runs for a world played together: every
+// region's, or one region's when servers share the world between them,
+// and a directory of its own for its regions to find each other when it
+// runs several and was given none.
+pub compound WorldHost {
+  Vec<RegionHost*> hosts;
+  DirectoryServer* directory;
+  ByteWriter w;
+}
+
+impl WorldHost {
+  // Closes every server and the directory.
+  pub close() {
+    for h : self.hosts {
+      h.server.close(h.p);
+      clear_level(h.p, &h.level);
+      h.level.free();
+      physics_close(h.p);
+      free(h.p);
+      free(h);
+    }
+    self.hosts.free();
+    if self.directory != nil {
+      self.directory.close();
+      free(self.directory);
+    }
+    self.w.free();
+  }
+
+  // One step of every server, as `GameServer.serve` takes one.
+  pub serve(Scene* scene, f32 interest, flag frozen) {
+    if self.directory != nil {
+      self.directory.update();
+    }
+    for h : self.hosts {
+      h.server.serve(h.p, scene, &h.level, &self.w, interest, frozen);
+    }
+  }
+
+  // The port players join on: the first server's.
+  pub port() num {
+    ret self.hosts.get(0).server.net.port();
+  }
+
+  // Players moved by these servers now.
+  pub joined() num {
+    num n = 0;
+    for h : self.hosts {
+      n += h.server.joined();
+    }
+    ret n;
+  }
+
+  // Players handed from one region to another by these servers.
+  pub handed() num {
+    num n = 0;
+    for h : self.hosts {
+      n += h.server.handed;
+    }
+    ret n;
+  }
+
+  // Cars and walkers of the city handed from one region to another.
+  pub city_handed() num {
+    num n = 0;
+    for h : self.hosts {
+      n += h.server.cars_handed + h.server.people_handed;
+    }
+    ret n;
+  }
+
+  // Crates handed from one region to another by these servers.
+  pub crates_handed() num {
+    num n = 0;
+    for h : self.hosts {
+      n += h.server.crates_handed;
+    }
+    ret n;
+  }
+
+  // Whether every server is linked to every other region's.
+  pub linked() flag {
+    for h : self.hosts {
+      if !h.server.linked() {
+        ret false;
+      }
+    }
+    ret true;
+  }
+}
+
+// Opens the servers for `scene` in `wh`: region `region`'s, or every
+// region's for -1, the first on `port` (0 picks free ones) and the rest on
+// the ports after it, each seating `seats`. Each connection is simulated
+// through `link`, its randomness from `seed`. Listed in `directory`
+// ("host:port") under `name` when it isn't "", or in a directory of its
+// own when it runs several regions. Why it couldn't, or "".
+pub fun world_host_open(
+  WorldHost* wh,
+  Scene* scene,
+  num region,
+  num port,
+  num seats,
+  NetConditions link,
+  num seed,
+  str directory,
+  str name
+) str {
+  wh.hosts.init(4);
+  wh.directory = nil;
+  wh.w = byte_writer(256);
+  RegionMap map = region_map(scene);
+  num count = map.count();
+  map.free();
+  if region >= count {
+    ret format("the scene has {num} regions, so no region {num}", count, region + 1);
+  }
+  num first = region < 0 ? 0 : region;
+  num last = region < 0 ? count - 1 : region;
+  str listed_in = directory;
+  if len(listed_in) == 0 && last > first {
+    wh.directory = malloc(sizeof(DirectoryServer));
+    str why = directory_open(wh.directory, 0, 256);
+    if len(why) > 0 {
+      free(wh.directory);
+      wh.directory = nil;
+      ret why;
+    }
+    listed_in = format("127.0.0.1:{num}", wh.directory.port());
+  }
+  if count > 1 && len(listed_in) == 0 {
+    ret "a server for one region of several needs a directory to find the others in";
+  }
+  num k = first;
+  for k <= last {
+    RegionHost* h = malloc(sizeof(RegionHost));
+    h.p = malloc(sizeof(PhysicsEngine));
+    str failed = physics_open(h.p, 4096 + city_room(scene));
+    if len(failed) > 0 {
+      free(h.p);
+      free(h);
+      ret failed;
+    }
+    h.level.init(64);
+    build_scene(h.p, scene, &h.level);
+    str opened = game_server_open(
+      &h.server,
+      h.p,
+      scene,
+      &h.level,
+      k,
+      port == 0 ? 0 : port + k - first,
+      seats,
+      link,
+      seed + k
+    );
+    if len(opened) > 0 {
+      clear_level(h.p, &h.level);
+      h.level.free();
+      physics_close(h.p);
+      free(h.p);
+      free(h);
+      ret opened;
+    }
+    wh.hosts.push(h);
+    if len(listed_in) > 0 {
+      str why = h.server.list(listed_in, len(name) > 0 ? name : scene.name);
+      if len(why) > 0 {
+        ret why;
+      }
+    }
+    k += 1;
+  }
+  ret "";
+}
+
+// Gives each player a client sees a small slot of its own, for what the
+// client keeps per player, such as an animator and which way it faces.
+pub compound PlayerSlots {
+  // The player number in each slot, `NO_PLAYER` for none.
+  Vec<num> numbers;
+}
+
+// `count` slots, all free.
+pub fun player_slots(num count) PlayerSlots {
+  PlayerSlots s;
+  s.numbers.init(count);
+  num i = 0;
+  for i < count {
+    s.numbers.push(NO_PLAYER);
+    i += 1;
+  }
+  ret s;
+}
+
+impl PlayerSlots {
+  // The slot of player `number`, a free one if it had none, or -1 when
+  // every slot is taken.
+  pub slot(num number) num {
+    num free_at = -1;
+    num i = 0;
+    for i < self.numbers.len() {
+      num n = self.numbers.get(i);
+      if n == number {
+        ret i;
+      }
+      if n == NO_PLAYER && free_at < 0 {
+        free_at = i;
+      }
+      i += 1;
+    }
+    if free_at >= 0 {
+      self.numbers.set(free_at, number);
+    }
+    ret free_at;
+  }
+
+  // Frees the slots of players not in `seen`.
+  pub keep(Vec<SeenPlayer>* seen) {
+    num i = 0;
+    for i < self.numbers.len() {
+      num n = self.numbers.get(i);
+      flag still = false;
+      for s : *seen {
+        if s.number == n {
+          still = true;
+        }
+      }
+      if !still {
+        self.numbers.set(i, NO_PLAYER);
+      }
+      i += 1;
+    }
+  }
+
+  pub free() {
+    self.numbers.free();
+  }
+}
+
+test "a player walking across a region's line is handed to that region's server, and its client follows" {
+  Scene s = scene_new("cut");
+  defer s.free();
+  s.boxes.push(scene_box("ground", vec3(0, -0.5, 0), vec3(40, 1, 40), vec3_splat(0.5)));
+  s.region_x.push(3);
+  WorldHost* wh = malloc(sizeof(WorldHost));
+  defer free(wh);
+  str opened = world_host_open(wh, &s, -1, 0, 2, net_perfect(), 7, "", "cut");
+  if len(opened) > 0 {
+    // No physics library here: nothing to serve.
+    wh.close();
+    ret;
+  }
+  defer wh.close();
+  GameClient c;
+  NetAddr at = net_addr("127.0.0.1", wh.port()).unwrap();
+  assert len(game_client_open(&c, &s, at, net_perfect(), 1)) == 0, "expected the client open";
+  defer c.close();
+  f64 until = monotonic_seconds() + 10;
+  for monotonic_seconds() < until && (c.owner_region() != 1 || c.me().is_none()) {
+    wh.serve(&s, 0, false);
+    c.update();
+    if c.connected() {
+      // East, once both regions' servers have found each other.
+      c.send(wh.linked() ? vec3(1, 0, 0) : vec3_splat(0), false);
+    }
+    sleep_ms(16);
+  }
+  assert wh.handed() == 1, format(
+    "expected the player handed over once, not {num} times",
+    wh.handed()
+  );
+  assert c.owner_region() == 1, "expected the client following its player to the second region";
+  assert c.me().is_some() && read_position(c.me().unwrap()).x() > 3, "expected the player past the line";
+  assert wh.hosts.get(1).server.joined() == 1 && wh.hosts.get(0).server.joined() == 0, "expected the second region moving it, and only that one";
 }

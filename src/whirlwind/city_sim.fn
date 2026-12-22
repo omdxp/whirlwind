@@ -1,0 +1,465 @@
+// A city's traffic and the people on its pavements, simulated by the
+// servers sharing a world rather than by each player. A server moves the
+// cars and walkers in its own region and hands on those crossing into
+// another's; those its neighbours move near its lines it keeps where the
+// neighbours say they are, for its own to follow and give way to. Players
+// are sent each car and walker as where it stands and which way it faces,
+// so everyone sees the same city.
+
+use vmath;
+use scene;
+use citygen;
+use traffic;
+use crowd;
+use regions;
+use physics;
+use physics_host;
+use std.vec;
+use std.bytes;
+use std.math;
+use std.time;
+use std.c.mem;
+
+// Network ids: cars from `CAR_ID` by their place in the traffic, walkers
+// from `PERSON_ID` by theirs.
+pub const num CAR_ID = 1000000;
+pub const num PERSON_ID = 2000000;
+// Ids each kind may take.
+pub const num CITY_SPAN = 1000000;
+// How far from a player cars and walkers are sent, in metres.
+pub const f32 CARS_SENT = 150;
+pub const f32 PEOPLE_SENT = 70;
+// How long a car or walker another server moves is kept without news of
+// it, in seconds.
+const f64 HEARD_LASTS = 0.5;
+// How near a player a traffic car must be to stand in the physics world.
+const f32 TRAFFIC_REACH = 60;
+
+// The traffic cars nearest a few places, standing in a physics world as
+// boxes moving with them, so what moves there bumps into them: the
+// player's car in a game played alone, every player's on a server. Each
+// box keeps the car it stands for while that car stays wanted.
+pub compound TrafficStandIns {
+  Vec<BodyId> boxes;
+  Vec<num> standing_for;
+}
+
+// `count` boxes in `p`'s world, waiting below it.
+pub fun traffic_stand_ins(PhysicsEngine* p, num count) TrafficStandIns {
+  TrafficStandIns t;
+  t.boxes.init(count);
+  t.standing_for.init(count);
+  num k = 0;
+  for k < count {
+    BodyDesc d = body_desc(.Box(TRAFFIC_HALF), below(k), .Kinematic);
+    t.boxes.push(p.add(d));
+    t.standing_for.push(-1);
+    k += 1;
+  }
+  ret t;
+}
+
+// Where box `k` waits while it stands for nothing.
+fun below(num k) Vec3 {
+  ret vec3(0, -500 - (k as f32) * 10, 0);
+}
+
+// Half the size of the box a traffic car stands in as.
+pub const Vec3 TRAFFIC_HALF = vec3(2.2, 0.75, 0.88);
+
+// The middle and turn of the box for a traffic car standing at `at`
+// facing `facing`.
+pub fun traffic_box(Vec3 at, Vec3 facing, Vec3* middle, Quat* turn) {
+  *middle = at + vec3(0, 0.8, 0);
+  *turn = quat_axis_angle(vec3(0, 1, 0), atan2_f32(0 - facing.z(), facing.x()));
+}
+
+// Where the box for traffic car `i` goes: its middle and turn.
+fun box_pose(Traffic* t, num i, Vec3* at, Quat* turn) {
+  Vec3 standing = vec3_splat(0);
+  Vec3 facing = vec3_splat(0);
+  t.pose(t.cars.get_ptr(i), &standing, &facing);
+  traffic_box(standing, facing, at, turn);
+}
+
+impl TrafficStandIns {
+  // Stands the cars of `t` nearest any of `near`, within reach, in world
+  // `p`, moving with them over the `dt` seconds just stepped; a box is put
+  // straight where its car is when it takes one.
+  pub update(PhysicsEngine* p, Traffic* t, Vec<Vec3>* near, f32 dt) {
+    // The cars within reach, nearest first.
+    Vec<num> wanted;
+    wanted.init(16);
+    defer wanted.free();
+    Vec<f32> distance;
+    distance.init(t.cars.len());
+    defer distance.free();
+    num i = 0;
+    for i < t.cars.len() {
+      f32 d = 1000000;
+      if !t.cars.get(i).gone {
+        Vec3 at = vec3_splat(0);
+        Vec3 facing = vec3_splat(0);
+        t.pose(t.cars.get_ptr(i), &at, &facing);
+        for n : *near {
+          d = min(d, (at - n).length());
+        }
+        if d < TRAFFIC_REACH {
+          wanted.push(i);
+        }
+      }
+      distance.push(d);
+      i += 1;
+    }
+    Vec<f32>* by = &distance;
+    wanted.sort_by(fun(num a, num b) num {
+      ret by.get(a) < by.get(b) ? -1 : (by.get(a) > by.get(b) ? 1 : 0);
+    });
+    num kept = min(wanted.len(), self.boxes.len());
+    // A box keeps the car it stands for while that's still wanted.
+    num k = 0;
+    for k < self.boxes.len() {
+      num car = self.standing_for.get(k);
+      flag keep = false;
+      num j = 0;
+      for j < kept && car >= 0 {
+        if wanted.get(j) == car {
+          keep = true;
+          wanted.set(j, -1);
+        }
+        j += 1;
+      }
+      if !keep && car >= 0 {
+        self.standing_for.set(k, -1);
+        p.teleport(self.boxes.get(k), below(k), quat_identity());
+      }
+      k += 1;
+    }
+    // Free boxes take the wanted cars left.
+    i = 0;
+    k = 0;
+    for i < kept {
+      if wanted.get(i) >= 0 {
+        for k < self.boxes.len() && self.standing_for.get(k) >= 0 {
+          k += 1;
+        }
+        if k < self.boxes.len() {
+          self.standing_for.set(k, wanted.get(i));
+          Vec3 at = vec3_splat(0);
+          Quat turn = quat_identity();
+          box_pose(t, wanted.get(i), &at, &turn);
+          p.teleport(self.boxes.get(k), at, turn);
+        }
+      }
+      i += 1;
+    }
+    k = 0;
+    for k < self.boxes.len() {
+      num car = self.standing_for.get(k);
+      if car >= 0 {
+        Vec3 at = vec3_splat(0);
+        Quat turn = quat_identity();
+        box_pose(t, car, &at, &turn);
+        p.move_kinematic(self.boxes.get(k), at, turn, max(dt, 0.001));
+      }
+      k += 1;
+    }
+  }
+
+  // Takes the boxes out of `p`'s world.
+  pub free(PhysicsEngine* p) {
+    for b : self.boxes {
+      p.remove(b);
+    }
+    self.boxes.free();
+    self.standing_for.free();
+  }
+}
+
+pub compound CitySim {
+  CityPlan plan;
+  Traffic traffic;
+  Crowd crowd;
+  // When a neighbour last said where each car and walker it moves is.
+  Vec<f64> car_heard;
+  Vec<f64> person_heard;
+}
+
+// The cars and walkers of `scene`'s city, as the server of region `region`
+// of `map` keeps them: the same ones every server and player starts with,
+// those in other regions away. Nil when the city has neither.
+pub fun city_sim(Scene* scene, RegionMap* map, num region) CitySim* {
+  if !scene.has_city || scene.city.cars + scene.city.people == 0 {
+    ret nil;
+  }
+  CitySim* c = malloc(sizeof(CitySim));
+  c.plan = scene_city_plan(scene);
+  c.traffic = traffic_new(&c.plan, scene.city.cars, scene.city.seed);
+  c.crowd = crowd_new(&c.traffic.net, scene.city.people, scene.city.seed);
+  c.car_heard.init(c.traffic.cars.len());
+  c.person_heard.init(c.crowd.people.len());
+  f64 now = monotonic_seconds();
+  num i = 0;
+  for i < c.traffic.cars.len() {
+    Vec3 at = c.car_at(i);
+    c.traffic.cars.get_ptr(i).away = map.at(at.x(), at.z()) != region;
+    c.car_heard.push(now);
+    i += 1;
+  }
+  i = 0;
+  for i < c.crowd.people.len() {
+    Vec3 at = c.person_at(i);
+    c.crowd.people.get_ptr(i).away = map.at(at.x(), at.z()) != region;
+    c.person_heard.push(now);
+    i += 1;
+  }
+  ret c;
+}
+
+// The angle of `facing` round y as a turn sends it, and back.
+fun put_facing(ByteWriter* w, Vec3 facing) {
+  f32 a = atan2_f32(0 - facing.z(), facing.x());
+  w.put_u16(((a / (2 * (PI as f32)) + 0.5) * 65535) as num);
+}
+
+fun get_facing(ByteReader* r) Vec3 {
+  f32 a = ((r.get_u16() as f32) / 65535 - 0.5) * 2 * (PI as f32);
+  ret vec3(cos(a as f64) as f32, 0, 0 - (sin(a as f64) as f32));
+}
+
+// A car or walker as a player is sent it: where it stands, which way it
+// faces, and whether it's up on the pavement.
+pub fun write_city_pose(ByteWriter* w, Vec3 at, Vec3 facing, flag raised) {
+  w.clear();
+  w.put_f32(at.x());
+  w.put_f32(at.z());
+  put_facing(w, facing);
+  w.put_u8(raised ? 1 : 0);
+}
+
+// The pose of car or walker `index` from the bytes `write_city_pose` wrote.
+pub fun read_city_pose(u8* data, num len, num index) CityPose {
+  ByteReader r = byte_reader(data, len);
+  f32 x = r.get_f32();
+  f32 z = r.get_f32();
+  Vec3 facing = get_facing(&r);
+  flag raised = r.get_u8() == 1;
+  ret CityPose{index = index, at = vec3(x, 0, z), facing = facing, raised = raised};
+}
+
+impl CitySim {
+  // Where car `i` is.
+  pub car_at(num i) Vec3 {
+    Vec3 at = vec3_splat(0);
+    Vec3 facing = vec3_splat(0);
+    self.traffic.pose(self.traffic.cars.get_ptr(i), &at, &facing);
+    ret at;
+  }
+
+  // Where walker `i` is.
+  pub person_at(num i) Vec3 {
+    Vec3 at = vec3_splat(0);
+    Vec3 facing = vec3_splat(0);
+    self.crowd.pose(&self.traffic.net, self.crowd.people.get_ptr(i), &at, &facing);
+    ret at;
+  }
+
+  // Moves this server's cars and walkers on by `dt` seconds, minding
+  // `viewers` and stopping for `obstacles`, and lets go of its
+  // neighbours' it has heard nothing of lately.
+  pub step(f32 dt, Vec<Vec3>* viewers, Vec<Obstacle>* obstacles) {
+    self.traffic.step(dt, viewers, obstacles);
+    self.crowd.step(&self.traffic.net, dt, self.traffic.seconds, viewers, obstacles);
+    f64 now = monotonic_seconds();
+    num i = 0;
+    for i < self.traffic.cars.len() {
+      Car* c = self.traffic.cars.get_ptr(i);
+      c.gone = c.away && now - self.car_heard.get(i) > HEARD_LASTS;
+      i += 1;
+    }
+    i = 0;
+    for i < self.crowd.people.len() {
+      Pedestrian* w = self.crowd.people.get_ptr(i);
+      w.gone = w.away && now - self.person_heard.get(i) > HEARD_LASTS;
+      i += 1;
+    }
+  }
+
+  // Car `i` as it's handed over or told of: everything that moves it.
+  pub write_car(ByteWriter* w, num i) {
+    Car c = self.traffic.cars.get(i);
+    w.put_u32(i);
+    w.put_u32(c.lane);
+    w.put_f32(c.s);
+    w.put_f32(c.v);
+    w.put_f32(c.v0);
+    w.put_u32(c.next);
+    w.put_u8(c.turning ? 1 : 0);
+    w.put_f32(c.ts);
+  }
+
+  // Reads a car `write_car` wrote: taken over when `take`, else news of a
+  // car a neighbour moves. Its place in the traffic, or -1 when the bytes
+  // don't make one.
+  pub read_car(ByteReader* r, flag take) num {
+    num i = r.get_u32();
+    num lane = r.get_u32();
+    f32 s = r.get_f32();
+    f32 v = r.get_f32();
+    f32 v0 = r.get_f32();
+    num next = r.get_u32();
+    flag turning = r.get_u8() == 1;
+    f32 ts = r.get_f32();
+    if !r.ok() || i < 0 || i >= self.traffic.cars.len() || !self.traffic.net.has_lane(lane) ||
+      !self.traffic.net.has_lane(next) {
+      ret -1;
+    }
+    Car* c = self.traffic.cars.get_ptr(i);
+    if !c.away {
+      // Moved here already: news from behind is stale.
+      ret i;
+    }
+    c.lane = lane;
+    c.s = s;
+    c.v = v;
+    c.v0 = v0;
+    c.next = next;
+    c.turning = turning;
+    c.ts = ts;
+    c.gone = false;
+    c.away = !take;
+    c.owed = 0;
+    self.car_heard.set(i, monotonic_seconds());
+    ret i;
+  }
+
+  // Walker `i` as they're handed over or told of.
+  pub write_person(ByteWriter* w, num i) {
+    Pedestrian p = self.crowd.people.get(i);
+    w.put_u32(i);
+    w.put_u16(p.i);
+    w.put_u16(p.j);
+    w.put_u8(p.side);
+    w.put_f32(p.along);
+    w.put_u8(p.way > 0 ? 1 : 0);
+    w.put_f32(p.inset);
+    w.put_u8((p.crossing ? 1 : 0) + (p.waiting ? 2 : 0));
+    w.put_f32(p.across);
+  }
+
+  // Reads a walker `write_person` wrote, as `read_car` reads a car.
+  pub read_person(ByteReader* r, flag take) num {
+    num i = r.get_u32();
+    num bi = r.get_u16();
+    num bj = r.get_u16();
+    num side = r.get_u8();
+    f32 along = r.get_f32();
+    num way = r.get_u8() == 1 ? 1 : -1;
+    f32 inset = r.get_f32();
+    num state = r.get_u8();
+    f32 across = r.get_f32();
+    if !r.ok() || i < 0 || i >= self.crowd.people.len() || bi >= self.traffic.net.nx - 1 ||
+      bj >= self.traffic.net.nz - 1 || side > 3 {
+      ret -1;
+    }
+    Pedestrian* p = self.crowd.people.get_ptr(i);
+    if !p.away {
+      ret i;
+    }
+    p.i = bi;
+    p.j = bj;
+    p.side = side;
+    p.along = along;
+    p.way = way;
+    p.inset = inset;
+    p.crossing = (state & 1) != 0;
+    p.waiting = (state & 2) != 0;
+    p.across = across;
+    p.gone = false;
+    p.away = !take;
+    p.owed = 0;
+    self.person_heard.set(i, monotonic_seconds());
+    ret i;
+  }
+
+  // Car `i` as a player is sent it.
+  pub car_pose(ByteWriter* w, num i) {
+    Vec3 at = vec3_splat(0);
+    Vec3 facing = vec3_splat(0);
+    self.traffic.pose(self.traffic.cars.get_ptr(i), &at, &facing);
+    write_city_pose(w, at, facing, false);
+  }
+
+  // Walker `i` as a player is sent them.
+  pub person_pose(ByteWriter* w, num i) {
+    Pedestrian* p = self.crowd.people.get_ptr(i);
+    Vec3 at = vec3_splat(0);
+    Vec3 facing = vec3_splat(0);
+    self.crowd.pose(&self.traffic.net, p, &at, &facing);
+    write_city_pose(w, at, facing, !p.crossing);
+  }
+
+  pub free() {
+    self.traffic.free();
+    self.crowd.free();
+    self.plan.free();
+    self.car_heard.free();
+    self.person_heard.free();
+  }
+}
+
+test "a car and a walker handed from one server's city to another's carry on from where they were" {
+  Scene s = scene_new("town");
+  defer s.free();
+  s.has_city = true;
+  s.city = SceneCity{seed = 3, size = 400, cars = 40, people = 40};
+  s.region_x.push(0);
+  RegionMap map = region_map(&s);
+  defer map.free();
+  CitySim* west = city_sim(&s, &map, 0);
+  CitySim* east = city_sim(&s, &map, 1);
+  defer free(west);
+  defer free(east);
+  defer west.free();
+  defer east.free();
+  // Each moves the half of the city it holds; together, all of it.
+  num moved = 0;
+  num i = 0;
+  for i < west.traffic.cars.len() {
+    flag w = !west.traffic.cars.get(i).away;
+    flag e = !east.traffic.cars.get(i).away;
+    assert w != e, "expected every car moved by exactly one server";
+    moved += 1;
+    i += 1;
+  }
+  assert moved == 40, "expected all 40 cars";
+  // A car the west moves, handed east, is where it was and moves there.
+  num car = 0;
+  for west.traffic.cars.get(car).away {
+    car += 1;
+  }
+  ByteWriter w = byte_writer(64);
+  defer w.free();
+  west.write_car(&w, car);
+  west.traffic.cars.get_ptr(car).away = true;
+  ByteReader r = byte_reader(w.ptr(), w.len());
+  assert east.read_car(&r, true) == car, "expected the car read";
+  assert (east.car_at(car) - west.car_at(car)).length() < 0.001, "expected it where it was";
+  assert !east.traffic.cars.get(car).away, "expected the east moving it now";
+  // News of a walker the east moves keeps the west's copy where it is.
+  num person = 0;
+  for !west.crowd.people.get(person).away {
+    person += 1;
+  }
+  east.crowd.people.get_ptr(person).along += 1;
+  w.clear();
+  east.write_person(&w, person);
+  r = byte_reader(w.ptr(), w.len());
+  assert west.read_person(&r, false) == person, "expected the walker read";
+  assert (west.person_at(person) - east.person_at(person)).length() < 0.001, "expected the west's copy where the east has them";
+  assert west.crowd.people.get(person).away, "expected the walker still the east's";
+  // A pose sent to players reads back the same.
+  west.car_pose(&w, car);
+  CityPose pose = read_city_pose(w.ptr(), w.len(), car);
+  assert (pose.at - west.car_at(car)).length() < 0.001, "expected the car's place";
+}

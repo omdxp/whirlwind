@@ -35,6 +35,11 @@ use ..whirlwind.terrain_view;
 use ..whirlwind.level;
 use ..whirlwind.avatar;
 use ..whirlwind.netgame;
+use ..whirlwind.city_scene;
+use ..whirlwind.city_sim;
+use ..whirlwind.traffic;
+use ..whirlwind.vehicle;
+use ..whirlwind.car_look;
 use std.net;
 use std.vec;
 use std.bytes;
@@ -72,8 +77,29 @@ pub compound NetWalkStats {
   num ground_cells;
   num world_cells;
   num sank_cm;
+  // The regions the world is cut into, and how many times a player was
+  // handed from one region's server to another's.
+  num regions;
+  num handed;
+  num crates_handed;
+  // The city's cars and walkers: how many the servers moved, handed from
+  // one region to another, and the fewest any client was sent and agreed
+  // with the servers on; and the clients that agreed on all they were sent.
+  num city;
+  num city_handed;
+  num city_seen;
+  num city_agreed;
+  // How far the driving bot drove, in metres, and how many times its car
+  // was handed from one region's server to another's.
+  f32 drove;
+  num rides_handed;
   str error;
 }
+
+// How far the driving bot drives before it brakes, in metres.
+const f32 DRIVE_FOR = 40;
+// How near a car a bot goes before getting in.
+const f32 BESIDE_CAR = 3.5;
 
 // One bot player: its client, and the tour it walks.
 compound Bot {
@@ -85,9 +111,46 @@ compound Bot {
   flag steered;
   Vec3 wish;
   flag jump;
+  // The first bot drives the scene's first car instead of touring: to the
+  // car, in, and off down the road `DRIVE_FOR` metres, where it brakes.
+  // Where it started driving, how far it has driven, and how long it has
+  // waited to be let in.
+  flag drives;
+  flag driving;
+  Vec3 started;
+  f32 drove;
+  f32 waited;
 }
 
 impl Bot {
+  // The driving bot's step, from where it stands now, `at`.
+  drive(Scene* scene, Vec3 at, flag idle, f32 dt) {
+    PlayerInput input = walking(0, vec3_splat(0), false);
+    if self.client.riding() >= 0 {
+      if !self.driving {
+        self.driving = true;
+        self.started = at;
+      }
+      self.drove = (at - self.started).length();
+      input.throttle = !idle && self.drove < DRIVE_FOR ? 0.6 : 0;
+      input.brake = idle || self.drove >= DRIVE_FOR;
+    } elif !self.driving {
+      Vec3 to = scene.cars.get(0).at - at;
+      Vec3 flat = vec3(to.x(), 0, to.z());
+      if flat.length() > BESIDE_CAR {
+        input.wish = flat.normalize();
+      } else {
+        // Beside it: in, asking again now and then until let in.
+        self.waited -= dt;
+        if self.waited <= 0 {
+          input.get_in = true;
+          self.waited = 1;
+        }
+      }
+    }
+    self.client.send_input(input);
+  }
+
   // Reads what arrived and sends what this player wants: what a person
   // steering it asked for, or else a walk toward the next tour stop, or
   // standing still when `idle`.
@@ -99,6 +162,10 @@ impl Bot {
     Vec3 wish = vec3_splat(0);
     flag jump = false;
     let me = self.client.me();
+    if self.drives && !self.steered && me.is_some() && scene.cars.len() > 0 {
+      self.drive(scene, read_position(me.unwrap()), idle, dt);
+      ret;
+    }
     if self.steered {
       wish = self.wish;
       jump = self.jump;
@@ -150,28 +217,24 @@ pub compound NetWalkSetup {
   // first listed).
   str directory;
   str name;
+  // The first bot drives the scene's first car rather than touring.
+  flag drive;
 }
 
-// A whole run: the server's world and network when hosting, and every
-// client this process runs.
+// A whole run: the servers when hosting, every region's for a world cut
+// into regions, and every client this process runs.
 compound NetWalk {
-  PhysicsEngine* p;
   Scene scene;
-  Vec<Block> level;
-  GameServer* server;
+  WorldHost* world;
   Vec<Bot> bots;
-  ByteWriter w;
   num crates;
   f32 interest;
 }
 
 // Opens a run as `setup` says. Why it failed, or "".
 fun netwalk_open(NetWalk* nw, NetWalkSetup setup) str {
-  nw.server = nil;
-  nw.p = nil;
-  nw.level.init(64);
+  nw.world = nil;
   nw.bots.init(max(setup.clients, 1));
-  nw.w = byte_writer(64);
   nw.crates = 0;
   nw.interest = setup.interest;
   let loaded = scene_load(setup.scene_path);
@@ -179,6 +242,11 @@ fun netwalk_open(NetWalk* nw, NetWalkSetup setup) str {
     ret loaded.unwrap_err();
   }
   nw.scene = loaded.unwrap();
+  for b : nw.scene.boxes {
+    if b.moves {
+      nw.crates += 1;
+    }
+  }
   NetConditions link = NetConditions{
     latency = setup.latency,
     jitter = setup.latency * 0.1,
@@ -189,37 +257,25 @@ fun netwalk_open(NetWalk* nw, NetWalkSetup setup) str {
   flag pinned = false;
   u8[32] pin;
   if setup.host {
-    nw.p = malloc(sizeof(PhysicsEngine));
-    str failed = physics_open(nw.p, 1024);
-    if len(failed) > 0 {
-      free(nw.p);
-      nw.p = nil;
-      ret failed;
-    }
-    build_scene(nw.p, &nw.scene, &nw.level);
-    for b : nw.level {
-      if b.moves {
-        nw.crates += 1;
-      }
-    }
-    num players = min(setup.seats, MAX_PLAYERS);
-    nw.server = malloc(sizeof(GameServer));
-    str opened = game_server_open(nw.server, nw.p, &nw.scene, setup.port, players, link, 7);
+    nw.world = malloc(sizeof(WorldHost));
+    str opened = world_host_open(
+      nw.world,
+      &nw.scene,
+      -1,
+      setup.port,
+      min(setup.seats, MAX_PLAYERS),
+      link,
+      7,
+      setup.directory,
+      len(setup.name) > 0 ? setup.name : "whirlwind walk"
+    );
     if len(opened) > 0 {
-      free(nw.server);
-      nw.server = nil;
+      nw.world.close();
+      free(nw.world);
+      nw.world = nil;
       ret opened;
     }
-    at = net_addr("127.0.0.1", nw.server.net.port()).unwrap();
-    if len(setup.directory) > 0 {
-      str why_listed = nw.server.list(
-        setup.directory,
-        len(setup.name) > 0 ? setup.name : "whirlwind walk"
-      );
-      if len(why_listed) > 0 {
-        ret why_listed;
-      }
-    }
+    at = net_addr("127.0.0.1", nw.world.port()).unwrap();
   } elif len(setup.directory) > 0 {
     ServerListing found;
     str missing = find_listed(setup.directory, setup.name, &found);
@@ -239,21 +295,29 @@ fun netwalk_open(NetWalk* nw, NetWalkSetup setup) str {
   num i = 0;
   for i < setup.clients {
     Bot b;
-    str joining = pinned ? game_client_open_pinned(&b.client, at, &pin[0]) : game_client_open(
+    str joining = pinned ? game_client_open_pinned(&b.client, &nw.scene, at, &pin[0]) : game_client_open(
       &b.client,
+      &nw.scene,
       at,
       link,
-      100 + i
+      100 + i * 8
     );
     if len(joining) > 0 {
       ret joining;
     }
-    b.stop = i;
+    // On terrain each starts at its own stop of the tour; elsewhere all
+    // start together, touring from the first.
+    b.stop = nw.scene.has_terrain ? i : 0;
     b.reached = 0;
     b.stuck = 0;
     b.steered = false;
     b.wish = vec3_splat(0);
     b.jump = false;
+    b.drives = i == 0 && setup.drive && nw.scene.cars.len() > 0;
+    b.driving = false;
+    b.started = vec3_splat(0);
+    b.drove = 0;
+    b.waited = 0;
     nw.bots.push(b);
     i += 1;
   }
@@ -261,12 +325,12 @@ fun netwalk_open(NetWalk* nw, NetWalkSetup setup) str {
 }
 
 impl NetWalk {
-  // One frame: the server takes in what arrived, moves the world on
-  // unless `frozen`, and sends a snapshot when one is due; then every
-  // player's client does its part, walking unless `idle`.
+  // One frame: the servers take in what arrived, move the world on unless
+  // `frozen`, and send a snapshot when one is due; then every player's
+  // client does its part, walking unless `idle`.
   frame(flag idle, flag frozen) {
-    if self.server != nil {
-      self.server.serve(self.p, &self.scene, &self.level, &self.w, self.interest, frozen);
+    if self.world != nil {
+      self.world.serve(&self.scene, self.interest, frozen);
     }
     num i = 0;
     for i < self.bots.len() {
@@ -275,17 +339,21 @@ impl NetWalk {
     }
   }
 
-  // Players the server let in; -1 when the server is elsewhere.
+  // Players the servers move; -1 when the servers are elsewhere.
   joined() num {
-    ret self.server == nil ? -1 : self.server.joined();
+    ret self.world == nil ? -1 : self.world.joined();
   }
 
-  // Crates still moving on the server.
+  // Crates still moving, on whichever server moves each.
   moving() num {
     num n = 0;
-    for b : self.level {
-      if b.moves && self.p.awake(b.body) {
-        n += 1;
+    for h : self.world.hosts {
+      num i = 0;
+      for i < h.level.len() {
+        if h.server.moves_crate.get(i) && h.p.awake(h.level.get(i).body) {
+          n += 1;
+        }
+        i += 1;
       }
     }
     ret n;
@@ -297,24 +365,26 @@ impl NetWalk {
       copy.client.close();
     }
     self.bots.free();
-    if self.server != nil {
-      self.server.close(self.p);
-      free(self.server);
+    if self.world != nil {
+      self.world.close();
+      free(self.world);
     }
-    self.w.free();
-    self.level.free();
     self.scene.free();
-    if self.p != nil {
-      physics_close(self.p);
-      free(self.p);
-    }
   }
 }
 
 // Runs `players` bots for `frames` frames over a connection taking
-// `latency` seconds each way and losing `loss` of its packets, then lets
-// the world settle and checks every client agrees with the server.
-pub fun run_netwalk(num players, num frames, f64 latency, f64 loss, str scene_path) NetWalkStats {
+// `latency` seconds each way and losing `loss` of its packets, the first
+// driving the scene's first car when `drive`, then lets the world settle
+// and checks every client agrees with the server.
+pub fun run_netwalk(
+  num players,
+  num frames,
+  f64 latency,
+  f64 loss,
+  str scene_path,
+  flag drive
+) NetWalkStats {
   NetWalkStats stats = NetWalkStats{
     frames = 0,
     players = players,
@@ -328,6 +398,15 @@ pub fun run_netwalk(num players, num frames, f64 latency, f64 loss, str scene_pa
     ground_cells = 0,
     world_cells = 0,
     sank_cm = 0,
+    regions = 1,
+    handed = 0,
+    crates_handed = 0,
+    city = 0,
+    city_handed = 0,
+    city_seen = 0,
+    city_agreed = 0,
+    drove = 0,
+    rides_handed = 0,
     error = ""
   };
   NetWalk* nw = malloc(sizeof(NetWalk));
@@ -345,7 +424,8 @@ pub fun run_netwalk(num players, num frames, f64 latency, f64 loss, str scene_pa
       scene_path = scene_path,
       interest = 0,
       directory = "",
-      name = ""
+      name = "",
+      drive = drive
     }
   );
   if len(failed) > 0 {
@@ -375,17 +455,48 @@ pub fun run_netwalk(num players, num frames, f64 latency, f64 loss, str scene_pa
   }
   stats.frames = frames;
   stats.joined = nw.joined();
-  if nw.server.ground != nil {
-    stats.ground_cells = nw.server.most_cells;
-    stats.world_cells = nw.scene.terrain.cells * nw.scene.terrain.cells;
-    stats.sank_cm = (nw.server.sank * 100) as num;
+  stats.regions = nw.world.hosts.len();
+  stats.handed = nw.world.handed();
+  stats.crates_handed = nw.world.crates_handed();
+  stats.city_handed = nw.world.city_handed();
+  stats.drove = nw.bots.get(0).drove;
+  for h : nw.world.hosts {
+    stats.rides_handed += h.server.rides_handed;
   }
-  for b : nw.bots {
-    Bot copy = b;
-    if crates_agree(&nw.server.rep, &copy.client.view, &nw.level) {
+  stats.city = nw.scene.has_city ? nw.scene.city.cars + nw.scene.city.people : 0;
+  for h : nw.world.hosts {
+    if h.server.ground != nil {
+      stats.ground_cells = max(stats.ground_cells, h.server.most_cells);
+      stats.world_cells = nw.scene.terrain.cells * nw.scene.terrain.cells;
+      stats.sank_cm = max(stats.sank_cm, (h.server.sank * 100) as num);
+    }
+  }
+  num i = 0;
+  for i < nw.bots.len() {
+    Bot* b = nw.bots.get_ptr(i);
+    flag agrees = true;
+    num compared = 0;
+    for h : nw.world.hosts {
+      if !crates_agree(&h.server, &b.client, &h.level, &compared) {
+        agrees = false;
+      }
+    }
+    if agrees && compared == stats.crates {
       stats.agreed += 1;
     }
+    flag city_agrees_all = true;
+    num city_compared = 0;
+    for h : nw.world.hosts {
+      if !city_agrees(&h.server, &b.client, &city_compared) {
+        city_agrees_all = false;
+      }
+    }
+    if city_agrees_all {
+      stats.city_agreed += 1;
+    }
+    stats.city_seen = i == 0 ? city_compared : min(stats.city_seen, city_compared);
     stats.reached += b.reached;
+    i += 1;
   }
   ret stats;
 }
@@ -414,6 +525,15 @@ pub fun run_netwalk_window(
     ground_cells = 0,
     world_cells = 0,
     sank_cm = 0,
+    regions = 1,
+    handed = 0,
+    crates_handed = 0,
+    city = 0,
+    city_handed = 0,
+    city_seen = 0,
+    city_agreed = 0,
+    drove = 0,
+    rides_handed = 0,
     error = ""
   };
   NetWalk* nw = malloc(sizeof(NetWalk));
@@ -473,6 +593,16 @@ pub fun run_netwalk_window(
   }
   Mat4* skin = look.skin_buffer();
   defer free(skin);
+  // Your own player's animator is the first; everyone else's have the
+  // slots after it.
+  PlayerSlots* slots = malloc(sizeof(PlayerSlots));
+  defer free(slots);
+  *slots = player_slots(players - 1);
+  defer slots.free();
+  Vec<SeenPlayer>* seen = malloc(sizeof(Vec<SeenPlayer>));
+  defer free(seen);
+  seen.init(players);
+  defer seen.free();
   f32* yaw = malloc(sizeof(f32));
   defer free(yaw);
   *yaw = 0.5;
@@ -522,6 +652,38 @@ pub fun run_netwalk_window(
     r.shadow_distance(150);
     r.fog(1.3 / VIEW_RADIUS, 0.004);
   }
+  // A scene's city, its streets and buildings, and its cars and people.
+  CityScene* city = malloc(sizeof(CityScene));
+  defer free(city);
+  *city = city_scene(r, true);
+  str no_city = city.sync(&nw.scene);
+  let cars_look = car_look(r);
+  if len(no_city) == 0 && cars_look.is_err() {
+    no_city = cars_look.unwrap_err();
+  }
+  if len(no_city) > 0 {
+    city.free();
+    host.close();
+    stats.frames = NO_WINDOW;
+    stats.error = no_city;
+    ret stats;
+  }
+  // The scene's cars, drawn where the servers have them.
+  CarLook* look_of_cars = malloc(sizeof(CarLook));
+  defer free(look_of_cars);
+  *look_of_cars = cars_look.unwrap();
+  num* drawn_frames = malloc(sizeof(num));
+  defer free(drawn_frames);
+  *drawn_frames = 0;
+  // Its cars and walkers as the servers sent them.
+  Vec<CityPose>* cars_seen = malloc(sizeof(Vec<CityPose>));
+  defer free(cars_seen);
+  cars_seen.init(64);
+  defer cars_seen.free();
+  Vec<CityPose>* people_seen = malloc(sizeof(Vec<CityPose>));
+  defer free(people_seen);
+  people_seen.init(64);
+  defer people_seen.free();
   Gfx gfx = host.gfx();
 
   let on_step = fun(f32 dt) {
@@ -542,6 +704,8 @@ pub fun run_netwalk_window(
     }
     predicted.reconcile(&me.client);
     *mine = predicted.drawn_at(dt);
+    me.client.city_poses(CAR_ID, cars_seen);
+    me.client.city_poses(PERSON_ID, people_seen);
     if !me.steered {
       // The camera swings round behind the way it walks.
       if predicted.ready {
@@ -563,18 +727,24 @@ pub fun run_netwalk_window(
       }
     }
     // Each player's gait follows the speed it's drawn moving at.
-    Moment m = me.client.view.moment(TICK_SECONDS, DRAW_BEHIND);
+    me.client.others(seen);
+    slots.keep(seen);
     num k = 0;
     for k < players {
-      Vec3 at = vec3_splat(0);
       Vec3 velocity = vec3_splat(0);
-      Animator* a = moves.get(k);
-      flag seen = blend_player(&me.client.view, m, PLAYER_ID + k, &at, &velocity);
-      if k == me.client.net.slot && predicted.ready {
+      flag shown = false;
+      if k == 0 && predicted.ready {
         velocity = predicted.walker.velocity;
-        seen = true;
+        shown = true;
       }
-      if seen {
+      for s : *seen {
+        if k > 0 && slots.slot(s.number) == k - 1 {
+          velocity = s.velocity;
+          shown = true;
+        }
+      }
+      Animator* a = moves.get(k);
+      if shown {
         velocity = vec3(velocity.x(), 0, velocity.z());
         if a != nil {
           a.set("speed", velocity.length());
@@ -591,7 +761,6 @@ pub fun run_netwalk_window(
   };
   let on_draw = fun(f32 alpha) {
     _ = alpha;
-    Moment m = me.client.view.moment(TICK_SECONDS, DRAW_BEHIND);
     Vec3 forward = vec3(sin(*yaw as f64) as f32, 0, 0 - (cos(*yaw as f64) as f32));
     Vec3 target = *mine + vec3(0, 0.8, 0);
     Vec3 eye = target - forward.scale(7) + vec3(0, 2.6, 0);
@@ -608,6 +777,20 @@ pub fun run_netwalk_window(
       ground_view.update(viewers);
       ground_view.draw();
     }
+    city.follow(*mine, *drawn_frames == 0);
+    city.draw_shared(eye, cars_seen, people_seen);
+    num ride = 0;
+    for ride < nw.scene.cars.len() {
+      VehicleState state;
+      num driver = -1;
+      // Your own where it's predicted; the rest where the servers had them.
+      flag yours = predicted.car_index == ride && predicted.car_drawn(&state);
+      if yours || me.client.ride(ride, &state, &driver) {
+        look_of_cars.draw(vehicle_desc(), state, nw.scene.cars.get(ride).color);
+      }
+      ride += 1;
+    }
+    *drawn_frames += 1;
     num k = 0;
     for b : nw.scene.boxes {
       if b.moves {
@@ -615,7 +798,7 @@ pub fun run_netwalk_window(
         // out of its interest, could be anywhere by now.
         Vec3 at = b.at;
         Quat turn = b.rotation();
-        if blend_crate(&me.client.view, m, k, &at, &turn) {
+        if me.client.crate(k, &at, &turn) {
           r.draw_surface(cube, mat4_trs(at, turn, b.size), b.color, b.metallic, b.roughness);
         }
       } else {
@@ -629,24 +812,23 @@ pub fun run_netwalk_window(
       }
       k += 1;
     }
-    k = 0;
-    for k < players {
-      Vec3 at = vec3_splat(0);
-      Vec3 v = vec3_splat(0);
-      if k == me.client.net.slot && predicted.ready {
-        // Your own, where it's predicted, not where it was.
-        look.draw(r, moves.get(k), skin, *mine, facing.get(k), PLAYER_TINT);
-      } elif blend_player(&me.client.view, m, PLAYER_ID + k, &at, &v) {
-        look.draw(r, moves.get(k), skin, at, facing.get(k), PLAYER_TINT);
+    if predicted.ready && me.client.riding() < 0 {
+      // Your own, where it's predicted, not where it was.
+      look.draw(r, moves.get(0), skin, *mine, facing.get(0), PLAYER_TINT);
+    }
+    for s : *seen {
+      num slot = slots.slot(s.number);
+      // One driving is in its car.
+      if slot >= 0 && s.riding < 0 {
+        look.draw(r, moves.get(slot + 1), skin, s.at, facing.get(slot + 1), PLAYER_TINT);
       }
-      k += 1;
     }
     Color ink = rgba(240, 240, 240, 255);
     str line1 = format("{num} fps on {str}", gfx.fps(), gfx.name());
     defer free(line1);
     str where = setup.host ? format(
       "hosting on port {num}, {num} in",
-      nw.server.net.port(),
+      nw.world.port(),
       nw.joined()
     ) : format(
       "joined {str}",
@@ -655,10 +837,10 @@ pub fun run_netwalk_window(
     defer free(where);
     str line2 = format(
       "player {num}, {str}, round trip {num} ms{str}",
-      me.client.net.slot + 1,
+      me.client.number_shown(),
       where,
-      (me.client.net.link().round_trip() * 1000) as num,
-      me.client.net.link().is_congested() ? ", congested" : (latency > 0 || loss > 0 ? " (simulated delay and loss on)" : "")
+      (me.client.link().round_trip() * 1000) as num,
+      me.client.link().is_congested() ? ", congested" : (latency > 0 || loss > 0 ? " (simulated delay and loss on)" : "")
     );
     defer free(line2);
     str line3 = format(
@@ -699,6 +881,10 @@ pub fun run_netwalk_window(
   }
   r.unload_mesh(cube);
   look.free(r);
+  // The city and cars let their meshes go through the renderer, so before
+  // the window closes.
+  look_of_cars.free();
+  city.free();
   host.close();
   ret stats;
 }

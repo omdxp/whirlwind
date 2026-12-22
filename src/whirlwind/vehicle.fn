@@ -72,6 +72,21 @@ pub compound Vehicle {
   flag[4] grounded;
 }
 
+// How near a car a player must stand to get in, in metres.
+pub const f32 CAR_REACH = 5;
+
+// A car's state: where its body is, how it's turned, moving and spinning,
+// how far the wheel is turned, and each wheel's roll and reach.
+pub compound VehicleState {
+  Vec3 at;
+  Quat turn;
+  Vec3 velocity;
+  Vec3 spin;
+  f32 steer;
+  f32[4] rolled;
+  f32[4] reach;
+}
+
 // A car built as `d` in `p`'s world at `at`, facing `yaw` radians round from +x
 // toward -z.
 pub fun vehicle_new(PhysicsEngine* p, VehicleDesc d, Vec3 at, f32 yaw) Vehicle {
@@ -256,12 +271,47 @@ impl Vehicle {
   // Where wheel `k` is, steered and rolled, for drawing a wheel standing
   // along x with its axle along z.
   pub wheel_place(PhysicsEngine* p, num k) Mat4 {
-    Quat turn = p.rotation(self.body);
-    Vec3 hub = p.position(self.body) +
-      turn.rotate(self.mount(k) - vec3(0, self.reach[k], 0));
+    ret self.wheel_at(p.position(self.body), p.rotation(self.body), k);
+  }
+
+  // Where wheel `k` is with the body at `at` turned `turn`: for a car
+  // drawn where another program moves it.
+  pub wheel_at(Vec3 at, Quat turn, num k) Mat4 {
+    Vec3 hub = at + turn.rotate(self.mount(k) - vec3(0, self.reach[k], 0));
     Quat steered = turn * quat_axis_angle(vec3(0, 1, 0), k < 2 ? 0 - self.steer : 0);
     Quat spun = steered * quat_axis_angle(vec3(0, 0, 1), 0 - self.rolled[k]);
     ret mat4_trs(hub, spun, vec3_splat(1));
+  }
+
+  // Everything that moves it, to send another program or go back to.
+  pub state(PhysicsEngine* p) VehicleState {
+    VehicleState s;
+    s.at = p.position(self.body);
+    s.turn = p.rotation(self.body);
+    s.velocity = p.velocity(self.body);
+    s.spin = p.spin(self.body);
+    s.steer = self.steer;
+    num k = 0;
+    for k < 4 {
+      s.rolled[k] = self.rolled[k];
+      s.reach[k] = self.reach[k];
+      k += 1;
+    }
+    ret s;
+  }
+
+  // Puts it back as `s` says, at once.
+  pub restore(PhysicsEngine* p, VehicleState s) {
+    p.teleport(self.body, s.at, s.turn);
+    p.set_velocity(self.body, s.velocity);
+    p.set_spin(self.body, s.spin);
+    self.steer = s.steer;
+    num k = 0;
+    for k < 4 {
+      self.rolled[k] = s.rolled[k];
+      self.reach[k] = s.reach[k];
+      k += 1;
+    }
   }
 
   // Takes the car out of the world.
@@ -318,4 +368,31 @@ test "a car stands on its wheels, drives off, turns, and brakes to a stop" {
   Mat4 wheel = c.wheel_place(&p, 0);
   Vec3 hub = wheel.transform_point(vec3(0, 0, 0));
   assert hub.y() > 0.1 && hub.y() < 0.6, "expected the front wheel's hub at its height off the ground";
+}
+
+test "a car put back as it was drives on just as it did" {
+  PhysicsEngine p;
+  if len(physics_open(&p, 16)) > 0 {
+    ret;
+  }
+  defer physics_close(&p);
+  BodyDesc ground = body_desc(.Box(vec3(400, 1, 400)), vec3(0, -1, 0), .Static);
+  ground.friction = 1;
+  _ = p.add(ground);
+  Vehicle c = vehicle_new(&p, vehicle_desc(), vec3(0, 1.2, 0), 0);
+  drive_for(&p, &c, 1, 0.3, 0, 2);
+  VehicleState was = c.state(&p);
+  drive_for(&p, &c, 1, 0.3, 0, 1);
+  Vec3 first = p.position(c.body);
+  // Back to where it was a second ago, the same second driven again.
+  c.restore(&p, was);
+  assert (p.position(c.body) - was.at).length() < 0.001, "expected it put back";
+  drive_for(&p, &c, 1, 0.3, 0, 1);
+  f32 apart = (p.position(c.body) - first).length();
+  assert apart < 0.05, format("expected it to end where it did, not {f32} m away", apart);
+  // Its wheels drawn from its state stand where its own say.
+  VehicleState now = c.state(&p);
+  Vec3 own = c.wheel_place(&p, 1).transform_point(vec3_splat(0));
+  Vec3 drawn = c.wheel_at(now.at, now.turn, 1).transform_point(vec3_splat(0));
+  assert (own - drawn).length() < 0.001, "expected the wheel drawn where it is";
 }

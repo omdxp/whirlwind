@@ -1,0 +1,79 @@
+// A drivable car as it's drawn: a painted body four and a half metres
+// long with a cabin on top, and dark wheels where the car's state says
+// they hang, steered and rolled. The same for a car in this program's own
+// world and one a server moves.
+
+use vmath;
+use mesh;
+use vehicle;
+use scene3d;
+use scene3d_host;
+use std.result;
+
+pub compound CarLook {
+  SceneRenderer* r;
+  MeshId body;
+  MeshId wheel;
+}
+
+// A car's look, uploaded through `r`.
+pub fun car_look(SceneRenderer* r) Result<CarLook, str> {
+  // Along x round its middle, and a wheel round its hub.
+  MeshData car = mesh_new();
+  car.box(vec3(-2.2, -0.45, -0.88), vec3(2.2, 0.45, 0.88), 1);
+  car.box(vec3(-1.15, 0.45, -0.78), vec3(0.95, 1.0, 0.78), 1);
+  let body = r.upload_mesh(&car);
+  car.free();
+  MeshData wheel = mesh_new();
+  wheel.box(vec3(-0.33, -0.33, -0.12), vec3(0.33, 0.33, 0.12), 1);
+  let hub = r.upload_mesh(&wheel);
+  wheel.free();
+  if body.is_err() || hub.is_err() {
+    if body.is_ok() {
+      r.unload_mesh(body.unwrap());
+    }
+    if hub.is_ok() {
+      r.unload_mesh(hub.unwrap());
+    }
+    ret .Err("could not upload the cars");
+  }
+  ret .Ok(CarLook{r = r, body = body.unwrap(), wheel = hub.unwrap()});
+}
+
+impl CarLook {
+  // Queues a car built as `desc`, as `s` has it, in `paint`.
+  pub draw(VehicleDesc desc, VehicleState s, Vec3 paint) {
+    self.r.draw_surface(
+      self.body,
+      mat4_trs(s.at, s.turn, vec3_splat(1)),
+      paint,
+      0.4,
+      0.35
+    );
+    Vehicle shell;
+    shell.desc = desc;
+    shell.steer = s.steer;
+    num k = 0;
+    for k < 4 {
+      shell.rolled[k] = s.rolled[k];
+      shell.reach[k] = s.reach[k];
+      k += 1;
+    }
+    k = 0;
+    for k < 4 {
+      self.r.draw_surface(
+        self.wheel,
+        shell.wheel_at(s.at, s.turn, k),
+        vec3(0.04, 0.04, 0.045),
+        0,
+        0.8
+      );
+      k += 1;
+    }
+  }
+
+  pub free() {
+    self.r.unload_mesh(self.body);
+    self.r.unload_mesh(self.wheel);
+  }
+}

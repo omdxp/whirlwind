@@ -30,6 +30,7 @@ use avatar;
 use props;
 use city_scene;
 use vehicle;
+use car_look;
 use mesh;
 use animation;
 use scene3d;
@@ -37,6 +38,9 @@ use scene3d_host;
 use watch;
 use files;
 use netgame;
+use regions;
+use city_sim;
+use traffic;
 use connection;
 use replication;
 use transport_sim;
@@ -79,7 +83,9 @@ pub enum NetMode {
 // one) and `seats` how many can play; joining, `address` is the host
 // ("host:port"). `directory` ("host:port") is where a host lists the game
 // under `name`, and where a joiner with no address finds it by `name`
-// ("" takes the first listed); "" for none.
+// ("" takes the first listed); "" for none. A host of a scene cut into
+// regions serves every region, or only `region` (counting from 0) when
+// it isn't -1, finding the other regions' servers in the directory.
 pub compound NetPlay {
   NetMode mode;
   num port;
@@ -87,11 +93,20 @@ pub compound NetPlay {
   str address;
   str directory;
   str name;
+  num region;
 }
 
 // Played alone.
 pub fun solo() NetPlay {
-  ret NetPlay{mode = .Solo, port = 4040, seats = 8, address = "", directory = "", name = ""};
+  ret NetPlay{
+    mode = .Solo,
+    port = 4040,
+    seats = 8,
+    address = "",
+    directory = "",
+    name = "",
+    region = -1
+  };
 }
 
 // The most players a game seats.
@@ -115,9 +130,6 @@ pub compound PlayerControl {
   flag get_in;
 }
 
-// How near a car the player must stand to get in, in metres.
-pub const f32 CAR_REACH = 5;
-
 // A game in play, for its gameplay to read and change.
 pub compound Game {
   // Its name, over the frame.
@@ -136,8 +148,7 @@ pub compound Game {
   Vec<Vec3> car_colors;
   num driving;
   f32 driven;
-  MeshId car_body;
-  MeshId car_wheel;
+  CarLook car_look;
   // The scene as last loaded, and where it's read from.
   Scene scene;
   str scene_path;
@@ -162,18 +173,21 @@ pub compound Game {
   num steps;
   num frames;
   num reloads;
-  // Played together: the server this program hosts, if it does, with its
-  // own world and level; this player's client, nil when playing alone;
-  // the prediction of its own player and where that's drawn; and how
-  // every other player is posed and facing, by their seat.
+  // Played together: the servers this program hosts, if it does, each
+  // with its own world and level; this player's client, nil when playing
+  // alone; the prediction of its own player and where that's drawn; and
+  // every other player as last drawn, and how each is posed and facing,
+  // by the slot each was given.
   NetPlay net;
-  GameServer* server;
-  PhysicsEngine* server_world;
-  Vec<Block> server_level;
-  ByteWriter wire;
+  WorldHost* server;
   GameClient* client;
   Predictor* predicted;
   Vec3 drawn;
+  Vec<SeenPlayer> seen;
+  PlayerSlots slots;
+  // The city's cars and walkers as the servers sent them.
+  Vec<CityPose> cars_seen;
+  Vec<CityPose> people_seen;
   Vec<Animator*> others;
   Vec<f32> others_facing;
   // The window's host, for the GPU's pass times; whether the profiler is
@@ -237,7 +251,29 @@ impl Game {
 
   // Whether the player drives a car.
   pub at_the_wheel() flag {
-    ret self.driving >= 0;
+    ret self.online() ? self.client.riding() >= 0 : self.driving >= 0;
+  }
+
+  // The car the player drives: where its body is and how it's turned;
+  // false when they walk. Played together, where the server last had it.
+  wheel_at(Vec3* at, Quat* turn) flag {
+    if self.online() {
+      // Where it's predicted to be, driven at once.
+      VehicleState state;
+      if !self.predicted.car_drawn(&state) {
+        ret false;
+      }
+      *at = state.at;
+      *turn = state.turn;
+      ret true;
+    }
+    if self.driving < 0 {
+      ret false;
+    }
+    Vehicle* car = self.cars.get_ptr(self.driving);
+    *at = self.physics.position(car.body);
+    *turn = self.physics.rotation(car.body);
+    ret true;
   }
 
   // How far the player has driven, in metres.
@@ -332,22 +368,23 @@ impl Game {
     num i = 0;
     for i < self.cars.len() {
       Vehicle* car = self.cars.get_ptr(i);
-      Mat4 body = mat4_trs(
-        self.physics.position(car.body),
-        self.physics.rotation(car.body),
-        vec3_splat(1)
-      );
-      self.renderer.draw_surface(self.car_body, body, self.car_colors.get(i), 0.4, 0.35);
-      num w = 0;
-      for w < 4 {
-        self.renderer.draw_surface(
-          self.car_wheel,
-          car.wheel_place(self.physics, w),
-          vec3(0.04, 0.04, 0.045),
-          0,
-          0.8
-        );
-        w += 1;
+      self.car_look.draw(car.desc, car.state(self.physics), self.car_colors.get(i));
+      i += 1;
+    }
+  }
+
+  // Draws the scene's cars where the servers last had them, played
+  // together.
+  draw_rides() {
+    num i = 0;
+    for i < self.scene.cars.len() {
+      VehicleState state;
+      num driver = -1;
+      // The player's own where it's predicted; the rest where the servers
+      // had them.
+      flag mine = self.predicted.car_index == i && self.predicted.car_drawn(&state);
+      if mine || self.client.ride(i, &state, &driver) {
+        self.car_look.draw(vehicle_desc(), state, self.scene.cars.get(i).color);
       }
       i += 1;
     }
@@ -554,31 +591,40 @@ impl Game {
     self.yaw += self.control.turn * dt;
     ProfZone serving = prof_zone("server");
     if self.server != nil {
-      self.server.serve(
-        self.server_world,
-        &self.scene,
-        &self.server_level,
-        &self.wire,
-        NET_INTEREST,
-        false
-      );
+      self.server.serve(&self.scene, NET_INTEREST, false);
     }
     serving.end();
     ProfZone joining = prof_zone("client");
-    self.client.update();
+    // Nothing goes out before the first frame is on screen: building the
+    // GPU's pipelines can hold that frame up long enough for a server to
+    // give up on a client that had started joining.
+    if self.frames > 0 {
+      self.client.update();
+    }
     joining.end();
     ProfZone predicting = prof_zone("prediction");
     if self.client.connected() {
-      self.client.send(self.control.wish, self.control.jump);
+      PlayerControl c = self.control;
+      PlayerInput input = walking(0, c.wish, c.jump);
+      input.throttle = c.throttle;
+      input.steer = c.steer;
+      input.brake = c.hand_brake;
+      input.get_in = c.get_in;
+      self.client.send_input(input);
       self.predicted.advance(self.client.sent.get(self.client.sent.len() - 1), dt);
     }
     self.predicted.reconcile(self.client);
+    Vec3 was = self.drawn;
     self.drawn = self.predicted.drawn_at(dt);
+    if self.at_the_wheel() {
+      self.driven += (self.drawn - was).length();
+    }
     self.player = self.predicted.walker;
     predicting.end();
-    ProfZone living = prof_zone("city");
-    self.city.live(dt, self.drawn, self.scene.player.radius, nil);
-    living.end();
+    // The city's cars and walkers move on the servers, the same for every
+    // player.
+    self.client.city_poses(CAR_ID, &self.cars_seen);
+    self.client.city_poses(PERSON_ID, &self.people_seen);
     ProfZone posing = prof_zone("animation");
     defer posing.end();
     if self.moves != nil {
@@ -589,28 +635,26 @@ impl Game {
       self.moves.update(dt);
     }
     // Everyone else's gait follows the speed they're drawn moving at.
-    Moment m = self.client.view.moment(TICK_SECONDS, DRAW_BEHIND);
-    num k = 0;
-    for k < MAX_GAME_PLAYERS {
-      Vec3 at = vec3_splat(0);
-      Vec3 velocity = vec3_splat(0);
-      if k != self.client.net.slot &&
-        blend_player(&self.client.view, m, PLAYER_ID + k, &at, &velocity) {
-        Animator* a = self.others.get(k);
-        if a == nil {
-          a = self.avatar.animator(&self.scene.player);
-          self.others.set(k, a);
-        }
-        Vec3 flat = vec3(velocity.x(), 0, velocity.z());
-        if a != nil {
-          a.set("speed", flat.length());
-          a.update(dt);
-        }
-        if flat.length() > 0.2 {
-          self.others_facing.set(k, atan2_f32(flat.x(), flat.z()));
-        }
+    self.client.others(&self.seen);
+    self.slots.keep(&self.seen);
+    for other : self.seen {
+      num k = self.slots.slot(other.number);
+      if k < 0 {
+        continue;
       }
-      k += 1;
+      Animator* a = self.others.get(k);
+      if a == nil {
+        a = self.avatar.animator(&self.scene.player);
+        self.others.set(k, a);
+      }
+      Vec3 flat = vec3(other.velocity.x(), 0, other.velocity.z());
+      if a != nil {
+        a.set("speed", flat.length());
+        a.update(dt);
+      }
+      if flat.length() > 0.2 {
+        self.others_facing.set(k, atan2_f32(flat.x(), flat.z()));
+      }
     }
     self.steps += 1;
   }
@@ -619,14 +663,13 @@ impl Game {
   // scene puts them, its crates and every other player blended between
   // the two snapshots around a moment a little behind the newest.
   draw_shared() {
-    Moment m = self.client.view.moment(TICK_SECONDS, DRAW_BEHIND);
     num i = 0;
     for i < self.scene.boxes.len() {
       SceneBox b = self.scene.boxes.get(i);
       Vec3 at = b.at;
       Quat turn = b.rotation();
       if b.moves {
-        _ = blend_crate(&self.client.view, m, i, &at, &turn);
+        _ = self.client.crate(i, &at, &turn);
       }
       self.renderer.draw_surface(
         self.cube,
@@ -637,22 +680,19 @@ impl Game {
       );
       i += 1;
     }
-    num k = 0;
-    for k < MAX_GAME_PLAYERS {
-      Vec3 at = vec3_splat(0);
-      Vec3 velocity = vec3_splat(0);
-      if k != self.client.net.slot &&
-        blend_player(&self.client.view, m, PLAYER_ID + k, &at, &velocity) {
+    for other : self.seen {
+      num k = self.slots.slot(other.number);
+      // One driving is in its car.
+      if k >= 0 && other.riding < 0 {
         self.avatar.draw(
           self.renderer,
           self.others.get(k),
           self.skin,
-          at,
+          other.at,
           self.others_facing.get(k),
           vec3(0.3, 0.5, 0.85)
         );
       }
-      k += 1;
     }
   }
 
@@ -664,15 +704,15 @@ impl Game {
     } elif self.server != nil {
       line = format(
         "hosting on port {num}: {num} of {num} players",
-        self.server.net.port(),
+        self.server.port(),
         self.server.joined(),
-        self.server.players.len()
+        self.net.seats * self.server.hosts.len()
       );
     } else {
       line = format(
         "player {num}, {num} ms there and back",
-        self.client.net.slot + 1,
-        (self.client.net.link().round_trip() * 1000) as num
+        self.client.number_shown(),
+        (self.client.link().round_trip() * 1000) as num
       );
     }
     defer free(line);
@@ -712,7 +752,13 @@ impl Game {
     }
     // Hosting, what the server carried, its own player's included;
     // joining, what this player's link did.
-    NetTraffic now = self.server != nil ? self.server.net.traffic() : self.client.net.traffic();
+    NetTraffic now = self.client.traffic();
+    if self.server != nil {
+      now = net_traffic_none();
+      for h : self.server.hosts {
+        now = now.plus(h.server.net.traffic());
+      }
+    }
     ProfNet n = prof_net_none();
     n.on = true;
     n.packets_out = now.packets_out - self.traffic_seen.packets_out;
@@ -720,15 +766,20 @@ impl Game {
     n.bytes_out = now.bytes_out - self.traffic_seen.bytes_out;
     n.bytes_in = now.bytes_in - self.traffic_seen.bytes_in;
     self.traffic_seen = now;
-    Link* link = self.client.net.link();
+    Link* link = self.client.link();
     n.round_trip = link.round_trip();
     n.loss = link.recent_loss(monotonic_seconds());
     if self.server != nil {
-      n.snapshot_bytes = self.server.rep.last_sent_bytes();
-      n.objects = self.server.rep.objects();
+      for h : self.server.hosts {
+        n.snapshot_bytes += h.server.rep.last_sent_bytes();
+        n.objects += h.server.rep.objects();
+      }
     } else {
-      n.snapshot_bytes = self.client.view.last_bytes;
-      n.objects = self.client.view.objects();
+      ReplicationClient* view = self.client.owner_view();
+      if view != nil {
+        n.snapshot_bytes = view.last_bytes;
+        n.objects = view.objects();
+      }
     }
     p.network(n);
   }
@@ -749,14 +800,15 @@ impl Game {
     Vec3 target = feet + vec3(0, self.scene.player.body_height * 0.8, 0);
     Vec3 eye = target - self.forward().scale(self.scene.player.camera_distance) +
       vec3(0, self.scene.player.camera_height, 0);
-    if self.driving >= 0 {
+    Vec3 car = vec3_splat(0);
+    Quat car_turn = quat_identity();
+    if self.wheel_at(&car, &car_turn) {
       // Behind the car, looking the way it faces, the walk's camera turned
       // to match for when the player gets out.
-      Vehicle* car = self.cars.get_ptr(self.driving);
-      Vec3 ahead = car.forward(self.physics);
+      Vec3 ahead = car_turn.rotate(vec3(1, 0, 0));
       Vec3 flat = vec3(ahead.x(), 0, ahead.z()).normalize();
       self.yaw = atan2_f32(flat.x(), 0 - flat.z());
-      target = self.physics.position(car.body) + vec3(0, 1.2, 0);
+      target = car + vec3(0, 1.2, 0);
       eye = target - flat.scale(7.5) + vec3(0, 2.2, 0);
     }
     self.renderer.look(
@@ -791,13 +843,17 @@ impl Game {
     // The first frame waits for the city round the player, so it starts
     // in a city rather than among boxes.
     self.city.follow(feet, self.frames == 0);
-    self.city.draw(eye);
+    if self.online() {
+      self.city.draw_shared(eye, &self.cars_seen, &self.people_seen);
+    } else {
+      self.city.draw(eye);
+    }
     level.end();
     Vec3 heading = vec3(self.player.velocity.x(), 0, self.player.velocity.z());
     if heading.length() > 0.2 {
       self.facing = atan2_f32(heading.x(), heading.z());
     }
-    if self.driving < 0 {
+    if !self.at_the_wheel() {
       self.avatar.draw(
         self.renderer,
         self.moves,
@@ -807,7 +863,9 @@ impl Game {
         vec3(0.85, 0.45, 0.2)
       );
     }
-    if !self.online() {
+    if self.online() {
+      self.draw_rides();
+    } else {
       self.draw_cars();
     }
     self.clear_notes();
@@ -866,35 +924,37 @@ pub fun game_run(GameDesc* d, Gameplay play, RunOptions run) GameStats {
 // this player's client, and the prediction of its own player, whose world
 // becomes the game's. Why it couldn't, or "".
 fun open_net(Game* g, NetPlay net) str {
+  g.seen.init(MAX_GAME_PLAYERS);
+  g.slots = player_slots(MAX_GAME_PLAYERS);
+  g.cars_seen.init(64);
+  g.people_seen.init(64);
   NetConditions direct = NetConditions{latency = 0, jitter = 0, loss = 0};
   NetAddr at = NetAddr{ip = 0, port = 0};
   flag pinned = false;
   u8[32] pin;
   if net.mode == .Host {
-    g.server_world = malloc(sizeof(PhysicsEngine));
-    str failed = physics_open(g.server_world, 4096 + city_room(&g.scene));
-    if len(failed) > 0 {
-      free(g.server_world);
-      g.server_world = nil;
-      ret failed;
-    }
-    build_scene(g.server_world, &g.scene, &g.server_level);
-    g.server = malloc(sizeof(GameServer));
+    // Every region's server, when the scene is cut into regions.
+    g.server = malloc(sizeof(WorldHost));
     num seats = min(max(net.seats, 1), MAX_GAME_PLAYERS);
-    str opened = game_server_open(g.server, g.server_world, &g.scene, net.port, seats, direct, 7);
+    str opened = world_host_open(
+      g.server,
+      &g.scene,
+      -1,
+      net.port,
+      seats,
+      direct,
+      7,
+      net.directory,
+      len(net.name) > 0 ? net.name : g.title
+    );
     if len(opened) > 0 {
+      g.server.close();
       free(g.server);
       g.server = nil;
       ret opened;
     }
-    if len(net.directory) > 0 {
-      str listed = g.server.list(net.directory, len(net.name) > 0 ? net.name : g.title);
-      if len(listed) > 0 {
-        ret listed;
-      }
-    }
-    at = net_addr("127.0.0.1", g.server.net.port()).unwrap();
-    g.net.address = format("127.0.0.1:{num}", g.server.net.port());
+    at = net_addr("127.0.0.1", g.server.port()).unwrap();
+    g.net.address = format("127.0.0.1:{num}", g.server.port());
   } elif len(net.address) == 0 && len(net.directory) > 0 {
     ServerListing found;
     str missing = find_listed(net.directory, net.name, &found);
@@ -913,8 +973,9 @@ fun open_net(Game* g, NetPlay net) str {
     }
   }
   g.client = malloc(sizeof(GameClient));
-  str joining = pinned ? game_client_open_pinned(g.client, at, &pin[0]) : game_client_open(
+  str joining = pinned ? game_client_open_pinned(g.client, &g.scene, at, &pin[0]) : game_client_open(
     g.client,
+    &g.scene,
     at,
     direct,
     100
@@ -953,6 +1014,10 @@ fun close_net(Game* g) {
   }
   g.others.free();
   g.others_facing.free();
+  g.seen.free();
+  g.slots.free();
+  g.cars_seen.free();
+  g.people_seen.free();
   if g.predicted != nil {
     g.predicted.close();
     free(g.predicted);
@@ -962,16 +1027,9 @@ fun close_net(Game* g) {
     free(g.client);
   }
   if g.server != nil {
-    g.server.close(g.server_world);
+    g.server.close();
     free(g.server);
   }
-  if g.server_world != nil {
-    clear_level(g.server_world, &g.server_level);
-    physics_close(g.server_world);
-    free(g.server_world);
-  }
-  g.server_level.free();
-  g.wire.free();
 }
 
 // Plays `d` by `play`, alone or together as `net` says, run as `run`
@@ -993,9 +1051,6 @@ pub fun game_play(GameDesc* d, Gameplay play, NetPlay net, RunOptions run) GameS
   g.title = d.title;
   g.net = net;
   g.server = nil;
-  g.server_world = nil;
-  g.server_level.init(64);
-  g.wire = byte_writer(64);
   g.client = nil;
   g.predicted = nil;
   g.others.init(MAX_GAME_PLAYERS);
@@ -1085,26 +1140,14 @@ pub fun game_play(GameDesc* d, Gameplay play, NetPlay net, RunOptions run) GameS
   }
   g.cube = up.unwrap();
   defer g.renderer.unload_mesh(g.cube);
-  // A car four and a half metres long along x round its middle, and a
-  // wheel round its hub.
-  MeshData car = mesh_new();
-  car.box(vec3(-2.2, -0.45, -0.88), vec3(2.2, 0.45, 0.88), 1);
-  car.box(vec3(-1.15, 0.45, -0.78), vec3(0.95, 1.0, 0.78), 1);
-  let car_up = g.renderer.upload_mesh(&car);
-  car.free();
-  MeshData wheel = mesh_new();
-  wheel.box(vec3(-0.33, -0.33, -0.12), vec3(0.33, 0.33, 0.12), 1);
-  let wheel_up = g.renderer.upload_mesh(&wheel);
-  wheel.free();
-  if car_up.is_err() || wheel_up.is_err() {
+  let cars_look = car_look(g.renderer);
+  if cars_look.is_err() {
     stats.frames = NO_WINDOW;
-    stats.error = "could not upload the cars";
+    stats.error = cars_look.unwrap_err();
     ret stats;
   }
-  g.car_body = car_up.unwrap();
-  defer g.renderer.unload_mesh(g.car_body);
-  g.car_wheel = wheel_up.unwrap();
-  defer g.renderer.unload_mesh(g.car_wheel);
+  g.car_look = cars_look.unwrap();
+  defer g.car_look.free();
   g.props = prop_models(g.renderer);
   defer g.props.free();
   str missing = g.props.load(&g.scene);
@@ -1190,52 +1233,51 @@ pub fun game_serve(GameDesc* d, NetPlay net, f64 seconds) num {
   }
   Scene scene = loaded.unwrap();
   defer scene.free();
-  PhysicsEngine* world = malloc(sizeof(PhysicsEngine));
-  defer free(world);
-  str failed = physics_open(world, 4096 + city_room(&scene));
-  if len(failed) > 0 {
-    log_now(log.error_r("could not start physics").str_field("why", failed));
-    ret 1;
-  }
-  defer physics_close(world);
-  Vec<Block> level;
-  level.init(64);
-  defer level.free();
-  build_scene(world, &scene, &level);
-  defer clear_level(world, &level);
-  GameServer* server = malloc(sizeof(GameServer));
-  defer free(server);
+  WorldHost* host = malloc(sizeof(WorldHost));
+  defer free(host);
   num seats = min(max(net.seats, 1), MAX_GAME_PLAYERS);
   NetConditions direct = NetConditions{latency = 0, jitter = 0, loss = 0};
-  str opened = game_server_open(server, world, &scene, net.port, seats, direct, 7);
+  str opened = world_host_open(
+    host,
+    &scene,
+    net.region,
+    net.port,
+    seats,
+    direct,
+    7,
+    net.directory,
+    len(net.name) > 0 ? net.name : d.title
+  );
+  defer host.close();
   if len(opened) > 0 {
     log_now(log.error_r("could not open the server").str_field("why", opened));
     ret 1;
   }
-  defer server.close(world);
-  if len(net.directory) > 0 {
-    str listed = server.list(net.directory, len(net.name) > 0 ? net.name : d.title);
-    if len(listed) > 0 {
-      log_now(log.error_r("could not list the game").str_field("why", listed));
-      ret 1;
-    }
-  }
-  ByteWriter wire = byte_writer(64);
-  defer wire.free();
+  // Which regions it serves, counting from 1, of how many.
+  RegionMap map = region_map(&scene);
+  num regions = map.count();
+  map.free();
+  num first = host.hosts.get(0).server.region + 1;
+  str serves = host.hosts.len() == regions ? format("all {num}", regions) : format(
+    "{num} of {num}",
+    first,
+    regions
+  );
+  defer free(serves);
   log_now(
-    log.info_r("serving").str_field("scene", scene.name).num_field("port", server.net.port()).num_field(
+    log.info_r("serving").str_field("scene", scene.name).num_field("port", host.port()).num_field(
       "seats",
       seats
-    )
+    ).str_field("regions", serves)
   );
   f64 started = monotonic_seconds();
   f64 next = started;
   num joined = 0;
   num most = 0;
   for seconds <= 0 || monotonic_seconds() - started < seconds {
-    server.serve(world, &scene, &level, &wire, NET_INTEREST, false);
-    if server.joined() != joined {
-      joined = server.joined();
+    host.serve(&scene, NET_INTEREST, false);
+    if host.joined() != joined {
+      joined = host.joined();
       most = max(most, joined);
       log_now(log.info_r("players").num_field("joined", joined).num_field("seats", seats));
     }
@@ -1256,19 +1298,23 @@ pub fun game_serve(GameDesc* d, NetPlay net, f64 seconds) num {
 
 // A dedicated server's `main`: serves `d` with the options in `args`
 // (`-port N`, 4040 by default; `-seats N`, 8; `-directory HOST:PORT` and
-// `-name NAME` to be listed; `-seconds S` to stop after that long).
+// `-name NAME` to be listed; `-region N` to serve only that region of a
+// scene cut into regions, counting from 1, finding the others in the
+// directory; `-seconds S` to stop after that long).
 pub fun game_serve_main(GameDesc* d, str[] args) num {
   Vec<str> value_flags;
-  value_flags.init(5);
+  value_flags.init(6);
   value_flags.push("port");
   value_flags.push("seats");
   value_flags.push("directory");
   value_flags.push("name");
   value_flags.push("seconds");
+  value_flags.push("region");
   let cli = cli_parse_flags(args, &value_flags);
   value_flags.free();
   NetPlay net = solo();
   net.mode = .Host;
+  net.region = parse_int(cli.get_or("region", "0")) - 1;
   net.port = parse_int(cli.get_or("port", "4040"));
   net.seats = parse_int(cli.get_or("seats", "8"));
   net.directory = cli.get_or("directory", "");
