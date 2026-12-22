@@ -258,10 +258,9 @@ impl Game {
   // false when they walk. Played together, where the server last had it.
   wheel_at(Vec3* at, Quat* turn) flag {
     if self.online() {
-      num k = self.client.riding();
+      // Where it's predicted to be, driven at once.
       VehicleState state;
-      num driver = -1;
-      if k < 0 || !self.client.ride(k, &state, &driver) {
+      if !self.predicted.car_drawn(&state) {
         ret false;
       }
       *at = state.at;
@@ -381,7 +380,10 @@ impl Game {
     for i < self.scene.cars.len() {
       VehicleState state;
       num driver = -1;
-      if self.client.ride(i, &state, &driver) {
+      // The player's own where it's predicted; the rest where the servers
+      // had them.
+      flag mine = self.predicted.car_index == i && self.predicted.car_drawn(&state);
+      if mine || self.client.ride(i, &state, &driver) {
         self.car_look.draw(vehicle_desc(), state, self.scene.cars.get(i).color);
       }
       i += 1;
@@ -609,10 +611,7 @@ impl Game {
     self.predicted.reconcile(self.client);
     Vec3 was = self.drawn;
     self.drawn = self.predicted.drawn_at(dt);
-    Vec3 car = vec3_splat(0);
-    Quat turn = quat_identity();
-    if self.wheel_at(&car, &turn) {
-      self.drawn = car - vec3(0, 0.8, 0);
+    if self.at_the_wheel() {
       self.driven += (self.drawn - was).length();
     }
     self.player = self.predicted.walker;

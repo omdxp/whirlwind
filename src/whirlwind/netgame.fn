@@ -1798,9 +1798,21 @@ pub compound Predictor {
   // Snapshots caught up with.
   num caught_up;
   // Whether the player drives a car, as the server last said; its walker
-  // waits meanwhile.
+  // waits meanwhile, and the car is predicted instead: which of the
+  // scene's it is, driven in this world as the server will drive it.
   flag riding;
+  flag has_car;
+  num car_index;
+  Vehicle car;
+  // The traffic nearest the car as the servers last had it, standing in
+  // this world as boxes for the car to meet as the server's meets it.
+  Vec<BodyId> traffic;
+  Vec<CityPose> traffic_seen;
 }
+
+// How many of the traffic cars nearest a driven car stand in its
+// prediction.
+const num TRAFFIC_PREDICTED = 12;
 
 pub fun predictor_open(Predictor* pr, Scene* scene) str {
   pr.world = malloc(sizeof(PhysicsEngine));
@@ -1867,6 +1879,15 @@ pub fun predictor_open(Predictor* pr, Scene* scene) str {
   pr.worst_error = 0;
   pr.caught_up = 0;
   pr.riding = false;
+  pr.has_car = false;
+  pr.car_index = -1;
+  pr.traffic.init(TRAFFIC_PREDICTED);
+  num k = 0;
+  for k < TRAFFIC_PREDICTED {
+    pr.traffic.push(pr.world.add(body_desc(.Box(TRAFFIC_HALF), vec3(0, -500, 0), .Kinematic)));
+    k += 1;
+  }
+  pr.traffic_seen.init(64);
   ret "";
 }
 
@@ -1887,9 +1908,102 @@ impl Predictor {
       self.viewers.set(0, CellViewer{x = at.x(), z = at.z()});
       self.ground.update(&self.viewers);
     }
-    if self.ready && !self.riding {
+    if self.ready && self.riding && self.has_car {
+      self.drive(input, dt);
+    } elif self.ready && !self.riding {
       self.walker.step(self.world, self.holding(input.wish), input.jump, dt);
     }
+  }
+
+  // Drives the predicted car by `input` for `dt` seconds, the world with it.
+  drive(PlayerInput input, f32 dt) {
+    self.car.step(self.world, input.throttle, input.steer, input.brake ? 1 : 0, dt);
+    self.world.step(dt);
+  }
+
+  // Lets the predicted car go.
+  drop_car() {
+    if self.has_car {
+      self.car.remove(self.world);
+      self.has_car = false;
+      self.car_index = -1;
+    }
+  }
+
+  // Catches up with car `k`, driven by this player, as the server had it
+  // in the snapshot `mine` came in: back to where it was, then on by the
+  // inputs the server hadn't driven it by yet.
+  reconcile_car(GameClient* me, Blob mine, num k) {
+    VehicleState there;
+    if !me.ride_now(k, &there) {
+      // Its car hasn't come yet: wait for it.
+      ret;
+    }
+    // Its walker waits out of the car's way, for when it gets out.
+    self.walker.reset(self.world, vec3(there.at.x(), -100, there.at.z()), vec3_splat(0));
+    flag was = self.has_car && self.car_index == k && self.riding;
+    Vec3 before = was ? self.world.position(self.car.body) : there.at;
+    if !self.has_car || self.car_index != k {
+      self.drop_car();
+      self.car = vehicle_new(self.world, vehicle_desc(), there.at, 0);
+      self.has_car = true;
+      self.car_index = k;
+    }
+    self.car.restore(self.world, there);
+    self.stand_traffic(me, there.at);
+    num applied = read_applied(mine);
+    for input : me.sent {
+      if input.seq > applied {
+        self.drive(input, STEP_SECONDS as f32);
+      }
+    }
+    Vec3 after = self.world.position(self.car.body);
+    if was {
+      self.offset = self.offset + (before - after);
+      self.last_error = (before - after).length();
+      self.worst_error = max(self.worst_error, self.last_error);
+      self.caught_up += 1;
+    } else {
+      self.offset = vec3_splat(0);
+    }
+    self.riding = true;
+    self.ready = true;
+  }
+
+  // Stands the traffic cars nearest `near` where the servers last had
+  // them, the rest out of the way below the world.
+  stand_traffic(GameClient* me, Vec3 near) {
+    me.city_poses_now(CAR_ID, &self.traffic_seen);
+    Vec<CityPose>* seen = &self.traffic_seen;
+    seen.sort_by(fun(CityPose a, CityPose b) num {
+      f32 da = (a.at - near).length();
+      f32 db = (b.at - near).length();
+      ret da < db ? -1 : (da > db ? 1 : 0);
+    });
+    num k = 0;
+    for k < self.traffic.len() {
+      if k < seen.len() {
+        Vec3 middle = vec3_splat(0);
+        Quat turn = quat_identity();
+        CityPose c = seen.get(k);
+        traffic_box(c.at, c.facing, &middle, &turn);
+        self.world.teleport(self.traffic.get(k), middle, turn);
+      } else {
+        self.world.teleport(self.traffic.get(k), vec3(0, -500, 0), quat_identity());
+      }
+      k += 1;
+    }
+  }
+
+  // The car this player drives as it's drawn: where it's predicted, the
+  // last correction easing out; false when it walks.
+  pub car_drawn(VehicleState* out) flag {
+    if !self.riding || !self.has_car {
+      ret false;
+    }
+    *out = self.car.state(self.world);
+    out.at = out.at + self.offset;
+    ret true;
   }
 
   // Catches up with a newly arrived snapshot of `me`.
@@ -1909,13 +2023,14 @@ impl Predictor {
     }
     self.known = tick;
     self.known_region = region;
-    self.riding = read_riding(mine.unwrap()) >= 0;
-    if self.riding {
-      // Its walker waits where the car is, for when it gets out.
-      self.walker.reset(self.world, read_position(mine.unwrap()), vec3_splat(0));
-      self.offset = vec3_splat(0);
+    num riding = read_riding(mine.unwrap());
+    if riding >= 0 {
+      self.reconcile_car(me, mine.unwrap(), riding);
       ret;
     }
+    flag got_out = self.riding;
+    self.riding = false;
+    self.drop_car();
     Vec3 before = self.walker.position(self.world);
     num applied = read_applied(mine.unwrap());
     self.walker.reset(
@@ -1929,7 +2044,9 @@ impl Predictor {
       }
     }
     Vec3 after = self.walker.position(self.world);
-    if self.ready {
+    if got_out {
+      self.offset = vec3_splat(0);
+    } elif self.ready {
       self.offset = self.offset + (before - after);
       self.last_error = (before - after).length();
       self.worst_error = max(self.worst_error, self.last_error);
@@ -1941,6 +2058,9 @@ impl Predictor {
   // Where to draw it, easing the last correction out.
   pub drawn_at(f32 dt) Vec3 {
     self.offset = self.offset.scale(exp((0 - 12 * dt) as f64) as f32);
+    if self.riding && self.has_car {
+      ret self.world.position(self.car.body) + self.offset - vec3(0, 0.8, 0);
+    }
     ret self.walker.position(self.world) + self.offset;
   }
 
@@ -1951,6 +2071,12 @@ impl Predictor {
       free(self.terrain);
     }
     self.viewers.free();
+    self.drop_car();
+    for b : self.traffic {
+      self.world.remove(b);
+    }
+    self.traffic.free();
+    self.traffic_seen.free();
     self.world.remove_character(self.walker.body);
     physics_close(self.world);
     free(self.world);
@@ -2588,6 +2714,18 @@ impl GameClient {
     ret mine.is_none() ? -1 : read_riding(mine.unwrap());
   }
 
+  // Scene car `k` as the server moving this client's player sent it last;
+  // false when it didn't.
+  pub ride_now(num k, VehicleState* out) flag {
+    ReplicationClient* view = self.owner_view();
+    if view == nil {
+      ret false;
+    }
+    let got = view.get(RIDE_ID + k);
+    num driver = NO_PLAYER;
+    ret got.is_some() && read_ride(got.unwrap(), out, &driver);
+  }
+
   // Scene car `k` drawn between its snapshots, from whichever server
   // moves it, and who drives it; false when none sends it.
   pub ride(num k, VehicleState* out, num* driver) flag {
@@ -2624,6 +2762,31 @@ impl GameClient {
       ret true;
     }
     ret false;
+  }
+
+  // Every car (`first` of `CAR_ID`) or walker (`PERSON_ID`) of the city
+  // where each server last had it, each once.
+  pub city_poses_now(num first, Vec<CityPose>* out) {
+    out.clear();
+    for v : self.views {
+      num i = 0;
+      for i < v.view.count() {
+        Blob b = v.view.at(i);
+        i += 1;
+        if b.id < first || b.id >= first + CITY_SPAN {
+          continue;
+        }
+        flag seen = false;
+        for c : *out {
+          if c.index == b.id - first {
+            seen = true;
+          }
+        }
+        if !seen {
+          out.push(read_city_pose(b.data, b.len, b.id - first));
+        }
+      }
+    }
   }
 
   // Every car (`first` of `CAR_ID`) or walker (`PERSON_ID`) of the city

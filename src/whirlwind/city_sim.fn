@@ -51,7 +51,7 @@ pub fun traffic_stand_ins(PhysicsEngine* p, num count) TrafficStandIns {
   t.standing_for.init(count);
   num k = 0;
   for k < count {
-    BodyDesc d = body_desc(.Box(vec3(2.2, 0.75, 0.88)), below(k), .Kinematic);
+    BodyDesc d = body_desc(.Box(TRAFFIC_HALF), below(k), .Kinematic);
     t.boxes.push(p.add(d));
     t.standing_for.push(-1);
     k += 1;
@@ -64,12 +64,22 @@ fun below(num k) Vec3 {
   ret vec3(0, -500 - (k as f32) * 10, 0);
 }
 
+// Half the size of the box a traffic car stands in as.
+pub const Vec3 TRAFFIC_HALF = vec3(2.2, 0.75, 0.88);
+
+// The middle and turn of the box for a traffic car standing at `at`
+// facing `facing`.
+pub fun traffic_box(Vec3 at, Vec3 facing, Vec3* middle, Quat* turn) {
+  *middle = at + vec3(0, 0.8, 0);
+  *turn = quat_axis_angle(vec3(0, 1, 0), atan2_f32(0 - facing.z(), facing.x()));
+}
+
 // Where the box for traffic car `i` goes: its middle and turn.
 fun box_pose(Traffic* t, num i, Vec3* at, Quat* turn) {
+  Vec3 standing = vec3_splat(0);
   Vec3 facing = vec3_splat(0);
-  t.pose(t.cars.get_ptr(i), at, &facing);
-  *at = *at + vec3(0, 0.8, 0);
-  *turn = quat_axis_angle(vec3(0, 1, 0), atan2_f32(0 - facing.z(), facing.x()));
+  t.pose(t.cars.get_ptr(i), &standing, &facing);
+  traffic_box(standing, facing, at, turn);
 }
 
 impl TrafficStandIns {
