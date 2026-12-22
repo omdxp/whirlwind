@@ -91,6 +91,15 @@ pub compound SceneProp {
   flag solid;
 }
 
+// A car parked in the scene, for the player to get into and drive: where
+// it stands, which way it faces (degrees round from +x toward -z), and its
+// paint, in sRGB.
+pub compound SceneCar {
+  Vec3 at;
+  f32 yaw;
+  Vec3 color;
+}
+
 // A spot gameplay looks for, drawn by nothing itself: `kind` is what
 // gameplay asks for ("coin", "goal"), and the player is at it within
 // `radius` metres of `at`.
@@ -169,6 +178,7 @@ pub compound Scene {
   Vec<SceneBox> boxes;
   Vec<SceneProp> props;
   Vec<SceneMarker> markers;
+  Vec<SceneCar> cars;
   Vec<Vec3> tour;
   flag has_terrain;
   SceneTerrain terrain;
@@ -205,6 +215,7 @@ pub fun scene_new(str name) Scene {
   s.boxes.init(16);
   s.props.init(4);
   s.markers.init(4);
+  s.cars.init(2);
   s.tour.init(4);
   s.has_terrain = false;
   s.terrain = SceneTerrain{seed = 0, height = 0, scale = 1, octaves = 1, cells = 1, cell_size = 1};
@@ -356,6 +367,13 @@ impl Scene {
       }
       doc.add_array_table(t);
     }
+    for c : self.cars {
+      TomlTable t = toml_table_init(owned("car"));
+      t.set(owned("at"), vec3_toml(c.at));
+      t.set(owned("yaw"), .Float(c.yaw as dec));
+      t.set(owned("color"), vec3_toml(c.color));
+      doc.add_array_table(t);
+    }
     for m : self.markers {
       TomlTable t = toml_table_init(owned("marker"));
       t.set(owned("kind"), .Str(owned(m.kind)));
@@ -448,6 +466,7 @@ impl Scene {
     self.boxes.free();
     self.props.free();
     self.markers.free();
+    self.cars.free();
     self.tour.free();
     self.lots.free();
     self.player.gaits.free();
@@ -679,6 +698,28 @@ pub fun scene_parse(str text, str origin) Result<Scene, str> {
       }
     }
     s.markers.push(m);
+  }
+  Vec<TomlTable> cars = doc.array("car");
+  defer cars.free();
+  i = 0;
+  for t : cars {
+    i += 1;
+    SceneCar c = SceneCar{at = vec3_splat(0), yaw = 0, color = vec3(0.55, 0.06, 0.05)};
+    let at = t.get("at");
+    if at.is_none() || !vec3_of(at.unwrap(), &c.at) {
+      s.free();
+      ret .Err(format("{str}: car {num} needs `at`, three numbers", origin, i));
+    }
+    let yaw = t.get("yaw");
+    if yaw.is_some() {
+      c.yaw = yaw.unwrap().as_num().unwrap_or(0) as f32;
+    }
+    let color = t.get("color");
+    if color.is_some() && !vec3_of(color.unwrap(), &c.color) {
+      s.free();
+      ret .Err(format("{str}: car {num}'s color must be three numbers", origin, i));
+    }
+    s.cars.push(c);
   }
   let terrain = doc.table("terrain");
   if terrain.is_some() {
@@ -1007,4 +1048,22 @@ test "a scene's city and its lots write as TOML and read back the same" {
   assert bad.is_err(), "expected a lot holding something unknown refused";
   let small = scene_parse("[city]\nsize = 20\n", "small.toml");
   assert small.is_err(), "expected a city too small refused";
+}
+
+test "a scene's parked cars write as TOML and read back the same" {
+  Scene s = scene_new("cars");
+  defer s.free();
+  s.cars.push(
+    SceneCar{at = vec3(13.5, 0, 40), yaw = 90, color = vec3(0.1, 0.2, 0.4)}
+  );
+  str text = s.to_toml();
+  defer free(text);
+  let back = scene_parse(text, "cars.toml");
+  assert back.is_ok(), "expected the scene to read back";
+  Scene r = back.unwrap();
+  defer r.free();
+  assert r.cars.len() == 1 && r.cars.get(0).at.x() == 13.5 && r.cars.get(0).yaw == 90 &&
+    r.cars.get(0).color.z() == 0.4, "expected the car kept";
+  let bad = scene_parse("[[car]]\nyaw = 3\n", "bad.toml");
+  assert bad.is_err(), "expected a car with nowhere to stand refused";
 }
