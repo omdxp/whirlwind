@@ -71,6 +71,9 @@ pub const f32 STAND_IN_REACH = 6;
 pub const f64 STAND_IN_LASTS = 0.5;
 // Bytes a message of stand-ins may take, inside one packet.
 const num STAND_INS_ROOM = 1100;
+// How many of the city's cars nearest the players stand in a server's
+// world, for drivers and walkers to bump into.
+const num TRAFFIC_STANDING = 24;
 // How near a neighbour's region the city's cars and walkers must be for
 // the neighbour to be told where they are: as far as a car looks ahead,
 // and as far as walkers give way.
@@ -412,9 +415,11 @@ pub compound GameServer {
   // The scene's cars, by their place in the scene.
   Vec<Ride> rides;
   num rides_handed;
-  // The city's cars and walkers this server moves, and the players they
-  // mind; nil when the scene's city has none.
+  // The city's cars and walkers this server moves, the traffic nearest
+  // the players standing in its world, and the players they mind; nil when
+  // the scene's city has none.
   CitySim* city;
+  TrafficStandIns traffic;
   Vec<Vec3> minding;
   Vec<Obstacle> obstacles;
   // Players handed over and taken in, and crates, cars and walkers
@@ -1091,6 +1096,7 @@ impl GameServer {
     if self.city != nil {
       self.mind_players(p);
       self.city.step(dt, &self.minding, &self.obstacles);
+      self.traffic.update(p, &self.city.traffic, &self.minding, dt);
     }
     p.step(dt);
   }
@@ -2066,6 +2072,9 @@ pub fun game_server_open(
   server.cars_handed = 0;
   server.people_handed = 0;
   server.city = city_sim(scene, &server.regions, region);
+  if server.city != nil {
+    server.traffic = traffic_stand_ins(p, TRAFFIC_STANDING);
+  }
   server.minding.init(seats);
   server.obstacles.init(seats);
   server.next_player = 0;
@@ -2229,6 +2238,7 @@ impl GameServer {
     self.crate_seen.free();
     self.regions.free();
     if self.city != nil {
+      self.traffic.free(p);
       self.city.free();
       free(self.city);
     }

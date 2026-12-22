@@ -9,9 +9,9 @@ use mesh;
 use citygen;
 use traffic;
 use crowd;
+use city_sim;
 use scene3d;
 use scene3d_host;
-use physics;
 use physics_host;
 use std.vec;
 use std.math;
@@ -22,10 +22,8 @@ use std.result;
 const f32 CARS_SEEN = 600;
 const f32 PEOPLE_SEEN = 220;
 const f32 PAVEMENT_UP = 0.15;
-// How many of the cars nearest a player stand in its world, and how near
-// they must be.
+// How many of the cars nearest a player stand in its world.
 const num STAND_INS = 12;
-const f32 STAND_IN_REACH = 60;
 
 pub compound CityLife {
   SceneRenderer* r;
@@ -36,11 +34,11 @@ pub compound CityLife {
   MeshId person;
   MeshId head;
   Vec<Obstacle> obstacles;
-  // The world the nearest cars stand in, nil until they do; a box each,
-  // and the car each stands for, or -1 for none.
+  // The world the nearest cars stand in, nil until they do, and the boxes
+  // they stand in as round where.
   PhysicsEngine* world;
-  BodyId[STAND_INS] stand_ins;
-  num[STAND_INS] standing_for;
+  TrafficStandIns standing;
+  Vec<Vec3> near;
 }
 
 // Uploads `m` through `r`, freeing it; why it couldn't, or "".
@@ -109,103 +107,16 @@ impl CityLife {
 
   // Stands the cars nearest `near` in world `p` as boxes moving with them
   // over the `dt` seconds just stepped, so what drives there bumps into
-  // them; a box is put straight where its car is when it takes one.
+  // them.
   pub stand_in(PhysicsEngine* p, Vec3 near, f32 dt) {
-    num k = 0;
     if self.world == nil {
       self.world = p;
-      for k < STAND_INS {
-        BodyDesc d = body_desc(
-          .Box(vec3(2.2, 0.75, 0.88)),
-          vec3(0, -500 - (k as f32) * 10, 0),
-          .Kinematic
-        );
-        self.stand_ins[k] = p.add(d);
-        self.standing_for[k] = -1;
-        k += 1;
-      }
+      self.standing = traffic_stand_ins(p, STAND_INS);
+      self.near.init(1);
+      self.near.push(near);
     }
-    // The nearest cars within reach, nearest first.
-    num[STAND_INS] wanted;
-    f32[STAND_INS] distance;
-    num found = 0;
-    num i = 0;
-    for i < self.traffic.cars.len() {
-      Vec3 at = vec3_splat(0);
-      Vec3 facing = vec3_splat(0);
-      self.traffic.pose(self.traffic.cars.get_ptr(i), &at, &facing);
-      f32 d = (at - near).length();
-      if d < STAND_IN_REACH {
-        num slot = found < STAND_INS ? found : STAND_INS - 1;
-        if found < STAND_INS || d < distance[slot] {
-          // Insertion into the nearest so far.
-          for slot > 0 && distance[slot - 1] > d {
-            wanted[slot] = wanted[slot - 1];
-            distance[slot] = distance[slot - 1];
-            slot -= 1;
-          }
-          wanted[slot] = i;
-          distance[slot] = d;
-          found = min(found + 1, STAND_INS);
-        }
-      }
-      i += 1;
-    }
-    // A box keeps the car it stands for while that's still wanted.
-    k = 0;
-    for k < STAND_INS {
-      num car = self.standing_for[k];
-      flag kept = false;
-      num j = 0;
-      for j < found && car >= 0 {
-        if wanted[j] == car {
-          kept = true;
-          wanted[j] = -1;
-        }
-        j += 1;
-      }
-      if !kept && car >= 0 {
-        self.standing_for[k] = -1;
-        p.teleport(self.stand_ins[k], vec3(0, -500 - (k as f32) * 10, 0), quat_identity());
-      }
-      k += 1;
-    }
-    // Free boxes take the wanted cars left.
-    i = 0;
-    k = 0;
-    for i < found {
-      if wanted[i] >= 0 {
-        for k < STAND_INS && self.standing_for[k] >= 0 {
-          k += 1;
-        }
-        if k < STAND_INS {
-          self.standing_for[k] = wanted[i];
-          Vec3 at = vec3_splat(0);
-          Quat turn = quat_identity();
-          self.box_pose(wanted[i], &at, &turn);
-          p.teleport(self.stand_ins[k], at, turn);
-        }
-      }
-      i += 1;
-    }
-    k = 0;
-    for k < STAND_INS {
-      if self.standing_for[k] >= 0 {
-        Vec3 at = vec3_splat(0);
-        Quat turn = quat_identity();
-        self.box_pose(self.standing_for[k], &at, &turn);
-        p.move_kinematic(self.stand_ins[k], at, turn, max(dt, 0.001));
-      }
-      k += 1;
-    }
-  }
-
-  // Where the box for traffic car `i` goes: its middle and turn.
-  box_pose(num i, Vec3* at, Quat* turn) {
-    Vec3 facing = vec3_splat(0);
-    self.traffic.pose(self.traffic.cars.get_ptr(i), at, &facing);
-    *at = *at + vec3(0, 0.8, 0);
-    *turn = quat_axis_angle(vec3(0, 1, 0), atan2_f32(0 - facing.z(), facing.x()));
+    self.near.set(0, near);
+    self.standing.update(p, &self.traffic, &self.near, dt);
   }
 
   // Queues the cars and people near enough `eye` to see.
@@ -284,11 +195,8 @@ impl CityLife {
 
   pub free() {
     if self.world != nil {
-      num k = 0;
-      for k < STAND_INS {
-        self.world.remove(self.stand_ins[k]);
-        k += 1;
-      }
+      self.standing.free(self.world);
+      self.near.free();
     }
     self.r.unload_mesh(self.body);
     self.r.unload_mesh(self.wheels);

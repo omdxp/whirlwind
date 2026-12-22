@@ -12,6 +12,8 @@ use citygen;
 use traffic;
 use crowd;
 use regions;
+use physics;
+use physics_host;
 use std.vec;
 use std.bytes;
 use std.math;
@@ -30,6 +32,139 @@ pub const f32 PEOPLE_SENT = 70;
 // How long a car or walker another server moves is kept without news of
 // it, in seconds.
 const f64 HEARD_LASTS = 0.5;
+// How near a player a traffic car must be to stand in the physics world.
+const f32 TRAFFIC_REACH = 60;
+
+// The traffic cars nearest a few places, standing in a physics world as
+// boxes moving with them, so what moves there bumps into them: the
+// player's car in a game played alone, every player's on a server. Each
+// box keeps the car it stands for while that car stays wanted.
+pub compound TrafficStandIns {
+  Vec<BodyId> boxes;
+  Vec<num> standing_for;
+}
+
+// `count` boxes in `p`'s world, waiting below it.
+pub fun traffic_stand_ins(PhysicsEngine* p, num count) TrafficStandIns {
+  TrafficStandIns t;
+  t.boxes.init(count);
+  t.standing_for.init(count);
+  num k = 0;
+  for k < count {
+    BodyDesc d = body_desc(.Box(vec3(2.2, 0.75, 0.88)), below(k), .Kinematic);
+    t.boxes.push(p.add(d));
+    t.standing_for.push(-1);
+    k += 1;
+  }
+  ret t;
+}
+
+// Where box `k` waits while it stands for nothing.
+fun below(num k) Vec3 {
+  ret vec3(0, -500 - (k as f32) * 10, 0);
+}
+
+// Where the box for traffic car `i` goes: its middle and turn.
+fun box_pose(Traffic* t, num i, Vec3* at, Quat* turn) {
+  Vec3 facing = vec3_splat(0);
+  t.pose(t.cars.get_ptr(i), at, &facing);
+  *at = *at + vec3(0, 0.8, 0);
+  *turn = quat_axis_angle(vec3(0, 1, 0), atan2_f32(0 - facing.z(), facing.x()));
+}
+
+impl TrafficStandIns {
+  // Stands the cars of `t` nearest any of `near`, within reach, in world
+  // `p`, moving with them over the `dt` seconds just stepped; a box is put
+  // straight where its car is when it takes one.
+  pub update(PhysicsEngine* p, Traffic* t, Vec<Vec3>* near, f32 dt) {
+    // The cars within reach, nearest first.
+    Vec<num> wanted;
+    wanted.init(16);
+    defer wanted.free();
+    Vec<f32> distance;
+    distance.init(t.cars.len());
+    defer distance.free();
+    num i = 0;
+    for i < t.cars.len() {
+      f32 d = 1000000;
+      if !t.cars.get(i).gone {
+        Vec3 at = vec3_splat(0);
+        Vec3 facing = vec3_splat(0);
+        t.pose(t.cars.get_ptr(i), &at, &facing);
+        for n : *near {
+          d = min(d, (at - n).length());
+        }
+        if d < TRAFFIC_REACH {
+          wanted.push(i);
+        }
+      }
+      distance.push(d);
+      i += 1;
+    }
+    Vec<f32>* by = &distance;
+    wanted.sort_by(fun(num a, num b) num {
+      ret by.get(a) < by.get(b) ? -1 : (by.get(a) > by.get(b) ? 1 : 0);
+    });
+    num kept = min(wanted.len(), self.boxes.len());
+    // A box keeps the car it stands for while that's still wanted.
+    num k = 0;
+    for k < self.boxes.len() {
+      num car = self.standing_for.get(k);
+      flag keep = false;
+      num j = 0;
+      for j < kept && car >= 0 {
+        if wanted.get(j) == car {
+          keep = true;
+          wanted.set(j, -1);
+        }
+        j += 1;
+      }
+      if !keep && car >= 0 {
+        self.standing_for.set(k, -1);
+        p.teleport(self.boxes.get(k), below(k), quat_identity());
+      }
+      k += 1;
+    }
+    // Free boxes take the wanted cars left.
+    i = 0;
+    k = 0;
+    for i < kept {
+      if wanted.get(i) >= 0 {
+        for k < self.boxes.len() && self.standing_for.get(k) >= 0 {
+          k += 1;
+        }
+        if k < self.boxes.len() {
+          self.standing_for.set(k, wanted.get(i));
+          Vec3 at = vec3_splat(0);
+          Quat turn = quat_identity();
+          box_pose(t, wanted.get(i), &at, &turn);
+          p.teleport(self.boxes.get(k), at, turn);
+        }
+      }
+      i += 1;
+    }
+    k = 0;
+    for k < self.boxes.len() {
+      num car = self.standing_for.get(k);
+      if car >= 0 {
+        Vec3 at = vec3_splat(0);
+        Quat turn = quat_identity();
+        box_pose(t, car, &at, &turn);
+        p.move_kinematic(self.boxes.get(k), at, turn, max(dt, 0.001));
+      }
+      k += 1;
+    }
+  }
+
+  // Takes the boxes out of `p`'s world.
+  pub free(PhysicsEngine* p) {
+    for b : self.boxes {
+      p.remove(b);
+    }
+    self.boxes.free();
+    self.standing_for.free();
+  }
+}
 
 pub compound CitySim {
   CityPlan plan;
