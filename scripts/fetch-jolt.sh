@@ -28,9 +28,16 @@ fi
 
 TMP="$(mktemp -d)"
 trap 'rm -rf "$TMP"' EXIT
-git init -q "$TMP/src"
+git -c init.defaultBranch=main init -q "$TMP/src"
 git -C "$TMP/src" fetch -q --depth 1 "$JOLTC_REPO" "$JOLTC_REV"
 git -C "$TMP/src" checkout -q FETCH_HEAD
+
+# Jolt's deterministic flags set both a precise floating-point model and
+# no contraction, which Clang reports as one overriding the other.
+QUIET=""
+if [ "$(uname -s)" = "Darwin" ]; then
+  QUIET="-DCMAKE_CXX_FLAGS=-Wno-overriding-option"
+fi
 
 # Jolt's GPU compute backends and their shader compilers aren't needed:
 # Whirlwind steps physics on the CPU. Built deterministic, with strict
@@ -39,7 +46,7 @@ git -C "$TMP/src" checkout -q FETCH_HEAD
 # quaternion products, turning bodies the wrong way.
 cmake -S "$TMP/src" -B "$TMP/build" -DCMAKE_BUILD_TYPE=Release \
   -DJPH_BUILD_SHARED=ON -DJPH_SAMPLES=OFF -DCROSS_PLATFORM_DETERMINISTIC=ON \
-  -DJPH_USE_DX12=OFF -DJPH_USE_VK=OFF -DJPH_USE_MTL=OFF >/dev/null
+  -DJPH_USE_DX12=OFF -DJPH_USE_VK=OFF -DJPH_USE_MTL=OFF $QUIET >/dev/null
 cmake --build "$TMP/build" --config Release --parallel --target joltc >/dev/null
 
 BUILT="$(find "$TMP/build" -name "$LIB" -type f | head -1)"
