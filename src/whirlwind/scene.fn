@@ -45,6 +45,13 @@
 // holds = "building"
 // storeys = 12
 // wall = "plaster"
+//
+// A world shared by many players may be split into regions, each served
+// by its own server, along lines across x and z:
+//
+// [regions]
+// x = [50]
+// z = [70]
 
 use vmath;
 use std.toml;
@@ -185,6 +192,10 @@ pub compound Scene {
   flag has_city;
   SceneCity city;
   Vec<SceneLot> lots;
+  // Where the world is cut into regions, each its own server's: lines at
+  // these x and these z, in rising order; none for one region.
+  Vec<f32> region_x;
+  Vec<f32> region_z;
   ScenePlayer player;
 }
 
@@ -222,6 +233,8 @@ pub fun scene_new(str name) Scene {
   s.has_city = false;
   s.city = SceneCity{seed = 7, size = 600, cars = 0, people = 0};
   s.lots.init(4);
+  s.region_x.init(2);
+  s.region_z.init(2);
   s.player = scene_player();
   ret s;
 }
@@ -417,6 +430,22 @@ impl Scene {
       }
       doc.add_array_table(t);
     }
+    if self.region_x.len() > 0 || self.region_z.len() > 0 {
+      TomlTable t = toml_table_init(owned("regions"));
+      Vec<TomlValue> xs;
+      xs.init(self.region_x.len());
+      for x : self.region_x {
+        xs.push(.Float(x as dec));
+      }
+      Vec<TomlValue> zs;
+      zs.init(self.region_z.len());
+      for z : self.region_z {
+        zs.push(.Float(z as dec));
+      }
+      t.set(owned("x"), toml_array(xs));
+      t.set(owned("z"), toml_array(zs));
+      doc.add_table(t);
+    }
     ScenePlayer p = self.player;
     TomlTable t = toml_table_init(owned("player"));
     if len(p.model) > 0 {
@@ -469,6 +498,8 @@ impl Scene {
     self.cars.free();
     self.tour.free();
     self.lots.free();
+    self.region_x.free();
+    self.region_z.free();
     self.player.gaits.free();
     self.player.gait_speeds.free();
   }
@@ -797,6 +828,18 @@ pub fun scene_parse(str text, str origin) Result<Scene, str> {
     }
     s.lots.push(l);
   }
+  let regions = doc.table("regions");
+  if regions.is_some() {
+    TomlTable t = regions.unwrap();
+    str bad = read_cuts(t, "x", &s.region_x);
+    if len(bad) == 0 {
+      bad = read_cuts(t, "z", &s.region_z);
+    }
+    if len(bad) > 0 {
+      s.free();
+      ret .Err(format("{str}: regions {str}", origin, bad));
+    }
+  }
   let player = doc.table("player");
   if player.is_some() {
     str bad = read_player(player.unwrap(), &s.player);
@@ -806,6 +849,31 @@ pub fun scene_parse(str text, str origin) Result<Scene, str> {
     }
   }
   ret .Ok(s);
+}
+
+// Reads the list of lines `t` gives as `key` into `out`; what's wrong
+// with it, or "".
+fun read_cuts(TomlTable t, str key, Vec<f32>* out) str {
+  let v = t.get(key);
+  if v.is_none() {
+    ret "";
+  }
+  let items = v.unwrap().as_array();
+  if items.is_none() {
+    ret format("{str} must be a list of numbers", key);
+  }
+  for item : items.unwrap() {
+    let n = item.as_num();
+    if n.is_none() {
+      ret format("{str} must be a list of numbers", key);
+    }
+    f32 at = n.unwrap() as f32;
+    if out.len() > 0 && at <= out.get(out.len() - 1) {
+      ret format("{str} must rise", key);
+    }
+    out.push(at);
+  }
+  ret "";
 }
 
 // Whether `name` is one of `names`.
@@ -1048,6 +1116,24 @@ test "a scene's city and its lots write as TOML and read back the same" {
   assert bad.is_err(), "expected a lot holding something unknown refused";
   let small = scene_parse("[city]\nsize = 20\n", "small.toml");
   assert small.is_err(), "expected a city too small refused";
+}
+
+test "a scene's region lines write as TOML and read back the same" {
+  Scene s = scene_new("regions");
+  defer s.free();
+  s.region_x.push(-20);
+  s.region_x.push(50.5);
+  s.region_z.push(70);
+  str text = s.to_toml();
+  defer free(text);
+  let back = scene_parse(text, "regions.toml");
+  assert back.is_ok(), "expected the scene to read back";
+  Scene r = back.unwrap();
+  defer r.free();
+  assert r.region_x.len() == 2 && r.region_x.get(0) == -20 && r.region_x.get(1) == 50.5, "expected the x lines kept";
+  assert r.region_z.len() == 1 && r.region_z.get(0) == 70, "expected the z line kept";
+  let falling = scene_parse("[regions]\nx = [10, 5]\n", "bad.toml");
+  assert falling.is_err(), "expected lines out of order refused";
 }
 
 test "a scene's parked cars write as TOML and read back the same" {
