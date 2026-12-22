@@ -1,0 +1,321 @@
+// A car on the physics port: a box of a body riding on four wheels, each
+// a ray cast down from under the body. Where a wheel meets the ground a
+// spring and damper hold the body up, and its tyre pushes along it, the
+// engine driving the front wheels and the brakes on all four, and grips
+// across it so the car turns rather than slides, never more than the load
+// on the tyre allows. The car is stepped before the world is, and works
+// on any physics engine behind the port.
+
+use vmath;
+use physics;
+use physics_host;
+use std.math;
+
+// How a car is built and drives. `half` is half its body each way, facing
+// +x with y up; its wheels are `wheel_radius`, `axle` ahead of and behind
+// its middle and `track` either side, hung `rest` below the body on
+// springs that bounce `bounce` times a second, half damped. The engine
+// pushes the car with `drive` newtons up to `top_speed` metres a second,
+// the brakes slow it with `brake`; the front wheels steer `max_steer`
+// radians at a standstill, less at speed; a tyre grips with `grip` times
+// its load.
+pub compound VehicleDesc {
+  Vec3 half;
+  f32 mass;
+  f32 wheel_radius;
+  f32 axle;
+  f32 track;
+  f32 rest;
+  f32 bounce;
+  f32 drive;
+  f32 brake;
+  f32 max_steer;
+  f32 grip;
+  f32 top_speed;
+}
+
+// A family car: 4.4 by 1.8 metres, 1,300 kilograms, about 50 metres a
+// second flat out.
+pub fun vehicle_desc() VehicleDesc {
+  ret VehicleDesc{
+    half = vec3(2.2, 0.45, 0.88),
+    mass = 1300,
+    wheel_radius = 0.33,
+    axle = 1.4,
+    track = 0.78,
+    rest = 0.35,
+    bounce = 1.8,
+    drive = 7000,
+    brake = 12000,
+    max_steer = 0.6,
+    grip = 1.1,
+    top_speed = 50
+  };
+}
+
+// How far under the body's middle a tyre's grip pushes it.
+const f32 LEVER_BELOW = 0.35;
+
+// How far under the body its wheels hang from, so a car leaning a little
+// doesn't find its own body under a wheel.
+const f32 MOUNT_BELOW = 0.12;
+
+// A car in the world: its body, how it's built, where its wheels are
+// steered and how far they've rolled, and, for each, how far its spring
+// reaches below the body and whether it touches the ground.
+pub compound Vehicle {
+  BodyId body;
+  VehicleDesc desc;
+  f32 steer;
+  f32[4] rolled;
+  f32[4] reach;
+  flag[4] grounded;
+}
+
+// A car built as `d` in `p`'s world at `at`, facing `yaw` radians round from +x
+// toward -z.
+pub fun vehicle_new(PhysicsEngine* p, VehicleDesc d, Vec3 at, f32 yaw) Vehicle {
+  BodyDesc body = body_desc(.Box(d.half), at, .Dynamic);
+  body.rotation = quat_axis_angle(vec3(0, 1, 0), yaw);
+  body.mass = d.mass;
+  body.friction = 0.4;
+  Vehicle c;
+  c.body = p.add(body);
+  c.desc = d;
+  c.steer = 0;
+  num k = 0;
+  for k < 4 {
+    c.rolled[k] = 0;
+    c.reach[k] = d.rest;
+    c.grounded[k] = false;
+    k += 1;
+  }
+  ret c;
+}
+
+impl Vehicle {
+  // Where wheel `k` hangs from under the body, in the body's own space:
+  // 0 front left, 1 front right, 2 rear left, 3 rear right.
+  mount(num k) Vec3 {
+    f32 along = k < 2 ? self.desc.axle : 0 - self.desc.axle;
+    f32 side = k % 2 == 0 ? 0 - self.desc.track : self.desc.track;
+    ret vec3(along, 0 - self.desc.half.y() - MOUNT_BELOW, side);
+  }
+
+  // The mass a push along `n` at `point` meets, the body's middle at
+  // `middle` and turned by `turn`: its own, less what it gives by turning,
+  // as a solid box of its size turns.
+  effective(Quat turn, Vec3 middle, Vec3 point, Vec3 n) f32 {
+    Quat back = turn.conjugate();
+    Vec3 lever = back.rotate(point - middle).cross(back.rotate(n));
+    Vec3 size = self.desc.half.scale(2);
+    f32 m = self.desc.mass;
+    f32 ix = m * (size.y() * size.y() + size.z() * size.z()) / 12;
+    f32 iy = m * (size.x() * size.x() + size.z() * size.z()) / 12;
+    f32 iz = m * (size.x() * size.x() + size.y() * size.y()) / 12;
+    f32 give = 1 / m + lever.x() * lever.x() / ix + lever.y() * lever.y() / iy +
+      lever.z() * lever.z() / iz;
+    ret 1 / give;
+  }
+
+  // The way the car faces, flat on the ground or not.
+  pub forward(PhysicsEngine* p) Vec3 {
+    ret p.rotation(self.body).rotate(vec3(1, 0, 0));
+  }
+
+  // How fast it goes along the way it faces, backward below zero.
+  pub speed(PhysicsEngine* p) f32 {
+    ret p.velocity(self.body).dot(self.forward(p));
+  }
+
+  // Drives the car `dt` seconds' worth before the world steps: `forward`
+  // from -1 to 1 on the accelerator, pressing back braking until it stops
+  // and then reversing; `right` from -1 to 1 on the wheel; `hand_brake`
+  // from 0 to 1 locks the rear wheels.
+  pub step(PhysicsEngine* p, f32 forward, f32 right, f32 hand_brake, f32 dt) {
+    VehicleDesc d = self.desc;
+    Vec3 at = p.position(self.body);
+    Quat turn = p.rotation(self.body);
+    Vec3 up = turn.rotate(vec3(0, 1, 0));
+    Vec3 ahead = turn.rotate(vec3(1, 0, 0));
+    Vec3 side = turn.rotate(vec3(0, 0, 1));
+    f32 speed = p.velocity(self.body).dot(ahead);
+    // Steering eases off with speed, as a driver's hands do.
+    f32 wanted = clamp(right, -1, 1) * d.max_steer / (1 + abs(speed) / 12);
+    self.steer += clamp(wanted - self.steer, -2.5 * dt, 2.5 * dt);
+    // Pressing against the way it rolls brakes; pressing either way from
+    // a standstill drives that way.
+    f32 throttle = 0;
+    f32 braking = 0;
+    if forward > 0 && speed > -1 || forward < 0 && speed < 1 {
+      throttle = forward;
+    } else {
+      braking = abs(forward);
+    }
+    if abs(speed) > d.top_speed {
+      throttle = 0;
+    }
+    // A quarter of the car on each spring.
+    f32 share = d.mass / 4;
+    f32 omega = 2 * 3.14159265 * d.bounce;
+    f32 stiffness = share * omega * omega;
+    f32 damping = 2 * 0.5 * sqrt_f32(stiffness * share);
+    f32 reach = d.rest + d.wheel_radius;
+    // Every wheel reads the ground and how the car moves over it before
+    // any pushes, so none sees another's push this step.
+    Vec3[4] tops;
+    Vec3[4] grounds;
+    f32[4] loads;
+    num touching = 0;
+    num k = 0;
+    for k < 4 {
+      Vec3 top = at + turn.rotate(self.mount(k));
+      tops[k] = top;
+      grounds[k] = top;
+      loads[k] = 0;
+      RayHit hit = p.raycast(top, up.scale(0 - reach));
+      if hit.hit && hit.body.id == self.body.id {
+        // Leaning far enough to find its own body: look on past it.
+        f32 past = hit.fraction * reach + 0.05;
+        RayHit beyond = p.raycast(top - up.scale(past), up.scale(past - reach));
+        hit = beyond;
+        hit.fraction = (past + beyond.fraction * (reach - past)) / reach;
+      }
+      self.grounded[k] = hit.hit;
+      if !hit.hit {
+        self.reach[k] = d.rest;
+        k += 1;
+        continue;
+      }
+      touching += 1;
+      f32 travel = hit.fraction * reach;
+      self.reach[k] = max(travel - d.wheel_radius, 0);
+      f32 squeezed = reach - travel;
+      f32 closing = p.point_velocity(self.body, top).dot(up);
+      loads[k] = max(stiffness * squeezed - damping * closing, 0);
+      grounds[k] = hit.point;
+      k += 1;
+    }
+    Vec3[4] alongs;
+    Vec3[4] acrosses;
+    f32[4] rolling;
+    f32[4] sliding;
+    k = 0;
+    for k < 4 {
+      Quat steered = quat_axis_angle(up, k < 2 ? 0 - self.steer : 0);
+      alongs[k] = steered.rotate(ahead);
+      acrosses[k] = steered.rotate(side);
+      rolling[k] = 0;
+      sliding[k] = 0;
+      if self.grounded[k] {
+        Vec3 moving = p.point_velocity(self.body, grounds[k]);
+        rolling[k] = moving.dot(alongs[k]);
+        sliding[k] = moving.dot(acrosses[k]);
+      }
+      k += 1;
+    }
+    k = 0;
+    for k < 4 {
+      self.rolled[k] += rolling[k] / d.wheel_radius * dt;
+      if !self.grounded[k] {
+        k += 1;
+        continue;
+      }
+      p.impulse_at(self.body, up.scale(loads[k] * dt), tops[k]);
+      // Pushed a little under the body's middle rather than at the ground,
+      // as a car whose weight sits low leans in a hard turn rather than
+      // tips.
+      f32 height = (at - grounds[k]).dot(up);
+      Vec3 lever = grounds[k] + up.scale(max(height - LEVER_BELOW, d.wheel_radius * 0.8));
+      // This wheel's share of stopping the car sliding sideways this step:
+      // the mass a push there meets, split among the wheels down.
+      f32 meets_across = self.effective(turn, at, lever, acrosses[k]) / (touching as f32);
+      f32 meets_along = self.effective(turn, at, lever, alongs[k]) / (touching as f32);
+      f32 grip_across = 0 - sliding[k] * meets_across;
+      // Along: the engine on the front wheels, the brakes on all four,
+      // the hand brake locking the rear, and a little rolling drag.
+      f32 push = k < 2 ? throttle * d.drive / 2 * dt : 0;
+      f32 stop = braking * d.brake / 4 * dt;
+      if k >= 2 {
+        stop += hand_brake * d.brake / 2 * dt;
+      }
+      f32 grip_along = push - clamp(rolling[k] * meets_along, 0 - stop, stop) -
+        rolling[k] * 15 * dt;
+      // Within what the load lets the tyre hold.
+      f32 most = d.grip * loads[k] * dt;
+      f32 asked = sqrt_f32(grip_along * grip_along + grip_across * grip_across);
+      if asked > most && asked > 0 {
+        grip_along = grip_along * most / asked;
+        grip_across = grip_across * most / asked;
+      }
+      p.impulse_at(self.body, alongs[k].scale(grip_along) + acrosses[k].scale(grip_across), lever);
+      k += 1;
+    }
+  }
+
+  // Where wheel `k` is, steered and rolled, for drawing a wheel standing
+  // along x with its axle along z.
+  pub wheel_place(PhysicsEngine* p, num k) Mat4 {
+    Quat turn = p.rotation(self.body);
+    Vec3 hub = p.position(self.body) +
+      turn.rotate(self.mount(k) - vec3(0, self.reach[k], 0));
+    Quat steered = turn * quat_axis_angle(vec3(0, 1, 0), k < 2 ? 0 - self.steer : 0);
+    Quat spun = steered * quat_axis_angle(vec3(0, 0, 1), 0 - self.rolled[k]);
+    ret mat4_trs(hub, spun, vec3_splat(1));
+  }
+
+  // Takes the car out of the world.
+  pub remove(PhysicsEngine* p) {
+    p.remove(self.body);
+  }
+}
+
+// Steps car `c` and the world `seconds` driving as asked.
+fun drive_for(PhysicsEngine* p, Vehicle* c, f32 forward, f32 right, f32 hand_brake, f32 seconds) {
+  num steps = (seconds * 60) as num;
+  num k = 0;
+  for k < steps {
+    c.step(p, forward, right, hand_brake, 1.0 / 60.0);
+    p.step(1.0 / 60.0);
+    k += 1;
+  }
+}
+
+test "a car stands on its wheels, drives off, turns, and brakes to a stop" {
+  PhysicsEngine p;
+  if len(physics_open(&p, 16)) > 0 {
+    ret;
+  }
+  defer physics_close(&p);
+  BodyDesc ground = body_desc(.Box(vec3(400, 1, 400)), vec3(0, -1, 0), .Static);
+  ground.friction = 1;
+  _ = p.add(ground);
+  Vehicle c = vehicle_new(&p, vehicle_desc(), vec3(0, 1.2, 0), 0);
+  drive_for(&p, &c, 0, 0, 0, 2);
+  f32 standing = p.position(c.body).y();
+  assert standing > 0.6 && standing < 1.4, "expected the car standing on its wheels";
+  assert c.grounded[0] && c.grounded[3], "expected its wheels on the ground";
+  assert p.rotation(c.body).rotate(vec3(0, 1, 0)).y() > 0.99, "expected it level at rest";
+  drive_for(&p, &c, 1, 0, 0, 5);
+  Vec3 at = p.position(c.body);
+  assert at.x() > 20 && abs(at.z()) < 2, "expected the car well down the road, straight on";
+  assert c.speed(&p) > 8, "expected it going at a fair pace";
+  assert p.rotation(c.body).rotate(vec3(0, 1, 0)).y() > 0.95, "expected it upright";
+  // Right of +x is +z.
+  drive_for(&p, &c, 0.5, 1, 0, 2);
+  assert p.position(c.body).z() > at.z() + 3, "expected it turned right";
+  assert p.rotation(c.body).rotate(vec3(0, 1, 0)).y() > 0.9, "expected it upright through the turn";
+  // Braked, it stops within four seconds.
+  num steps = 0;
+  for c.speed(&p) > 0.5 && steps < 240 {
+    drive_for(&p, &c, -1, 0, 0, 1.0 / 60.0);
+    steps += 1;
+  }
+  assert steps < 240, "expected it braked to a stop";
+  // Held back from a standstill, it reverses.
+  drive_for(&p, &c, -1, 0, 0, 2);
+  assert c.speed(&p) < -1, "expected it reversing";
+  Mat4 wheel = c.wheel_place(&p, 0);
+  Vec3 hub = wheel.transform_point(vec3(0, 0, 0));
+  assert hub.y() > 0.1 && hub.y() < 0.6, "expected the front wheel's hub at its height off the ground";
+}
