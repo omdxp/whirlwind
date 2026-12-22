@@ -210,45 +210,76 @@ impl CityLife {
 
   // Queues the cars and people near enough `eye` to see.
   pub draw(Vec3 eye) {
-    for c : self.traffic.cars {
-      Car car = c;
+    num i = 0;
+    for i < self.traffic.cars.len() {
       Vec3 at = vec3_splat(0);
       Vec3 facing = vec3_splat(0);
-      self.traffic.pose(&car, &at, &facing);
-      if (at - eye).length() > CARS_SEEN {
-        continue;
-      }
-      Quat turn = quat_axis_angle(vec3(0, 1, 0), atan2_f32(0 - facing.z(), facing.x()));
-      Mat4 place = mat4_trs(at, turn, vec3_splat(1));
-      self.r.draw_surface(self.body, place, car.color, 0.4, 0.35);
-      self.r.draw_surface(self.wheels, place, vec3(0.04, 0.04, 0.045), 0, 0.8);
+      self.traffic.pose(self.traffic.cars.get_ptr(i), &at, &facing);
+      self.draw_car(eye, i, at, facing);
+      i += 1;
     }
-    for w : self.crowd.people {
-      Pedestrian walker = w;
+    i = 0;
+    for i < self.crowd.people.len() {
+      Pedestrian* w = self.crowd.people.get_ptr(i);
       Vec3 at = vec3_splat(0);
       Vec3 facing = vec3_splat(0);
-      self.crowd.pose(&self.traffic.net, &walker, &at, &facing);
-      if (at - eye).length() > PEOPLE_SEEN {
-        continue;
-      }
-      f32 up = walker.crossing ? 0 : PAVEMENT_UP;
-      f32 tall = walker.height / 1.7;
-      Quat turn = quat_axis_angle(vec3(0, 1, 0), atan2_f32(0 - facing.z(), facing.x()));
-      self.r.draw_surface(
-        self.person,
-        mat4_trs(at + vec3(0, up + 0.71 * tall, 0), turn, vec3(1, tall, 1)),
-        walker.shirt,
-        0,
-        0.8
-      );
-      self.r.draw_surface(
-        self.head,
-        mat4_trs(at + vec3(0, up + 1.55 * tall, 0), turn, vec3_splat(1)),
-        vec3(0.62, 0.45, 0.36),
-        0,
-        0.6
-      );
+      self.crowd.pose(&self.traffic.net, w, &at, &facing);
+      self.draw_person(eye, i, at, facing, !w.crossing);
+      i += 1;
     }
+  }
+
+  // Queues the cars and people where a server sent them, `cars` and
+  // `people`, rather than where these would have moved them.
+  pub draw_shared(Vec3 eye, Vec<CityPose>* cars, Vec<CityPose>* people) {
+    for c : *cars {
+      if c.index < self.traffic.cars.len() {
+        self.draw_car(eye, c.index, c.at, c.facing);
+      }
+    }
+    for p : *people {
+      if p.index < self.crowd.people.len() {
+        self.draw_person(eye, p.index, p.at, p.facing, p.raised);
+      }
+    }
+  }
+
+  // Queues car `i`, standing at `at` facing `facing`, when it's near
+  // enough `eye` to see.
+  draw_car(Vec3 eye, num i, Vec3 at, Vec3 facing) {
+    if (at - eye).length() > CARS_SEEN {
+      ret;
+    }
+    Quat turn = quat_axis_angle(vec3(0, 1, 0), atan2_f32(0 - facing.z(), facing.x()));
+    Mat4 place = mat4_trs(at, turn, vec3_splat(1));
+    self.r.draw_surface(self.body, place, self.traffic.cars.get(i).color, 0.4, 0.35);
+    self.r.draw_surface(self.wheels, place, vec3(0.04, 0.04, 0.045), 0, 0.8);
+  }
+
+  // Queues walker `i`, standing at `at` facing `facing`, up on the
+  // pavement when `raised`, when they're near enough `eye` to see.
+  draw_person(Vec3 eye, num i, Vec3 at, Vec3 facing, flag raised) {
+    if (at - eye).length() > PEOPLE_SEEN {
+      ret;
+    }
+    Pedestrian walker = self.crowd.people.get(i);
+    f32 up = raised ? PAVEMENT_UP : 0;
+    f32 tall = walker.height / 1.7;
+    Quat turn = quat_axis_angle(vec3(0, 1, 0), atan2_f32(0 - facing.z(), facing.x()));
+    self.r.draw_surface(
+      self.person,
+      mat4_trs(at + vec3(0, up + 0.71 * tall, 0), turn, vec3(1, tall, 1)),
+      walker.shirt,
+      0,
+      0.8
+    );
+    self.r.draw_surface(
+      self.head,
+      mat4_trs(at + vec3(0, up + 1.55 * tall, 0), turn, vec3_splat(1)),
+      vec3(0.62, 0.45, 0.36),
+      0,
+      0.6
+    );
   }
 
   pub free() {

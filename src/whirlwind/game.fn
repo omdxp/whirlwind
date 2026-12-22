@@ -37,6 +37,8 @@ use scene3d_host;
 use watch;
 use files;
 use netgame;
+use city_sim;
+use traffic;
 use connection;
 use replication;
 use transport_sim;
@@ -185,6 +187,9 @@ pub compound Game {
   Vec3 drawn;
   Vec<SeenPlayer> seen;
   PlayerSlots slots;
+  // The city's cars and walkers as the servers sent them.
+  Vec<CityPose> cars_seen;
+  Vec<CityPose> people_seen;
   Vec<Animator*> others;
   Vec<f32> others_facing;
   // The window's host, for the GPU's pass times; whether the profiler is
@@ -580,9 +585,10 @@ impl Game {
     self.drawn = self.predicted.drawn_at(dt);
     self.player = self.predicted.walker;
     predicting.end();
-    ProfZone living = prof_zone("city");
-    self.city.live(dt, self.drawn, self.scene.player.radius, nil);
-    living.end();
+    // The city's cars and walkers move on the servers, the same for every
+    // player.
+    self.client.city_poses(CAR_ID, &self.cars_seen);
+    self.client.city_poses(PERSON_ID, &self.people_seen);
     ProfZone posing = prof_zone("animation");
     defer posing.end();
     if self.moves != nil {
@@ -799,7 +805,11 @@ impl Game {
     // The first frame waits for the city round the player, so it starts
     // in a city rather than among boxes.
     self.city.follow(feet, self.frames == 0);
-    self.city.draw(eye);
+    if self.online() {
+      self.city.draw_shared(eye, &self.cars_seen, &self.people_seen);
+    } else {
+      self.city.draw(eye);
+    }
     level.end();
     Vec3 heading = vec3(self.player.velocity.x(), 0, self.player.velocity.z());
     if heading.length() > 0.2 {
@@ -876,6 +886,8 @@ pub fun game_run(GameDesc* d, Gameplay play, RunOptions run) GameStats {
 fun open_net(Game* g, NetPlay net) str {
   g.seen.init(MAX_GAME_PLAYERS);
   g.slots = player_slots(MAX_GAME_PLAYERS);
+  g.cars_seen.init(64);
+  g.people_seen.init(64);
   NetConditions direct = NetConditions{latency = 0, jitter = 0, loss = 0};
   NetAddr at = NetAddr{ip = 0, port = 0};
   flag pinned = false;
@@ -964,6 +976,8 @@ fun close_net(Game* g) {
   g.others_facing.free();
   g.seen.free();
   g.slots.free();
+  g.cars_seen.free();
+  g.people_seen.free();
   if g.predicted != nil {
     g.predicted.close();
     free(g.predicted);

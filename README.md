@@ -177,7 +177,9 @@ shared by a server for each region. A player or crate crossing a line is
 handed to the next region's server, and each server keeps its
 neighbours' players and crates near the line as moving stand-ins. A host
 serves every region; `ww serve -region N -directory HOST:PORT` serves one,
-finding the others in the directory.
+finding the others in the directory. Played together, a city's cars and
+people move on the servers, each in its region's, so every player sees
+the same traffic, and it stops for all of them.
 
 `ww package` ships a game: it cooks the models, builds the game for
 release, and zips it into `dist/NAME-VERSION-OS-ARCH.zip`, one folder

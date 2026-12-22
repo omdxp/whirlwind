@@ -208,7 +208,9 @@ impl RoadNet {
 // A car: the lane it's on and how far along, how fast it goes and would
 // like to; the lane it takes at the next crossing, and while it turns
 // there, how far through the turn; its colour; and the steps it has
-// missed far from any viewer, and the time they held.
+// missed far from any viewer, and the time they held. Where servers share
+// the city, a car another server moves is `away`, kept for the cars
+// behind it to follow, and `gone` once nothing's said of it lately.
 pub compound Car {
   num lane;
   f32 s;
@@ -219,6 +221,17 @@ pub compound Car {
   f32 ts;
   Vec3 color;
   f32 owed;
+  flag away;
+  flag gone;
+}
+
+// Where a car or walker another program moves is drawn: which one, where
+// it stands, which way it faces, and whether it's up on the pavement.
+pub compound CityPose {
+  num index;
+  Vec3 at;
+  Vec3 facing;
+  flag raised;
 }
 
 // Something cars stop for: where it stands and how wide it is.
@@ -300,7 +313,9 @@ pub fun traffic_new(CityPlan* plan, num count, num seed) Traffic {
       turning = false,
       ts = 0,
       color = paint(t.rng.range(0, 7) as num),
-      owed = 0
+      owed = 0,
+      away = false,
+      gone = false
     };
     c.next = t.choose(lane);
     t.cars.push(c);
@@ -372,7 +387,9 @@ impl Traffic {
     self.order.clear();
     num i = 0;
     for i < self.cars.len() {
-      self.order.push(i);
+      if !self.cars.get(i).gone {
+        self.order.push(i);
+      }
       i += 1;
     }
     Vec<Car>* cars = &self.cars;
@@ -401,7 +418,7 @@ impl Traffic {
     self.turning.clear();
     k = 0;
     for k < self.cars.len() {
-      if self.cars.get(k).turning {
+      if self.cars.get(k).turning && !self.cars.get(k).gone {
         self.turning.push(k);
       }
       k += 1;
@@ -513,6 +530,10 @@ impl Traffic {
     for k < self.order.len() {
       num id = self.order.get(k);
       Car* c = self.cars.get_ptr(id);
+      if c.away {
+        k += 1;
+        continue;
+      }
       Vec3 at = vec3_splat(0);
       Vec3 facing = vec3_splat(0);
       self.pose(c, &at, &facing);

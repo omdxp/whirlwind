@@ -24,6 +24,8 @@ use replication;
 use transport_sim;
 use matchmaking;
 use regions;
+use city_sim;
+use traffic;
 use terrain;
 use cells;
 use ground;
@@ -66,6 +68,11 @@ pub const f32 STAND_IN_REACH = 6;
 pub const f64 STAND_IN_LASTS = 0.5;
 // Bytes a message of stand-ins may take, inside one packet.
 const num STAND_INS_ROOM = 1100;
+// How near a neighbour's region the city's cars and walkers must be for
+// the neighbour to be told where they are: as far as a car looks ahead,
+// and as far as walkers give way.
+const f32 CARS_TOLD = 60;
+const f32 PEOPLE_TOLD = 5;
 // How near a region a client's player must be for the client to connect
 // to it, and how far away before it lets go.
 pub const f32 REGION_REACH = 60;
@@ -101,7 +108,16 @@ pub enum Say {
   // A server to a neighbour: what it moves near the neighbour's region:
   // u16 players, each u32 number and its feet; u16 crates, each u32
   // place, where it is and its turn.
-  StandIns
+  StandIns,
+  // A server to a neighbour, reliably: a car of the city handed over, as
+  // `CitySim.write_car` writes it.
+  HandCar,
+  // A server to a neighbour, reliably: a walker handed over, as
+  // `CitySim.write_person` writes them.
+  HandPerson,
+  // A server to a neighbour: the cars and walkers it moves near the
+  // neighbour's region: u16 cars, then u16 walkers, each as handed over.
+  CityNear
 }
 
 // What a player asked to do for one step, numbered in the order asked.
@@ -279,10 +295,18 @@ pub compound GameServer {
   Vec<flag> moves_crate;
   Vec<f64> crate_seen;
   Vec<StandIn> stand_ins;
-  // Players handed over and taken in, and crates handed over.
+  // The city's cars and walkers this server moves, and the players they
+  // mind; nil when the scene's city has none.
+  CitySim* city;
+  Vec<Vec3> minding;
+  Vec<Obstacle> obstacles;
+  // Players handed over and taken in, and crates, cars and walkers
+  // handed over.
   num handed;
   num taken;
   num crates_handed;
+  num cars_handed;
+  num people_handed;
   num next_player;
   Rand rng;
   // On a scene's terrain, the ground streamed around every player, and
@@ -524,6 +548,23 @@ impl GameServer {
       self.take_crate(p, scene, level, r);
     } elif say == .StandIns {
       self.stand_ins_from(p, level, r);
+    } elif self.city != nil && say == .HandCar {
+      _ = self.city.read_car(r, true);
+    } elif self.city != nil && say == .HandPerson {
+      _ = self.city.read_person(r, true);
+    } elif self.city != nil && say == .CityNear {
+      num cars = r.get_u16();
+      num k = 0;
+      for k < cars && r.ok() {
+        _ = self.city.read_car(r, false);
+        k += 1;
+      }
+      num people = r.get_u16();
+      k = 0;
+      for k < people && r.ok() {
+        _ = self.city.read_person(r, false);
+        k += 1;
+      }
     }
   }
 
@@ -784,7 +825,32 @@ impl GameServer {
       }
       i += 1;
     }
+    if self.city != nil {
+      self.mind_players(p);
+      self.city.step(dt, &self.minding, &self.obstacles);
+    }
     p.step(dt);
+  }
+
+  // Every player near this region, for the city's cars to stop for and
+  // its walkers to step round: those this server moves, and those its
+  // neighbours move whose clients say where they are.
+  mind_players(PhysicsEngine* p) {
+    self.minding.clear();
+    self.obstacles.clear();
+    for pl : self.players {
+      if pl.placed {
+        Vec3 at = pl.walker.position(p);
+        self.minding.push(at);
+        self.obstacles.push(Obstacle{at = at, radius = self.body_radius});
+      }
+    }
+    for c : self.peers {
+      if c.role == .Player && c.located && self.player(c.player) == nil {
+        self.minding.push(c.at);
+        self.obstacles.push(Obstacle{at = c.at, radius = self.body_radius});
+      }
+    }
   }
 
   // The link to region `k`'s server when it's up, or nil.
@@ -853,6 +919,99 @@ impl GameServer {
       }
       i += 1;
     }
+    if self.city != nil {
+      self.migrate_city(w);
+    }
+  }
+
+  // Hands over every car and walker of the city gone far enough into
+  // another region.
+  migrate_city(ByteWriter* w) {
+    CitySim* c = self.city;
+    num i = 0;
+    for i < c.traffic.cars.len() {
+      if !c.traffic.cars.get(i).away {
+        Vec3 at = c.car_at(i);
+        RegionLink* l = self.link_to(self.regions.at(at.x(), at.z()));
+        if l != nil && self.regions.distance(self.region, at.x(), at.z()) > HANDOVER {
+          w.clear();
+          w.put_u8(Say.HandCar);
+          c.write_car(w, i);
+          _ = l.net.send_reliable(w.ptr() as raw*, w.len());
+          c.traffic.cars.get_ptr(i).away = true;
+          c.car_heard.set(i, monotonic_seconds());
+          self.rep.remove(CAR_ID + i);
+          self.cars_handed += 1;
+        }
+      }
+      i += 1;
+    }
+    i = 0;
+    for i < c.crowd.people.len() {
+      if !c.crowd.people.get(i).away {
+        Vec3 at = c.person_at(i);
+        RegionLink* l = self.link_to(self.regions.at(at.x(), at.z()));
+        if l != nil && self.regions.distance(self.region, at.x(), at.z()) > HANDOVER {
+          w.clear();
+          w.put_u8(Say.HandPerson);
+          c.write_person(w, i);
+          _ = l.net.send_reliable(w.ptr() as raw*, w.len());
+          c.crowd.people.get_ptr(i).away = true;
+          c.person_heard.set(i, monotonic_seconds());
+          self.rep.remove(PERSON_ID + i);
+          self.people_handed += 1;
+        }
+      }
+      i += 1;
+    }
+  }
+
+  // Tells the neighbour at `l`, of region `to`, where the cars and
+  // walkers this server moves near its region are, in as many messages as
+  // that takes.
+  city_near_out(RegionLink* l, num to, ByteWriter* w) {
+    CitySim* c = self.city;
+    num car = 0;
+    num person = 0;
+    num cars = c.traffic.cars.len();
+    num people = c.crowd.people.len();
+    for car < cars || person < people {
+      w.clear();
+      w.put_u8(Say.CityNear);
+      num count_at = w.len();
+      w.put_u16(0);
+      num n = 0;
+      for car < cars && w.len() + 40 < STAND_INS_ROOM {
+        if !c.traffic.cars.get(car).away {
+          Vec3 at = c.car_at(car);
+          if self.regions.distance(to, at.x(), at.z()) < CARS_TOLD {
+            c.write_car(w, car);
+            n += 1;
+          }
+        }
+        car += 1;
+      }
+      w.ptr()[count_at] = (n & 255) as u8;
+      w.ptr()[count_at + 1] = ((n >> 8) & 255) as u8;
+      count_at = w.len();
+      w.put_u16(0);
+      n = 0;
+      for car >= cars && person < people && w.len() + 40 < STAND_INS_ROOM {
+        if !c.crowd.people.get(person).away {
+          Vec3 at = c.person_at(person);
+          if self.regions.distance(to, at.x(), at.z()) < PEOPLE_TOLD {
+            c.write_person(w, person);
+            n += 1;
+          }
+        }
+        person += 1;
+      }
+      w.ptr()[count_at] = (n & 255) as u8;
+      w.ptr()[count_at + 1] = ((n >> 8) & 255) as u8;
+      if w.len() > 5 {
+        _ = l.net.send(w.ptr() as raw*, w.len());
+      }
+    }
   }
 
   // Tells each linked neighbour where what this server moves near its
@@ -904,6 +1063,9 @@ impl GameServer {
       w.ptr()[count_at + 1] = ((n >> 8) & 255) as u8;
       if w.len() > 5 {
         _ = l.net.send(w.ptr() as raw*, w.len());
+      }
+      if self.city != nil {
+        self.city_near_out(l, to, w);
       }
     }
     f64 now = monotonic_seconds();
@@ -964,6 +1126,27 @@ impl GameServer {
         self.rep.place(i, at);
       }
       i += 1;
+    }
+    if self.city != nil {
+      CitySim* c = self.city;
+      i = 0;
+      for i < c.traffic.cars.len() {
+        if !c.traffic.cars.get(i).away {
+          c.car_pose(w, i);
+          self.rep.set(CAR_ID + i, w.ptr() as raw*, w.len());
+          self.rep.place_within(CAR_ID + i, c.car_at(i), CARS_SENT);
+        }
+        i += 1;
+      }
+      i = 0;
+      for i < c.crowd.people.len() {
+        if !c.crowd.people.get(i).away {
+          c.person_pose(w, i);
+          self.rep.set(PERSON_ID + i, w.ptr() as raw*, w.len());
+          self.rep.place_within(PERSON_ID + i, c.person_at(i), PEOPLE_SENT);
+        }
+        i += 1;
+      }
     }
     self.rep.send(&self.net);
     self.stand_ins_out(p, level, w);
@@ -1081,6 +1264,34 @@ pub fun crates_agree(GameServer* server, GameClient* client, Vec<Block>* level, 
       *compared += 1;
     }
     i += 1;
+  }
+  ret true;
+}
+
+// True when every car and walker of the city that `client` is sent by
+// `server` agrees, byte for byte, with the server's; how many it compared
+// goes in `compared`.
+pub fun city_agrees(GameServer* server, GameClient* client, num* compared) flag {
+  ReplicationClient* view = client.view_of(server.region);
+  if view == nil || server.city == nil {
+    ret true;
+  }
+  num i = 0;
+  for i < view.count() {
+    Blob got = view.at(i);
+    i += 1;
+    if got.id < CAR_ID || got.id >= PERSON_ID + CITY_SPAN {
+      continue;
+    }
+    let theirs_now = server.rep.get(got.id);
+    if theirs_now.is_none() {
+      ret false;
+    }
+    Blob theirs = theirs_now.unwrap();
+    if theirs.len != got.len || memcmp(theirs.data, got.data, got.len) != 0 {
+      ret false;
+    }
+    *compared += 1;
   }
   ret true;
 }
@@ -1467,6 +1678,11 @@ pub fun game_server_open(
   server.handed = 0;
   server.taken = 0;
   server.crates_handed = 0;
+  server.cars_handed = 0;
+  server.people_handed = 0;
+  server.city = city_sim(scene, &server.regions, region);
+  server.minding.init(seats);
+  server.obstacles.init(seats);
   server.next_player = 0;
   server.rng = rand_init(seed * 31 + region + 1);
   server.terrain = nil;
@@ -1622,6 +1838,12 @@ impl GameServer {
     self.moves_crate.free();
     self.crate_seen.free();
     self.regions.free();
+    if self.city != nil {
+      self.city.free();
+      free(self.city);
+    }
+    self.minding.free();
+    self.obstacles.free();
     if self.ground != nil {
       self.ground.free();
       free(self.ground);
@@ -1951,6 +2173,49 @@ impl GameClient {
     }
   }
 
+  // Every car (`first` of `CAR_ID`) or walker (`PERSON_ID`) of the city
+  // each server sent, drawn between its snapshots around a moment
+  // `DRAW_BEHIND` in the past, each once.
+  pub city_poses(num first, Vec<CityPose>* out) {
+    out.clear();
+    for v : self.views {
+      Moment m = v.view.moment(TICK_SECONDS, DRAW_BEHIND);
+      num i = 0;
+      for i < v.view.count() {
+        num id = v.view.at(i).id;
+        i += 1;
+        if id < first || id >= first + CITY_SPAN {
+          continue;
+        }
+        num index = id - first;
+        flag seen = false;
+        for c : *out {
+          if c.index == index {
+            seen = true;
+          }
+        }
+        let a = v.view.get_at(m.older, id);
+        let b = v.view.get_at(m.newer, id);
+        if seen || a.is_none() && b.is_none() {
+          continue;
+        }
+        Blob from = a.is_some() ? a.unwrap() : b.unwrap();
+        Blob to = b.is_some() ? b.unwrap() : from;
+        CityPose pa = read_city_pose(from.data, from.len, index);
+        CityPose pb = read_city_pose(to.data, to.len, index);
+        Vec3 facing = pa.facing.lerp(pb.facing, m.t);
+        out.push(
+          CityPose{
+            index = index,
+            at = pa.at + (pb.at - pa.at).scale(m.t),
+            facing = facing.length() > 0.001 ? facing.normalize() : pb.facing,
+            raised = pb.raised
+          }
+        );
+      }
+    }
+  }
+
   // Crate `i` drawn between its snapshots, from whichever server moves
   // it; false when none sends it.
   pub crate(num i, Vec3* at, Quat* turn) flag {
@@ -2061,6 +2326,15 @@ impl WorldHost {
     num n = 0;
     for h : self.hosts {
       n += h.server.handed;
+    }
+    ret n;
+  }
+
+  // Cars and walkers of the city handed from one region to another.
+  pub city_handed() num {
+    num n = 0;
+    for h : self.hosts {
+      n += h.server.cars_handed + h.server.people_handed;
     }
     ret n;
   }

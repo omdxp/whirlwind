@@ -36,6 +36,8 @@ use ..whirlwind.level;
 use ..whirlwind.avatar;
 use ..whirlwind.netgame;
 use ..whirlwind.city_scene;
+use ..whirlwind.city_sim;
+use ..whirlwind.traffic;
 use std.net;
 use std.vec;
 use std.bytes;
@@ -78,6 +80,13 @@ pub compound NetWalkStats {
   num regions;
   num handed;
   num crates_handed;
+  // The city's cars and walkers: how many the servers moved, handed from
+  // one region to another, and the fewest any client was sent and agreed
+  // with the servers on; and the clients that agreed on all they were sent.
+  num city;
+  num city_handed;
+  num city_seen;
+  num city_agreed;
   str error;
 }
 
@@ -325,6 +334,10 @@ pub fun run_netwalk(num players, num frames, f64 latency, f64 loss, str scene_pa
     regions = 1,
     handed = 0,
     crates_handed = 0,
+    city = 0,
+    city_handed = 0,
+    city_seen = 0,
+    city_agreed = 0,
     error = ""
   };
   NetWalk* nw = malloc(sizeof(NetWalk));
@@ -375,6 +388,8 @@ pub fun run_netwalk(num players, num frames, f64 latency, f64 loss, str scene_pa
   stats.regions = nw.world.hosts.len();
   stats.handed = nw.world.handed();
   stats.crates_handed = nw.world.crates_handed();
+  stats.city_handed = nw.world.city_handed();
+  stats.city = nw.scene.has_city ? nw.scene.city.cars + nw.scene.city.people : 0;
   for h : nw.world.hosts {
     if h.server.ground != nil {
       stats.ground_cells = max(stats.ground_cells, h.server.most_cells);
@@ -395,6 +410,17 @@ pub fun run_netwalk(num players, num frames, f64 latency, f64 loss, str scene_pa
     if agrees && compared == stats.crates {
       stats.agreed += 1;
     }
+    flag city_agrees_all = true;
+    num city_compared = 0;
+    for h : nw.world.hosts {
+      if !city_agrees(&h.server, &b.client, &city_compared) {
+        city_agrees_all = false;
+      }
+    }
+    if city_agrees_all {
+      stats.city_agreed += 1;
+    }
+    stats.city_seen = i == 0 ? city_compared : min(stats.city_seen, city_compared);
     stats.reached += b.reached;
     i += 1;
   }
@@ -428,6 +454,10 @@ pub fun run_netwalk_window(
     regions = 1,
     handed = 0,
     crates_handed = 0,
+    city = 0,
+    city_handed = 0,
+    city_seen = 0,
+    city_agreed = 0,
     error = ""
   };
   NetWalk* nw = malloc(sizeof(NetWalk));
@@ -561,6 +591,15 @@ pub fun run_netwalk_window(
   num* drawn_frames = malloc(sizeof(num));
   defer free(drawn_frames);
   *drawn_frames = 0;
+  // Its cars and walkers as the servers sent them.
+  Vec<CityPose>* cars_seen = malloc(sizeof(Vec<CityPose>));
+  defer free(cars_seen);
+  cars_seen.init(64);
+  defer cars_seen.free();
+  Vec<CityPose>* people_seen = malloc(sizeof(Vec<CityPose>));
+  defer free(people_seen);
+  people_seen.init(64);
+  defer people_seen.free();
   Gfx gfx = host.gfx();
 
   let on_step = fun(f32 dt) {
@@ -581,7 +620,8 @@ pub fun run_netwalk_window(
     }
     predicted.reconcile(&me.client);
     *mine = predicted.drawn_at(dt);
-    city.live(dt, *mine, nw.scene.player.radius, nil);
+    me.client.city_poses(CAR_ID, cars_seen);
+    me.client.city_poses(PERSON_ID, people_seen);
     if !me.steered {
       // The camera swings round behind the way it walks.
       if predicted.ready {
@@ -654,7 +694,7 @@ pub fun run_netwalk_window(
       ground_view.draw();
     }
     city.follow(*mine, *drawn_frames == 0);
-    city.draw(eye);
+    city.draw_shared(eye, cars_seen, people_seen);
     *drawn_frames += 1;
     num k = 0;
     for b : nw.scene.boxes {
