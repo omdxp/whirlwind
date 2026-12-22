@@ -22,8 +22,10 @@ use std.c.mem;
 pub compound WalkStats {
   num frames;
   f64 seconds;
-  // How many of the tour's stops the walker reached on its own.
+  // How many of the tour's stops the walker reached on its own, and how
+  // far it drove.
   num reached;
+  f32 driven;
   Vec3 at;
   str error;
 }
@@ -43,7 +45,13 @@ compound Walk {
   f32 stuck;
   // The scene reload last seen, to start the tour again after one.
   num reloads;
+  // Whether it drives instead of walking: it gets into the nearest car,
+  // drives `DRIVE_FOR` metres down the road and stops there.
+  flag drive;
+  flag got_in;
 }
+
+const f32 DRIVE_FOR = 25;
 
 // Reads the rules from the loaded gameplay library; why it couldn't, or "".
 fun hot_rules(HotLibrary* gameplay, WalkRules* rules) str {
@@ -85,6 +93,19 @@ impl Walk as Gameplay {
     if c.wish.length() > 0 || c.jump || c.turn != 0 {
       self.steered = true;
     }
+    if self.drive && !self.steered {
+      if !self.got_in {
+        g.control.get_in = true;
+        self.got_in = true;
+        ret;
+      }
+      // Then the hand brake, so it stops rather than backs away.
+      flag there = g.distance_driven() >= DRIVE_FOR;
+      g.control.throttle = there ? 0 : 0.6;
+      g.control.steer = 0;
+      g.control.hand_brake = there;
+      ret;
+    }
     if self.steered || g.scene.tour.len() == 0 {
       ret;
     }
@@ -119,9 +140,9 @@ impl Walk as Gameplay {
   draw(Game* g) {
     str state = format(
       "{str}, {str}, {str}, {num} stops reached",
-      g.moves != nil ? g.moves.state_name() : "boxed",
-      g.player.grounded(g.physics) ? "on the ground" : "in the air",
-      self.steered ? "you steer" : "walking itself",
+      g.at_the_wheel() ? "at the wheel" : (g.moves != nil ? g.moves.state_name() : "boxed"),
+      g.at_the_wheel() || g.player.grounded(g.physics) ? "on the ground" : "in the air",
+      self.steered ? "you steer" : (g.at_the_wheel() ? "driving itself" : "walking itself"),
       self.reached
     );
     defer free(state);
@@ -138,18 +159,19 @@ impl Walk as Gameplay {
       defer free(build);
       g.note(build);
     } else {
-      g.note("WASD walks, arrows turn, space jumps, F3 profiles");
+      g.note("WASD walks, arrows turn, space jumps, E gets in a car and out, F3 profiles");
     }
   }
 }
 
 // Runs the scene as `run` says, `hot` playing it by the gameplay library,
 // reloaded when it's rebuilt.
-pub fun run_walk(RunOptions run, str scene_path, flag hot) WalkStats {
+pub fun run_walk(RunOptions run, str scene_path, flag hot, flag drive) WalkStats {
   WalkStats stats = WalkStats{
     frames = 0,
     seconds = 0,
     reached = 0,
+    driven = 0,
     at = vec3_splat(0),
     error = ""
   };
@@ -164,6 +186,8 @@ pub fun run_walk(RunOptions run, str scene_path, flag hot) WalkStats {
   walk.steered = false;
   walk.stuck = 0;
   walk.reloads = 0;
+  walk.drive = drive;
+  walk.got_in = false;
   walk_rules_fill(&walk.rules);
   if hot {
     str loaded_play = walk.gameplay.load();
@@ -184,5 +208,6 @@ pub fun run_walk(RunOptions run, str scene_path, flag hot) WalkStats {
   stats.at = ran.at;
   stats.error = ran.error;
   stats.reached = walk.reached;
+  stats.driven = ran.driven;
   ret stats;
 }
