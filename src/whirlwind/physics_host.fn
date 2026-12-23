@@ -208,3 +208,54 @@ test "a spinning body turns the way it spins, and rays find it where it stands" 
   assert p.raycast(tip + vec3(0, 5, 0), vec3(0, -10, 0)).hit, "expected a ray to find the bar's end";
   assert !p.raycast(mirror + vec3(0, 5, 0), vec3(0, -10, 0)).hit, "expected nothing where the bar's end would be turned the other way";
 }
+
+test "bodies meeting fast are reported as a hit, once, and a hull stands as the shape of its points" {
+  PhysicsEngine p;
+  if len(physics_open(&p, 16)) > 0 {
+    ret;
+  }
+  defer physics_close(&p);
+  BodyId ground = p.add(body_desc(.Box(vec3(10, 0.5, 10)), vec3(0, -0.5, 0), .Static));
+  // A cube built from its eight corners as a hull, dropped from a metre.
+  Vec3[8] corners;
+  num k = 0;
+  for k < 8 {
+    corners[k] = vec3(
+      k % 2 == 0 ? -0.25 : 0.25,
+      (k / 2) % 2 == 0 ? -0.25 : 0.25,
+      k / 4 == 0 ? -0.25 : 0.25
+    );
+    k += 1;
+  }
+  BodyId cube = p.add(body_desc(.Hull(&corners[0], 8), vec3(0, 1.25, 0), .Dynamic));
+  Vec<Hit> hits;
+  hits.init(4);
+  defer hits.free();
+  num landed = 0;
+  f32 fastest = 0;
+  num i = 0;
+  for i < 120 {
+    p.step(1.0 / 60.0);
+    p.hits(&hits);
+    for h : hits {
+      flag ours = (h.a.id == cube.id && h.b.id == ground.id) ||
+        (h.a.id == ground.id && h.b.id == cube.id);
+      if ours {
+        landed += 1;
+        fastest = max(fastest, h.speed);
+      }
+    }
+    i += 1;
+  }
+  assert landed == 1, format("expected the landing reported once, not {num} times", landed);
+  // From a metre up it lands at about 4.4 metres a second.
+  assert fastest > 3.5 && fastest < 5, format(
+    "expected it landing about 4.4 m/s, got {f32}",
+    fastest
+  );
+  f32 resting = p.position(cube).y();
+  assert resting > 0.2 && resting < 0.3, format(
+    "expected the hull resting a quarter metre up, at {f32}",
+    resting
+  );
+}
