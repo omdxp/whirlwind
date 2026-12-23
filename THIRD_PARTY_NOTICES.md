@@ -68,6 +68,14 @@ of five surfaces from [ambientCG](https://ambientcg.com): Bricks076C,
 Concrete034, Plaster001, Asphalt026C and PavingStones138, by Lennart
 Demes, under [CC0 1.0](https://creativecommons.org/publicdomain/zero/1.0/legalcode).
 
+### Coast Rocks 05
+
+`assets/models/coast-rocks/` holds the glTF of
+[Coast Rocks 05](https://polyhaven.com/a/coast_rocks_05), a photogrammetry
+scan by Rob Tuytel, from Poly Haven, and `scripts/fetch-assets.sh`
+downloads its buffer and 2K textures, unchanged, from Poly Haven, under
+[CC0 1.0](https://creativecommons.org/publicdomain/zero/1.0/legalcode).
+
 ### Atkinson Hyperlegible
 
 `assets/fonts/atkinson/` holds the Atkinson Hyperlegible typeface,
