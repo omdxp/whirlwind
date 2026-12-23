@@ -154,7 +154,12 @@ A scene can also grow a city from a seed (`[city]` with `seed` and
 streamed in around the player, with `cars` driving it and `people`
 walking it, who stop for and step round the player. A `[[car]]` parks a
 car the player can get into and drive. Each `[[lot]]` edits what a lot holds by
-hand, a building of so many storeys and walls, a park, or nothing.
+hand, a building of so many storeys and walls, a park, or nothing. A
+`[[box]]` with `breaks = N` is cut into N convex pieces ahead of time and
+breaks into them when something hits it faster than its `strength`, each
+piece flying off as its own body; played together, the servers break
+things and every player sees the same pieces. The city has a concrete
+barrier across the parked car's lane.
 
 The player is a model with clips blended by speed, or, with `motion =
 "assets/mocap/100style"` in `[player]`, a plain body moved by motion

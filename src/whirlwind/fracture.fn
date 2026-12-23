@@ -1,0 +1,274 @@
+// Something solid cut into the pieces it breaks into: a box split into
+// Voronoi cells around points scattered inside it, the same points for
+// the same seed, so every program cuts it alike. Each piece is the part
+// of the box nearer its own point than any other, found by cutting the
+// box with the plane halfway to every other point; that keeps each piece
+// convex, so physics takes it as a hull.
+
+use vmath;
+use mesh;
+use std.vec;
+use std.math;
+use std.rand;
+
+// One piece: where its middle sits in the box's own frame, its corners
+// about that middle, its triangles about it too, and how much of the box
+// it is.
+pub compound Piece {
+  Vec3 middle;
+  Vec<Vec3> corners;
+  MeshData mesh;
+  f32 volume;
+}
+
+// A convex solid as its faces, each a loop of corners wound
+// counter-clockwise seen from outside.
+compound Solid {
+  Vec<Vec<Vec3>> faces;
+}
+
+fun solid_free(Solid* s) {
+  for f : s.faces {
+    Vec<Vec3> copy = f;
+    copy.free();
+  }
+  s.faces.free();
+}
+
+// The box `half` each way about the origin, as a solid.
+fun box_solid(Vec3 half) Solid {
+  Solid s;
+  s.faces.init(6);
+  f32 x = half.x();
+  f32 y = half.y();
+  f32 z = half.z();
+  Vec3[8] c = [
+    vec3(0 - x, 0 - y, 0 - z),
+    vec3(x, 0 - y, 0 - z),
+    vec3(x, y, 0 - z),
+    vec3(0 - x, y, 0 - z),
+    vec3(0 - x, 0 - y, z),
+    vec3(x, 0 - y, z),
+    vec3(x, y, z),
+    vec3(0 - x, y, z)
+  ];
+  num[24] loops = [0, 3, 2, 1, 4, 5, 6, 7, 0, 1, 5, 4, 2, 3, 7, 6, 0, 4, 7, 3, 1, 2, 6, 5];
+  num f = 0;
+  for f < 6 {
+    Vec<Vec3> face;
+    face.init(4);
+    num k = 0;
+    for k < 4 {
+      face.push(c[loops[f * 4 + k]]);
+      k += 1;
+    }
+    s.faces.push(face);
+    f += 1;
+  }
+  ret s;
+}
+
+// What's left of `s` on the side of the plane through `at` facing away
+// from `n`, the cut closed with a face of its own.
+fun cut(Solid* s, Vec3 at, Vec3 n) Solid {
+  Solid out;
+  out.faces.init(s.faces.len() + 1);
+  // The new corners the cut makes, to close it with.
+  Vec<Vec3> rim;
+  rim.init(16);
+  defer rim.free();
+  for face : s.faces {
+    Vec<Vec3> kept;
+    kept.init(face.len() + 2);
+    num k = 0;
+    for k < face.len() {
+      Vec3 a = face.get(k);
+      Vec3 b = face.get((k + 1) % face.len());
+      f32 da = (a - at).dot(n);
+      f32 db = (b - at).dot(n);
+      if da <= 0 {
+        kept.push(a);
+      }
+      if (da < 0 && db > 0) || (da > 0 && db < 0) {
+        Vec3 crossing = a + (b - a).scale(da / (da - db));
+        kept.push(crossing);
+        rim.push(crossing);
+      }
+      k += 1;
+    }
+    if kept.len() >= 3 {
+      out.faces.push(kept);
+    } else {
+      kept.free();
+    }
+  }
+  if rim.len() >= 3 {
+    // The cut's face: its corners in order round the plane's normal.
+    Vec3 middle = vec3_splat(0);
+    for p : rim {
+      middle = middle + p;
+    }
+    middle = middle.scale(1 / (rim.len() as f32));
+    Vec3 u = (rim.get(0) - middle).normalize();
+    Vec3 v = n.cross(u);
+    rim.sort_by(fun(Vec3 a, Vec3 b) num {
+      f32 aa = atan2_f32((a - middle).dot(v), (a - middle).dot(u));
+      f32 ab = atan2_f32((b - middle).dot(v), (b - middle).dot(u));
+      ret aa < ab ? -1 : (aa > ab ? 1 : 0);
+    });
+    Vec<Vec3> cap;
+    cap.init(rim.len());
+    for p : rim {
+      // Each crossing is found twice, once from each face it lies on.
+      if cap.len() == 0 || (cap.get(cap.len() - 1) - p).length() > 0.00001 {
+        cap.push(p);
+      }
+    }
+    if cap.len() > 1 && (cap.get(0) - cap.get(cap.len() - 1)).length() <= 0.00001 {
+      _ = cap.pop();
+    }
+    if cap.len() >= 3 {
+      out.faces.push(cap);
+    } else {
+      cap.free();
+    }
+  }
+  ret out;
+}
+
+// The pieces a box `half` each way about the origin breaks into: `count`
+// of them around points scattered by `seed`.
+pub fun fracture(Vec3 half, num count, num seed) Vec<Piece> {
+  Rand rng = rand_init(seed * 7919 + 17);
+  Vec<Vec3> points;
+  points.init(count);
+  defer points.free();
+  num i = 0;
+  for i < count {
+    points.push(
+      vec3(
+        ((rng.range(-1000, 1000) as f32) / 1000) * half.x() * 0.95,
+        ((rng.range(-1000, 1000) as f32) / 1000) * half.y() * 0.95,
+        ((rng.range(-1000, 1000) as f32) / 1000) * half.z() * 0.95
+      )
+    );
+    i += 1;
+  }
+  Vec<Piece> pieces;
+  pieces.init(count);
+  i = 0;
+  for i < count {
+    Solid cell = box_solid(half);
+    num j = 0;
+    for j < count {
+      if j != i && (points.get(j) - points.get(i)).length() > 0.00001 {
+        Vec3 n = (points.get(j) - points.get(i)).normalize();
+        Solid smaller = cut(&cell, (points.get(i) + points.get(j)).scale(0.5), n);
+        solid_free(&cell);
+        cell = smaller;
+      }
+      j += 1;
+    }
+    if cell.faces.len() >= 4 {
+      pieces.push(piece_of(&cell));
+    }
+    solid_free(&cell);
+    i += 1;
+  }
+  ret pieces;
+}
+
+// Solid `s` as a piece: its corners, triangles and volume about the
+// middle of its mass.
+fun piece_of(Solid* s) Piece {
+  // Its volume and middle, from the tetrahedra its triangles make with a
+  // point inside it.
+  Vec3 inside = vec3_splat(0);
+  num n = 0;
+  for face : s.faces {
+    for p : face {
+      inside = inside + p;
+      n += 1;
+    }
+  }
+  inside = inside.scale(1 / (n as f32));
+  f32 volume = 0;
+  Vec3 weighted = vec3_splat(0);
+  for face : s.faces {
+    num k = 1;
+    for k + 1 < face.len() {
+      Vec3 a = face.get(0);
+      Vec3 b = face.get(k);
+      Vec3 c = face.get(k + 1);
+      f32 v = abs((a - inside).dot((b - inside).cross(c - inside))) / 6;
+      volume += v;
+      weighted = weighted + (a + b + c + inside).scale(v / 4);
+      k += 1;
+    }
+  }
+  Vec3 middle = volume > 0 ? weighted.scale(1 / volume) : inside;
+  Piece piece;
+  piece.middle = middle;
+  piece.volume = volume;
+  piece.corners.init(n);
+  piece.mesh = mesh_new();
+  for face : s.faces {
+    // Flat faces: each its own corners, with its own normal.
+    Vec3 normal = (face.get(1) - face.get(0)).cross(face.get(2) - face.get(0)).normalize();
+    u32 first = piece.mesh.vertex_count() as u32;
+    for p : face {
+      flag known = false;
+      for c : piece.corners {
+        if (c - (p - middle)).length() < 0.00001 {
+          known = true;
+        }
+      }
+      if !known {
+        piece.corners.push(p - middle);
+      }
+      _ = piece.mesh.vertex(p - middle, normal, 0, 0);
+    }
+    num k = 1;
+    for k + 1 < face.len() {
+      piece.mesh.triangle(first, first + k as u32, first + (k + 1) as u32);
+      k += 1;
+    }
+  }
+  ret piece;
+}
+
+// Lets go of `pieces` and what each holds.
+pub fun pieces_free(Vec<Piece>* pieces) {
+  for p : *pieces {
+    Piece copy = p;
+    copy.corners.free();
+    copy.mesh.free();
+  }
+  pieces.free();
+}
+
+test "a box breaks into pieces that fill it, each inside it and its own" {
+  Vec3 half = vec3(1, 0.5, 0.25);
+  Vec<Piece> pieces = fracture(half, 12, 3);
+  defer pieces_free(&pieces);
+  assert pieces.len() == 12, format("expected a piece a point, got {num}", pieces.len());
+  f32 total = 0;
+  for p : pieces {
+    total += p.volume;
+    assert p.corners.len() >= 4 && p.mesh.indices.len() >= 12, "expected each piece a solid";
+    for c : p.corners {
+      Vec3 at = c + p.middle;
+      assert abs(at.x()) <= 1.0001 && abs(at.y()) <= 0.5001 && abs(at.z()) <= 0.2501, "expected every corner inside the box";
+    }
+  }
+  f32 whole = 8 * half.x() * half.y() * half.z();
+  assert abs(total - whole) < whole * 0.001, format(
+    "expected the pieces to fill the box, {f32} of {f32}",
+    total,
+    whole
+  );
+  // The same seed cuts it the same way.
+  Vec<Piece> again = fracture(half, 12, 3);
+  defer pieces_free(&again);
+  assert (again.get(5).middle - pieces.get(5).middle).length() < 0.00001, "expected the same pieces for the same seed";
+}

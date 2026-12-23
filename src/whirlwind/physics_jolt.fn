@@ -32,6 +32,59 @@ pub compound JoltPhysics {
   JPH_NarrowPhaseQuery* query;
   // What `CharacterId`s index, nil once removed.
   Vec<JoltCharacter> characters;
+  // The hits Jolt reports as it steps, from its own threads.
+  JPH_ContactListener* listener;
+  JoltHits* hits;
+}
+
+// Hits gathered while a world steps, under a lock: Jolt reports them from
+// the threads it steps on.
+compound JoltHits {
+  Mutex lock;
+  Vec<Hit> found;
+}
+
+// What Jolt calls as bodies meet: the same for every world, each telling
+// it its own `JoltHits`. Jolt keeps a pointer to it, so it lives here.
+JPH_ContactListener_Procs jolt_contacts;
+
+// Notes a hit when two bodies start to touch closing fast enough.
+fun jolt_contact_added(
+  raw* user,
+  JPH_Body* a,
+  JPH_Body* b,
+  JPH_ContactManifold* manifold,
+  JPH_ContactSettings* settings
+) {
+  _ = settings;
+  Jolt* j = jolt_shared;
+  JPH_Vec3 va = JPH_Vec3{x = 0, y = 0, z = 0};
+  JPH_Vec3 vb = JPH_Vec3{x = 0, y = 0, z = 0};
+  JPH_Vec3 n = JPH_Vec3{x = 0, y = 0, z = 0};
+  j.Body_GetLinearVelocity(a, &va);
+  j.Body_GetLinearVelocity(b, &vb);
+  j.ContactManifold_GetWorldSpaceNormal(manifold, &n);
+  Vec3 normal = from_jolt(n);
+  f32 speed = abs((from_jolt(va) - from_jolt(vb)).dot(normal));
+  if speed < HIT_SPEED {
+    ret;
+  }
+  JPH_RVec3 p = JPH_Vec3{x = 0, y = 0, z = 0};
+  if j.ContactManifold_GetPointCount(manifold) > 0 {
+    j.ContactManifold_GetWorldSpaceContactPointOn1(manifold, 0, &p);
+  }
+  JoltHits* hits = user as JoltHits*;
+  _ = hits.lock.lock();
+  hits.found.push(
+    Hit{
+      a = BodyId{id = j.Body_GetID(a)},
+      b = BodyId{id = j.Body_GetID(b)},
+      point = from_jolt(p),
+      normal = normal,
+      speed = speed
+    }
+  );
+  _ = hits.lock.unlock();
 }
 
 compound JoltCharacter {
@@ -107,6 +160,10 @@ fun jolt_start() str {
       jolt_close(jolt_shared);
       jolt_shared = nil;
       jolt_failed = "Jolt failed to start";
+    } else {
+      memset(&jolt_contacts, 0, sizeof(JPH_ContactListener_Procs));
+      jolt_contacts.OnContactAdded = jolt_contact_added;
+      jolt_shared.ContactListener_SetProcs(&jolt_contacts);
     }
     jolt_started.finish();
   }
@@ -153,6 +210,12 @@ pub fun jolt_physics_open(JoltPhysics* out, num max_bodies) str {
   out.bodies = j.PhysicsSystem_GetBodyInterface(out.system);
   out.query = j.PhysicsSystem_GetNarrowPhaseQuery(out.system);
   out.characters.init(4);
+  out.hits = malloc(sizeof(JoltHits));
+  out.hits.lock = mutex_new();
+  _ = out.hits.lock.init();
+  out.hits.found.init(16);
+  out.listener = j.ContactListener_Create(out.hits as raw*);
+  j.PhysicsSystem_SetContactListener(out.system, out.listener);
   ret "";
 }
 
@@ -175,6 +238,9 @@ pub fun jolt_physics_close(JoltPhysics* p) {
   _ = jolt_worlds_lock.unlock();
   j.JobSystem_Destroy(p.jobs);
   j.TempAllocator_Destroy(p.scratch);
+  j.ContactListener_Destroy(p.listener);
+  p.hits.found.free();
+  free(p.hits);
   p.jolt = nil;
 }
 
@@ -190,6 +256,22 @@ impl JoltPhysics as Physics {
       .Sphere(radius) -> { collision_shape = j.SphereShape_Create(radius); }
       .Capsule(half_height, radius) -> {
         collision_shape = j.CapsuleShape_Create(half_height, radius);
+      }
+      .Hull(points, count) -> {
+        JPH_Vec3* copied = malloc(max(count, 1) * sizeof(JPH_Vec3));
+        num k = 0;
+        for k < count {
+          copied[k] = to_jolt(points[k]);
+          k += 1;
+        }
+        JPH_ConvexHullShapeSettings* settings = j.ConvexHullShapeSettings_Create(
+          copied,
+          count as u32,
+          JPH_DEFAULT_CONVEX_RADIUS
+        );
+        collision_shape = j.ConvexHullShapeSettings_CreateShape(settings) as JPH_Shape*;
+        j.ShapeSettings_Destroy(settings as JPH_ShapeSettings*);
+        free(copied);
       }
       .Heightfield(h) -> {
         JPH_Vec3 offset = JPH_Vec3{x = 0, y = 0, z = 0};
@@ -249,6 +331,16 @@ impl JoltPhysics as Physics {
 
   pub remove(BodyId body) {
     self.jolt.BodyInterface_RemoveAndDestroyBody(self.bodies, body.id);
+  }
+
+  pub hits(Vec<Hit>* out) {
+    out.clear();
+    _ = self.hits.lock.lock();
+    for h : self.hits.found {
+      out.push(h);
+    }
+    self.hits.found.clear();
+    _ = self.hits.lock.unlock();
   }
 
   pub step(f32 dt) {

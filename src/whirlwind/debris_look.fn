@@ -1,0 +1,124 @@
+// A level's breakables as they're drawn: a mesh for each piece uploaded
+// once, the pieces drawn where physics has them in a game played alone,
+// or where the servers sent them played together. A broken box is no
+// longer drawn whole: the caller asks which.
+
+use vmath;
+use physics;
+use physics_host;
+use scene;
+use fracture;
+use destruction;
+use netgame;
+use scene3d;
+use scene3d_host;
+use std.vec;
+
+pub compound DebrisLook {
+  SceneRenderer* r;
+  // The breakables, broken in this program's own world when played
+  // alone, and a mesh for each of their pieces, in order.
+  Breakables breaks;
+  Vec<MeshId> meshes;
+  Vec<flag> uploaded;
+}
+
+// The breakables of `s`, their pieces' meshes uploaded through `r`.
+pub fun debris_look(SceneRenderer* r, Scene* s) DebrisLook {
+  DebrisLook d;
+  d.r = r;
+  d.breaks = breakables(s);
+  d.meshes.init(16);
+  d.uploaded.init(16);
+  for item : d.breaks.items {
+    for piece : item.pieces {
+      Piece copy = piece;
+      let up = r.upload_mesh(&copy.mesh);
+      d.meshes.push(up.is_ok() ? up.unwrap() : MeshId{id = 0});
+      d.uploaded.push(up.is_ok());
+    }
+  }
+  ret d;
+}
+
+impl DebrisLook {
+  // Which breakable box `box` of the scene is, by its place among them,
+  // or -1 for one that doesn't break.
+  pub item_of(num box) num {
+    num i = 0;
+    for i < self.breaks.items.len() {
+      if self.breaks.items.get(i).block == box {
+        ret i;
+      }
+      i += 1;
+    }
+    ret -1;
+  }
+
+  // Draws one piece, mesh `mesh`, at `at` turned `turn`, as box `box`
+  // looks.
+  piece(Scene* s, num box, num mesh, Vec3 at, Quat turn) {
+    if !self.uploaded.get(mesh) {
+      ret;
+    }
+    SceneBox look = s.boxes.get(box);
+    self.r.draw_surface(
+      self.meshes.get(mesh),
+      mat4_trs(at, turn, vec3_splat(1)),
+      look.color,
+      look.metallic,
+      look.roughness
+    );
+  }
+
+  // Draws the pieces of what broke in `p`'s world.
+  pub draw(Scene* s, PhysicsEngine* p) {
+    num first = 0;
+    for item : self.breaks.items {
+      num k = 0;
+      for k < item.bodies.len() {
+        BodyId body = item.bodies.get(k);
+        self.piece(s, item.block, first + k, p.position(body), p.rotation(body));
+        k += 1;
+      }
+      first += item.pieces.len();
+    }
+  }
+
+  // Draws the pieces of what broke as the servers `c` hears from sent
+  // them.
+  pub draw_shared(Scene* s, GameClient* c) {
+    num first = 0;
+    num i = 0;
+    for i < self.breaks.items.len() {
+      Breakable item = self.breaks.items.get(i);
+      if c.broken(i) {
+        num k = 0;
+        for k < item.pieces.len() {
+          Vec3 at = vec3_splat(0);
+          Quat turn = quat_identity();
+          if c.piece(i, k, &at, &turn) {
+            self.piece(s, item.block, first + k, at, turn);
+          }
+          k += 1;
+        }
+      }
+      first += item.pieces.len();
+      i += 1;
+    }
+  }
+
+  // Takes any pieces out of `p`'s world and lets go of the meshes.
+  pub free(PhysicsEngine* p) {
+    self.breaks.free(p);
+    num i = 0;
+    for i < self.meshes.len() {
+      if self.uploaded.get(i) {
+        self.r.unload_mesh(self.meshes.get(i));
+      }
+      i += 1;
+    }
+    self.meshes.free();
+    self.uploaded.free();
+  }
+}

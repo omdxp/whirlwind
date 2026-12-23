@@ -27,6 +27,7 @@ use regions;
 use city_sim;
 use traffic;
 use vehicle;
+use destruction;
 use terrain;
 use cells;
 use ground;
@@ -51,6 +52,11 @@ pub const f64 STEP_SECONDS = 1.0 / 60.0;
 // in the scene.
 pub const num PLAYER_ID = 100000;
 pub const num RIDE_ID = 200000;
+// The scene's breakables: whether each has broken, by its place among
+// them, and each piece of one that has, `PIECES_EACH` ids a breakable.
+pub const num BROKEN_ID = 290000;
+pub const num PIECE_ID = 300000;
+pub const num PIECES_EACH = 64;
 // On a scene's terrain: how far around each player the server keeps the
 // ground in its physics world, and how finely; a client keeps its own
 // player's the same way, so it predicts where the server will hold it.
@@ -127,7 +133,10 @@ pub enum Say {
   // A server to a neighbour, reliably: one of the scene's cars handed
   // over: u16 its place in the scene, then its state and driver as
   // players are sent them.
-  HandRide
+  HandRide,
+  // A server to a neighbour, reliably: u16 a breakable, by its place among
+  // the scene's, broke here; this server moves its pieces.
+  Broke
 }
 
 // What a player asked to do for one step, numbered in the order asked:
@@ -415,6 +424,10 @@ pub compound GameServer {
   // The scene's cars, by their place in the scene.
   Vec<Ride> rides;
   num rides_handed;
+  // The scene's breakables, and whether each one's breaking is told to
+  // the neighbours yet, by their place among them.
+  Breakables breaks;
+  Vec<flag> told;
   // The city's cars and walkers this server moves, the traffic nearest
   // the players standing in its world, and the players they mind; nil when
   // the scene's city has none.
@@ -687,6 +700,12 @@ impl GameServer {
       self.stand_ins_from(p, level, r);
     } elif say == .HandRide {
       self.take_ride(p, r);
+    } elif say == .Broke {
+      num i = r.get_u16();
+      if r.ok() && i < self.breaks.items.len() {
+        self.breaks.broke_elsewhere(p, level, i);
+        self.told.set(i, true);
+      }
     } elif self.city != nil && say == .HandCar {
       _ = self.city.read_car(r, true);
     } elif self.city != nil && say == .HandPerson {
@@ -1469,6 +1488,33 @@ impl GameServer {
       }
       j += 1;
     }
+    // What's broken, for every client, and the pieces this server moves.
+    j = 0;
+    for j < self.breaks.items.len() {
+      Breakable* item = self.breaks.items.get_ptr(j);
+      if item.broken {
+        u8[1] mark = [1];
+        self.rep.set(BROKEN_ID + j, &mark[0] as raw*, 1);
+        num k = 0;
+        for k < min(item.bodies.len(), PIECES_EACH) {
+          BodyId body = item.bodies.get(k);
+          Vec3 at = p.position(body);
+          w.clear();
+          put_vec3(w, at);
+          put_quat(w, p.rotation(body));
+          num id = PIECE_ID + j * PIECES_EACH + k;
+          self.rep.set(id, w.ptr() as raw*, w.len());
+          self.rep.place(id, at);
+          k += 1;
+        }
+        // Pieces let go of leave the snapshots too.
+        for k < min(item.pieces.len(), PIECES_EACH) {
+          self.rep.remove(PIECE_ID + j * PIECES_EACH + k);
+          k += 1;
+        }
+      }
+      j += 1;
+    }
     num k = 0;
     for k < self.peers.len() {
       Peer c = self.peers.get(k);
@@ -1636,15 +1682,29 @@ pub fun crates_agree(GameServer* server, GameClient* client, Vec<Block>* level, 
 // `server` agrees, byte for byte, with the server's; how many it compared
 // goes in `compared`.
 pub fun city_agrees(GameServer* server, GameClient* client, num* compared) flag {
+  ret objects_agree(server, client, CAR_ID, PERSON_ID + CITY_SPAN, compared);
+}
+
+// True when every broken piece that `client` is sent by `server` agrees,
+// byte for byte, with the server's; how many it compared goes in
+// `compared`.
+pub fun pieces_agree(GameServer* server, GameClient* client, num* compared) flag {
+  ret objects_agree(server, client, PIECE_ID, CAR_ID, compared);
+}
+
+// True when every object with an id from `first` up to `last` that
+// `client` is sent by `server` agrees, byte for byte, with the server's;
+// how many it compared goes in `compared`.
+fun objects_agree(GameServer* server, GameClient* client, num first, num last, num* compared) flag {
   ReplicationClient* view = client.view_of(server.region);
-  if view == nil || server.city == nil {
+  if view == nil {
     ret true;
   }
   num i = 0;
   for i < view.count() {
     Blob got = view.at(i);
     i += 1;
-    if got.id < CAR_ID || got.id >= PERSON_ID + CITY_SPAN {
+    if got.id < first || got.id >= last {
       continue;
     }
     let theirs_now = server.rep.get(got.id);
@@ -1808,6 +1868,10 @@ pub compound Predictor {
   // this world as boxes for the car to meet as the server's meets it.
   Vec<BodyId> traffic;
   Vec<CityPose> traffic_seen;
+  // The still breakables standing in this world, by their place among the
+  // scene's breakables; each taken out once a server says it broke.
+  Vec<num> breakables;
+  Vec<BodyId> breakable_bodies;
 }
 
 // How many of the traffic cars nearest a driven car stand in its
@@ -1821,12 +1885,22 @@ pub fun predictor_open(Predictor* pr, Scene* scene) str {
     free(pr.world);
     ret failed;
   }
+  pr.breakables.init(4);
+  pr.breakable_bodies.init(4);
+  num breakable = 0;
   for b : scene.boxes {
     if !b.moves {
       BodyDesc d = body_desc(.Box(b.size.scale(0.5)), b.at, .Static);
       d.rotation = b.rotation();
       d.friction = b.friction;
-      _ = pr.world.add(d);
+      BodyId body = pr.world.add(d);
+      if b.breaks > 1 {
+        pr.breakables.push(breakable);
+        pr.breakable_bodies.push(body);
+      }
+    }
+    if b.breaks > 1 {
+      breakable += 1;
     }
   }
   Vec<BodyDesc> solid;
@@ -2008,6 +2082,16 @@ impl Predictor {
 
   // Catches up with a newly arrived snapshot of `me`.
   pub reconcile(GameClient* me) {
+    // What broke leaves this world as it leaves the servers'.
+    num b = self.breakables.len() - 1;
+    for b >= 0 {
+      if me.broken(self.breakables.get(b)) {
+        self.world.remove(self.breakable_bodies.get(b));
+        _ = self.breakables.remove_at(b);
+        _ = self.breakable_bodies.remove_at(b);
+      }
+      b -= 1;
+    }
     ReplicationClient* view = me.owner_view();
     if view == nil {
       ret;
@@ -2077,6 +2161,11 @@ impl Predictor {
     }
     self.traffic.free();
     self.traffic_seen.free();
+    for body : self.breakable_bodies {
+      self.world.remove(body);
+    }
+    self.breakables.free();
+    self.breakable_bodies.free();
     self.world.remove_character(self.walker.body);
     physics_close(self.world);
     free(self.world);
@@ -2197,6 +2286,11 @@ pub fun game_server_open(
   server.crates_handed = 0;
   server.cars_handed = 0;
   server.people_handed = 0;
+  server.breaks = breakables(scene);
+  server.told.init(server.breaks.items.len());
+  for item : server.breaks.items {
+    server.told.push(false);
+  }
   server.city = city_sim(scene, &server.regions, region);
   if server.city != nil {
     server.traffic = traffic_stand_ins(p, TRAFFIC_STANDING);
@@ -2283,6 +2377,7 @@ impl GameServer {
     self.listen(p, scene, level, w);
     if !frozen {
       self.step(p, STEP_SECONDS as f32);
+      self.breakage(p, scene, level, w);
       self.migrate(p, level, w);
     }
     self.forget_unclaimed(p);
@@ -2294,6 +2389,33 @@ impl GameServer {
       self.mm.update();
       self.listing.players = self.players.len();
       self.mm.advertise(&self.listing);
+    }
+  }
+
+  // Breaks what the step's hits broke, of what this server may, and tells
+  // the neighbours of each.
+  breakage(PhysicsEngine* p, Scene* scene, Vec<Block>* level, ByteWriter* w) {
+    _ = self.breaks.update_where(p, scene, level, &self.moves_crate);
+    // Debris far from every player, at rest, goes.
+    self.mind_players(p);
+    self.breaks.settle(p, &self.minding);
+    num i = 0;
+    for i < self.breaks.items.len() {
+      if self.breaks.items.get(i).broken && !self.told.get(i) {
+        self.told.set(i, true);
+        w.clear();
+        w.put_u8(Say.Broke);
+        w.put_u16(i);
+        num k = 0;
+        for k < self.links.len() {
+          RegionLink* l = self.link_to(k);
+          if l != nil {
+            _ = l.net.send_reliable(w.ptr() as raw*, w.len());
+          }
+          k += 1;
+        }
+      }
+      i += 1;
     }
   }
 
@@ -2336,6 +2458,8 @@ impl GameServer {
       p.remove(ride.car.body);
     }
     self.rides.free();
+    self.breaks.free(p);
+    self.told.free();
     for c : self.peers {
       Peer copy = c;
       copy.early.free();
@@ -2712,6 +2836,29 @@ impl GameClient {
   pub riding() num {
     let mine = self.me();
     ret mine.is_none() ? -1 : read_riding(mine.unwrap());
+  }
+
+  // Whether breakable `i`, by its place among the scene's, has broken, as
+  // any server says.
+  pub broken(num i) flag {
+    for v : self.views {
+      if v.view.get(BROKEN_ID + i).is_some() {
+        ret true;
+      }
+    }
+    ret false;
+  }
+
+  // Piece `k` of breakable `i` drawn between its snapshots, from the
+  // server moving it; false when none sends it.
+  pub piece(num i, num k, Vec3* at, Quat* turn) flag {
+    for v : self.views {
+      Moment m = v.view.moment(TICK_SECONDS, DRAW_BEHIND);
+      if blend_crate(&v.view, m, PIECE_ID + i * PIECES_EACH + k, at, turn) {
+        ret true;
+      }
+    }
+    ret false;
   }
 
   // Scene car `k` as the server moving this client's player sent it last;

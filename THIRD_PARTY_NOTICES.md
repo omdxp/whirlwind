@@ -57,7 +57,7 @@ the performance captured with Bannaflak's Face Cap), converted from FBX by
 
 `scripts/fetch-assets.sh` downloads the Neutral style of "The 100STYLE
 Dataset - Ian Mason" (https://www.ianxmason.com/100style/), unchanged,
-under the
+from a copy kept as Whirlwind's `sample-assets-1` release, under the
 [Creative Commons Attribution 4.0 International License](https://creativecommons.org/licenses/by/4.0/legalcode),
 as `assets/mocap/100style/LICENSE.md` says.
 

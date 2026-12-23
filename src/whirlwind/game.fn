@@ -31,6 +31,8 @@ use props;
 use city_scene;
 use vehicle;
 use car_look;
+use destruction;
+use debris_look;
 use mesh;
 use animation;
 use scene3d;
@@ -149,6 +151,8 @@ pub compound Game {
   num driving;
   f32 driven;
   CarLook car_look;
+  // The scene's breakable boxes and how their pieces are drawn.
+  DebrisLook debris;
   // The scene as last loaded, and where it's read from.
   Scene scene;
   str scene_path;
@@ -213,12 +217,14 @@ pub shape Gameplay {
 }
 
 // How a game run went: frames drawn, seconds, where the player ended,
-// how far they drove, and why it couldn't run, or "".
+// how far they drove, how many things broke, and why it couldn't run, or
+// "".
 pub compound GameStats {
   num frames;
   f64 seconds;
   Vec3 at;
   f32 driven;
+  num broken;
   str error;
 }
 
@@ -505,10 +511,12 @@ impl Game {
     }
     flag new_look = !same_look(&self.scene.player, &fresh.player);
     self.clear_cars();
+    self.debris.free(self.physics);
     clear_level(self.physics, &self.level);
     self.scene.free();
     self.scene = fresh;
     build_scene(self.physics, &self.scene, &self.level);
+    self.debris = debris_look(self.renderer, &self.scene);
     self.park_cars();
     self.poses.fill(&self.level);
     self.tune_player();
@@ -557,6 +565,15 @@ impl Game {
     moving.end();
     ProfZone simulating = prof_zone("physics");
     self.physics.step(dt);
+    _ = self.debris.breaks.update(self.physics, &self.scene, &self.level);
+    if self.steps % 60 == 0 {
+      // Now and then, debris resting far from the player goes.
+      Vec<Vec3> near;
+      near.init(1);
+      near.push(self.player_position());
+      self.debris.breaks.settle(self.physics, &near);
+      near.free();
+    }
     simulating.end();
     if self.driving >= 0 {
       self.driven += (self.player_position() - was).length();
@@ -673,15 +690,20 @@ impl Game {
       if b.moves {
         _ = self.client.crate(i, &at, &turn);
       }
-      self.renderer.draw_surface(
-        self.cube,
-        mat4_trs(at, turn, b.size),
-        b.color,
-        b.metallic,
-        b.roughness
-      );
+      // Broken, it's its pieces.
+      num broke = self.debris.item_of(i);
+      if broke < 0 || !self.client.broken(broke) {
+        self.renderer.draw_surface(
+          self.cube,
+          mat4_trs(at, turn, b.size),
+          b.color,
+          b.metallic,
+          b.roughness
+        );
+      }
       i += 1;
     }
+    self.debris.draw_shared(&self.scene, self.client);
     for other : self.seen {
       num k = self.slots.slot(other.number);
       // One driving is in its car.
@@ -840,6 +862,7 @@ impl Game {
         }
         i += 1;
       }
+      self.debris.draw(&self.scene, self.physics);
     }
     self.props.draw(&self.scene);
     // The first frame waits for the city round the player, so it starts
@@ -1037,7 +1060,14 @@ fun close_net(Game* g) {
 // Plays `d` by `play`, alone or together as `net` says, run as `run`
 // says.
 pub fun game_play(GameDesc* d, Gameplay play, NetPlay net, RunOptions run) GameStats {
-  GameStats stats = GameStats{frames = 0, seconds = 0, at = vec3_splat(0), driven = 0, error = ""};
+  GameStats stats = GameStats{
+    frames = 0,
+    seconds = 0,
+    at = vec3_splat(0),
+    driven = 0,
+    broken = 0,
+    error = ""
+  };
   str path = shipped_file(d.scene);
   let loaded = scene_load(path);
   if loaded.is_err() {
@@ -1150,6 +1180,10 @@ pub fun game_play(GameDesc* d, Gameplay play, NetPlay net, RunOptions run) GameS
   }
   g.car_look = cars_look.unwrap();
   defer g.car_look.free();
+  // Breaking runs before the level leaves the world, these defers coming
+  // first.
+  g.debris = debris_look(g.renderer, &g.scene);
+  defer g.debris.free(g.physics);
   g.props = prop_models(g.renderer);
   defer g.props.free();
   str missing = g.props.load(&g.scene);
@@ -1217,6 +1251,7 @@ pub fun game_play(GameDesc* d, Gameplay play, NetPlay net, RunOptions run) GameS
   stats.seconds = g.gfx.time() - started;
   stats.at = g.online() ? g.drawn : g.player_position();
   stats.driven = g.driven;
+  stats.broken = g.debris.breaks.broken;
   on_step.free();
   on_draw.free();
   ret stats;
