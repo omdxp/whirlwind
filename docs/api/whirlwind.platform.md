@@ -1,0 +1,188 @@
+<!-- Written by `fun doc` from the source; edits here are overwritten. -->
+
+# whirlwind.platform
+
+The platform layer on GLFW: a window with an OpenGL 3.3 core context,
+input, and time.
+
+## Window
+
+```fun
+pub compound Window {
+  raw* handle;
+  GL gl;
+  // Wheel movement during the last `poll`, the text typed, and the keys
+  // pressed, each repeat a key makes as it's held counted again.
+  f64 scroll;
+  str typed;
+  Vec<i32> pressed;
+}
+```
+
+An open window and its OpenGL context.
+
+### Window.should_close
+
+```fun
+pub should_close() flag
+```
+
+True once the user has asked the window to close.
+
+### Window.request_close
+
+```fun
+pub request_close()
+```
+
+### Window.present
+
+```fun
+pub present()
+```
+
+Shows the frame just drawn.
+
+### Window.poll
+
+```fun
+pub poll()
+```
+
+Takes in window and input events.
+
+### Window.key_pressed
+
+```fun
+pub key_pressed(i32 key) flag
+```
+
+Whether `key` went down, or repeated as it was held, during the last
+`poll`.
+
+### Window.pixel_width
+
+```fun
+pub pixel_width() i32
+```
+
+The drawable size in pixels, which a high-density display makes larger
+than the window's size in screen units.
+
+### Window.pixel_height
+
+```fun
+pub pixel_height() i32
+```
+
+### Window.width
+
+```fun
+pub width() i32
+```
+
+The window's size in screen units, the space mouse positions use.
+
+### Window.height
+
+```fun
+pub height() i32
+```
+
+### Window.key_down
+
+```fun
+pub key_down(i32 key) flag
+```
+
+### Window.mouse_down
+
+```fun
+pub mouse_down(i32 button) flag
+```
+
+### Window.mouse_x
+
+```fun
+pub mouse_x() f32
+```
+
+### Window.mouse_y
+
+```fun
+pub mouse_y() f32
+```
+
+### Window.pad_down
+
+```fun
+pub pad_down(i32 pad, i32 button) flag
+```
+
+True while button `button` of gamepad `pad` is held.
+
+### Window.pad_axis
+
+```fun
+pub pad_axis(i32 pad, i32 axis) f32
+```
+
+Gamepad `pad`'s axis `axis`, from -1 to 1, or 0 with no gamepad.
+
+### Window.close
+
+```fun
+pub close()
+```
+
+Closes the window and shuts GLFW down.
+
+## OpenError
+
+```fun
+pub enum OpenError {
+  // GLFW itself failed to start, as with no display at all.
+  NoPlatform,
+  // The window couldn't be made: for an OpenGL window, the machine offers
+  // no OpenGL 3.3 core context.
+  NoContext,
+  // The context lacks OpenGL functions Whirlwind calls.
+  MissingFunctions,
+}
+```
+
+Why a window could not open.
+
+## window_open
+
+```fun
+pub fun window_open(i32 width, i32 height, str title, flag vsync) Result<Window, OpenError>
+```
+
+Opens a `width` by `height` window titled `title` with an OpenGL 3.3 core
+context current on this thread. `vsync` waits for the display between
+frames.
+
+## window_open_vulkan
+
+```fun
+pub fun window_open_vulkan(
+  i32 width,
+  i32 height,
+  str title,
+  raw* get_instance_proc_addr,
+  flag visible
+) Result<Window, OpenError>
+```
+
+Opens a `width` by `height` window titled `title` with no OpenGL context,
+for Vulkan to draw into. `get_instance_proc_addr` is the Vulkan loader's
+entry point, which GLFW uses to make the window's surface.
+
+## elapsed
+
+```fun
+pub fun elapsed() f64
+```
+
+Seconds since GLFW started.
