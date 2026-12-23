@@ -52,14 +52,17 @@ trap 'rm -rf "$TMP"' EXIT
     # A shader with a `// variant: X` line is built again with X defined,
     # for GPUs offering what X needs, which the first build never
     # mentions: RAY_QUERY, tracing rays where it reads shadow maps, as
-    # NAME_RQ; MESH, reading what mesh shaders give it, as NAME_MESH. A
-    # line naming several defines them all, as NAME_MESH_RQ.
+    # NAME_RQ; MESH, reading what mesh shaders give it, as NAME_MESH;
+    # LAYERED, reading virtual meshes' textures as layers, as
+    # NAME_LAYERED. A line naming several defines them all, as
+    # NAME_MESH_RQ.
     while IFS= read -r line; do
       suffix=""; what=""; defines=()
       for variant in $line; do
         case "$variant" in
           MESH) suffix="${suffix}_MESH"; what="$what after mesh shaders" ;;
           RAY_QUERY) suffix="${suffix}_RQ"; what="$what with ray queries" ;;
+          LAYERED) suffix="${suffix}_LAYERED"; what="$what for virtual meshes" ;;
           *) echo "unknown variant $variant in $src" >&2; exit 1 ;;
         esac
         defines+=("-D$variant")

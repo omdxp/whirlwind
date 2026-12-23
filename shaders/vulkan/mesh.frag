@@ -10,10 +10,16 @@
 #extension GL_EXT_mesh_shader : require
 #endif
 // variant: RAY_QUERY
+// variant: LAYERED
+// variant: LAYERED RAY_QUERY
 // variant: MESH
 // variant: MESH RAY_QUERY
 // A mesh's fragment, shaded as `surface.glsl` describes from what its
-// vertices pass on, with the fragment's own derivatives.
+// vertices pass on, with the fragment's own derivatives. Virtual meshes
+// read their textures as layers, mesh shaders drawing only them.
+#ifdef MESH
+#define LAYERED
+#endif
 layout(location = 0) in vec3 v_world;
 layout(location = 1) in vec3 v_normal;
 layout(location = 2) in vec2 v_uv;

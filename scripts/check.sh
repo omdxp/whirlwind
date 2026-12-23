@@ -8,8 +8,8 @@
 # players walk together over a bad network, on streamed ground and in a
 # city shared by a server for each region. `systems` leaves out the
 # scenes but the city, for a runner whose software GPU is slow. Run from
-# the repository root after building, cooking the lantern and fetching
-# the sample models.
+# the repository root after building, cooking the lantern and the scan
+# and fetching the sample models.
 set -euo pipefail
 
 part="${1:-all}"
@@ -40,8 +40,9 @@ if [ "$part" = "systems" ]; then
   scene city -still -frames 8 -cars 2000 -people 4000 -shot city.png
 else
 # The world: the cooked lantern at golden hour under cloud and rain, a
-# river through it, 300 point lights, through an 85 mm lens at f/1.8.
-world="-model fun-out/lantern.wwm -time 19.3 -clouds 0.7 -rain 0.7 -river -lights 300 -aperture 1.8 -shutter 0.0002 -focus 10 -focal 85"
+# scanned boulder before it drawn through virtualized geometry, a river
+# through it, 300 point lights, through an 85 mm lens at f/1.8.
+world="-model fun-out/lantern.wwm -scan assets/models/coast-rocks/coast_rocks_05.gltf -time 19.3 -clouds 0.7 -rain 0.7 -river -lights 300 -aperture 1.8 -shutter 0.0002 -focus 10 -focal 85"
 scene world $world -still -frames 16 -shot world.png
 scene world $world -still -frames 16 $fallbacks -shot world-fallback.png
 scene world $world -reference -frames 32 -shot world-reference.png

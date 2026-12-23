@@ -16,6 +16,7 @@ use vkpipeline;
 use shaders;
 use skin_vk;
 use vgeometry_vk;
+use virtual_textures_vk;
 use fog_vk;
 use sky_vk;
 use accel_vk;
@@ -272,11 +273,15 @@ compound MotionPush {
 // Skinned draws a frame may bend.
 const num MAX_BENT_DRAWS = 128;
 
-// A material's textures, as a descriptor set and as the first of their
-// four in the array path tracing reads, and its factors.
+// A material's textures, as a descriptor set, as the first of their
+// four in the array path tracing reads, as their views, and for a
+// material a virtual part draws with, as its layer of virtual meshes'
+// textures (-1 for none); and its factors.
 pub compound GpuMaterial {
   u64 set;
   num traced;
+  u64[MATERIAL_TEXTURES] views;
+  num layer;
   f32[4] base;
   f32[4] emissive;
   f32[4] params;
@@ -290,18 +295,33 @@ pub compound GpuMaterial {
   f32[4] glow_mean;
 }
 
+// A model's part drawn through virtualized geometry: its virtual mesh,
+// as `VirtualId` numbers it, the pages it streams from, its own copy of
+// the model's, and its material, or -1.
+compound GpuVirtualPart {
+  num mesh;
+  VirtualPages* pages;
+  num material;
+}
+
 // A model on the GPU: its meshes, the images its materials read, its
-// materials, and the parts placing a mesh with a material.
+// materials, the parts placing a mesh with a material, and its virtual
+// parts.
 pub compound GpuModel {
   Vec<GpuMesh> meshes;
   Vec<GpuImage> images;
   Vec<GpuMaterial> materials;
   Vec<ModelPart> parts;
+  Vec<GpuVirtualPart> virtuals;
 }
 
-// A queued copy of a virtual mesh, drawn in plain colors.
+// A queued copy of a virtual mesh, with its material's textures as rays
+// read them and their means, as a `MeshDraw` has them.
 compound VirtualDraw {
   GpuVirtualMesh* mesh;
+  f32[4] textures;
+  f32[4] mean;
+  f32[4] glow_mean;
   InstanceData data;
   Vec3 center;
   f32 radius;
@@ -524,6 +544,9 @@ pub compound Render3D {
   GpuVirtualGeometry* virtual_geometry;
   Vec<VirtualDraw> virtual_draws;
   Vec<GpuVirtualMesh*> virtual_meshes;
+  // Virtual meshes' textures, and the material set reading them.
+  VirtualTextures* virtual_textures;
+  u64 virtual_set;
   // One over the tangent of half the vertical field of view.
   f32 focal;
 }
@@ -1323,6 +1346,17 @@ pub fun render3d_new(VkContext* c) Result<Render3D*, str> {
     r.free();
     ret .Err("could not make the plain material");
   }
+  let layers = virtual_textures_new(c);
+  if layers.is_err() {
+    r.free();
+    ret .Err(layers.unwrap_err());
+  }
+  r.virtual_textures = layers.unwrap();
+  r.virtual_set = r.virtual_material_set();
+  if r.virtual_set == 0 {
+    r.free();
+    ret .Err("could not make virtual meshes' material");
+  }
   VkVertexInputAttributeDescription[3] attrs = [
     vertex_attr(0, VK_FORMAT_R32G32B32_SFLOAT, 0),
     vertex_attr(1, VK_FORMAT_R32G32B32_SFLOAT, 12),
@@ -1502,6 +1536,53 @@ pub fun render3d_new(VkContext* c) Result<Render3D*, str> {
 }
 
 impl Render3D {
+  // A material descriptor set reading virtual meshes' texture arrays, or
+  // 0.
+  virtual_material_set() u64 {
+    VirtualTextures* t = self.virtual_textures;
+    ret self.material_set([t.view(0), t.view(1), t.view(2), self.white.view, self.white.view]);
+  }
+
+  // The image of model `g` whose view is `view`, or the plain white or
+  // flat one it stands for.
+  image_of(GpuModel* g, u64 view) GpuImage* {
+    num i = 0;
+    for i < g.images.len() {
+      if g.images.get(i).view == view {
+        ret g.images.get_ptr(i);
+      }
+      i += 1;
+    }
+    ret view == self.flat.view ? &self.flat : &self.white;
+  }
+
+  // Gives material `material` of model `g` a layer of virtual meshes'
+  // textures, if it has none yet; when the arrays grow, a new set reads
+  // them and the old is freed once no frame uses it.
+  layer_material(GpuModel* g, num material) {
+    if material < 0 || g.materials.get(material).layer >= 0 {
+      ret;
+    }
+    GpuMaterial* mat = g.materials.get_ptr(material);
+    flag grew = false;
+    mat.layer = self.virtual_textures.add(
+      self.image_of(g, mat.views[0]),
+      self.image_of(g, mat.views[1]),
+      self.image_of(g, mat.views[2]),
+      &grew
+    );
+    if grew {
+      u64 old = self.virtual_set;
+      self.virtual_set = self.virtual_material_set();
+      VkContext* c = self.ctx;
+      Render3D* me = self;
+      c.later(fun() {
+        u64 set = old;
+        _ = c.vk.FreeDescriptorSets(c.device, me.material_pool, 1, &set);
+      });
+    }
+  }
+
   // A material descriptor set sampling the four views, or 0.
   material_set(u64[MATERIAL_TEXTURES] views) u64 {
     VkContext* c = self.ctx;
@@ -1695,6 +1776,7 @@ impl Render3D {
     g.images.init(m.images.len());
     g.materials.init(m.materials.len() + 1);
     g.parts.init(m.parts.len());
+    g.virtuals.init(m.virtuals.len());
     for md : m.meshes {
       MeshData data = md;
       let up = self.upload_gpu(&data);
@@ -1792,6 +1874,8 @@ impl Render3D {
         GpuMaterial{
           set = set,
           traced = self.trace_textures(views),
+          views = views,
+          layer = -1,
           base = mm.color,
           emissive = [mm.emissive[0], mm.emissive[1], mm.emissive[2], mm.look.shader()],
           params = [mm.metallic, mm.roughness, mm.normal_scale, normal != self.flat.view ? 1 : 0],
@@ -1803,6 +1887,28 @@ impl Render3D {
     }
     for part : m.parts {
       g.parts.push(part);
+    }
+    // The model can go once it's uploaded, so each virtual part streams
+    // from pages of its own.
+    for v : m.virtuals {
+      let copied = v.pages.copy();
+      if copied.is_err() {
+        self.unload_gpu_model(g);
+        ret .Err(copied.unwrap_err().message);
+      }
+      VirtualPages* pages = malloc(sizeof(VirtualPages));
+      *pages = copied.unwrap();
+      let up = self.upload_virtual(pages);
+      if up.is_err() {
+        pages.free();
+        free(pages);
+        self.unload_gpu_model(g);
+        ret .Err(up.unwrap_err());
+      }
+      g.virtuals.push(
+        GpuVirtualPart{mesh = up.unwrap().id as num, pages = pages, material = v.material}
+      );
+      self.layer_material(g, v.material);
     }
     ret .Ok(g);
   }
@@ -1867,6 +1973,13 @@ impl Render3D {
     }
     for mat : g.materials {
       self.untrace_textures(mat.traced);
+      self.virtual_textures.remove(mat.layer);
+    }
+    // Unloading waits for the pages' reads, so they can go now.
+    for v : g.virtuals {
+      self.unload_virtual(VirtualId{id = v.mesh as u32});
+      v.pages.free();
+      free(v.pages);
     }
     VkContext* c = self.ctx;
     Render3D* me = self;
@@ -1884,6 +1997,7 @@ impl Render3D {
       gone.images.free();
       gone.materials.free();
       gone.parts.free();
+      gone.virtuals.free();
       free(gone);
     });
   }
@@ -2955,7 +3069,6 @@ impl Render3D {
   // `color`.
   draw_gpu_virtual(GpuVirtualMesh* mesh, Mat4 model, Vec3 color) {
     VirtualDraw d = VirtualDraw{mesh = mesh};
-    model.store(&d.data.model[0]);
     d.data.base = [
       srgb_to_linear(color.x()),
       srgb_to_linear(color.y()),
@@ -2964,6 +3077,14 @@ impl Render3D {
     ];
     d.data.emissive = [0, 0, 0, 0];
     d.data.params = [0, 0.6, 1, 0];
+    d.data.look = [-1, 0, 0, 0];
+    self.queue_virtual(d, model);
+  }
+
+  // Queues `d`, a copy of its virtual mesh placed by `model`.
+  queue_virtual(VirtualDraw d, Mat4 model) {
+    GpuVirtualMesh* mesh = d.mesh;
+    model.store(&d.data.model[0]);
     d.center = model.transform_point(mesh.center);
     d.scale = model.max_scale();
     d.radius = mesh.radius * d.scale;
@@ -3135,6 +3256,24 @@ impl Render3D {
       GpuMesh* mesh = g.meshes.get_ptr(part.mesh);
       self.queue(self.part_draw(g, part), mesh, world * part.world);
     }
+    // Virtual parts are already placed in the model, and read their
+    // material's layer of virtual meshes' textures.
+    for v : g.virtuals {
+      MeshDraw looks = self.part_draw(
+        g,
+        ModelPart{mesh = 0, material = v.material, world = mat4_identity()}
+      );
+      VirtualDraw d = VirtualDraw{
+        mesh = self.virtual_meshes.get(v.mesh),
+        textures = looks.textures,
+        mean = looks.mean,
+        glow_mean = looks.glow_mean,
+        data = looks.data
+      };
+      num layer = v.material >= 0 ? g.materials.get(v.material).layer : -1;
+      d.data.look = [layer as f32, 0, 0, 0];
+      self.queue_virtual(d, world);
+    }
   }
 
   // Queues model `g` posed by `count` skinning matrices and blended by
@@ -3285,7 +3424,7 @@ impl Render3D {
       self.accel.instance(
         v.mesh.blas,
         &v.data.model[0],
-        trace_surface(&v.data, [0, 0, 0, 0], [0, 0, 0, 0], [0, 0, 0, 0])
+        trace_surface(&v.data, v.textures, v.mean, v.glow_mean)
       );
     }
     if self.ocean_drawn {
@@ -3521,7 +3660,7 @@ impl Render3D {
     defer runs.free();
     self.calls = runs.len();
     self.drawn = self.draw_runs(&self.pipe, &runs);
-    self.virtual_geometry.record_draw(self.frame_sets[slot], self.plain_set, 0);
+    self.virtual_geometry.record_draw(self.frame_sets[slot], self.virtual_set, 0);
     if self.ocean_drawn {
       self.ocean.record_draw(self.frame_sets[slot], self.plain_set);
     }
@@ -3555,7 +3694,7 @@ impl Render3D {
   pub record_late() {
     VkContext* c = self.ctx;
     num slot = c.slot();
-    self.virtual_geometry.record_draw(self.frame_sets[slot], self.plain_set, 1);
+    self.virtual_geometry.record_draw(self.frame_sets[slot], self.virtual_set, 1);
     if !self.visibility() {
       self.record_sky();
       self.record_rain();
@@ -3628,7 +3767,7 @@ impl Render3D {
   // shading of what the visibility buffer holds, then the sky.
   pub record_shading() {
     VkContext* c = self.ctx;
-    self.virtual_geometry.record_shade(self.frame_sets[c.slot()], self.plain_set);
+    self.virtual_geometry.record_shade(self.frame_sets[c.slot()], self.virtual_set);
     self.record_sky();
     self.record_rain();
   }
@@ -3669,6 +3808,10 @@ impl Render3D {
     c.drain();
     if self.virtual_geometry != nil {
       self.virtual_geometry.free();
+    }
+    if self.virtual_textures != nil {
+      self.virtual_textures.free();
+      free(self.virtual_textures);
     }
     if self.skinning != nil {
       self.skinning.free();

@@ -66,11 +66,12 @@ fun print_usage() {
     `  particles [-count N] [-frames N] [-uncapped] [-shot FILE]
     `      particles moved by a Vulkan compute shader and drawn with a count the
     `      GPU writes
-    `  world [-model FILE] [-lights N] [-polished] [-time HOUR] [-clouds C] [-rain R] [-river]
+    `  world [-model FILE] [-scan FILE] [-lights N] [-polished] [-time HOUR] [-clouds C] [-rain R] [-river]
     `      [-aperture F -shutter S -iso I -focus M] [-focal MM] [-still] [-reference] [-profile]
     `      [-frames N] [-uncapped] [-shot FILE]
     `      lit 3D meshes with depth, drawn through Vulkan; -model stands a glTF or
-    `      cooked model in the middle, -lights sets the sun and lights the dusk
+    `      cooked model in the middle, -scan a scanned one before it, drawn through
+    `      virtualized geometry, -lights sets the sun and lights the dusk
     `      with N point lights; -polished lays a polished steel ground, which
     `      mirrors what stands on it; -time draws the sky from Earth's atmosphere
     `      with the sun where it stands at that hour on midsummer's day, 40 degrees
@@ -236,6 +237,7 @@ fun main(str[] args) num {
   value_flags.push("zoom");
   value_flags.push("gpu");
   value_flags.push("model");
+  value_flags.push("scan");
   value_flags.push("lights");
   value_flags.push("balls");
   value_flags.push("side");
@@ -543,6 +545,7 @@ fun main(str[] args) num {
     wo.uncapped = cli.has("uncapped");
     wo.shot = cli.get_or("shot", "");
     wo.model = cli.get_or("model", "");
+    wo.scan = cli.get_or("scan", "");
     wo.lights = parse_int(cli.get_or("lights", "0"));
     wo.profile = cli.has("profile");
     wo.polished = cli.has("polished");
@@ -936,33 +939,12 @@ fun main(str[] args) num {
       println("ww: cook takes the model to read and the file to write");
       ret 1;
     }
-    let loaded = gltf_load(from.unwrap());
-    if loaded.is_err() {
-      println_fmt(
-        "ww: could not load {str}: {str}",
-        from.unwrap(),
-        loaded.unwrap_err().message
-      );
+    let made = cook_model(from.unwrap(), to.unwrap());
+    if made.is_err() {
+      println_fmt("ww: {str}", made.unwrap_err());
       ret 1;
     }
-    Model m = loaded.unwrap();
-    defer m.free();
-    let saved = m.save(to.unwrap());
-    if saved.is_err() {
-      println_fmt(
-        "ww: could not write {str}: {str}",
-        to.unwrap(),
-        saved.unwrap_err().message
-      );
-      ret 1;
-    }
-    println_fmt(
-      "cooked {str}: {num} meshes, {num} materials, {num} parts",
-      to.unwrap(),
-      m.meshes.len(),
-      m.materials.len(),
-      m.parts.len()
-    );
+    println_fmt("cooked {str}: {str}", to.unwrap(), made.unwrap());
     ret 0;
   }
   if equals(command, "version") {

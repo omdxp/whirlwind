@@ -17,7 +17,9 @@
 // Include after frame.glsl, sky.glsl, fog.glsl, gi.glsl and lights.glsl.
 // Textures are read with the gradients the surface carries; define
 // SURFACE_IMPLICIT_LOD first to let a fragment shader's own derivatives
-// pick their level instead.
+// pick their level instead. Define LAYERED for virtual meshes, whose base
+// colour, metal-roughness and normal textures are a layer each of arrays
+// they all share, the layer in their look's x, white below 0.
 
 #define SUN_SHADOW_SURFACES
 #include "sun_shadow.glsl"
@@ -35,9 +37,15 @@ layout(set = 0, binding = 16) uniform sampler2D reflection_faces;
 const float REFLECTION_FACE = 128.0;
 #endif
 
+#ifdef LAYERED
+layout(set = 1, binding = 0) uniform sampler2DArray base_tex;
+layout(set = 1, binding = 1) uniform sampler2DArray metal_rough_tex;
+layout(set = 1, binding = 2) uniform sampler2DArray normal_tex;
+#else
 layout(set = 1, binding = 0) uniform sampler2D base_tex;
 layout(set = 1, binding = 1) uniform sampler2D metal_rough_tex;
 layout(set = 1, binding = 2) uniform sampler2D normal_tex;
+#endif
 layout(set = 1, binding = 3) uniform sampler2D emissive_tex;
 layout(set = 1, binding = 4) uniform sampler2D sheen_tex;
 
@@ -63,9 +71,18 @@ struct Surface {
 };
 
 #ifdef SURFACE_IMPLICIT_LOD
-#define SURFACE_SAMPLE(tex, s) texture(tex, (s).uv)
+#define SURFACE_SAMPLE_2D(tex, s) texture(tex, (s).uv)
+#define SURFACE_SAMPLE_LAYER(tex, s) texture(tex, vec3((s).uv, max((s).look.x, 0.0)))
 #else
-#define SURFACE_SAMPLE(tex, s) textureGrad(tex, (s).uv, (s).uv_dx, (s).uv_dy)
+#define SURFACE_SAMPLE_2D(tex, s) textureGrad(tex, (s).uv, (s).uv_dx, (s).uv_dy)
+#define SURFACE_SAMPLE_LAYER(tex, s) textureGrad(tex, vec3((s).uv, max((s).look.x, 0.0)), (s).uv_dx, (s).uv_dy)
+#endif
+// A layer is read even for a surface with none, so derivatives stay
+// defined across a quad, and white taken instead.
+#ifdef LAYERED
+#define SURFACE_SAMPLE(tex, s) ((s).look.x < 0.0 ? vec4(1.0) : SURFACE_SAMPLE_LAYER(tex, s))
+#else
+#define SURFACE_SAMPLE(tex, s) SURFACE_SAMPLE_2D(tex, s)
 #endif
 
 const float PI = 3.14159265;
@@ -258,7 +275,7 @@ vec4 shade_surface(Surface s) {
   // Cloth's sheen, its color and roughness; none on anything else.
   vec4 sheen = vec4(0.0);
   if (look_is(kind, LOOK_CLOTH)) {
-    sheen = s.look * SURFACE_SAMPLE(sheen_tex, s);
+    sheen = s.look * SURFACE_SAMPLE_2D(sheen_tex, s);
   }
   // Flowing water, as a river is: its width and speed in its emission, as
   // it doesn't glow.
@@ -372,7 +389,7 @@ vec4 shade_surface(Surface s) {
   for (uint i = 0u; i < listed; i++) {
     direct += point_light(lights[cluster_lights[cluster * CLUSTER_LIGHTS + i]], s.world, n, v, m);
   }
-  vec3 emitted = look_is(kind, LOOK_WATER) ? vec3(0.0) : SURFACE_SAMPLE(emissive_tex, s).rgb * s.emissive.rgb;
+  vec3 emitted = look_is(kind, LOOK_WATER) ? vec3(0.0) : SURFACE_SAMPLE_2D(emissive_tex, s).rgb * s.emissive.rgb;
   vec3 light = direct + ambient + emitted;
   // Fog drawn through a volume afterwards is left to that.
   return vec4(frame.fog.z > 0.5 ? light : fogged(light, s.world), base.a);

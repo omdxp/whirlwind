@@ -1,7 +1,8 @@
 // What each drawn copy of a mesh has of its own: where it is, and its
 // material's base color, emission with what the surface is, metallic,
 // roughness, normal scale and whether it has a normal texture, and the
-// parameters of its kind. A draw reads its copies from
+// parameters of its kind, which for a copy of a virtual mesh, always
+// plain, are its textures' layer, or -1. A draw reads its copies from
 // `gl_InstanceIndex`, its first copy's index added in.
 struct Instance {
   mat4 model;

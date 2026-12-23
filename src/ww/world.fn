@@ -1,7 +1,8 @@
 // The `ww world` scene: lit 3D meshes with depth on Vulkan, a camera
 // circling a ring of cubes and spheres on a wide ground scattered with
 // thousands of rocks, and the 2D overlay drawn over it. A model, glTF or
-// cooked, can stand in the middle. What the camera and each shadow
+// cooked, can stand in the middle, and a scan in front of it, drawn
+// through virtualized geometry. What the camera and each shadow
 // cascade can't see is culled, and copies of a mesh are drawn together.
 // The camera circles until a movement key is pressed, then flies: WASD to
 // move, Q and E down and up, the arrows to turn, shift to hurry.
@@ -22,6 +23,7 @@ use ..whirlwind.input;
 use ..whirlwind.scene3d;
 use ..whirlwind.scene3d_host;
 use ..whirlwind.atmosphere;
+use ..whirlwind.props;
 use std.io;
 use std.rand;
 use std.math;
@@ -67,8 +69,9 @@ pub fun load_model(str path) Result<Model, Error> {
 }
 
 // How the world runs: for `frames` frames, or until the window closes when
-// 0; with the model at `model` in the middle when it isn't empty, and
-// `lights` point lights at dusk. `uncapped` turns vsync off to measure; a
+// 0; with the model at `model` in the middle when it isn't empty, the
+// scan at `scan` before it when that isn't, and `lights` point lights at
+// dusk. `uncapped` turns vsync off to measure; a
 // non-empty `shot` saves the last frame; `profile` prints each render
 // pass's average time on the GPU at the end; `polished` lays polished
 // steel for the ground, so it mirrors what stands on it; `hour`, 0 to 24,
@@ -87,6 +90,7 @@ pub compound WorldOptions {
   flag uncapped;
   str shot;
   str model;
+  str scan;
   num lights;
   flag profile;
   flag polished;
@@ -109,6 +113,7 @@ pub fun world_options() WorldOptions {
     uncapped = false,
     shot = "",
     model = "",
+    scan = "",
     lights = 0,
     profile = false,
     polished = false,
@@ -292,6 +297,45 @@ pub fun run_world(WorldOptions o) WorldStats {
   }
   // Held still, or path traced, time stands at its start.
   flag held = o.still || o.reference;
+  // The scan, 2.6 m across, on the ground before the middle where the
+  // camera circling it starts, about where a long lens focuses.
+  ModelId scanned = ModelId{id = 0};
+  flag has_scan = false;
+  Mat4 scan_placed = mat4_identity();
+  if len(o.scan) > 0 {
+    let loaded = prop_model_load(o.scan);
+    if loaded.is_err() {
+      host.close();
+      stats.frames = NO_WINDOW;
+      stats.error = loaded.unwrap_err();
+      ret stats;
+    }
+    Model m = loaded.unwrap();
+    defer m.free();
+    _ = m.virtualize();
+    let up = r.upload_model(&m);
+    if up.is_err() {
+      host.close();
+      stats.frames = NO_WINDOW;
+      stats.error = format("could not upload the scan: {str}", up.unwrap_err());
+      ret stats;
+    }
+    scanned = up.unwrap();
+    has_scan = true;
+    Vec3 lo = vec3_splat(0);
+    Vec3 hi = vec3_splat(0);
+    m.bounds(&lo, &hi);
+    f32 across = max(hi.x() - lo.x(), hi.z() - lo.z());
+    f32 scale = across > 0 ? 2.6 / across : 1;
+    Vec3 center = (lo + hi).scale(0.5);
+    scan_placed = mat4_trs(
+      vec3(3, 0, 1.2),
+      quat_axis_angle(vec3(0, 1, 0), 0.6),
+      vec3_splat(scale)
+    ) *
+      mat4_translation(vec3(-center.x(), -lo.y(), -center.z()));
+    stats.objects += 1;
+  }
   // The model, scaled to stand six units tall in the middle of the ring.
   ModelId shown = ModelId{id = 0};
   flag has_model = false;
@@ -416,6 +460,9 @@ pub fun run_world(WorldOptions o) WorldStats {
     if has_model {
       r.draw_model(shown, placed);
     }
+    if has_scan {
+      r.draw_model(scanned, scan_placed);
+    }
     num k = 0;
     for k < count {
       Prop p = props[k];
@@ -486,6 +533,9 @@ pub fun run_world(WorldOptions o) WorldStats {
   r.unload_mesh(cube);
   r.unload_mesh(sphere);
   r.unload_mesh(ground);
+  if has_scan {
+    r.unload_model(scanned);
+  }
   if has_model {
     r.unload_model(shown);
   }

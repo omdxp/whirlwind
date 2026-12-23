@@ -455,22 +455,42 @@ const str MAIN_SCENE = `# The level: a field with steps up to a ledge, a ramp do
 `radius = 0.3
 ``;
 
-// Cooks the glTF model at `from` to `to`; why it couldn't, or "".
-pub fun cook_model(str from, str to) str {
+// Cooks the glTF model at `from` to `to`, a model as detailed as a scan
+// cut into virtual parts: what it holds, or why it couldn't.
+pub fun cook_model(str from, str to) Result<str, str> {
   let loaded = gltf_load(from);
   if loaded.is_err() {
-    ret format("could not load {str}: {str}", from, loaded.unwrap_err().message);
+    ret .Err(format("could not load {str}: {str}", from, loaded.unwrap_err().message));
   }
   Model m = loaded.unwrap();
   defer m.free();
+  num triangles = m.triangle_count();
+  flag virtual = m.virtualize();
   if make_dir_all(dirname(to)).is_err() {
-    ret format("could not make {str}", dirname(to));
+    ret .Err(format("could not make {str}", dirname(to)));
   }
   let saved = m.save(to);
   if saved.is_err() {
-    ret format("could not write {str}: {str}", to, saved.unwrap_err().message);
+    ret .Err(format("could not write {str}: {str}", to, saved.unwrap_err().message));
   }
-  ret "";
+  if virtual {
+    ret .Ok(
+      format(
+        "{num} triangles as {num} virtual parts, {num} materials",
+        triangles,
+        m.virtuals.len(),
+        m.materials.len()
+      )
+    );
+  }
+  ret .Ok(
+    format(
+      "{num} meshes, {num} materials, {num} parts",
+      m.meshes.len(),
+      m.materials.len(),
+      m.parts.len()
+    )
+  );
 }
 
 // The newest time any file in `dir` changed: a glTF model's buffers and
@@ -501,15 +521,18 @@ pub fun cook_project() num {
     }
     str from = format("assets/{str}", rel);
     str to = cooked_file(from);
-    if exists(to) && modified_time(to).unwrap_or(0) >= newest_in(dirname(from)) {
+    // Cooked from older sources, or in a format this build no longer
+    // reads, it's cooked again.
+    if exists(to) && modified_time(to).unwrap_or(0) >= newest_in(dirname(from)) &&
+      model_current(to) {
       continue;
     }
-    str why = cook_model(from, to);
-    if len(why) > 0 {
-      println_fmt("ww: {str}", why);
+    let made = cook_model(from, to);
+    if made.is_err() {
+      println_fmt("ww: {str}", made.unwrap_err());
       ret -1;
     }
-    println_fmt("cooked {str}", to);
+    println_fmt("cooked {str}: {str}", to, made.unwrap());
     cooked += 1;
   }
   ret cooked;

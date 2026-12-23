@@ -76,8 +76,8 @@ one, which is how CI runs it.
   with N drifting point lights. The camera circles until a movement key is
   pressed, then flies: WASD to move, Q and E down and up, the arrow keys
   to turn, shift to hurry. `-model FILE` stands
-  a glTF, glb or cooked model in the middle; `-uncapped` works as in
-  `swarm`.
+  a glTF, glb or cooked model in the middle, `-scan FILE` a scanned one
+  before it; `-uncapped` works as in `swarm`.
 - `ww physics`: balls raining on a pyramid of 91 crates, simulated by the
   physics engine and drawn through Vulkan, with how many bodies are awake.
   `-balls N` sets how many fall (400 by default); `-uncapped` works as in
@@ -93,7 +93,11 @@ one, which is how CI runs it.
   `-drive` drives it. `-uncapped` works as in `swarm`.
 - `ww cook IN OUT`: reads a glTF or glb model and writes it as a cooked
   model, which loads with no parsing:
-  `ww cook assets/models/lantern/Lantern.gltf fun-out/lantern.wwm`.
+  `ww cook assets/models/lantern/Lantern.gltf fun-out/lantern.wwm`. A
+  model of 65,536 triangles or more that isn't skinned, such as a
+  photogrammetry scan, is cut into virtual geometry as it's cooked: drawn
+  only as finely as it's seen, its clusters streamed from the cooked file,
+  its textures read whichever path the GPU takes.
 - `ww particles`: a million particles a compute shader moves on the GPU,
   drawn with an indirect draw whose count the GPU writes itself, so the CPU
   never touches them after the first frame. Vulkan only; `-count N` and
@@ -159,7 +163,8 @@ hand, a building of so many storeys and walls, a park, or nothing. A
 breaks into them when something hits it faster than its `strength`, each
 piece flying off as its own body; played together, the servers break
 things and every player sees the same pieces. The city has a concrete
-barrier across the parked car's lane.
+barrier across the parked car's lane, and a scanned boulder of 771,724
+triangles in its park.
 
 The player is a model with clips blended by speed, or, with `motion =
 "assets/mocap/100style"` in `[player]`, a plain body moved by motion

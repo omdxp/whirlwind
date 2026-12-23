@@ -13,7 +13,9 @@
 // pixel's center found in it by perspective-correct barycentric
 // coordinates, with how those change a pixel right and down, so textures
 // are read at the level a drawn triangle would read them. Shaded as
-// `surface.glsl` describes, at the depth it was drawn at.
+// `surface.glsl` describes, at the depth it was drawn at, its textures
+// read as virtual meshes' layers.
+#define LAYERED
 #include "frame.glsl"
 #include "instances.glsl"
 #define VISIBILITY_READ

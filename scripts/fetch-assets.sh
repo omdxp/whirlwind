@@ -3,8 +3,9 @@
 # from pinned commits, and checks each against its SHA-256: textures and
 # buffers from the Khronos glTF Sample Assets, which are CC0, Lee
 # Perry-Smith's scanned head from the three.js examples, which is CC BY
-# 3.0, ambientCG's CC0 surface textures, and the neutral style of Ian
-# Mason's 100STYLE motion capture, which is CC BY 4.0. Each asset's
+# 3.0, ambientCG's CC0 surface textures, Poly Haven's CC0 scan of a
+# coastal boulder, and the neutral style of Ian Mason's 100STYLE motion
+# capture, which is CC BY 4.0. Each asset's
 # LICENSE.md, and THIRD_PARTY_NOTICES.md, say whose they are. Run from the repository
 # root; safe to run again.
 set -euo pipefail
@@ -81,6 +82,17 @@ fetch_from "$HEAD_BASE/LeePerrySmith.glb" "$H/LeePerrySmith.glb" 402b8a8ac9f0323
 fetch_from "$HEAD_BASE/Map-COL.jpg" "$H/Map-COL.jpg" e976d73b31407f8d0967412bf468019ed26a5d5a32cf5811aabff7e816458a65
 fetch_from "$HEAD_BASE/Map-SPEC.jpg" "$H/Map-SPEC.jpg" cbb96b60e355b804d9b6c7338372d13ec8cc7adf664f50a00a3d32c66afd293a
 fetch_from "$HEAD_BASE/Infinite-Level_02_Tangent_SmoothUV.jpg" "$H/Infinite-Level_02_Tangent_SmoothUV.jpg" 36925e51ad9b324b94e8faf4692da1b4132809f2762bb8d5bd549ffd215d4ca6
+# Rob Tuytel's photogrammetry scan of a coastal boulder, Coast Rocks 05,
+# from Poly Haven: its buffer, the scan at full detail, and its 2K
+# textures, for the glTF kept beside them.
+SCAN="https://dl.polyhaven.org/file/ph-assets/Models"
+R="assets/models/coast-rocks"
+mkdir -p "$R/textures"
+fetch_from "$SCAN/gltf/8k/coast_rocks_05/coast_rocks_05.bin" "$R/coast_rocks_05.bin" c46b19d62dd5d42d5f03bc7508e22fdc00ec88fa197b4fdf8db8e40929ea13cc
+fetch_from "$SCAN/jpg/2k/coast_rocks_05/coast_rocks_05_diff_2k.jpg" "$R/textures/coast_rocks_05_diff_2k.jpg" 3e95fdf0955df96007bddec6053ddb8809575426337ca3a10901649037f9e7c7
+fetch_from "$SCAN/jpg/2k/coast_rocks_05/coast_rocks_05_arm_2k.jpg" "$R/textures/coast_rocks_05_arm_2k.jpg" e610fb57fa8539249432ba0435e6d8bd8df22833b423b8f33737d8143ef17d25
+fetch_from "$SCAN/jpg/2k/coast_rocks_05/coast_rocks_05_nor_gl_2k.jpg" "$R/textures/coast_rocks_05_nor_gl_2k.jpg" 2392a5d3ace4365cb6b7d5fd533c5c214a5e5c0a6e4dbfc84565737888f2c5f0
+
 # A surface's colour, normal and roughness maps from an ambientCG archive,
 # into assets/textures/NAME as color.jpg, normal.jpg and roughness.jpg.
 surface() {
