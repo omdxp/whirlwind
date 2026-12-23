@@ -68,10 +68,13 @@ pub compound VirtualPages {
   Vec3 center;
   f32 radius;
   // Every page's data, each at its offset: here, or in `file` from
-  // `data_start` on when opened from one.
+  // `data_start` on when opened from one, and where it starts in the file
+  // at `path`.
   Vec<u8> data;
   File file;
   num data_start;
+  str path;
+  num offset;
 }
 
 // Cuts `vm`, built from `m`, into pages.
@@ -83,6 +86,8 @@ pub fun virtual_pages(VirtualMesh* vm, MeshData* m) VirtualPages {
   out.data.init(1024);
   out.file.handle = nil;
   out.data_start = 0;
+  out.path = "";
+  out.offset = 0;
   out.levels = vm.levels;
   m.bounding_sphere(&out.center, &out.radius);
   // Each cluster by its parent's error, least first; its corners'
@@ -263,6 +268,29 @@ impl VirtualPages {
     ret true;
   }
 
+  // A copy of its own, its pages held as these are, or read from the
+  // same file through a handle of its own.
+  pub copy() Result<VirtualPages, Error> {
+    if self.file.handle != nil {
+      ret virtual_pages_open_at(self.path, self.offset);
+    }
+    VirtualPages out = *self;
+    out.clusters.init(self.clusters.len());
+    out.clusters.push_many(self.clusters.data, self.clusters.len());
+    out.page_corners.init(self.page_corners.len());
+    out.page_corners.push_many(self.page_corners.data, self.page_corners.len());
+    out.pages.init(self.pages.len());
+    for p : self.pages {
+      PageInfo info = p;
+      info.parents.init(p.parents.len());
+      info.parents.push_many(p.parents.data, p.parents.len());
+      out.pages.push(info);
+    }
+    out.data.init(self.data.len());
+    out.data.push_many(self.data.data, self.data.len());
+    ret .Ok(out);
+  }
+
   pub free() {
     for p : self.pages {
       p.parents.free();
@@ -273,6 +301,7 @@ impl VirtualPages {
     self.data.free();
     if self.file.handle != nil {
       self.file.close();
+      free(self.path);
     }
   }
 }
@@ -299,8 +328,10 @@ fun get_page(ByteReader* r) num {
   ret r.get_u32() - 1;
 }
 
-// Saves `pages` to `path` as a cooked virtual mesh.
-pub fun virtual_pages_save(VirtualPages* pages, str path) Result<flag, Error> {
+// Writes `pages` to `w` as a cooked virtual mesh, its pages read from
+// the file it was opened from when they aren't held; false when one
+// couldn't be read.
+pub fun virtual_pages_write(VirtualPages* pages, ByteWriter* w) flag {
   ByteWriter h = byte_writer(4096);
   defer h.free();
   h.put_u32(pages.levels);
@@ -338,12 +369,34 @@ pub fun virtual_pages_save(VirtualPages* pages, str path) Result<flag, Error> {
       h.put_u32(q);
     }
   }
-  ByteWriter w = byte_writer(WWV_PREFIX + h.len() + pages.data.len());
-  defer w.free();
   w.put_u32(WWV_MAGIC);
   w.put_u64(h.len());
   w.put_bytes(h.ptr() as raw*, h.len());
-  w.put_bytes(pages.data.data as raw*, pages.data.len());
+  if pages.file.handle == nil {
+    w.put_bytes(pages.data.data as raw*, pages.data.len());
+    ret true;
+  }
+  Vec<u8> page;
+  page.init(0);
+  defer page.free();
+  num pg = 0;
+  for pg < pages.pages.len() {
+    if !pages.read_page(pg, &page) {
+      ret false;
+    }
+    w.put_bytes(page.data as raw*, page.len());
+    pg += 1;
+  }
+  ret true;
+}
+
+// Saves `pages` to `path` as a cooked virtual mesh.
+pub fun virtual_pages_save(VirtualPages* pages, str path) Result<flag, Error> {
+  ByteWriter w = byte_writer(WWV_PREFIX + 4096 + pages.data.len());
+  defer w.free();
+  if !virtual_pages_write(pages, &w) {
+    ret err_kind(.Io, "could not read a page to save", false);
+  }
   ret write_binary(path, w.ptr(), w.len());
 }
 
@@ -351,17 +404,27 @@ pub fun virtual_pages_save(VirtualPages* pages, str path) Result<flag, Error> {
 // pages read from the file as they're wanted, the file kept open until
 // `free`.
 pub fun virtual_pages_open(str path) Result<VirtualPages, Error> {
+  ret virtual_pages_open_at(path, 0);
+}
+
+// Opens the cooked virtual mesh starting `offset` bytes into the file at
+// `path`, as a cooked model holds its virtual parts, as
+// `virtual_pages_open` does.
+pub fun virtual_pages_open_at(str path, num offset) Result<VirtualPages, Error> {
   VirtualPages out;
   out.clusters.init(0);
   out.page_corners.init(0);
   out.pages.init(0);
   out.data.init(0);
+  out.path = "";
+  out.offset = offset;
   out.file = open_read(path);
   if out.file.handle == nil {
     ret err_kind(.Io, format("could not open {str}", path), out);
   }
+  out.path = substr(path, 0, len(path));
   u8[12] prefix;
-  if out.file.read_at(0, &prefix[0], WWV_PREFIX) != WWV_PREFIX {
+  if out.file.read_at(offset, &prefix[0], WWV_PREFIX) != WWV_PREFIX {
     ret err_kind(.Parse, format("{str} is cut short", path), out);
   }
   ByteReader pr = byte_reader(&prefix[0], WWV_PREFIX);
@@ -373,10 +436,10 @@ pub fun virtual_pages_open(str path) Result<VirtualPages, Error> {
   header.init(header_bytes);
   defer header.free();
   header.resize(header_bytes, 0);
-  if out.file.read_at(WWV_PREFIX, header.data, header_bytes) != header_bytes {
+  if out.file.read_at(offset + WWV_PREFIX, header.data, header_bytes) != header_bytes {
     ret err_kind(.Parse, format("{str} is cut short", path), out);
   }
-  out.data_start = WWV_PREFIX + header_bytes;
+  out.data_start = offset + WWV_PREFIX + header_bytes;
   ByteReader r = byte_reader(header.data, header_bytes);
   out.levels = r.get_u32();
   out.center = get_vec3(&r);
