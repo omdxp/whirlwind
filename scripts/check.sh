@@ -116,15 +116,17 @@ fi
 # The editor on the city, a tower edited by hand selected.
 scene edit -scene assets/scenes/city.toml -select lot:30,20 -frames 8 -shot edit.png
 
-# A new game made, packaged, unzipped somewhere else by the system's own
-# tools, its dedicated server run from the package and joined by the game
-# from a directory with nothing of the project's in it. Hosted macOS
+# A new game made as docs/tutorial.md makes it, its code the tutorial's,
+# packaged, unzipped somewhere else by the system's own tools, its
+# dedicated server run from the package and joined by the game from a
+# directory with nothing of the project's in it. Hosted macOS
 # runners can't open the game's window, so there only the server is
 # checked.
 root="$PWD"
 temp="${RUNNER_TEMP:-$root/fun-out}"
 rm -rf fun-out/hop "$temp/dist" "$temp/shipped"
 "$ww" new hop -in fun-out
+"$ww" check tutorial docs/tutorial.md fun-out/hop
 (cd fun-out/hop && "$root/$ww" package -out "$temp/dist")
 mkdir -p "$temp/shipped/elsewhere"
 cd "$temp/shipped"
