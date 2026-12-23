@@ -82,18 +82,44 @@ impl Breakables {
 
   // Breaks whatever the world's latest hits broke. How many broke.
   pub update(PhysicsEngine* p, Scene* scene, Vec<Block>* level) num {
+    ret self.update_where(p, scene, level, nil);
+  }
+
+  // As `update`, breaking only what may break here: what never moves, and
+  // of what moves, what `moved_here` says this world moves, by block; nil
+  // for everything.
+  pub update_where(PhysicsEngine* p, Scene* scene, Vec<Block>* level, Vec<flag>* moved_here) num {
     p.hits(&self.hits);
     num now = 0;
     for h : self.hits {
       for body : [h.a, h.b] {
         num i = self.find(level, body);
-        if i >= 0 && h.speed >= self.items.get(i).strength {
-          self.break_apart(p, scene, level, i, h);
-          now += 1;
+        if i < 0 || h.speed < self.items.get(i).strength {
+          continue;
         }
+        num block = self.items.get(i).block;
+        if moved_here != nil && level.get_ptr(block).moves && !moved_here.get(block) {
+          continue;
+        }
+        self.break_apart(p, scene, level, i, h);
+        now += 1;
       }
     }
     ret now;
+  }
+
+  // Takes breakable `i`'s whole body out of the world without pieces of
+  // its own: it broke in another world, which moves its pieces.
+  pub broke_elsewhere(PhysicsEngine* p, Vec<Block>* level, num i) {
+    Breakable* item = self.items.get_ptr(i);
+    if item.broken {
+      ret;
+    }
+    Block* whole = level.get_ptr(item.block);
+    p.remove(whole.body);
+    whole.gone = true;
+    whole.shown = false;
+    item.broken = true;
   }
 
   // Breaks item `i` apart where hit `h` struck it.

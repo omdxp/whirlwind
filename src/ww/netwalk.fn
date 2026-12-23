@@ -40,6 +40,7 @@ use ..whirlwind.city_sim;
 use ..whirlwind.traffic;
 use ..whirlwind.vehicle;
 use ..whirlwind.car_look;
+use ..whirlwind.debris_look;
 use std.net;
 use std.vec;
 use std.bytes;
@@ -93,6 +94,11 @@ pub compound NetWalkStats {
   // was handed from one region's server to another's.
   f32 drove;
   num rides_handed;
+  // What in the scene breaks, what the servers broke, and the clients
+  // that agreed on every piece they were sent.
+  num breakables;
+  num broken;
+  num pieces_agreed;
   str error;
 }
 
@@ -407,6 +413,9 @@ pub fun run_netwalk(
     city_agreed = 0,
     drove = 0,
     rides_handed = 0,
+    breakables = 0,
+    broken = 0,
+    pieces_agreed = 0,
     error = ""
   };
   NetWalk* nw = malloc(sizeof(NetWalk));
@@ -462,7 +471,9 @@ pub fun run_netwalk(
   stats.drove = nw.bots.get(0).drove;
   for h : nw.world.hosts {
     stats.rides_handed += h.server.rides_handed;
+    stats.broken += h.server.breaks.broken;
   }
+  stats.breakables = nw.world.hosts.get(0).server.breaks.items.len();
   stats.city = nw.scene.has_city ? nw.scene.city.cars + nw.scene.city.people : 0;
   for h : nw.world.hosts {
     if h.server.ground != nil {
@@ -493,6 +504,16 @@ pub fun run_netwalk(
     }
     if city_agrees_all {
       stats.city_agreed += 1;
+    }
+    flag pieces_all = true;
+    num pieces_compared = 0;
+    for h : nw.world.hosts {
+      if !pieces_agree(&h.server, &b.client, &pieces_compared) {
+        pieces_all = false;
+      }
+    }
+    if pieces_all {
+      stats.pieces_agreed += 1;
     }
     stats.city_seen = i == 0 ? city_compared : min(stats.city_seen, city_compared);
     stats.reached += b.reached;
@@ -534,6 +555,9 @@ pub fun run_netwalk_window(
     city_agreed = 0,
     drove = 0,
     rides_handed = 0,
+    breakables = 0,
+    broken = 0,
+    pieces_agreed = 0,
     error = ""
   };
   NetWalk* nw = malloc(sizeof(NetWalk));
@@ -672,6 +696,10 @@ pub fun run_netwalk_window(
   CarLook* look_of_cars = malloc(sizeof(CarLook));
   defer free(look_of_cars);
   *look_of_cars = cars_look.unwrap();
+  // What breaks, drawn in pieces once it has.
+  DebrisLook* debris = malloc(sizeof(DebrisLook));
+  defer free(debris);
+  *debris = debris_look(r, &nw.scene);
   num* drawn_frames = malloc(sizeof(num));
   defer free(drawn_frames);
   *drawn_frames = 0;
@@ -802,16 +830,20 @@ pub fun run_netwalk_window(
           r.draw_surface(cube, mat4_trs(at, turn, b.size), b.color, b.metallic, b.roughness);
         }
       } else {
-        r.draw_surface(
-          cube,
-          mat4_trs(b.at, b.rotation(), b.size),
-          b.color,
-          b.metallic,
-          b.roughness
-        );
+        num broke = debris.item_of(k);
+        if broke < 0 || !me.client.broken(broke) {
+          r.draw_surface(
+            cube,
+            mat4_trs(b.at, b.rotation(), b.size),
+            b.color,
+            b.metallic,
+            b.roughness
+          );
+        }
       }
       k += 1;
     }
+    debris.draw_shared(&nw.scene, &me.client);
     if predicted.ready && me.client.riding() < 0 {
       // Your own, where it's predicted, not where it was.
       look.draw(r, moves.get(0), skin, *mine, facing.get(0), PLAYER_TINT);
@@ -884,6 +916,7 @@ pub fun run_netwalk_window(
   // The city and cars let their meshes go through the renderer, so before
   // the window closes.
   look_of_cars.free();
+  debris.free(predicted.world);
   city.free();
   host.close();
   ret stats;
