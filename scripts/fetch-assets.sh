@@ -40,6 +40,16 @@ fetch_from() {
   mv "$dest.part" "$dest"
 }
 
+# Unpacks zip archive $1 into directory $2.
+unpack() {
+  if command -v unzip >/dev/null; then
+    unzip -q -o "$1" -d "$2"
+  else
+    # Git for Windows has no unzip, but Windows ships a tar that reads zips.
+    "$SYSTEMROOT/System32/tar.exe" -xf "$1" -C "$2"
+  fi
+}
+
 L="assets/models/lantern"
 fetch Lantern/glTF/Lantern_baseColor.png "$L/Lantern_baseColor.png" a2d6aa660f0b9ce46b3863e955248454e73be96063218b799af9f750e0f7be71
 fetch Lantern/glTF/Lantern_emissive.png "$L/Lantern_emissive.png" eafa6390501d537f5bbcf92c64ad1c39d2493aef4508e9cc9d537771efe8bad7
@@ -54,21 +64,16 @@ fetch SheenCloth/glTF/technicalFabricSmall_orm_256.png "$C/technicalFabricSmall_
 fetch SheenCloth/glTF/technicalFabricSmall_sheen_256.png "$C/technicalFabricSmall_sheen_256.png" 479c3c65b1b9161701c5587cdfccf42a2de38d4d5365b6b904daf9ba8b7b9aab
 
 # The neutral style's walking and running forward, backward and to the
-# side, standing, and moving between them, each file from the dataset's
-# own links.
+# side, standing, and moving between them: the dataset's own files,
+# unchanged, from Whirlwind's sample-assets release, which keeps a copy
+# so a build never waits on where the dataset is hosted.
 M="assets/mocap/100style"
-mkdir -p "$M"
-capture() {
-  fetch_from "https://drive.google.com/uc?id=$2&export=download" "$M/Neutral_$1.bvh" "$3"
-}
-capture BR 1eCSLTiE0jAjVxM2A8Ln15iM3rieSkp1v 5661951058a5ec50e02a6708a5f9d3ccd09ff768051584cac9611aee8402ea13
-capture BW 1pmJ3GAceoi04kCmXsHvC56TJzKDEHh02 cfa225ff3a29a38d11ecd1b72fa0d917ca6c3dc3b24b3d09a4cb5c28ee9dc5b9
-capture FR 1vkA3jzorKZ-8UsLGFxKur8imqhyFfnXR f46ca526027a3654c8939a0123413f6008906fb32125d5e885eafcaa830831cb
-capture FW 1-TqZdIJvpr-QVvAmYJREUZkuAgpAQSfd 2f28800baa299547c42c257d1c926172542a1e69b46a3d3e6aa0aded0e9b40f6
-capture ID 1Vnz5wnFmOztNzaSBHjSt9v6y0pl0FK8X 71aead2e3246bdb47a5b839cb3e60e0574e9a1a046c071cc147e2922a35f259f
-capture SR 1emz3b6EVwKskWyG4Fv8eDHPWRGv3Trbn 804046d4d29109515fa3f6268f85873bab1dc3d08b87dabbe644eddbf00aec71
-capture SW 1HzUccloKCjQgpObQ0ZXTEDW7-RllNwHX 07225ded6df11c4eb97a7b42e6121a9e985ae7e8d0f56f9ca971429f9c507ad9
-capture TR1 1AnK7HGtuQR4aSVkyWKnZObgapd41KE1N 11e5f654daae97e3cc80432a7a89965749337b32571cad6ad71a1d1e6e8ff746
+if [ ! -f "$M/Neutral_TR1.bvh" ]; then
+  mkdir -p "$M"
+  fetch_from "https://github.com/omdxp/whirlwind/releases/download/sample-assets-1/100style-neutral.zip" "$M/neutral.zip" c8c35a55c7e10e0b598c40c6c42ce7dbe4a9cd41f9a1d8a9b6a7e8949c8c3357
+  unpack "$M/neutral.zip" "$M"
+  rm -f "$M/neutral.zip"
+fi
 
 HEAD_BASE="https://raw.githubusercontent.com/mrdoob/three.js/4500a366ccfd5a59aa2ed296c386fa42bb4edb8c/examples/models/gltf/LeePerrySmith"
 H="assets/models/lee-perry-smith"
@@ -89,12 +94,7 @@ surface() {
   fetch_from "https://ambientcg.com/get?file=${asset}_1K-JPG.zip" "$zip" "$want"
   local tmp="$dir/unpacked"
   mkdir -p "$tmp"
-  if command -v unzip >/dev/null; then
-    unzip -q -o "$zip" -d "$tmp"
-  else
-    # Git for Windows has no unzip, but Windows ships a tar that reads zips.
-    "$SYSTEMROOT/System32/tar.exe" -xf "$zip" -C "$tmp"
-  fi
+  unpack "$zip" "$tmp"
   mv "$tmp/${asset}_1K-JPG_Color.jpg" "$dir/color.jpg"
   mv "$tmp/${asset}_1K-JPG_NormalGL.jpg" "$dir/normal.jpg"
   mv "$tmp/${asset}_1K-JPG_Roughness.jpg" "$dir/roughness.jpg"

@@ -8,5 +8,5 @@ Ian Mason, Sebastian Starke and Taku Komura, "Real-Time Style Modelling of
 Human Locomotion via Feature-Wise Transformations and Local Motion
 Phases", 2022.
 
-`scripts/fetch-assets.sh` downloads the BVH files, unchanged, from the
-dataset's own links.
+`scripts/fetch-assets.sh` downloads the BVH files, unchanged, from a
+copy kept as Whirlwind's `sample-assets-1` release.
