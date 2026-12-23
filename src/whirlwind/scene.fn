@@ -15,7 +15,9 @@
 //
 // A box may also say `turn = [x, y, z]` (degrees about each axis, applied
 // x, then y, then z), `moves = true` for one physics pushes about, `mass`
-// in kilograms and `friction`.
+// in kilograms and `friction`; and `breaks = N` for one that breaks into
+// that many pieces when something hits it faster than `strength` metres a
+// second (6 unless it says).
 //
 // A large world adds rolling ground, made from noise and streamed in
 // cells around players rather than built whole:
@@ -83,6 +85,10 @@ pub compound SceneBox {
   // Kilograms; 0 for what its size weighs as water.
   f32 mass;
   f32 friction;
+  // How many pieces it breaks into, 0 for one that never breaks, and how
+  // fast something must hit it to, in metres a second.
+  num breaks;
+  f32 strength;
 }
 
 // A model placed in the scene: `model` is the glTF or cooked model, its
@@ -256,7 +262,9 @@ pub fun scene_box(str name, Vec3 at, Vec3 size, Vec3 color) SceneBox {
     roughness = MATTE,
     moves = false,
     mass = 0,
-    friction = 0.7
+    friction = 0.7,
+    breaks = 0,
+    strength = 6
   };
 }
 
@@ -366,6 +374,10 @@ impl Scene {
         t.set(owned("mass"), .Float(b.mass as dec));
       }
       t.set(owned("friction"), .Float(b.friction as dec));
+      if b.breaks > 0 {
+        t.set(owned("breaks"), .Int(b.breaks));
+        t.set(owned("strength"), .Float(b.strength as dec));
+      }
       doc.add_array_table(t);
     }
     for pr : self.props {
@@ -683,6 +695,14 @@ pub fun scene_parse(str text, str origin) Result<Scene, str> {
     let friction = t.get("friction");
     if friction.is_some() {
       b.friction = friction.unwrap().as_num().unwrap_or(0.7) as f32;
+    }
+    let breaks = t.get("breaks");
+    if breaks.is_some() {
+      b.breaks = clamp(breaks.unwrap().as_num().unwrap_or(0) as num, 0, 64);
+    }
+    let strength = t.get("strength");
+    if strength.is_some() {
+      b.strength = max(strength.unwrap().as_num().unwrap_or(6) as f32, 0.5);
     }
     s.boxes.push(b);
   }
@@ -1145,6 +1165,22 @@ test "a scene's city and its lots write as TOML and read back the same" {
   `size = 20`;
   let small = scene_parse(tiny, "small.toml");
   assert small.is_err(), "expected a city too small refused";
+}
+
+test "a breakable box writes as TOML and reads back the same" {
+  Scene s = scene_new("breaks");
+  defer s.free();
+  SceneBox wall = scene_box("wall", vec3(0, 1, 0), vec3(4, 2, 0.3), vec3_splat(0.7));
+  wall.breaks = 16;
+  wall.strength = 3.5;
+  s.boxes.push(wall);
+  s.boxes.push(scene_box("ground", vec3(0, -0.5, 0), vec3(10, 1, 10), vec3_splat(0.4)));
+  str text = s.to_toml();
+  defer free(text);
+  Scene r = scene_parse(text, "breaks.toml").unwrap();
+  defer r.free();
+  assert r.boxes.get(0).breaks == 16 && r.boxes.get(0).strength == 3.5, "expected the wall to break as it did";
+  assert r.boxes.get(1).breaks == 0, "expected the ground never to break";
 }
 
 test "a scene's region lines write as TOML and read back the same" {
