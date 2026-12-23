@@ -4,7 +4,8 @@
 // paths and the path-traced reference, must agree. They're compared over a
 // grid of blocks, so noise, anti-aliasing and a pixel's shift even out, each
 // scaled to the same mean brightness first, so how far exposure has adapted
-// doesn't count, only where the light falls and its colour.
+// doesn't count, only where the light falls and its colour. And a
+// tutorial's code must be what the game it builds is made of.
 
 use ..whirlwind.png;
 use ..whirlwind.image;
@@ -13,6 +14,8 @@ use std.math;
 use std.vec;
 use std.string;
 use std.result;
+use std.fs;
+use std.path;
 
 // The grid frames are compared over.
 const num CHECK_COLS = 32;
@@ -128,7 +131,8 @@ pub fun picture_difference(Image* a, Image* b) Result<f32, str> {
   ret .Ok((sum / (ca.len() as f64)) as f32);
 }
 
-// Runs `ww check picture FILE...` or `ww check same A B -within T`.
+// Runs `ww check picture FILE...`, `ww check same A B -within T` or `ww
+// check tutorial MD DIR`.
 // Returns the exit status: 0 when every check passed.
 pub fun run_check(str what, Vec<str>* files, f32 within) num {
   if equals(what, "picture") {
@@ -178,8 +182,153 @@ pub fun run_check(str what, Vec<str>* files, f32 within) num {
     println_fmt("{str} and {str} differ by {f32}, within {f32}", pa, pb, d, within);
     ret 0;
   }
-  println("usage: ww check picture FILE... | ww check same A B [-within T]");
+  if equals(what, "tutorial") && files.len() == 2 {
+    ret run_tutorial_check(files.get(0), files.get(1));
+  }
+  println(
+    "usage: ww check picture FILE... | ww check same A B [-within T] | ww check tutorial MD DIR"
+  );
   ret 2;
+}
+
+// A fenced block of code in Markdown: the language its opening fence
+// names, and its lines.
+pub compound CodeBlock {
+  str language;
+  str text;
+}
+
+// Every fenced block of code in `markdown`, in order.
+pub fun code_blocks(str markdown) Vec<CodeBlock> {
+  Vec<CodeBlock> out;
+  out.init(8);
+  Vec<str> lines = split_lines(markdown);
+  defer lines.free();
+  flag inside = false;
+  str language = "";
+  StringBuilder b = string_builder_init(256);
+  for line : lines {
+    if starts_with(trim(line), "```") {
+      if inside {
+        out.push(CodeBlock{language = language, text = b.build()});
+        b = string_builder_init(256);
+      } else {
+        str info = trim(substr(trim(line), 3, len(trim(line)) - 3));
+        num space = index_of_str(info, " ");
+        language = space >= 0 ? substr(info, 0, space) : info;
+      }
+      inside = !inside;
+      continue;
+    }
+    if inside {
+      b.append(line);
+      b.append("\n");
+    }
+  }
+  ret out;
+}
+
+// The file a whole-file block of Fun names on its first line, as
+// `// src/play.fn`, or "".
+fun whole_file(CodeBlock* block) str {
+  if !equals(block.language, "fun") || !starts_with(block.text, "// ") {
+    ret "";
+  }
+  num end = index_of_str(block.text, "\n");
+  str first = trim(substr(block.text, 3, end - 3));
+  ret ends_with(first, ".fn") && index_of_str(first, " ") < 0 ? first : "";
+}
+
+// The file a block adds its lines to, as `# Added to scenes/main.toml`,
+// or "".
+fun added_to(CodeBlock* block) str {
+  str lead = "# Added to ";
+  if !starts_with(block.text, lead) {
+    ret "";
+  }
+  num end = index_of_str(block.text, "\n");
+  ret trim(substr(block.text, len(lead), end - len(lead)));
+}
+
+// `text` without its first line.
+fun after_first_line(str text) str {
+  num end = index_of_str(text, "\n");
+  ret end < 0 ? "" : substr(text, end + 1, len(text) - end - 1);
+}
+
+// Runs `ww check tutorial MD DIR`: builds the game in `dir` as the
+// tutorial at `md` does, each whole file it shows written there and each
+// addition added to its file, and checks every other piece of Fun it
+// shows is in a file it wrote, as written. Returns the exit status.
+pub fun run_tutorial_check(str md, str dir) num {
+  if !exists(md) || !is_dir(dir) {
+    println_fmt(
+      "ww check tutorial: needs a Markdown file and a game's directory, not {str} and {str}",
+      md,
+      dir
+    );
+    ret 2;
+  }
+  Vec<CodeBlock> blocks = code_blocks(read_to_string(md));
+  defer blocks.free();
+  Vec<str> written;
+  written.init(4);
+  defer written.free();
+  num added = 0;
+  for block : blocks {
+    str file = whole_file(&block);
+    str target = added_to(&block);
+    if len(file) > 0 {
+      if !write_string(path_join(dir, file), after_first_line(block.text)) {
+        println_fmt("{str}: could not write {str}", md, file);
+        ret 1;
+      }
+      written.push(file);
+    } elif len(target) > 0 {
+      str path = path_join(dir, target);
+      if !exists(path) ||
+        !write_string(
+        path,
+        format("{str}\n{str}", read_to_string(path), after_first_line(block.text))
+      ) {
+        println_fmt("{str}: could not add to {str}", md, target);
+        ret 1;
+      }
+      added += 1;
+    }
+  }
+  num found = 0;
+  num missing = 0;
+  for block : blocks {
+    if !equals(block.language, "fun") || len(whole_file(&block)) > 0 {
+      continue;
+    }
+    flag seen = false;
+    for file : written {
+      seen = seen || contains(read_to_string(path_join(dir, file)), block.text);
+    }
+    if seen {
+      found += 1;
+    } else {
+      println_fmt(
+        "{str}: this code isn't in any file the tutorial writes:\n{str}",
+        md,
+        block.text
+      );
+      missing += 1;
+    }
+  }
+  if missing > 0 {
+    ret 1;
+  }
+  println_fmt(
+    "{str}: wrote {num} files and added to {num}, and its {num} other pieces of code are in them",
+    md,
+    written.len(),
+    added,
+    found
+  );
+  ret 0;
 }
 
 // A `w` by `h` image filled by `shade` from each pixel's place, 0 to 255.
@@ -258,4 +407,33 @@ test "frames agree however bright, and differ when the light falls elsewhere" {
   ramp.free();
   brighter.free();
   reversed.free();
+}
+
+test "a tutorial's blocks are read with their language, a whole file and an addition told apart" {
+  str md = `Some prose.
+  `
+  ```````fun
+  `// src/play.fn
+  `fun main() num {
+  `  ret 0;
+  `}
+  ```````
+  `
+  ```````toml
+  `# Added to scenes/main.toml
+  `[[marker]]
+  ```````
+  `
+  ```````fun
+  `  ret 0;
+  ```````
+  ``;
+  Vec<CodeBlock> blocks = code_blocks(md);
+  defer blocks.free();
+  assert blocks.len() == 3, "expected three blocks";
+  assert equals(blocks.get(0).language, "fun") &&
+    equals(whole_file(blocks.get_ptr(0)), "src/play.fn"), "expected a whole file";
+  assert equals(added_to(blocks.get_ptr(1)), "scenes/main.toml"), "expected an addition";
+  assert equals(whole_file(blocks.get_ptr(2)), "") && equals(blocks.get(2).text, "  ret 0;\n"), "expected a piece of code";
+  assert equals(after_first_line(blocks.get(0).text), "fun main() num {\n  ret 0;\n}\n"), "expected the file without its name";
 }

@@ -1,0 +1,357 @@
+<!-- Written by `fun doc` from the source; edits here are overwritten. -->
+
+# whirlwind.model
+
+A model: meshes, the images its materials read, the materials they're
+drawn with, the parts that place a mesh in the model with a material,
+and, for a model that moves, a skeleton and the clips animating it. A
+model loads from glTF (`gltf`), and `ww cook` writes it as a cooked
+file, which loads with no parsing: little-endian, a header, then each
+mesh's floats, indices, joints, weights and shapes, each image's encoded
+bytes, the materials, the parts, the skeleton, the clips, the shapes'
+names, and the virtual parts, each with its cooked virtual mesh.
+
+## VIRTUAL_TRIANGLES
+
+```fun
+pub const num VIRTUAL_TRIANGLES = 65536;
+```
+
+Triangles from which a model neither skinned nor shaped, its materials
+plain, is drawn through virtualized geometry, as a scan is.
+
+## Look
+
+```fun
+pub enum Look {
+  Plain,
+  Sea,
+  Water,
+  Cloth,
+  Skin,
+  Hair,
+  Eye,
+}
+```
+
+What a material's surface is, which says what its look parameters
+hold: plainly metallic-roughness; the sea; flowing water; cloth, its
+sheen's linear color and roughness; skin, how far light travels in it
+before scattering, in metres, for red, green and blue; hair, its
+highlights' tilt toward the root in radians and its roughness along the
+strand; or an eye, its iris's and pupil's radii in texture coordinates
+from the middle and how deep the iris sits behind the cornea.
+Shaders tell them apart by their number, in this order.
+
+### Look.shader
+
+```fun
+pub shader() f32
+```
+
+The number shaders know the look by.
+
+## look_from
+
+```fun
+pub fun look_from(num n) Look
+```
+
+The look shaders know by `n`, or plain for a number none has.
+
+## ModelImage
+
+```fun
+pub compound ModelImage {
+  Vec<u8> encoded;
+}
+```
+
+An image a material reads, as its file held it: PNG or JPEG bytes.
+
+### ModelImage.decode
+
+```fun
+pub decode() Result<Image, str>
+```
+
+The image's pixels, or why they can't be read.
+
+## ModelMaterial
+
+```fun
+pub compound ModelMaterial {
+  // Base color and alpha, multiplied by the base color texture.
+  f32[4] color;
+  // Multiplied by the blue and green of the metallic-roughness texture.
+  f32 metallic;
+  f32 roughness;
+  // Light given off, multiplied by the emissive texture.
+  f32[3] emissive;
+  // How strongly the normal texture bends the surface.
+  f32 normal_scale;
+  num base_texture;
+  num metal_rough_texture;
+  num normal_texture;
+  num emissive_texture;
+  // What the surface is, and its parameters.
+  Look look;
+  f32[4] look_params;
+  // Cloth's sheen color, in red, green and blue, and roughness, in alpha,
+  // multiplying its look parameters.
+  num sheen_texture;
+}
+```
+
+A metallic-roughness material, as glTF describes one. Factors are
+linear; each texture is an index into `images`, or -1 for none.
+
+## ModelPart
+
+```fun
+pub compound ModelPart {
+  // Index into `meshes`.
+  num mesh;
+  // Index into `materials`, or -1 for the default.
+  num material;
+  // Where the mesh sits in the model. A skinned mesh ignores it: its
+  // joints place it.
+  Mat4 world;
+}
+```
+
+A mesh placed in the model.
+
+## VirtualPart
+
+```fun
+pub compound VirtualPart {
+  num material;
+  VirtualPages* pages;
+  Vec3 lo;
+  Vec3 hi;
+}
+```
+
+Every mesh of a model drawn with one material, placed in the model and
+cut into clusters at every level of detail, drawn only as finely as
+it's seen: its material (-1 for the default), its pages, streamed from
+the cooked model it was loaded from, and the box holding it.
+
+## JointPose
+
+```fun
+pub compound JointPose {
+  Vec3 t;
+  Quat r;
+  Vec3 s;
+}
+```
+
+A joint's place relative to its parent: moved, then turned, then scaled.
+
+## joint_pose_identity
+
+```fun
+pub fun joint_pose_identity() JointPose
+```
+
+## Skeleton
+
+```fun
+pub compound Skeleton {
+  // Each joint's parent among the joints, -1 for a root.
+  Vec<num> parents;
+  // From the model's space into each joint's own, as the mesh was bound.
+  Vec<Mat4> inverse_bind;
+  // Each joint's pose when no clip moves it.
+  Vec<JointPose> rest;
+  // Where the roots hang in the model.
+  Mat4 base;
+}
+```
+
+The joints a skinned model's meshes bend with.
+
+## CHANNEL_TRANSLATION
+
+```fun
+pub const num CHANNEL_TRANSLATION = 0;
+```
+
+What a channel of a clip moves: a joint's translation, rotation or
+scale, or how far the model's shaped meshes blend toward each of their
+shapes.
+
+## CHANNEL_ROTATION
+
+```fun
+pub const num CHANNEL_ROTATION = 1;
+```
+
+## CHANNEL_SCALE
+
+```fun
+pub const num CHANNEL_SCALE = 2;
+```
+
+## CHANNEL_WEIGHTS
+
+```fun
+pub const num CHANNEL_WEIGHTS = 3;
+```
+
+## AnimChannel
+
+```fun
+pub compound AnimChannel {
+  num joint;
+  num path;
+  // Holds each value until the next key rather than easing between them.
+  flag step;
+  Vec<f32> times;
+  Vec<f32> values;
+}
+```
+
+One joint's translation, rotation or scale over time: a value for each
+key, three floats a key, or four for a rotation. A channel of shape
+weights has a float a key for each shape, and no joint.
+
+## AnimClip
+
+```fun
+pub compound AnimClip {
+  str name;
+  f32 duration;
+  Vec<AnimChannel> channels;
+}
+```
+
+A named animation: the channels moving joints, `duration` seconds long.
+
+## Model
+
+```fun
+pub compound Model {
+  Vec<MeshData> meshes;
+  Vec<ModelImage> images;
+  Vec<ModelMaterial> materials;
+  Vec<ModelPart> parts;
+  // A skeleton has joints only when the model is skinned.
+  Skeleton skeleton;
+  Vec<AnimClip> clips;
+  // The names of the shapes its shaped meshes blend toward, in order.
+  Vec<str> shapes;
+  // Its parts drawn through virtualized geometry, as `virtualize` made
+  // them.
+  Vec<VirtualPart> virtuals;
+}
+```
+
+### Model.add_surface
+
+```fun
+pub add_surface(str dir) Result<num, str>
+```
+
+Adds a material made from the maps of a surface in directory `dir`:
+`color.jpg`, `normal.jpg` and `roughness.jpg`, as ambientCG publishes
+them, nothing metallic. Gives the material's index, or why the maps
+couldn't be read.
+
+### Model.bounds
+
+```fun
+pub bounds(Vec3* lo, Vec3* hi)
+```
+
+The corners of the box holding every part, in model space.
+
+### Model.triangle_count
+
+```fun
+pub triangle_count() num
+```
+
+Triangles its parts draw, each part's mesh counted once a part.
+
+### Model.virtualize
+
+```fun
+pub virtualize() flag
+```
+
+Cuts the model into virtual parts, one a material, its meshes placed
+as its parts place them, when it has `VIRTUAL_TRIANGLES` or more, is
+neither skinned nor shaped, and its materials are plainly
+metallic-roughness with no emission texture, as virtual meshes'
+textures hold them; leaves it no plain parts. Whether it did.
+
+### Model.save
+
+```fun
+pub save(str path) Result<flag, Error>
+```
+
+Writes the model as a cooked file at `path`.
+
+### Model.free
+
+```fun
+pub free()
+```
+
+### Model.find_shape
+
+```fun
+pub find_shape(str name) num
+```
+
+Which of the model's shapes is named `name`, or -1.
+
+### Model.clip
+
+```fun
+pub clip(str name) num
+```
+
+The clip named `name`, or -1.
+
+## model_new
+
+```fun
+pub fun model_new() Model
+```
+
+## default_material
+
+```fun
+pub fun default_material() ModelMaterial
+```
+
+The material drawn when a part names none: light grey, rough, plain.
+
+## srgb_to_linear
+
+```fun
+pub fun srgb_to_linear(f32 c) f32
+```
+
+The linear value of sRGB channel `c`, both 0 to 1.
+
+## model_current
+
+```fun
+pub fun model_current(str path) flag
+```
+
+Whether the file at `path` is a model cooked as this build cooks them.
+
+## model_load
+
+```fun
+pub fun model_load(str path) Result<Model, Error>
+```
+
+Loads the cooked model at `path`.
