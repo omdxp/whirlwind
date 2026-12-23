@@ -2,9 +2,10 @@
 // as the level is built, standing whole until something hits it faster
 // than its strength. Then it leaves the world and its pieces take its
 // place, each its own body moving as the whole was, pushed away from where
-// it was hit; a piece hitting another breakable can break that too. So
-// that debris never costs more than a set amount, once there's more than
-// that the oldest breakage's pieces go.
+// it was hit; a piece hitting another breakable can break that too. Debris
+// costs only where someone is: once a breakage's pieces have all come to
+// rest far from every viewer, they go, and past a set amount, the oldest
+// breakage's go too.
 
 use vmath;
 use physics;
@@ -19,6 +20,8 @@ use std.math;
 pub const num MAX_DEBRIS = 512;
 // How hard the pieces fly from a hit, as a share of how fast it was.
 const f32 SCATTER = 0.25;
+// How far from every viewer resting pieces are let go, in metres.
+pub const f32 DEBRIS_KEPT = 100;
 
 // One breakable box: which block of the level it is, its pieces in its own
 // frame, whether it has broken, and when it did, by breakages so far; and
@@ -186,6 +189,38 @@ impl Breakables {
     }
   }
 
+  // Lets go of every breakage whose pieces all rest farther than
+  // `DEBRIS_KEPT` from each of `viewers`.
+  pub settle(PhysicsEngine* p, Vec<Vec3>* viewers) {
+    num i = 0;
+    for i < self.items.len() {
+      Breakable* item = self.items.get_ptr(i);
+      flag keep = item.bodies.len() == 0;
+      for body : item.bodies {
+        if keep {
+          break;
+        }
+        if p.awake(body) {
+          keep = true;
+        }
+        Vec3 at = p.position(body);
+        for v : *viewers {
+          if (at - v).length() < DEBRIS_KEPT {
+            keep = true;
+          }
+        }
+      }
+      if !keep {
+        for body : item.bodies {
+          p.remove(body);
+        }
+        self.debris -= item.bodies.len();
+        item.bodies.clear();
+      }
+      i += 1;
+    }
+  }
+
   // Takes every piece out of `p`'s world and lets go of the pieces.
   pub free(PhysicsEngine* p) {
     for item : self.items {
@@ -259,4 +294,19 @@ test "a wall hit hard breaks into pieces that fall where it stood, and a gentle 
     }
   }
   assert near >= 8, format("expected most pieces about where the wall was, {num} of 10", near);
+  // At rest, they stay near someone, and go once nobody is near.
+  i = 0;
+  for i < 300 {
+    p.step(1.0 / 60.0);
+    i += 1;
+  }
+  Vec<Vec3> viewers;
+  viewers.init(1);
+  defer viewers.free();
+  viewers.push(vec3(0, 0, 10));
+  b.settle(&p, &viewers);
+  assert b.debris == 10, "expected the pieces kept near a viewer";
+  viewers.set(0, vec3(500, 0, 500));
+  b.settle(&p, &viewers);
+  assert b.debris == 0 && b.items.get(0).bodies.len() == 0, "expected the pieces gone once nobody is near";
 }
