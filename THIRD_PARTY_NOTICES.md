@@ -44,6 +44,23 @@ It is licensed under the
 [Creative Commons Attribution 3.0 Unported License](https://creativecommons.org/licenses/by/3.0/legalcode),
 as `assets/models/lee-perry-smith/LICENSE.md` says.
 
+### The face
+
+`assets/models/face/Face.glb` is a scanned face, its 52 expression shapes
+and a captured performance, from Filmic Worlds' "Solving Face Scans for
+ARKit" data (scan talent Colin Zargarpour, cleanup by Centaur Digital,
+the performance captured with Bannaflak's Face Cap), converted from FBX by
+`scripts/convert-face.py`, under
+[CC0 1.0](https://creativecommons.org/publicdomain/zero/1.0/legalcode).
+
+### 100STYLE
+
+`scripts/fetch-assets.sh` downloads the Neutral style of "The 100STYLE
+Dataset - Ian Mason" (https://www.ianxmason.com/100style/), unchanged,
+under the
+[Creative Commons Attribution 4.0 International License](https://creativecommons.org/licenses/by/4.0/legalcode),
+as `assets/mocap/100style/LICENSE.md` says.
+
 ### ambientCG surfaces
 
 `scripts/fetch-assets.sh` downloads the colour, normal and roughness maps

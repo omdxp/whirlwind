@@ -3,8 +3,8 @@
 // and, for a model that moves, a skeleton and the clips animating it. A
 // model loads from glTF (`gltf`), and `ww cook` writes it as a cooked
 // file, which loads with no parsing: little-endian, a header, then each
-// mesh's floats, indices, joints and weights, each image's encoded bytes,
-// the materials, the parts, the skeleton and the clips.
+// mesh's floats, indices, joints, weights and shapes, each image's encoded
+// bytes, the materials, the parts, the skeleton and the clips.
 
 use vmath;
 use mesh;
@@ -21,8 +21,8 @@ use std.c.mem;
 use std.string;
 use std.path;
 
-// "WWM4", the first four bytes of a cooked model.
-const u32 COOKED_MAGIC = 0x344D5757;
+// "WWM5", the first four bytes of a cooked model.
+const u32 COOKED_MAGIC = 0x354D5757;
 
 // What a material's surface is, which says what its look parameters
 // hold: plainly metallic-roughness; the sea; flowing water; cloth, its
@@ -134,13 +134,17 @@ pub compound Skeleton {
   Mat4 base;
 }
 
-// What a channel of a clip moves.
+// What a channel of a clip moves: a joint's translation, rotation or
+// scale, or how far the model's shaped meshes blend toward each of their
+// shapes.
 pub const num CHANNEL_TRANSLATION = 0;
 pub const num CHANNEL_ROTATION = 1;
 pub const num CHANNEL_SCALE = 2;
+pub const num CHANNEL_WEIGHTS = 3;
 
 // One joint's translation, rotation or scale over time: a value for each
-// key, three floats a key, or four for a rotation.
+// key, three floats a key, or four for a rotation. A channel of shape
+// weights has a float a key for each shape, and no joint.
 pub compound AnimChannel {
   num joint;
   num path;
@@ -165,6 +169,8 @@ pub compound Model {
   // A skeleton has joints only when the model is skinned.
   Skeleton skeleton;
   Vec<AnimClip> clips;
+  // The names of the shapes its shaped meshes blend toward, in order.
+  Vec<str> shapes;
 }
 
 pub fun model_new() Model {
@@ -178,6 +184,7 @@ pub fun model_new() Model {
   m.skeleton.rest.init(0);
   m.skeleton.base = mat4_identity();
   m.clips.init(0);
+  m.shapes.init(0);
   ret m;
 }
 
@@ -322,6 +329,10 @@ impl Model {
         w.put_bytes(m.joints.data as raw*, m.joints.len() * 2);
         w.put_bytes(m.weights.data as raw*, m.weights.len() * 4);
       }
+      w.put_u32(m.targets);
+      if m.targets > 0 {
+        w.put_bytes(m.morphs.data as raw*, m.morphs.len() * 4);
+      }
     }
     for img : self.images {
       w.put_u32(img.encoded.len());
@@ -388,6 +399,11 @@ impl Model {
         w.put_bytes(ch.values.data as raw*, ch.values.len() * 4);
       }
     }
+    w.put_u32(self.shapes.len());
+    for name : self.shapes {
+      w.put_u32(len(name));
+      w.put_bytes(name as raw*, len(name));
+    }
     ret write_binary(path, w.ptr(), w.len());
   }
 
@@ -414,6 +430,22 @@ impl Model {
       free(clip.name);
     }
     self.clips.free();
+    for name : self.shapes {
+      free(name);
+    }
+    self.shapes.free();
+  }
+
+  // Which of the model's shapes is named `name`, or -1.
+  pub find_shape(str name) num {
+    num i = 0;
+    for i < self.shapes.len() {
+      if equals(self.shapes.get(i), name) {
+        ret i;
+      }
+      i += 1;
+    }
+    ret -1;
   }
 
   // The clip named `name`, or -1.
@@ -473,6 +505,15 @@ pub fun model_load(str path) Result<Model, Error> {
       get_into(&c, &chunk, joints * 4);
       if c.ok() {
         mesh.weights.push_many(chunk.data as f32*, joints);
+      }
+    }
+    mesh.targets = c.get_u32();
+    if mesh.targets > 0 {
+      num morphs = mesh.targets * mesh.vertex_count() * 6;
+      chunk.clear();
+      get_into(&c, &chunk, morphs * 4);
+      if c.ok() {
+        mesh.morphs.push_many(chunk.data as f32*, morphs);
       }
     }
     chunk.free();
@@ -592,13 +633,26 @@ pub fun model_load(str path) Result<Model, Error> {
         ch.values.push_many(chunk.data as f32*, values);
       }
       chunk.free();
-      if ch.joint >= joint_count {
+      if ch.path != CHANNEL_WEIGHTS && ch.joint >= joint_count {
         c.failed = true;
       }
       clip.channels.push(ch);
       k += 1;
     }
     m.clips.push(clip);
+    i += 1;
+  }
+  num shape_count = c.get_u32();
+  i = 0;
+  for i < shape_count && c.ok() {
+    num name_len = c.get_u32();
+    Vec<u8> name_bytes;
+    name_bytes.init(name_len + 1);
+    get_into(&c, &name_bytes, name_len);
+    name_bytes.push(0);
+    str read_name = name_bytes.data as str;
+    m.shapes.push(substr(read_name, 0, len(read_name)));
+    name_bytes.free();
     i += 1;
   }
   if !c.ok() {

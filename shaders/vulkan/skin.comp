@@ -1,8 +1,8 @@
 #version 450
-// Bends one skinned mesh's vertices by its joints: each vertex moved by up
-// to four joint matrices, weighted, its normal turned with it, written out
-// in the same layout a rigid mesh's vertices have so every pass draws it
-// as one.
+// Bends one skinned mesh's vertices: each vertex blended toward the shapes
+// it's given weights for, then moved by up to four joint matrices,
+// weighted, its normal turned with it, written out in the same layout a
+// rigid mesh's vertices have so every pass draws it as one.
 layout(local_size_x = 64) in;
 
 // What moves each vertex: four joints, and how much each does.
@@ -19,12 +19,24 @@ layout(std430, set = 0, binding = 1) readonly buffer Influences { Influence infl
 layout(std430, set = 0, binding = 2) readonly buffer Joints { mat4 joints[]; };
 // This frame's bent vertices.
 layout(std430, set = 0, binding = 3) writeonly buffer Bent { float dst[]; };
+// Every shaped mesh's offsets, a vertex's position and normal for one
+// shape each, a shape's vertices together; and this frame's shape weights,
+// only those that blend at all.
+layout(std430, set = 0, binding = 4) readonly buffer Offsets { float offsets[]; };
+struct ShapeWeight {
+  uint shape;
+  float weight;
+};
+layout(std430, set = 0, binding = 5) readonly buffer Weights { ShapeWeight weights[]; };
 
 layout(push_constant) uniform Push {
   uint src_first;
   uint count;
   uint dst_first;
   uint joint_base;
+  uint offset_first;
+  uint weight_first;
+  uint weight_count;
 } pc;
 
 void main() {
@@ -38,8 +50,16 @@ void main() {
     f.weights.y * joints[pc.joint_base + f.joints.y] +
     f.weights.z * joints[pc.joint_base + f.joints.z] +
     f.weights.w * joints[pc.joint_base + f.joints.w];
-  vec3 pos = (m * vec4(src[s], src[s + 1u], src[s + 2u], 1.0)).xyz;
-  vec3 n = mat3(m) * vec3(src[s + 3u], src[s + 4u], src[s + 5u]);
+  vec3 rest = vec3(src[s], src[s + 1u], src[s + 2u]);
+  vec3 rest_n = vec3(src[s + 3u], src[s + 4u], src[s + 5u]);
+  for (uint k = 0u; k < pc.weight_count; k++) {
+    ShapeWeight w = weights[pc.weight_first + k];
+    uint o = (pc.offset_first + w.shape * pc.count + i) * 6u;
+    rest += w.weight * vec3(offsets[o], offsets[o + 1u], offsets[o + 2u]);
+    rest_n += w.weight * vec3(offsets[o + 3u], offsets[o + 4u], offsets[o + 5u]);
+  }
+  vec3 pos = (m * vec4(rest, 1.0)).xyz;
+  vec3 n = mat3(m) * rest_n;
   float l = length(n);
   n = l > 0.0 ? n / l : vec3(0.0, 1.0, 0.0);
   uint d = (pc.dst_first + i) * 8u;

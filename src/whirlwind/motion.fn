@@ -1,0 +1,647 @@
+// Motion matching: a character moved by motion capture chosen a few times
+// a second from all the capture there is, rather than by clips blended in
+// a state machine. Every frame of the captures is described by features
+// in the character's own frame: where its feet are and how they move, how
+// its hips move, and where it will be and which way it will face a third,
+// two thirds and a whole second on. A search finds the frame whose
+// features best match the pose playing now and the path the player asks
+// for; when that's somewhere else in the captures, playback jumps there,
+// and the difference between the pose it left and the pose it landed on
+// fades out over a moment, so nothing pops.
+
+use vmath;
+use model;
+use animation;
+use bvh;
+use std.vec;
+use std.math;
+use std.string;
+use std.result;
+use std.c.mem;
+
+// Features a frame is described by: each foot's position and velocity,
+// the hips' velocity, and the path ahead, three points and three facings
+// on the ground.
+pub const num FEATURES = 27;
+// How far ahead the path's points are, in frames of capture at 60 a
+// second.
+const num[3] AHEAD = [20, 40, 60];
+// How often the matcher searches, in seconds, and how quickly a jump's
+// difference fades, its half-life in seconds.
+const f32 SEARCH_EVERY = 0.1;
+const f32 SETTLE = 0.1;
+// How much each feature group counts in a search: feet positions, feet
+// velocities, hips velocity, the path's points, the path's facings.
+const f32[5] WEIGHTS = [0.75, 1, 1, 1, 1.5];
+// The feature group each feature is in.
+const num[27] GROUP = [
+  0, 0, 0, 0, 0, 0, 1, 1, 1, 1, 1, 1, 2, 2, 2, 3, 3, 3, 3, 3, 3, 4, 4, 4, 4, 4, 4
+];
+
+// Where the character stands at a frame of capture, on the ground below
+// its hips, and which way it faces there, its hips' forward flattened.
+compound Footing {
+  Vec3 at;
+  Quat turn;
+}
+
+// Every capture, and every frame of them described by its features.
+pub compound MotionDatabase {
+  Vec<Capture> captures;
+  // For each row of features: its capture and its frame there, whether a
+  // search may land on it, and its features, `FEATURES` floats a row,
+  // scaled so each group counts as much as its weight.
+  Vec<num> capture_of;
+  Vec<num> frame_of;
+  Vec<flag> landable;
+  Vec<f32> features;
+  // What each feature had taken from it and was divided by.
+  f32[27] mean;
+  f32[27] spread;
+  // The joints the features read, the same in every capture.
+  num hips;
+  num left_foot;
+  num right_foot;
+}
+
+// The world places of every joint of `c` at frame `f`, into `out`.
+fun world_places(Capture* c, num f, Pose* pose, Vec<Mat4>* out) {
+  clip_sample(&c.clip, &c.skeleton, (f as f32) * c.frame_time, pose);
+  out.clear();
+  num j = 0;
+  for j < c.skeleton.parents.len() {
+    JointPose p = pose.joints.get(j);
+    Mat4 local = mat4_trs(p.t, p.r, p.s);
+    num parent = c.skeleton.parents.get(j);
+    out.push(parent < 0 ? local : out.get(parent) * local);
+    j += 1;
+  }
+}
+
+// The ground below `hips` and the way it faces, its forward (+z)
+// flattened.
+fun footing_of(Mat4 hips) Footing {
+  Vec3 at = hips.transform_point(vec3_splat(0));
+  Vec3 ahead = hips.transform_dir(vec3(0, 0, 1));
+  Vec3 flat = vec3(ahead.x(), 0, ahead.z());
+  f32 yaw = flat.length() > 0.001 ? atan2_f32(flat.x(), flat.z()) : 0;
+  ret Footing{at = vec3(at.x(), 0, at.z()), turn = quat_axis_angle(vec3(0, 1, 0), yaw)};
+}
+
+// `p`, a place in the world, in the frame of footing `f`.
+fun in_footing(Footing f, Vec3 p) Vec3 {
+  ret f.turn.conjugate().rotate(p - f.at);
+}
+
+// Builds the features of every frame of `captures`, which it takes, their
+// joints named as 100STYLE names them; why it couldn't, as an error.
+pub fun motion_database(Vec<Capture> captures) Result<MotionDatabase, str> {
+  MotionDatabase db;
+  db.captures = captures;
+  if captures.len() == 0 {
+    ret .Err("no captures to match motion from");
+  }
+  Capture* first = db.captures.get_ptr(0);
+  db.hips = first.joint("Hips");
+  db.left_foot = first.joint("LeftAnkle");
+  db.right_foot = first.joint("RightAnkle");
+  if db.hips < 0 || db.left_foot < 0 || db.right_foot < 0 {
+    ret .Err("the captures need joints named Hips, LeftAnkle and RightAnkle");
+  }
+  num total = 0;
+  for c : db.captures {
+    total += c.frames;
+  }
+  db.capture_of.init(total);
+  db.frame_of.init(total);
+  db.landable.init(total);
+  db.features.init(total * FEATURES);
+  Vec<Mat4> places;
+  places.init(64);
+  defer places.free();
+  Vec<Mat4> next_places;
+  next_places.init(64);
+  defer next_places.free();
+  num ci = 0;
+  for ci < db.captures.len() {
+    Capture* c = db.captures.get_ptr(ci);
+    Pose pose = pose_rest(&c.skeleton);
+    defer pose.free();
+    // Each frame's footing, then the frame's features against it.
+    Vec<Footing> footing;
+    footing.init(c.frames);
+    defer footing.free();
+    Vec<Vec3> left;
+    left.init(c.frames);
+    defer left.free();
+    Vec<Vec3> right;
+    right.init(c.frames);
+    defer right.free();
+    Vec<Vec3> hips;
+    hips.init(c.frames);
+    defer hips.free();
+    num f = 0;
+    for f < c.frames {
+      world_places(c, f, &pose, &places);
+      footing.push(footing_of(places.get(db.hips)));
+      left.push(places.get(db.left_foot).transform_point(vec3_splat(0)));
+      right.push(places.get(db.right_foot).transform_point(vec3_splat(0)));
+      hips.push(places.get(db.hips).transform_point(vec3_splat(0)));
+      f += 1;
+    }
+    f = 0;
+    for f < c.frames {
+      num next = min(f + 1, c.frames - 1);
+      num prev = next == f ? max(f - 1, 0) : f;
+      f32 span = max(((next - prev) as f32) * c.frame_time, 0.0001);
+      Footing here = footing.get(f);
+      Quat back = here.turn.conjugate();
+      f32[27] row;
+      Vec3 lp = in_footing(here, left.get(f));
+      Vec3 rp = in_footing(here, right.get(f));
+      Vec3 lv = back.rotate(left.get(next) - left.get(prev)).scale(1 / span);
+      Vec3 rv = back.rotate(right.get(next) - right.get(prev)).scale(1 / span);
+      Vec3 hv = back.rotate(hips.get(next) - hips.get(prev)).scale(1 / span);
+      Vec3[5] three = [lp, rp, lv, rv, hv];
+      num k = 0;
+      for k < 5 {
+        row[k * 3] = three[k].x();
+        row[k * 3 + 1] = three[k].y();
+        row[k * 3 + 2] = three[k].z();
+        k += 1;
+      }
+      k = 0;
+      for k < 3 {
+        Footing later = footing.get(min(f + AHEAD[k], c.frames - 1));
+        Vec3 point = in_footing(here, later.at);
+        Vec3 facing = back.rotate(later.turn.rotate(vec3(0, 0, 1)));
+        row[15 + k * 2] = point.x();
+        row[15 + k * 2 + 1] = point.z();
+        row[21 + k * 2] = facing.x();
+        row[21 + k * 2 + 1] = facing.z();
+        k += 1;
+      }
+      db.capture_of.push(ci);
+      db.frame_of.push(f);
+      // Only where there's a whole path ahead to match.
+      db.landable.push(f > 0 && f + AHEAD[2] < c.frames);
+      db.features.push_many(&row[0], FEATURES);
+      f += 1;
+    }
+    ci += 1;
+  }
+  db.normalize();
+  ret .Ok(db);
+}
+
+impl MotionDatabase {
+  // Scales every feature by its group's spread, then its group's weight,
+  // so feet, hips and path each count as much as they should whatever
+  // their units.
+  normalize() {
+    num rows = self.capture_of.len();
+    num k = 0;
+    for k < FEATURES {
+      f32 sum = 0;
+      num r = 0;
+      for r < rows {
+        sum += self.features.get(r * FEATURES + k);
+        r += 1;
+      }
+      self.mean[k] = sum / max(rows as f32, 1);
+      k += 1;
+    }
+    // A group's spread: how far its features stray from their means, on
+    // average over the group.
+    f32[5] group_spread = [0, 0, 0, 0, 0];
+    num[5] group_size = [0, 0, 0, 0, 0];
+    k = 0;
+    for k < FEATURES {
+      f32 sum = 0;
+      num r = 0;
+      for r < rows {
+        f32 d = self.features.get(r * FEATURES + k) - self.mean[k];
+        sum += d * d;
+        r += 1;
+      }
+      group_spread[GROUP[k]] += sqrt_f32(sum / max(rows as f32, 1));
+      group_size[GROUP[k]] += 1;
+      k += 1;
+    }
+    k = 0;
+    for k < FEATURES {
+      num g = GROUP[k];
+      f32 spread = group_spread[g] / (group_size[g] as f32);
+      self.spread[k] = max(spread, 0.0001) / WEIGHTS[g];
+      k += 1;
+    }
+    num i = 0;
+    for i < rows * FEATURES {
+      num feature = i % FEATURES;
+      self.features.set(i, (self.features.get(i) - self.mean[feature]) / self.spread[feature]);
+      i += 1;
+    }
+  }
+
+  // How many frames of capture there are.
+  pub rows() num {
+    ret self.capture_of.len();
+  }
+
+  // The row whose features lie nearest `query`, scaled as rows are; -1
+  // when none may be landed on.
+  pub nearest(f32* query) num {
+    num best = -1;
+    f32 best_cost = 1000000000;
+    num r = 0;
+    num rows = self.rows();
+    f32* all = self.features.data;
+    for r < rows {
+      if self.landable.get(r) {
+        f32* row = &all[r * FEATURES];
+        f32 cost = 0;
+        num k = 0;
+        for k < FEATURES && cost < best_cost {
+          f32 d = row[k] - query[k];
+          cost += d * d;
+          k += 1;
+        }
+        if cost < best_cost {
+          best_cost = cost;
+          best = r;
+        }
+      }
+      r += 1;
+    }
+    ret best;
+  }
+
+  // Feature `k` of row `r` in its own units, unscaled.
+  pub feature(num r, num k) f32 {
+    ret self.features.get(r * FEATURES + k) * self.spread[k] + self.mean[k];
+  }
+
+  pub free() {
+    for c : self.captures {
+      Capture copy = c;
+      copy.free();
+    }
+    self.captures.free();
+    self.capture_of.free();
+    self.frame_of.free();
+    self.landable.free();
+    self.features.free();
+  }
+}
+
+// Where a critically damped spring easing `x`, moving at `v`, toward
+// `goal` with half-life `half_life` seconds is after `t` seconds, and how
+// fast it moves then, in `v`.
+fun spring(Vec3 x, Vec3* v, Vec3 goal, f32 half_life, f32 t) Vec3 {
+  f32 y = 4 * 0.69314718 / (half_life + 0.00001) / 2;
+  Vec3 j0 = x - goal;
+  Vec3 j1 = *v + j0.scale(y);
+  f32 e = exp((0 - y * t) as f64) as f32;
+  *v = (*v - j1.scale(y * t)).scale(e);
+  ret goal + (j0 + j1.scale(t)).scale(e);
+}
+
+// How the character moves now and how it's asked to, in the world: its
+// velocity and the velocity wanted, and the way it faces and the way
+// wanted, angles round y from +z.
+pub compound Steering {
+  Vec3 velocity;
+  Vec3 wanted;
+  f32 facing;
+  f32 wanted_facing;
+}
+
+// The path ahead features for steering `s`: where the character will be
+// and face a third, two thirds and a whole second on, in its own frame,
+// its velocity and facing easing toward the wanted ones.
+fun path_features(Steering s, f32* out) {
+  Quat back = quat_axis_angle(vec3(0, 1, 0), 0 - s.facing);
+  num k = 0;
+  for k < 3 {
+    f32 t = (AHEAD[k] as f32) / 60;
+    // The velocity's spring integrated: the path is where it carries.
+    f32 y = 4 * 0.69314718 / 0.27 / 2;
+    f32 e = exp((0 - y * t) as f64) as f32;
+    Vec3 j0 = s.velocity - s.wanted;
+    Vec3 travelled = s.wanted.scale(t) + j0.scale((1 - e) / y);
+    Vec3 point = back.rotate(travelled);
+    // Facing turns the short way round toward the wanted one.
+    f32 turn = s.wanted_facing - s.facing;
+    for turn > PI as f32 {
+      turn -= 2 * (PI as f32);
+    }
+    for turn < 0 - (PI as f32) {
+      turn += 2 * (PI as f32);
+    }
+    f32 facing = turn * (1 - (exp((0 - y * t) as f64) as f32));
+    out[15 + k * 2] = point.x();
+    out[15 + k * 2 + 1] = point.z();
+    out[21 + k * 2] = sin_f32(facing);
+    out[21 + k * 2 + 1] = cos_f32(facing);
+    k += 1;
+  }
+}
+
+// A character moved by motion matching: the frame of capture playing and
+// how far between it and the next, the pose drawn, in the character's own
+// frame on the ground, and what's left of the last jump's difference.
+pub compound MotionMatcher {
+  MotionDatabase* db;
+  num row;
+  f32 between;
+  f32 since_search;
+  Pose pose;
+  Pose sampled;
+  Vec<Quat> turn_left;
+  Vec3 hips_left;
+  // Searches made, and jumps taken.
+  num searches;
+  num jumps;
+}
+
+pub fun motion_matcher(MotionDatabase* db) MotionMatcher {
+  MotionMatcher m;
+  m.db = db;
+  m.row = 0;
+  // Standing: the first row that may be landed on in the capture whose
+  // hips move least.
+  num r = 0;
+  f32 stillest = 1000000;
+  for r < db.rows() {
+    f32 speed = vec3(db.feature(r, 12), 0, db.feature(r, 14)).length();
+    if db.landable.get(r) && speed < stillest {
+      stillest = speed;
+      m.row = r;
+    }
+    r += 1;
+  }
+  m.between = 0;
+  m.since_search = SEARCH_EVERY;
+  Capture* c = db.captures.get_ptr(db.capture_of.get(m.row));
+  m.pose = pose_rest(&c.skeleton);
+  m.sampled = pose_rest(&c.skeleton);
+  m.turn_left.init(c.skeleton.parents.len());
+  num j = 0;
+  for j < c.skeleton.parents.len() {
+    m.turn_left.push(quat_identity());
+    j += 1;
+  }
+  m.hips_left = vec3_splat(0);
+  m.searches = 0;
+  m.jumps = 0;
+  m.sample_into(&m.pose);
+  ret m;
+}
+
+impl MotionMatcher {
+  // The pose of the frame playing into `out`, in the character's own
+  // frame: the hips over the ground below them, facing +z.
+  sample_into(Pose* out) {
+    MotionDatabase* db = self.db;
+    Capture* c = db.captures.get_ptr(db.capture_of.get(self.row));
+    num f = db.frame_of.get(self.row);
+    f32 t = ((f as f32) + self.between) * c.frame_time;
+    clip_sample(&c.clip, &c.skeleton, t, out);
+    JointPose* hips = out.joints.get_ptr(db.hips);
+    Footing here = footing_of(mat4_trs(hips.t, hips.r, hips.s));
+    Quat back = here.turn.conjugate();
+    hips.t = back.rotate(hips.t - here.at);
+    hips.r = (back * hips.r).normalize();
+  }
+
+  // The features of the pose playing now, with the path ahead `s` asks
+  // for, scaled as the database's rows are.
+  query(Steering s, f32* out) {
+    MotionDatabase* db = self.db;
+    num k = 0;
+    for k < 15 {
+      out[k] = db.feature(self.row, k);
+      k += 1;
+    }
+    path_features(s, out);
+    k = 0;
+    for k < FEATURES {
+      out[k] = (out[k] - db.mean[k]) / db.spread[k];
+      k += 1;
+    }
+  }
+
+  // Plays `dt` seconds on as `s` steers, searching when it's time and
+  // jumping when somewhere else matches better.
+  pub step(f32 dt, Steering s) {
+    MotionDatabase* db = self.db;
+    Capture* c = db.captures.get_ptr(db.capture_of.get(self.row));
+    self.between += dt / c.frame_time;
+    for self.between >= 1 {
+      self.between -= 1;
+      // Off the end of where it may play, the search must find it more.
+      if self.row + 1 < db.rows() &&
+        db.capture_of.get(self.row + 1) == db.capture_of.get(self.row) &&
+        db.landable.get(self.row + 1) {
+        self.row += 1;
+      } else {
+        self.since_search = SEARCH_EVERY;
+      }
+    }
+    self.since_search += dt;
+    if self.since_search >= SEARCH_EVERY {
+      self.since_search = 0;
+      self.searches += 1;
+      f32[27] q;
+      self.query(s, &q[0]);
+      num best = db.nearest(&q[0]);
+      // A jump only to somewhere else: a few frames on in the same
+      // capture is where it's playing anyway.
+      flag near = best >= 0 && db.capture_of.get(best) == db.capture_of.get(self.row) &&
+        best >= self.row && best - self.row < 10;
+      if best >= 0 && !near {
+        self.jump(best);
+      }
+    }
+    // The pose now, what's left of the last jump's difference laid over
+    // it, that difference fading.
+    self.sample_into(&self.sampled);
+    f32 keep = exp((0 - 0.69314718 * dt / SETTLE) as f64) as f32;
+    num j = 0;
+    for j < self.pose.joints.len() {
+      Quat left = quat_identity().slerp(self.turn_left.get(j), keep).normalize();
+      self.turn_left.set(j, left);
+      JointPose p = self.sampled.joints.get(j);
+      p.r = (left * p.r).normalize();
+      if j == db.hips {
+        self.hips_left = self.hips_left.scale(keep);
+        p.t = p.t + self.hips_left;
+      }
+      self.pose.joints.set(j, p);
+      j += 1;
+    }
+  }
+
+  // Jumps to row `to`, keeping the difference between the pose drawn and
+  // the one there to fade out.
+  jump(num to) {
+    self.jumps += 1;
+    self.row = to;
+    self.between = 0;
+    self.sample_into(&self.sampled);
+    num j = 0;
+    for j < self.pose.joints.len() {
+      Quat drawn = self.pose.joints.get(j).r;
+      Quat landed = self.sampled.joints.get(j).r;
+      // The short way round.
+      if drawn.dot(landed) < 0 {
+        landed = quat(0 - landed.v[0], 0 - landed.v[1], 0 - landed.v[2], 0 - landed.v[3]);
+      }
+      self.turn_left.set(j, (drawn * landed.conjugate()).normalize());
+      j += 1;
+    }
+    self.hips_left = self.pose.joints.get(self.db.hips).t -
+      self.sampled.joints.get(self.db.hips).t;
+  }
+
+  // How fast the frame playing moves the character, in its own frame:
+  // its hips' velocity on the ground.
+  pub playing_velocity() Vec3 {
+    ret vec3(self.db.feature(self.row, 12), 0, self.db.feature(self.row, 14));
+  }
+
+  // The skinning matrices for the pose drawn, as the skeleton binds them.
+  pub skin(Skeleton* s, Mat4* out) {
+    pose_skin(s, &self.pose, out);
+  }
+
+  pub free() {
+    self.pose.free();
+    self.sampled.free();
+    self.turn_left.free();
+  }
+}
+
+// The captures under `dir` this engine matches from: 100STYLE's neutral
+// style, read in metres.
+pub fun load_captures(str dir) Result<Vec<Capture>, str> {
+  Vec<Capture> out;
+  out.init(8);
+  for name : ["FW", "FR", "BW", "BR", "SW", "SR", "ID", "TR1"] {
+    let read = bvh_load(format("{str}/Neutral_{str}.bvh", dir, name), 0.01);
+    if read.is_err() {
+      for c : out {
+        Capture copy = c;
+        copy.free();
+      }
+      out.free();
+      ret .Err(format("{str}; run scripts/fetch-assets.sh", read.unwrap_err()));
+    }
+    out.push(read.unwrap());
+  }
+  ret .Ok(out);
+}
+
+test "springs settle on their goal, and the path ahead runs the way the character is asked to go" {
+  Vec3 v = vec3_splat(0);
+  Vec3 x = spring(vec3_splat(0), &v, vec3(1, 0, 0), 0.2, 2);
+  assert (x - vec3(1, 0, 0)).length() < 0.01 && v.length() < 0.05, "expected the spring settled";
+  // Standing, asked to walk along +x while facing +z: the path bends
+  // that way, and further each step ahead.
+  f32[27] f;
+  path_features(
+    Steering{
+      velocity = vec3_splat(0),
+      wanted = vec3(1.5, 0, 0),
+      facing = 0,
+      wanted_facing = 0
+    },
+    &f[0]
+  );
+  assert f[15] > 0 && f[17] > f[15] && f[19] > f[17], "expected the path heading along +x";
+  assert f[19] > 1 && f[19] < 1.5, "expected about a second's walk at most";
+}
+
+test "matched motion stands still when asked to, and walks ahead, backward and sideways as it's asked" {
+  let loaded = load_captures("assets/mocap/100style");
+  if loaded.is_err() {
+    // Not fetched here: scripts/fetch-assets.sh downloads the captures.
+    ret;
+  }
+  let built = motion_database(loaded.unwrap());
+  assert built.is_ok(), "expected the database built";
+  MotionDatabase db = built.unwrap();
+  defer db.free();
+  assert db.rows() > 40000, "expected every frame of every capture";
+  MotionMatcher m = motion_matcher(&db);
+  defer m.free();
+  // Two seconds standing.
+  Steering still = Steering{
+    velocity = vec3_splat(0),
+    wanted = vec3_splat(0),
+    facing = 0,
+    wanted_facing = 0
+  };
+  num i = 0;
+  for i < 120 {
+    m.step(1.0 / 60.0, still);
+    i += 1;
+  }
+  assert m.playing_velocity().length() < 0.4, format(
+    "expected it standing, moving {f32}",
+    m.playing_velocity().length()
+  );
+  // Asked to walk ahead, it walks ahead at a walking pace.
+  Steering walk = Steering{
+    velocity = vec3(0, 0, 1.4),
+    wanted = vec3(0, 0, 1.4),
+    facing = 0,
+    wanted_facing = 0
+  };
+  i = 0;
+  for i < 120 {
+    m.step(1.0 / 60.0, walk);
+    i += 1;
+  }
+  Vec3 pace = m.playing_velocity();
+  assert pace.z() > 0.8 && pace.z() < 2.2 && abs(pace.x()) < 0.5, format(
+    "expected a walk ahead, got {f32} across and {f32} ahead",
+    pace.x(),
+    pace.z()
+  );
+  // Asked to go backward, it steps backward.
+  Steering back = Steering{
+    velocity = vec3(0, 0, -1),
+    wanted = vec3(0, 0, -1),
+    facing = 0,
+    wanted_facing = 0
+  };
+  i = 0;
+  for i < 120 {
+    m.step(1.0 / 60.0, back);
+    i += 1;
+  }
+  assert m.playing_velocity().z() < -0.4, format(
+    "expected it stepping backward, at {f32}",
+    m.playing_velocity().z()
+  );
+  // Asked to go right while facing ahead, it steps sideways.
+  Steering aside = Steering{
+    velocity = vec3(1, 0, 0),
+    wanted = vec3(1, 0, 0),
+    facing = 0,
+    wanted_facing = 0
+  };
+  i = 0;
+  for i < 120 {
+    m.step(1.0 / 60.0, aside);
+    i += 1;
+  }
+  Vec3 step = m.playing_velocity();
+  assert abs(step.x()) > 0.4 && abs(step.x()) > abs(step.z()), format(
+    "expected it stepping sideways, at {f32} across and {f32} ahead",
+    step.x(),
+    step.z()
+  );
+  assert m.jumps > 2 && m.searches > 60, "expected searches and jumps between them";
+}

@@ -113,9 +113,11 @@ one, which is how CI runs it.
   walk it on each cell's ground in the physics world; `-speed M` and
   `-radius M` set how fast it goes and how far cells load.
 - `ww characters`: a scanned head lit as skin, its light bled through
-  the surface, with short hair grown over it, a pair of eyes and a swatch
-  of cloth with sheen. Run `scripts/fetch-assets.sh` first; `-reference`
-  path traces it, following light under the skin.
+  the surface, with short hair grown over it, a pair of eyes, a swatch
+  of cloth with sheen, and a scanned face playing a captured performance
+  through its 52 expression shapes, blended on the GPU (`-moment S` holds
+  it). Run `scripts/fetch-assets.sh` first; `-reference` path traces it,
+  following light under the skin.
 - `ww city`: a city two kilometres across grown from a seed (`-seed N`),
   at golden hour, the low sun raking down a street of brick, plaster and
   concrete buildings with glazed windows, cells streamed in round the
@@ -153,6 +155,14 @@ streamed in around the player, with `cars` driving it and `people`
 walking it, who stop for and step round the player. A `[[car]]` parks a
 car the player can get into and drive. Each `[[lot]]` edits what a lot holds by
 hand, a building of so many storeys and walls, a park, or nothing.
+
+The player is a model with clips blended by speed, or, with `motion =
+"assets/mocap/100style"` in `[player]`, a plain body moved by motion
+matching: every frame of 100STYLE's motion capture (fetched with the
+assets) is described by its feet, hips and the path ahead, and a few
+times a second the frame best matching the pose and the way the player
+is steered takes over, the jump smoothed out. The city's player moves
+this way.
 
 In the game's directory, `ww run` cooks every model under `assets/` that
 changed into `cooked/`, builds the game with `fun build`, puts the engine's

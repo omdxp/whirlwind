@@ -185,8 +185,12 @@ pub compound GpuMesh {
   u64 vertex_offset;
   u32 vertex_count;
   // For a skinned mesh, where its rest vertices start in the skinning's
-  // shared buffers; -1 for a rigid one.
+  // shared buffers, -1 for a rigid one; and for a shaped one, where its
+  // shape offsets start there and how many shapes it has, -1 and 0 for
+  // none.
   num skin_first;
+  num shape_first;
+  num shapes;
   // Where each copy of it drawn last frame was, for motion vectors;
   // shared with the bent copies of a skinned mesh made from it.
   MotionHistory* motion;
@@ -1570,6 +1574,8 @@ impl Render3D {
       vertex_offset = 0,
       vertex_count = n as u32,
       skin_first = m.skinned() ? self.skinning.add(m) : -1,
+      shape_first = m.skinned() && m.targets > 0 ? self.skinning.add_shapes(m) : -1,
+      shapes = m.targets,
       motion = motion_history_new(),
       blas = -1,
     };
@@ -1602,6 +1608,9 @@ impl Render3D {
       GpuMesh gone = m;
       if gone.skin_first >= 0 {
         skinning.release(gone.skin_first, gone.vertex_count as num);
+      }
+      if gone.shape_first >= 0 {
+        skinning.release_shapes(gone.shape_first, gone.vertex_count as num * gone.shapes);
       }
       c.free_buffer(&gone.vertices);
       c.free_buffer(&gone.indices);
@@ -3128,16 +3137,37 @@ impl Render3D {
     }
   }
 
-  // Queues model `g` posed by `count` skinning matrices, placed by
-  // `world`: each skinned part bent on the GPU this frame, each rigid one
-  // as it is. Past the frame's room for bending, a part is drawn as bound.
-  draw_gpu_skinned(GpuModel* g, Mat4 world, Mat4* joints, num count) {
-    num base = self.skinning.put_joints(joints, count);
+  // Queues model `g` posed by `count` skinning matrices and blended by
+  // the `shape_count` weights at `shapes`, placed by `world`: each skinned
+  // part bent on the GPU this frame, each rigid one as it is. Past the
+  // frame's room for bending, a part is drawn as bound.
+  draw_gpu_skinned(GpuModel* g, Mat4 world, Mat4* joints, num count, f32* shapes, num shape_count) {
+    // A shaped model with no joints is moved wholly by one standing where
+    // each part's node places it.
+    num base = count > 0 ? self.skinning.put_joints(joints, count) : -1;
+    num weights_used = 0;
+    num weight_first = shape_count > 0 ? self.skinning.put_weights(
+      shapes,
+      shape_count,
+      &weights_used
+    ) : 0;
     for part : g.parts {
       GpuMesh* mesh = g.meshes.get_ptr(part.mesh);
       MeshDraw d = self.part_draw(g, part);
-      if mesh.skin_first >= 0 && base >= 0 && self.bent_count < MAX_BENT_DRAWS {
-        num at = self.skinning.bend(mesh.skin_first, mesh.vertex_count as num, base);
+      num part_base = base;
+      if count == 0 {
+        Mat4 placed = part.world;
+        part_base = self.skinning.put_joints(&placed, 1);
+      }
+      if mesh.skin_first >= 0 && part_base >= 0 && self.bent_count < MAX_BENT_DRAWS {
+        num at = self.skinning.bend(
+          mesh.skin_first,
+          mesh.vertex_count as num,
+          part_base,
+          mesh.shape_first,
+          weight_first,
+          weights_used
+        );
         if at >= 0 {
           GpuMesh* bent = &self.bent_meshes[self.bent_count];
           self.bent_count += 1;
@@ -3981,8 +4011,22 @@ impl Render3D as Scene3D {
     self.queue(self.part_draw(g, part), self.meshes.get(mesh.id as num), world);
   }
 
-  pub draw_skinned(ModelId model, Mat4 world, Mat4* joints, num count) {
-    self.draw_gpu_skinned(self.models.get(model.id as num), world, joints, count);
+  pub draw_skinned(
+    ModelId model,
+    Mat4 world,
+    Mat4* joints,
+    num count,
+    f32* shapes,
+    num shape_count
+  ) {
+    self.draw_gpu_skinned(
+      self.models.get(model.id as num),
+      world,
+      joints,
+      count,
+      shapes,
+      shape_count
+    );
   }
 
   pub draw_virtual(VirtualId mesh, Mat4 world, Vec3 color) {

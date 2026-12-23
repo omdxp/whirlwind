@@ -3,8 +3,9 @@
 # from pinned commits, and checks each against its SHA-256: textures and
 # buffers from the Khronos glTF Sample Assets, which are CC0, Lee
 # Perry-Smith's scanned head from the three.js examples, which is CC BY
-# 3.0, and ambientCG's CC0 surface textures. Each model's LICENSE.md, and
-# THIRD_PARTY_NOTICES.md, say whose they are. Run from the repository
+# 3.0, ambientCG's CC0 surface textures, and the neutral style of Ian
+# Mason's 100STYLE motion capture, which is CC BY 4.0. Each asset's
+# LICENSE.md, and THIRD_PARTY_NOTICES.md, say whose they are. Run from the repository
 # root; safe to run again.
 set -euo pipefail
 
@@ -51,6 +52,23 @@ fetch SheenCloth/glTF/technicalFabricSmall_basecolor_256.png "$C/technicalFabric
 fetch SheenCloth/glTF/technicalFabricSmall_normal_256.png "$C/technicalFabricSmall_normal_256.png" 299b1ccf8957d451d7841672b1750b5cfcea65fee1c97eec6b086dc3fdeea838
 fetch SheenCloth/glTF/technicalFabricSmall_orm_256.png "$C/technicalFabricSmall_orm_256.png" 41c04abdb9531d00a4ac832d41f02cd549c7be74886c4d492475cfb95d239a20
 fetch SheenCloth/glTF/technicalFabricSmall_sheen_256.png "$C/technicalFabricSmall_sheen_256.png" 479c3c65b1b9161701c5587cdfccf42a2de38d4d5365b6b904daf9ba8b7b9aab
+
+# The neutral style's walking and running forward, backward and to the
+# side, standing, and moving between them, each file from the dataset's
+# own links.
+M="assets/mocap/100style"
+mkdir -p "$M"
+capture() {
+  fetch_from "https://drive.google.com/uc?id=$2&export=download" "$M/Neutral_$1.bvh" "$3"
+}
+capture BR 1eCSLTiE0jAjVxM2A8Ln15iM3rieSkp1v 5661951058a5ec50e02a6708a5f9d3ccd09ff768051584cac9611aee8402ea13
+capture BW 1pmJ3GAceoi04kCmXsHvC56TJzKDEHh02 cfa225ff3a29a38d11ecd1b72fa0d917ca6c3dc3b24b3d09a4cb5c28ee9dc5b9
+capture FR 1vkA3jzorKZ-8UsLGFxKur8imqhyFfnXR f46ca526027a3654c8939a0123413f6008906fb32125d5e885eafcaa830831cb
+capture FW 1-TqZdIJvpr-QVvAmYJREUZkuAgpAQSfd 2f28800baa299547c42c257d1c926172542a1e69b46a3d3e6aa0aded0e9b40f6
+capture ID 1Vnz5wnFmOztNzaSBHjSt9v6y0pl0FK8X 71aead2e3246bdb47a5b839cb3e60e0574e9a1a046c071cc147e2922a35f259f
+capture SR 1emz3b6EVwKskWyG4Fv8eDHPWRGv3Trbn 804046d4d29109515fa3f6268f85873bab1dc3d08b87dabbe644eddbf00aec71
+capture SW 1HzUccloKCjQgpObQ0ZXTEDW7-RllNwHX 07225ded6df11c4eb97a7b42e6121a9e985ae7e8d0f56f9ca971429f9c507ad9
+capture TR1 1AnK7HGtuQR4aSVkyWKnZObgapd41KE1N 11e5f654daae97e3cc80432a7a89965749337b32571cad6ad71a1d1e6e8ff746
 
 HEAD_BASE="https://raw.githubusercontent.com/mrdoob/three.js/4500a366ccfd5a59aa2ed296c386fa42bb4edb8c/examples/models/gltf/LeePerrySmith"
 H="assets/models/lee-perry-smith"

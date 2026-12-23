@@ -57,6 +57,16 @@ fun num_of(JsonValue v, str key, dec fallback) dec {
 }
 
 // The array at `key` in `v`, or null when absent.
+// How many shapes the model's shaped meshes blend between: the most any
+// of them has.
+fun targets_of(Model* m) num {
+  num n = 0;
+  for mesh : m.meshes {
+    n = max(n, mesh.targets);
+  }
+  ret n;
+}
+
 fun list_of(JsonValue v, str key) JsonValue {
   let field = v.get(key);
   if field.is_none() {
@@ -215,15 +225,20 @@ impl Gltf {
     num comps = 0;
     num count = 0;
     if !self.locate(index, &base, &stride, &kind, &comps, &count) || kind != 5126 {
-      self.fail("an attribute isn't floats inside its buffer");
-      ret out;
+      // A sparse accessor may have no base: its elements start at zero.
+      JsonValue a = item(list_of(self.doc, "accessors"), index);
+      if !(a.get("sparse").is_some() && a.get("bufferView").is_none() && kind == 5126 && comps > 0) {
+        self.fail("an attribute isn't floats inside its buffer");
+        ret out;
+      }
+      base = nil;
     }
     num i = 0;
     for i < count {
       num c = 0;
       for c < want {
         f32 f = 0;
-        if c < comps {
+        if c < comps && base != nil {
           memcpy(&f, &base[i * stride + c * 4], 4);
         }
         out.push(f);
@@ -231,7 +246,83 @@ impl Gltf {
       }
       i += 1;
     }
+    self.sparse_floats(index, comps, want, &out);
     ret out;
+  }
+
+  // The `need` bytes of buffer view `view_index` from `offset`, or nil
+  // when they aren't inside its buffer.
+  view_bytes(num view_index, num offset, num need) u8* {
+    JsonValue views = list_of(self.doc, "bufferViews");
+    if view_index < 0 || view_index >= views.len() {
+      ret nil;
+    }
+    JsonValue view = item(views, view_index);
+    num buffer = num_of(view, "buffer", 0) as num;
+    if buffer < 0 || buffer >= self.buffers.len() {
+      ret nil;
+    }
+    num at = (num_of(view, "byteOffset", 0) as num) + offset;
+    Vec<u8>* bytes = self.buffers.get_ptr(buffer);
+    if at + need > bytes.len() {
+      ret nil;
+    }
+    ret &bytes.data[at];
+  }
+
+  // Lays accessor `index`'s sparse values, if it has any, over `out`, its
+  // floats `want` to an element: some elements given new values, the rest
+  // kept as the base had them.
+  sparse_floats(num index, num comps, num want, Vec<f32>* out) {
+    JsonValue a = item(list_of(self.doc, "accessors"), index);
+    JsonValue sparse = list_of(a, "sparse");
+    num count = num_of(sparse, "count", 0) as num;
+    if count == 0 {
+      ret;
+    }
+    JsonValue at = list_of(sparse, "indices");
+    JsonValue values = list_of(sparse, "values");
+    num kind = num_of(at, "componentType", 5125) as num;
+    num size = component_size(kind);
+    u8* ids = self.view_bytes(
+      num_of(at, "bufferView", -1) as num,
+      num_of(at, "byteOffset", 0) as num,
+      count * size
+    );
+    u8* vals = self.view_bytes(
+      num_of(values, "bufferView", -1) as num,
+      num_of(values, "byteOffset", 0) as num,
+      count * comps * 4
+    );
+    if ids == nil || vals == nil {
+      self.fail("an attribute's sparse values aren't inside their buffer");
+      ret;
+    }
+    num i = 0;
+    for i < count {
+      num element = 0;
+      if size == 1 {
+        element = ids[i] as num;
+      } elif size == 2 {
+        u16 v = 0;
+        memcpy(&v, &ids[i * 2], 2);
+        element = v as num;
+      } else {
+        u32 v = 0;
+        memcpy(&v, &ids[i * 4], 4);
+        element = v as num;
+      }
+      if (element + 1) * want <= out.len() {
+        num c = 0;
+        for c < min(comps, want) {
+          f32 f = 0;
+          memcpy(&f, &vals[(i * comps + c) * 4], 4);
+          out.set(element * want + c, f);
+          c += 1;
+        }
+      }
+      i += 1;
+    }
   }
 
   // Accessor `index` as triangle indices.
@@ -342,6 +433,7 @@ impl Gltf {
     num i = 0;
     for i < list.len() {
       self.mesh_first.push(m.meshes.len());
+      self.shape_names(item(list, i), m);
       JsonValue prims = list_of(item(list, i), "primitives");
       num p = 0;
       num added = 0;
@@ -501,9 +593,84 @@ impl Gltf {
     if normals.len() != n * 3 {
       mesh_smooth_normals(&mesh);
     }
+    self.load_targets(prim, n, &mesh);
     m.meshes.push(mesh);
     self.mesh_material_slots.push(num_of(prim, "material", -1) as num);
     ret true;
+  }
+
+  // The names a glTF mesh gives its shapes, kept on the model when it has
+  // none yet.
+  shape_names(JsonValue gmesh, Model* m) {
+    if m.shapes.len() > 0 {
+      ret;
+    }
+    JsonValue names = list_of(list_of(gmesh, "extras"), "targetNames");
+    num i = 0;
+    for i < names.len() {
+      str name = item(names, i).as_str().unwrap_or("");
+      m.shapes.push(substr(name, 0, len(name)));
+      i += 1;
+    }
+  }
+
+  // Reads a primitive's shapes into `mesh`, of `n` vertices: each shape's
+  // position and normal offsets. A shaped mesh with no joints is given one
+  // joint moving it wholly, so it's bent on the GPU like a skinned one.
+  load_targets(JsonValue prim, num n, MeshData* mesh) {
+    JsonValue targets = list_of(prim, "targets");
+    if targets.len() == 0 {
+      ret;
+    }
+    mesh.morphs.init(targets.len() * n * 6);
+    num t = 0;
+    for t < targets.len() {
+      JsonValue target = item(targets, t);
+      num pos_at = num_of(target, "POSITION", -1) as num;
+      num normal_at = num_of(target, "NORMAL", -1) as num;
+      Vec<f32> dp;
+      Vec<f32> dn;
+      if pos_at >= 0 {
+        dp = self.floats(pos_at, 3);
+      } else {
+        dp.init(0);
+      }
+      if normal_at >= 0 {
+        dn = self.floats(normal_at, 3);
+      } else {
+        dn.init(0);
+      }
+      num v = 0;
+      for v < n {
+        num c = 0;
+        for c < 3 {
+          mesh.morphs.push(dp.len() == n * 3 ? dp.get(v * 3 + c) : 0);
+          c += 1;
+        }
+        c = 0;
+        for c < 3 {
+          mesh.morphs.push(dn.len() == n * 3 ? dn.get(v * 3 + c) : 0);
+          c += 1;
+        }
+        v += 1;
+      }
+      dp.free();
+      dn.free();
+      t += 1;
+    }
+    mesh.targets = targets.len();
+    if mesh.joints.len() == 0 {
+      num v = 0;
+      for v < n {
+        num c = 0;
+        for c < 4 {
+          mesh.joints.push(0);
+          mesh.weights.push(c == 0 ? 1 : 0);
+          c += 1;
+        }
+        v += 1;
+      }
+    }
   }
 
   // The bytes of a `data:` URI, a file beside the glTF in `dir`, or a
@@ -734,6 +901,16 @@ impl Gltf {
   load_skin(Model* m) {
     JsonValue skins = list_of(self.doc, "skins");
     if skins.len() == 0 {
+      // No joints, but its shapes may still move.
+      Vec<num> none;
+      none.init(list_of(self.doc, "nodes").len());
+      defer none.free();
+      num n = 0;
+      for n < list_of(self.doc, "nodes").len() {
+        none.push(-1);
+        n += 1;
+      }
+      self.load_clips(m, &none);
       ret;
     }
     JsonValue skin = item(skins, 0);
@@ -792,6 +969,14 @@ impl Gltf {
     if root_parent >= 0 {
       m.skeleton.base = self.node_world(root_parent, &parents);
     }
+    self.load_clips(m, &joint_of);
+  }
+
+  // Reads every animation's channels into `m`'s clips: those moving a
+  // joint, by `joint_of`, the joint each node is or -1, and those
+  // blending the model's shapes.
+  load_clips(Model* m, Vec<num>* joint_of) {
+    JsonValue nodes = list_of(self.doc, "nodes");
     JsonValue anims = list_of(self.doc, "animations");
     num a = 0;
     for a < anims.len() {
@@ -811,9 +996,15 @@ impl Gltf {
         str path = list_of(target, "path").as_str().unwrap_or("");
         num kind = equals(path, "translation") ? CHANNEL_TRANSLATION :
         (equals(path, "rotation") ? CHANNEL_ROTATION :
-          (equals(path, "scale") ? CHANNEL_SCALE : -1));
+          (equals(path, "scale") ? CHANNEL_SCALE :
+            (equals(path, "weights") ? CHANNEL_WEIGHTS : -1)));
         c += 1;
-        if node < 0 || node >= nodes.len() || joint_of.get(node) < 0 || kind < 0 {
+        if node < 0 || node >= nodes.len() || kind < 0 {
+          continue;
+        }
+        // Weights move the model's shaped meshes, wherever they hang; the
+        // rest move a joint.
+        if kind != CHANNEL_WEIGHTS && joint_of.get(node) < 0 {
           continue;
         }
         JsonValue sampler = item(samplers, num_of(channel, "sampler", 0) as num);
@@ -821,12 +1012,22 @@ impl Gltf {
           .as_str()
           .unwrap_or("LINEAR");
         num width = kind == CHANNEL_ROTATION ? 4 : 3;
+        if kind == CHANNEL_WEIGHTS {
+          width = targets_of(m);
+          if width == 0 {
+            continue;
+          }
+        }
         AnimChannel ch;
-        ch.joint = joint_of.get(node);
+        ch.joint = kind == CHANNEL_WEIGHTS ? 0 : joint_of.get(node);
         ch.path = kind;
         ch.step = equals(interpolation, "STEP");
         ch.times = self.floats(num_of(sampler, "input", -1) as num, 1);
-        Vec<f32> raw_values = self.floats(num_of(sampler, "output", -1) as num, width);
+        // Shape weights are a float each, as many to a key as there are shapes.
+        Vec<f32> raw_values = self.floats(
+          num_of(sampler, "output", -1) as num,
+          kind == CHANNEL_WEIGHTS ? 1 : width
+        );
         if equals(interpolation, "CUBICSPLINE") {
           // Each key holds an in-tangent, a value and an out-tangent; the
           // values alone, eased between, are close enough.

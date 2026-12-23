@@ -1,13 +1,16 @@
 // What a player is drawn as: the model its scene names, stood on its feet
 // at the origin and scaled to the height the scene gives, looking about
-// standing still and moving through its gaits as its speed rises; or, when
-// the scene names no model, a plain box the size of its body.
+// standing still and moving through its gaits as its speed rises; a plain
+// body moved by motion matching over the motion capture the scene names;
+// or, when the scene names neither, a plain box the size of its body.
 
 use vmath;
 use model;
 use gltf;
 use mesh;
 use animation;
+use motion;
+use mannequin;
 use scene;
 use scene3d;
 use scene3d_host;
@@ -29,14 +32,82 @@ pub compound Avatar {
   // From the model's own space to feet at the origin, its height tall.
   Mat4 stand;
   num joints;
+  // Moved by motion matching: every frame of the capture to match from,
+  // shared by every player drawn this way; nil otherwise.
+  MotionDatabase* motion;
+}
+
+// How one player's body moves: through its model's clips by speed, or by
+// motion matching as it's steered. Nil for a box, which doesn't move.
+pub compound Mover {
+  Animator* clips;
+  MotionMatcher* matched;
+  Skeleton* skeleton;
+  Steering steering;
+}
+
+impl Mover {
+  // How the player moves now and how it's asked to, in the world, and the
+  // way it faces, round y from +z.
+  pub steer(Vec3 velocity, Vec3 wanted, f32 facing) {
+    Vec3 flat = vec3(velocity.x(), 0, velocity.z());
+    Vec3 aim = vec3(wanted.x(), 0, wanted.z());
+    if self.clips != nil {
+      self.clips.set("speed", flat.length());
+    }
+    self.steering = Steering{
+      velocity = flat,
+      wanted = aim,
+      facing = facing,
+      wanted_facing = aim.length() > 0.2 ? atan2_f32(aim.x(), aim.z()) : facing
+    };
+  }
+
+  pub update(f32 dt) {
+    if self.clips != nil {
+      self.clips.update(dt);
+    }
+    if self.matched != nil {
+      self.matched.step(dt, self.steering);
+    }
+  }
+
+  // What it's playing, in a word or two.
+  pub state_name() str {
+    ret self.clips != nil ? self.clips.state_name() : "matched motion";
+  }
+
+  // The skinning matrices for the pose now.
+  pub skin(Mat4* out) {
+    if self.clips != nil {
+      self.clips.skin(out);
+    } elif self.matched != nil {
+      self.matched.skin(self.skeleton, out);
+    }
+  }
+
+  pub free() {
+    if self.clips != nil {
+      self.clips.free();
+      free(self.clips);
+    }
+    if self.matched != nil {
+      self.matched.free();
+      free(self.matched);
+    }
+  }
 }
 
 // Loads `player`'s model and uploads it through `r` into `out`, or makes
 // its box. Why it failed, or "".
 pub fun avatar_load(SceneRenderer* r, ScenePlayer* player, Avatar* out) str {
-  out.boxed = len(player.model) == 0;
+  out.boxed = len(player.model) == 0 && len(player.motion) == 0;
   out.model = nil;
   out.joints = 0;
+  out.motion = nil;
+  if len(player.motion) > 0 {
+    ret avatar_matched(r, player, out);
+  }
   if out.boxed {
     MeshData cube = mesh_cube(1);
     defer cube.free();
@@ -97,14 +168,68 @@ pub fun avatar_load(SceneRenderer* r, ScenePlayer* player, Avatar* out) str {
   ret "";
 }
 
+// Builds `out` as a plain body over the motion capture under `player`'s
+// `motion` folder, moved by motion matching, at the capture's own size.
+// Why it couldn't, or "".
+fun avatar_matched(SceneRenderer* r, ScenePlayer* player, Avatar* out) str {
+  let captures = load_captures(model_file(player.motion));
+  if captures.is_err() {
+    ret captures.unwrap_err();
+  }
+  let built = motion_database(captures.unwrap());
+  if built.is_err() {
+    ret built.unwrap_err();
+  }
+  out.motion = malloc(sizeof(MotionDatabase));
+  *out.motion = built.unwrap();
+  Capture* first = out.motion.captures.get_ptr(0);
+  out.model = malloc(sizeof(Model));
+  *out.model = mannequin(&first.skeleton, &first.names, vec3(0.55, 0.6, 0.68));
+  let up = r.upload_model(out.model);
+  if up.is_err() {
+    out.model.free();
+    free(out.model);
+    out.motion.free();
+    free(out.motion);
+    out.motion = nil;
+    ret up.unwrap_err();
+  }
+  out.gpu = up.unwrap();
+  out.stand = mat4_identity();
+  out.joints = out.model.skeleton.parents.len();
+  ret "";
+}
+
 impl Avatar {
-  // An animator for one player, set by "speed" in meters a second: its
-  // idle clip standing still, blending through its gaits once it moves.
-  // Nil for a box, which has nothing to play.
-  pub animator(ScenePlayer* player) Animator* {
+  // A mover for one player: motion matching over the capture, or its
+  // model's idle clip standing still, blending through its gaits by
+  // speed once it moves. Nil for a box, which has nothing to play.
+  pub mover(ScenePlayer* player) Mover* {
     if self.boxed {
       ret nil;
     }
+    Mover* m = malloc(sizeof(Mover));
+    m.clips = nil;
+    m.matched = nil;
+    m.skeleton = &self.model.skeleton;
+    m.steering = Steering{
+      velocity = vec3_splat(0),
+      wanted = vec3_splat(0),
+      facing = 0,
+      wanted_facing = 0
+    };
+    if self.motion != nil {
+      m.matched = malloc(sizeof(MotionMatcher));
+      *m.matched = motion_matcher(self.motion);
+    } else {
+      m.clips = self.animator(player);
+    }
+    ret m;
+  }
+
+  // An animator for one player, set by "speed" in meters a second: its
+  // idle clip standing still, blending through its gaits once it moves.
+  animator(ScenePlayer* player) Animator* {
     Animator* a = malloc(sizeof(Animator));
     *a = animator_new(self.model);
     num idle = len(player.idle) > 0 ? a.add_state("idle", player.idle, 1, true) : -1;
@@ -126,7 +251,7 @@ impl Avatar {
   // Draws the player posed as `a` says, feet at `feet`, turned `facing`
   // radians about up, in `tint` when it's a box. `skin` is scratch from
   // `skin_buffer`.
-  pub draw(SceneRenderer* r, Animator* a, Mat4* skin, Vec3 feet, f32 facing, Vec3 tint) {
+  pub draw(SceneRenderer* r, Mover* a, Mat4* skin, Vec3 feet, f32 facing, Vec3 tint) {
     Mat4 place = mat4_trs(feet, quat_axis_angle(vec3(0, 1, 0), facing), vec3_splat(1));
     if self.boxed {
       Vec3 middle = vec3(0, self.box_size.y() / 2, 0);
@@ -138,7 +263,7 @@ impl Avatar {
       ret;
     }
     a.skin(skin);
-    r.draw_skinned(self.gpu, place * self.stand, skin, self.joints);
+    r.draw_skinned(self.gpu, place * self.stand, skin, self.joints, nil, 0);
   }
 
   pub free(SceneRenderer* r) {
@@ -149,5 +274,9 @@ impl Avatar {
     r.unload_model(self.gpu);
     self.model.free();
     free(self.model);
+    if self.motion != nil {
+      self.motion.free();
+      free(self.motion);
+    }
   }
 }

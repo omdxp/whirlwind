@@ -158,9 +158,12 @@ pub const str[3] LOT_WALLS = ["brick", "plaster", "concrete"];
 // cooked model they're drawn as, stood `height` meters tall, or "" for a
 // plain box; `idle` names the clip it plays standing still, and `gaits`
 // those it blends through as it moves, at the speeds in `gait_speeds`.
-// The body that walks the world is `body_height` tall and `radius` wide.
+// Or `motion` names a folder of motion capture, and the player is a plain
+// body over its skeleton moved by motion matching, at its own size. The
+// body that walks the world is `body_height` tall and `radius` wide.
 pub compound ScenePlayer {
   str model;
+  str motion;
   f32 height;
   str idle;
   Vec<str> gaits;
@@ -203,6 +206,7 @@ pub compound Scene {
 pub fun scene_player() ScenePlayer {
   ScenePlayer p = ScenePlayer{
     model = "",
+    motion = "",
     height = 1.8,
     idle = "",
     body_height = 1.8,
@@ -451,6 +455,9 @@ impl Scene {
     if len(p.model) > 0 {
       t.set(owned("model"), .Str(owned(p.model)));
     }
+    if len(p.motion) > 0 {
+      t.set(owned("motion"), .Str(owned(p.motion)));
+    }
     t.set(owned("height"), .Float(p.height as dec));
     if len(p.idle) > 0 {
       t.set(owned("idle"), .Str(owned(p.idle)));
@@ -515,6 +522,10 @@ fun read_player(TomlTable t, ScenePlayer* p) str {
   let idle = t.get("idle");
   if idle.is_some() {
     p.idle = owned(idle.unwrap().as_str().unwrap_or(""));
+  }
+  let motion = t.get("motion");
+  if motion.is_some() {
+    p.motion = owned(motion.unwrap().as_str().unwrap_or(""));
   }
   let gaits = t.get("gaits");
   let speeds = t.get("gait_speeds");
@@ -948,10 +959,14 @@ test "a box's turn is degrees about each axis" {
 }
 
 test "a scene missing what a box needs says which box" {
-  let bad = scene_parse(
-    "[[box]]\nname = \"a\"\nat = [0, 0, 0]\nsize = [1, 1, 1]\n\n[[box]]\nat = [1, 2]\n",
-    "level.toml"
-  );
+  str two_boxes = `[[box]]
+  `name = "a"
+  `at = [0, 0, 0]
+  `size = [1, 1, 1]
+  `
+  `[[box]]
+  `at = [1, 2]`;
+  let bad = scene_parse(two_boxes, "level.toml");
   assert bad.is_err(), "expected the short point refused";
   assert contains(bad.unwrap_err(), "level.toml: box 2 needs"), bad.unwrap_err();
   assert scene_parse("spawn = 3\n", "x").is_err(), "expected a spawn that isn't a point refused";
@@ -979,7 +994,9 @@ test "a scene's terrain writes as TOML and reads back the same" {
   assert r.has_terrain, "expected the terrain kept";
   assert r.terrain.seed == 11 && r.terrain.octaves == 6 && r.terrain.cells == 16, "expected its counts";
   assert r.terrain.height == 60 && r.terrain.scale == 700 && r.terrain.cell_size == 256, "expected its sizes";
-  let bad = scene_parse("[terrain]\ncells = 0\n", "bad.toml");
+  str no_cells = `[terrain]
+  `cells = 0`;
+  let bad = scene_parse(no_cells, "bad.toml");
   assert bad.is_err(), "expected no cells to be refused";
   let none = scene_parse("name = \"flat\"\n", "flat.toml");
   assert none.is_ok(), "expected a scene without terrain to read";
@@ -1000,6 +1017,7 @@ test "a scene's player writes as TOML and reads back the same, and a bad one say
   s.player.gait_speeds.push(4.5);
   s.player.body_height = 1;
   s.player.camera_distance = 7;
+  s.player.motion = "assets/mocap/100style";
   str text = s.to_toml();
   defer free(text);
   let back = scene_parse(text, "played");
@@ -1011,6 +1029,7 @@ test "a scene's player writes as TOML and reads back the same, and a bad one say
     near(b.player.gait_speeds.get(1), 4.5), "expected the gaits";
   assert near(b.player.height, 0.9) && near(b.player.body_height, 1) &&
     near(b.player.camera_distance, 7), "expected the sizes";
+  assert equals(b.player.motion, "assets/mocap/100style"), "expected the motion capture's folder";
   Scene plain = scene_parse("name = \"plain\"", "plain").unwrap();
   defer plain.free();
   assert equals(plain.player.model, "") && near(plain.player.walk_speed, 4.5), "expected a box player walking by default";
@@ -1042,7 +1061,10 @@ test "a scene's props write as TOML and read back the same, and a bad one says w
   SceneProp l = b.props.get(0);
   assert l.turn.y() == 90 && l.scale == 2.5 && !l.solid && l.at.z() == 2, "expected the lamp as written";
   assert b.props.get(1).solid && b.props.get(1).scale == 1, "expected a plain prop solid at its own size";
-  let bad = scene_parse("[[prop]]\nname = \"x\"\nat = [0, 0, 0]\n", "bad.toml");
+  str no_model = `[[prop]]
+  `name = "x"
+  `at = [0, 0, 0]`;
+  let bad = scene_parse(no_model, "bad.toml");
   assert bad.is_err() && contains(bad.unwrap_err(), "prop 1"), "expected a prop with no model reported";
 }
 
@@ -1060,7 +1082,9 @@ test "a scene's markers write as TOML and read back the same, and a bad one says
   assert b.markers.len() == 2 && equals(b.markers.get(0).kind, "coin") &&
     b.markers.get(0).radius == 0.625, "expected the coin";
   assert equals(b.markers.get(1).kind, "goal") && b.markers.get(1).at.z() == 9, "expected the goal";
-  let bad = scene_parse("[[marker]]\nat = [0, 0, 0]\n", "bad.toml");
+  str no_kind = `[[marker]]
+  `at = [0, 0, 0]`;
+  let bad = scene_parse(no_kind, "bad.toml");
   assert bad.is_err() && contains(bad.unwrap_err(), "marker 1"), "expected a marker with no kind reported";
 }
 
@@ -1112,9 +1136,14 @@ test "a scene's city and its lots write as TOML and read back the same" {
   assert a.x == 40 && a.z == -25.5 && equals(a.holds, "building") && a.storeys == 12 &&
     equals(a.wall, "plaster"), "expected the building kept";
   assert equals(r.lots.get(1).holds, "park"), "expected the park kept";
-  let bad = scene_parse("[[lot]]\nat = [1, 2]\nholds = \"castle\"\n", "bad.toml");
+  str castle = `[[lot]]
+  `at = [1, 2]
+  `holds = "castle"`;
+  let bad = scene_parse(castle, "bad.toml");
   assert bad.is_err(), "expected a lot holding something unknown refused";
-  let small = scene_parse("[city]\nsize = 20\n", "small.toml");
+  str tiny = `[city]
+  `size = 20`;
+  let small = scene_parse(tiny, "small.toml");
   assert small.is_err(), "expected a city too small refused";
 }
 
@@ -1132,7 +1161,9 @@ test "a scene's region lines write as TOML and read back the same" {
   defer r.free();
   assert r.region_x.len() == 2 && r.region_x.get(0) == -20 && r.region_x.get(1) == 50.5, "expected the x lines kept";
   assert r.region_z.len() == 1 && r.region_z.get(0) == 70, "expected the z line kept";
-  let falling = scene_parse("[regions]\nx = [10, 5]\n", "bad.toml");
+  str backwards = `[regions]
+  `x = [10, 5]`;
+  let falling = scene_parse(backwards, "bad.toml");
   assert falling.is_err(), "expected lines out of order refused";
 }
 
