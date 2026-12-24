@@ -49,6 +49,8 @@ use transport_sim;
 use matchmaking;
 use profiler;
 use profile_overlay;
+use mods;
+use mods_host;
 use std.net;
 use std.bytes;
 use std.time;
@@ -58,6 +60,8 @@ use std.io;
 use std.log;
 use logs;
 use std.string;
+use std.fs;
+use std.path;
 use std.cli;
 use std.c.mem;
 
@@ -201,6 +205,86 @@ pub compound Game {
   flag profile_shown;
   flag f3_down;
   NetTraffic traffic_seen;
+  // The mods playing along, each in its own sandbox.
+  ModRuntime* mods;
+}
+
+// The game as mods see it: what `ModApi` offers, answered by the game.
+compound ModHost {
+  Game* game;
+}
+
+impl ModHost as ModApi {
+  note(str line) {
+    self.game.note(line);
+  }
+
+  log(str name, str line) {
+    log_now(logs_for(self.game.title).info_r(line).str_field("mod", name));
+  }
+
+  time() f64 {
+    ret self.game.time();
+  }
+
+  player_position() Vec3 {
+    ret self.game.online() ? self.game.drawn : self.game.player_position();
+  }
+
+  near(Vec3 at, f32 radius) flag {
+    ret self.game.near(at, radius);
+  }
+
+  draw_box(Vec3 at, Vec3 size, f32 yaw, Vec3 color) {
+    self.game.draw_box(at, size, yaw, color);
+  }
+}
+
+// Adds `path` to `paths`: a `.wasm` file, or every one in a folder.
+fun add_mod_paths(Vec<str>* paths, str path) {
+  if !is_dir(path) {
+    paths.push(path);
+    ret;
+  }
+  let listed = list_dir(path);
+  if listed.is_err() {
+    ret;
+  }
+  Vec<str> names = listed.unwrap();
+  defer names.free();
+  names.sort();
+  for name : names {
+    if ends_with(name, ".wasm") {
+      paths.push(path_join(path, name));
+    }
+  }
+}
+
+// Loads the mods in a `mods` folder beside the program, then those
+// `named`, files or folders split by commas; each that won't load is
+// logged and left out.
+fun load_mods(Game* g, str named) {
+  Vec<str> paths;
+  paths.init(4);
+  defer paths.free();
+  if len(exe_dir()) > 0 && is_dir(path_join(exe_dir(), "mods")) {
+    add_mod_paths(&paths, path_join(exe_dir(), "mods"));
+  }
+  if len(named) > 0 {
+    Vec<str> given = split(named, ',');
+    for p : given {
+      if len(trim(p)) > 0 {
+        add_mod_paths(&paths, trim(p));
+      }
+    }
+    given.free();
+  }
+  for p : paths {
+    str failed = g.mods.load(p);
+    if len(failed) > 0 {
+      log_now(logs_for(g.title).error_r("could not load a mod").str_field("why", failed));
+    }
+  }
 }
 
 // What makes a game a particular one.
@@ -230,19 +314,23 @@ pub compound GameStats {
 
 // How a game runs: `frames` above zero stops it after that many,
 // `uncapped` turns vsync off, a non-empty `shot` saves the last frame, a
-// non-empty `trace` writes a profile there that a trace viewer opens, and
-// `profile` profiles it from the start, shown over the frame.
+// non-empty `trace` writes a profile there that a trace viewer opens,
+// `profile` profiles it from the start, shown over the frame, and `mods`
+// names mods to load, `.wasm` files or folders of them split by commas,
+// besides those in a `mods` folder beside the program.
 pub compound RunOptions {
   num frames;
   flag uncapped;
   str shot;
   str trace;
   flag profile;
+  str mods;
 }
 
-// Runs until the window closes, as it is, unprofiled.
+// Runs until the window closes, as it is, unprofiled, with the mods
+// beside the program.
 pub fun run_options() RunOptions {
-  ret RunOptions{frames = 0, uncapped = false, shot = "", trace = "", profile = false};
+  ret RunOptions{frames = 0, uncapped = false, shot = "", trace = "", profile = false, mods = ""};
 }
 
 impl Game {
@@ -540,6 +628,12 @@ impl Game {
     }
   }
 
+  // Steps every mod by `dt` seconds.
+  step_mods(f32 dt) {
+    ModHost host = ModHost{game = self};
+    self.mods.step(&host, dt);
+  }
+
   // One fixed step: the gameplay, then the player and the world.
   fixed(Gameplay play, f32 dt) {
     if self.online() {
@@ -549,6 +643,7 @@ impl Game {
     self.control = self.keys_control();
     ProfZone gameplay = prof_zone("gameplay");
     play.step(self, dt);
+    self.step_mods(dt);
     gameplay.end();
     // Gameplay may have changed how the player moves.
     self.tune_player();
@@ -602,6 +697,7 @@ impl Game {
     self.control = self.keys_control();
     ProfZone gameplay = prof_zone("gameplay");
     play.step(self, dt);
+    self.step_mods(dt);
     gameplay.end();
     self.predicted.walker.speed = self.scene.player.walk_speed;
     self.predicted.walker.jump_speed = self.scene.player.jump_speed;
@@ -896,6 +992,18 @@ impl Game {
     self.clear_notes();
     ProfZone gameplay = prof_zone("gameplay draw");
     play.draw(self);
+    ModHost host = ModHost{game = self};
+    self.mods.draw(&host);
+    // A mod that stopped says why for as long as the game runs.
+    num m = 0;
+    for m < self.mods.count() {
+      if len(self.mods.failure(m)) > 0 {
+        str stopped = format("{str} stopped: {str}", self.mods.name(m), self.mods.failure(m));
+        self.note(stopped);
+        free(stopped);
+      }
+      m += 1;
+    }
     gameplay.end();
     ProfZone text = prof_zone("text");
     defer text.end();
@@ -1226,7 +1334,17 @@ pub fun game_play(GameDesc* d, Gameplay play, NetPlay net, RunOptions run) GameS
   }
   g.profile_shown = run.profile;
   defer profiler().stop();
+  // Kept in one place for as long as they run, as the runtime needs.
+  g.mods = malloc(sizeof(ModRuntime));
+  *g.mods = mod_runtime();
+  defer {
+    g.mods.close();
+    free(g.mods);
+  }
+  load_mods(g, run.mods);
   play.start(g);
+  ModHost starting = ModHost{game = g};
+  g.mods.start(&starting);
   let on_step = fun(f32 dt) {
     // Played together, the server's copy of the scene is the one played.
     if !g.online() && watch.changed(g.gfx.time()) {
@@ -1380,6 +1498,7 @@ pub fun game_main(GameDesc* d, Gameplay play, str[] args) num {
   value_flags.push("join");
   value_flags.push("directory");
   value_flags.push("name");
+  value_flags.push("mods");
   let cli = cli_parse_flags(args, &value_flags);
   value_flags.free();
   if cli.has("size") {
@@ -1416,6 +1535,7 @@ pub fun game_main(GameDesc* d, Gameplay play, str[] args) num {
   run.shot = cli.get_or("shot", "");
   run.trace = cli.get_or("trace", "");
   run.profile = cli.has("profile");
+  run.mods = cli.get_or("mods", "");
   GameStats stats = game_play(d, play, net, run);
   if stats.frames == NO_WINDOW {
     log_now(logs_for(d.title).error_r("could not start").str_field("why", stats.error));

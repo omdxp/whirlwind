@@ -179,6 +179,8 @@ pub compound Game {
   flag profile_shown;
   flag f3_down;
   NetTraffic traffic_seen;
+  // The mods playing along, each in its own sandbox.
+  ModRuntime* mods;
 }
 ```
 
@@ -309,13 +311,16 @@ pub compound RunOptions {
   str shot;
   str trace;
   flag profile;
+  str mods;
 }
 ```
 
 How a game runs: `frames` above zero stops it after that many,
 `uncapped` turns vsync off, a non-empty `shot` saves the last frame, a
-non-empty `trace` writes a profile there that a trace viewer opens, and
-`profile` profiles it from the start, shown over the frame.
+non-empty `trace` writes a profile there that a trace viewer opens,
+`profile` profiles it from the start, shown over the frame, and `mods`
+names mods to load, `.wasm` files or folders of them split by commas,
+besides those in a `mods` folder beside the program.
 
 ## run_options
 
@@ -323,7 +328,8 @@ non-empty `trace` writes a profile there that a trace viewer opens, and
 pub fun run_options() RunOptions
 ```
 
-Runs until the window closes, as it is, unprofiled.
+Runs until the window closes, as it is, unprofiled, with the mods
+beside the program.
 
 ## game_run
 
