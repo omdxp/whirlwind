@@ -28,11 +28,11 @@ fi
 
 TMP="$(mktemp -d)"
 trap 'rm -rf "$TMP"' EXIT
-curl -fsSL -o "$TMP/sdk.tar.gz" \
+curl -fsSL --retry 5 --retry-all-errors -o "$TMP/sdk.tar.gz" \
   "https://github.com/WebAssembly/wasi-sdk/releases/download/wasi-sdk-$VERSION/$NAME.tar.gz"
 tar -xzf "$TMP/sdk.tar.gz" -C "$TMP"
 # The release carries no license of its own, so it comes from the tag.
-curl -fsSL -o "$TMP/$NAME/LICENSE.wasi-sdk" \
+curl -fsSL --retry 5 --retry-all-errors -o "$TMP/$NAME/LICENSE.wasi-sdk" \
   "https://raw.githubusercontent.com/WebAssembly/wasi-sdk/wasi-sdk-$VERSION/LICENSE"
 rm -rf "$DEST"
 mkdir -p "$(dirname "$DEST")"

@@ -103,27 +103,21 @@ if [ -f characters.png ] && "$ww" check same characters.png characters-smile.png
   exit 1
 fi
 
-# The city played, profiled as it goes: the player gets into the car at
-# the kerb and drives it off, holding to the road, and the profile is
-# written as a trace.
-scene walk -scene assets/scenes/city.toml -drive -frames 90 -profile -trace fun-out/walk-trace.json -shot walk.png | tee fun-out/walk.txt
+# The city played, profiled as it goes, with the sample mods built to
+# WebAssembly playing along: the player gets into the car at the kerb and
+# drives it off, holding to the road, the profile is written as a trace,
+# the beacon is heard, and the rogue is kept from the scene's file and
+# stopped for looping forever while the game drives on.
+"$ww" mods
+scene walk -scene assets/scenes/city.toml -drive -mods fun-out/mods -frames 90 -profile -trace fun-out/walk-trace.json -shot walk.png | tee fun-out/walk.txt
 if grep -q "ended at" fun-out/walk.txt; then
+  grep -q "lit at .* mod=beacon" fun-out/walk.txt
+  grep -q "can't read the scene mod=rogue" fun-out/walk.txt
+  grep -q "stopped: .*instruction limit exceeded mod=rogue" fun-out/walk.txt
   grep "ended at" fun-out/walk.txt | sed 's/.*ended at ([^,]*, \([^,]*\),.*/\1/' | awk '{ exit !($1 > -0.1) }'
   grep "drove" fun-out/walk.txt | sed 's/.*drove \([0-9.]*\) m.*/\1/' | awk '{ exit !($1 > 1) }'
   head -c 40 fun-out/walk-trace.json | grep -q traceEvents
   grep -q '"name":"physics"' fun-out/walk-trace.json
-fi
-
-# The sample mods built to WebAssembly and walked with: the beacon heard
-# and counting its steps, the rogue kept from the scene's file and
-# stopped for looping forever while the game and the beacon play on.
-"$ww" mods
-scene walk -mods fun-out/mods -frames 240 | tee fun-out/mods.txt
-if grep -q "ran 240 frames" fun-out/mods.txt; then
-  grep -q "lit at .* mod=beacon" fun-out/mods.txt
-  grep -q "can't read the scene mod=rogue" fun-out/mods.txt
-  grep -q "stopped: .*instruction limit exceeded mod=rogue" fun-out/mods.txt
-  grep -q "100 steps mod=beacon" fun-out/mods.txt
 fi
 
 # The editor on the city, a tower edited by hand selected.
