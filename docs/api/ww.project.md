@@ -58,12 +58,24 @@ whose name does. "" when there's no fun.toml here, or it names none.
 ## stage_engine_files
 
 ```fun
-pub fun stage_engine_files(str root, str bin) str
+pub fun stage_engine_files(str root, str bin, flag mods) str
 ```
 
 Puts the files every game needs from the engine at `root` beside a
 program in `bin`: its font with the font's licence, under the same
-paths, and Jolt's library. Why it couldn't, or "".
+paths, and its libraries, WAMR's only when the game has `mods`. Why it
+couldn't, or "".
+
+## build_mods
+
+```fun
+pub fun build_mods(str dir, str out, Vec<str>* made) str
+```
+
+Builds every mod in `dir`, a folder of Fun packages each with a
+`[[wasm]]` target, with `fun build` in its own folder, and copies the
+modules they make into `out`, adding each copy's path to `made`. Why
+one couldn't be built, or "".
 
 ## package_project
 
@@ -74,10 +86,11 @@ pub fun package_project(str out_dir) num
 `ww package`: the game in this directory cooked, built for release and
 zipped, with everything it needs to run on a machine with nothing
 installed, into `out_dir`/NAME-VERSION-OS-ARCH.zip. Its one folder holds
-the game and its dedicated server; Jolt's library, and on Windows the
-Visual C++ runtime, beside them; the engine's font; the scenes and
-cooked models; every licence notice under assets/, under licences/; and
-a short README. Its exit code.
+the game and its dedicated server; Jolt's library, WAMR's for a game
+with mods, and on Windows the Visual C++ runtime, beside them; the
+mods, built, under mods/; the engine's font; the scenes and cooked
+models; the libraries' licences and every licence notice under assets/,
+under licences/; and a short README. Its exit code.
 
 ## run_project
 
@@ -86,5 +99,6 @@ pub fun run_project(Vec<str>* args, flag server) num
 ```
 
 `ww run`, or `ww serve` with `server`: cooks the project's models,
-builds it with `fun build`, puts the engine's files beside it, and runs
-the game, or its dedicated server, with `args`. Its exit code.
+builds it with `fun build` and its mods under mods/, puts the engine's
+files and the mods beside it, and runs the game, or its dedicated
+server, with `args`. Its exit code.

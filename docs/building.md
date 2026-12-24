@@ -7,6 +7,8 @@ names as `min_fun_version` or later, and a C compiler Fun can use.
 ```sh
 bash scripts/fetch-glfw.sh
 bash scripts/fetch-jolt.sh
+bash scripts/fetch-wamr.sh
+bash scripts/fetch-wasi-sdk.sh
 bash scripts/fetch-assets.sh
 fun build
 ./fun-out/bin/ww demo
@@ -19,13 +21,19 @@ fun build
   compiler, and takes a few minutes. Jolt is built deterministic with
   strict floating point, so the same world steps the same on every
   machine.
+- `fetch-wamr.sh` builds WAMR, the WebAssembly runtime that runs
+  [mods](mods.md), as a shared library in `vendor/wamr`, with the same
+  tools as Jolt.
+- `fetch-wasi-sdk.sh` downloads wasi-sdk into `vendor/wasi-sdk`, which
+  `fun build` compiles mods to WebAssembly with; point `WASI_SDK_PATH` at
+  it. Only mods need it, and only to build them.
 - `fetch-assets.sh` downloads the sample models, textures and motion
   capture too large to keep in the repository, each checked against its
   SHA-256. Scenes that draw them say so when they're missing.
 - `fun build` builds `ww`, the command every scene and tool runs through,
   into `fun-out/bin`.
 
-All three scripts are safe to run again; they skip what's already there.
+The scripts are safe to run again; they skip what's already there.
 
 ## Per platform
 
@@ -41,9 +49,10 @@ All three scripts are safe to run again; they skip what's already there.
   scripts. For sound, OpenAL Soft's `soft_oal.dll` or `OpenAL32.dll` next
   to `ww.exe` or on `PATH`.
 
-OpenGL, Vulkan, OpenAL and joltc are loaded while `ww` runs rather than
-linked, so it starts on any machine: without OpenAL it plays silently,
-and without joltc only the scenes with physics can't run.
+OpenGL, Vulkan, OpenAL, joltc and WAMR are loaded while `ww` runs rather
+than linked, so it starts on any machine: without OpenAL it plays
+silently, without joltc only the scenes with physics can't run, and
+without WAMR mods don't load.
 
 ## Checking a build
 

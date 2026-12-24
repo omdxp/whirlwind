@@ -1,0 +1,110 @@
+// The mod runtime this build uses. Games hold a `ModRuntime` and call it
+// directly: the runtime is chosen here, at build time, and each one still
+// implements the `Mods` shape, so the compiler checks it keeps the
+// contract, and changing runtimes is changing this alias.
+
+use mods;
+use mods_wamr;
+use vmath;
+use std.fs;
+use std.string;
+use std.vec;
+
+pub als ModRuntime = WamrMods;
+
+// No mods loaded yet.
+pub fun mod_runtime() ModRuntime {
+  ret wamr_mods();
+}
+
+// A game as a test sees it: what mods log, and nothing else.
+compound LogOnly {
+  Vec<str> lines;
+}
+
+impl LogOnly as ModApi {
+  pub note(str line) {
+  }
+
+  pub log(str name, str line) {
+    self.lines.push(format("{str}: {str}", name, line));
+  }
+
+  pub time() f64 {
+    ret 0;
+  }
+
+  pub player_position() Vec3 {
+    ret vec3(0, 0, 0);
+  }
+
+  pub near(Vec3 at, f32 radius) flag {
+    ret false;
+  }
+
+  pub draw_box(Vec3 at, Vec3 size, f32 yaw, Vec3 color) {
+  }
+}
+
+// Writes a module's `bytes` to fun-out/mods_test/`name`.wasm; its path.
+fun test_module(str name, u8[] bytes, num count) str {
+  _ = make_dir_all("fun-out/mods_test");
+  str path = format("fun-out/mods_test/{str}.wasm", name);
+  _ = write_binary(path, &bytes[0], count);
+  ret path;
+}
+
+test "a mod's calls reach the game, and one that runs too long stops alone" {
+  // `start` calls ww_log with "hello" from its memory.
+  u8[] talker = [
+    0x00, 0x61, 0x73, 0x6d, 0x01, 0x00, 0x00, 0x00,
+    0x01, 0x08, 0x02, 0x60, 0x01, 0x7f, 0x00, 0x60, 0x00, 0x00,
+    0x02, 0x0e, 0x01, 0x03, 0x65, 0x6e, 0x76, 0x06, 0x77, 0x77, 0x5f, 0x6c, 0x6f, 0x67, 0x00, 0x00,
+    0x03, 0x02, 0x01, 0x01,
+    0x05, 0x03, 0x01, 0x00, 0x01,
+    0x07, 0x09, 0x01, 0x05, 0x73, 0x74, 0x61, 0x72, 0x74, 0x00, 0x01,
+    0x0a, 0x08, 0x01, 0x06, 0x00, 0x41, 0x10, 0x10, 0x00, 0x0b,
+    0x0b, 0x0c, 0x01, 0x00, 0x41, 0x10, 0x0b, 0x06, 0x68, 0x65, 0x6c, 0x6c, 0x6f, 0x00,
+  ];
+  // `start` loops forever.
+  u8[] looper = [
+    0x00, 0x61, 0x73, 0x6d, 0x01, 0x00, 0x00, 0x00,
+    0x01, 0x04, 0x01, 0x60, 0x00, 0x00,
+    0x03, 0x02, 0x01, 0x00,
+    0x07, 0x09, 0x01, 0x05, 0x73, 0x74, 0x61, 0x72, 0x74, 0x00, 0x00,
+    0x0a, 0x09, 0x01, 0x07, 0x00, 0x03, 0x40, 0x0c, 0x00, 0x0b, 0x0b,
+  ];
+  ModRuntime mods = mod_runtime();
+  defer mods.close();
+  str failed = mods.load(test_module("looper", looper, len(looper)));
+  if contains(failed, "isn't built") {
+    // Without WAMR built there is nothing to run mods on.
+    ret;
+  }
+  assert equals(failed, ""), "expected the looping mod loaded";
+  assert equals(mods.load(test_module("talker", talker, len(talker))), ""), "expected the talking mod loaded";
+  assert mods.count() == 2 && equals(mods.name(1), "talker"), "expected both mods, named by their files";
+  LogOnly game;
+  game.lines.init(4);
+  defer game.lines.free();
+  mods.start(&game);
+  assert contains(mods.failure(0), "instruction limit"), "expected the looping mod stopped for running too long";
+  assert equals(mods.failure(1), ""), "expected the talking mod still running";
+  assert game.lines.len() == 2 && contains(game.lines.get(0), "looper: stopped") &&
+    equals(game.lines.get(1), "talker: hello"), "expected the stop logged and the talking mod heard";
+  mods.start(&game);
+  assert game.lines.len() == 3 && equals(game.lines.get(2), "talker: hello"), "expected only the running mod called again";
+}
+
+test "a file that isn't a module is refused" {
+  ModRuntime mods = mod_runtime();
+  defer mods.close();
+  str missing = mods.load("fun-out/mods_test/none.wasm");
+  if contains(missing, "isn't built") {
+    ret;
+  }
+  assert contains(missing, "can't read"), "expected a missing file refused";
+  u8[] junk = [0x6e, 0x6f, 0x74, 0x20, 0x77, 0x61, 0x73, 0x6d];
+  assert contains(mods.load(test_module("junk", junk, len(junk))), "isn't a module"), "expected junk refused";
+  assert mods.count() == 0, "expected nothing loaded";
+}

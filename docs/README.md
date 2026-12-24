@@ -22,6 +22,8 @@ every public item of every module, from its doc comments.
   editing one in `ww edit`.
 - [Playing together](multiplayer.md): hosting, joining, dedicated servers,
   directories, and a world shared by a server for each region.
+- [Mods](mods.md): Fun compiled to WebAssembly, played along with a game
+  in a sandbox of its own.
 - [Packaging](packaging.md): a game zipped with all it needs to run.
 - [Profiling](profiling.md): where a frame's time goes, on the CPU, the
   GPU and the network.

@@ -1,0 +1,325 @@
+// `Mods` on WAMR, the WebAssembly Micro Runtime, loaded while the program
+// runs. scripts/fetch-wamr.sh builds the library into vendor/wamr. Each
+// mod gets WASI with no folders, no environment and no arguments, so it
+// can write to the game's output and nothing else, and every call into a
+// mod may run only so many instructions.
+
+use mods;
+use files;
+use vmath;
+use ..wamr.wamr;
+use std.fs;
+use std.path;
+use std.string;
+use std.vec;
+use std.atomic;
+use std.result;
+use std.c.mem;
+
+// The most instructions one call into a mod may run: tens of
+// milliseconds of interpreted work, far past a frame's share.
+const i32 MOD_INSTRUCTIONS = 20000000;
+// A mod's own stack, and the stack WAMR runs its calls on.
+const u32 MOD_STACK = 65536;
+// Room for WAMR's reasons.
+const num MOD_ERROR_ROOM = 256;
+
+// One loaded mod: its code, its instance and its export calls, any of
+// which may be missing.
+compound WamrMod {
+  str name;
+  // WAMR reads the module from these bytes while it's loaded.
+  Vec<u8> bytes;
+  WASMModuleCommon* module;
+  WASMModuleInstanceCommon* instance;
+  WASMExecEnv* env;
+  WASMFunctionInstanceCommon* start_fn;
+  WASMFunctionInstanceCommon* step_fn;
+  WASMFunctionInstanceCommon* draw_fn;
+  str failure;
+}
+
+// Loaded mods keep this compound's address, so it stays where it is
+// until it's closed.
+pub compound WamrMods {
+  Vec<WamrMod> mods;
+  // While a mod is called: the game it may ask, and which mod it is.
+  ModApi api;
+  num calling;
+}
+
+// WAMR is started once for the whole program, the first time a mod
+// loads, with the game's functions registered for every mod to import.
+// It keeps a pointer to them, so they live here.
+Once wamr_started;
+Wamr* wamr_shared;
+str wamr_failed;
+NativeSymbol[8] wamr_natives;
+
+// Where WAMR may be: beside the program, as a packaged game ships it,
+// then the one scripts/fetch-wamr.sh built, then wherever the system
+// looks.
+fun wamr_paths() Vec<str> {
+  Vec<str> v;
+  v.init(9);
+  for name : ["libiwasm.dylib", "libiwasm.so", "libiwasm.dll"] {
+    str dir = exe_dir();
+    if len(dir) > 0 {
+      v.push(path_join(dir, name));
+    }
+  }
+  v.push("vendor/wamr/lib/libiwasm.dylib");
+  v.push("vendor/wamr/lib/libiwasm.so");
+  v.push("vendor/wamr/lib/libiwasm.dll");
+  v.push("libiwasm.dylib");
+  v.push("libiwasm.so");
+  v.push("libiwasm.dll");
+  ret v;
+}
+
+// The mods being called, as WAMR hands a game function the call it came
+// from.
+fun calling_mods(WASMExecEnv* env) WamrMods* {
+  ret wamr_shared.get_user_data(env) as WamrMods*;
+}
+
+fun mod_note(WASMExecEnv* env, str line) {
+  calling_mods(env).api.note(line);
+}
+
+fun mod_log(WASMExecEnv* env, str line) {
+  WamrMods* m = calling_mods(env);
+  m.api.log(m.mods.get_ptr(m.calling).name, line);
+}
+
+fun mod_time(WASMExecEnv* env) f64 {
+  ret calling_mods(env).api.time();
+}
+
+fun mod_player_x(WASMExecEnv* env) f32 {
+  ret calling_mods(env).api.player_position().x();
+}
+
+fun mod_player_y(WASMExecEnv* env) f32 {
+  ret calling_mods(env).api.player_position().y();
+}
+
+fun mod_player_z(WASMExecEnv* env) f32 {
+  ret calling_mods(env).api.player_position().z();
+}
+
+// A flag crosses into WebAssembly as a whole i32.
+fun mod_near(WASMExecEnv* env, f32 x, f32 y, f32 z, f32 radius) i32 {
+  ret calling_mods(env).api.near(vec3(x, y, z), radius) ? 1 : 0;
+}
+
+fun mod_draw_box(
+  WASMExecEnv* env,
+  f32 x,
+  f32 y,
+  f32 z,
+  f32 sx,
+  f32 sy,
+  f32 sz,
+  f32 yaw,
+  f32 r,
+  f32 g,
+  f32 b
+) {
+  calling_mods(env).api.draw_box(vec3(x, y, z), vec3(sx, sy, sz), yaw, vec3(r, g, b));
+}
+
+// One game function as WAMR registers it: its name, the function and its
+// signature, `$` a string, `f` an f32, `F` an f64 and `i` an i32.
+fun native(str name, raw* fn, str signature) NativeSymbol {
+  ret NativeSymbol{symbol = name, func_ptr = fn, signature = signature, attachment = nil};
+}
+
+fun wamr_start() str {
+  if wamr_started.begin() {
+    wamr_failed = "";
+    str tried = "";
+    for path : wamr_paths() {
+      let loaded = wamr_load(path);
+      if loaded.is_ok() {
+        wamr_shared = loaded.unwrap();
+        break;
+      }
+      tried = loaded.unwrap_err();
+    }
+    if wamr_shared == nil {
+      wamr_failed = format(
+        "WAMR isn't built ({str}); run scripts/fetch-wamr.sh",
+        tried
+      );
+    } elif !wamr_shared.init() {
+      wamr_failed = "WAMR wouldn't start";
+    } else {
+      wamr_natives[0] = native("ww_note", mod_note as raw*, "($)");
+      wamr_natives[1] = native("ww_log", mod_log as raw*, "($)");
+      wamr_natives[2] = native("ww_time", mod_time as raw*, "()F");
+      wamr_natives[3] = native("ww_player_x", mod_player_x as raw*, "()f");
+      wamr_natives[4] = native("ww_player_y", mod_player_y as raw*, "()f");
+      wamr_natives[5] = native("ww_player_z", mod_player_z as raw*, "()f");
+      wamr_natives[6] = native("ww_near", mod_near as raw*, "(ffff)i");
+      wamr_natives[7] = native("ww_draw_box", mod_draw_box as raw*, "(ffffffffff)");
+      if !wamr_shared.register_natives("env", &wamr_natives[0], 8) {
+        wamr_failed = "WAMR wouldn't take the game's functions";
+      }
+    }
+    wamr_started.finish();
+  }
+  ret wamr_failed;
+}
+
+// No mods loaded yet.
+pub fun wamr_mods() WamrMods {
+  WamrMods m;
+  m.mods.init(4);
+  m.calling = -1;
+  ret m;
+}
+
+// The text WAMR wrote into `room`, copied.
+fun reason(chr* room) str {
+  str text = room as str;
+  ret substr(text, 0, len(text));
+}
+
+impl WamrMods {
+  // Unloads every mod.
+  pub close() {
+    num i = 0;
+    for i < self.mods.len() {
+      WamrMod* m = self.mods.get_ptr(i);
+      if m.env != nil {
+        wamr_shared.destroy_exec_env(m.env);
+      }
+      if m.instance != nil {
+        wamr_shared.deinstantiate(m.instance);
+      }
+      if m.module != nil {
+        wamr_shared.unload(m.module);
+      }
+      m.bytes.free();
+      i += 1;
+    }
+    self.mods.free();
+  }
+
+  // Calls `fn` in mod `i` with `argc` cells of arguments at `argv`. A
+  // mod that traps or runs too long stops, with why.
+  call(num i, ModApi api, WASMFunctionInstanceCommon* fn, u32 argc, u32* argv) {
+    WamrMod* m = self.mods.get_ptr(i);
+    if fn == nil || len(m.failure) > 0 {
+      ret;
+    }
+    self.api = api;
+    self.calling = i;
+    wamr_shared.set_instruction_count_limit(m.env, MOD_INSTRUCTIONS);
+    flag ran = wamr_shared.call_wasm(m.env, fn, argc, argv);
+    self.calling = -1;
+    if !ran {
+      str why = wamr_shared.get_exception(m.instance);
+      m.failure = substr(why, 0, len(why));
+      wamr_shared.clear_exception(m.instance);
+      api.log(m.name, format("stopped: {str}", m.failure));
+    }
+  }
+}
+
+impl WamrMods as Mods {
+  pub load(str path) str {
+    str failed = wamr_start();
+    if len(failed) > 0 {
+      ret failed;
+    }
+    let read = read_binary(path);
+    if read.is_err() {
+      ret format("can't read {str}", path);
+    }
+    WamrMod m;
+    str file = basename(path);
+    m.name = ends_with(file, ".wasm") ? substr(file, 0, len(file) - 5) : file;
+    m.bytes = read.unwrap();
+    m.module = nil;
+    m.instance = nil;
+    m.env = nil;
+    m.failure = "";
+    chr[MOD_ERROR_ROOM] room;
+    room[0] = '\0';
+    m.module = wamr_shared.load(
+      &m.bytes.data[0],
+      m.bytes.len() as u32,
+      &room[0] as str,
+      MOD_ERROR_ROOM as u32
+    );
+    if m.module == nil {
+      m.bytes.free();
+      ret format("{str} isn't a module WAMR runs: {str}", path, reason(&room[0]));
+    }
+    // No folders, environment or arguments: a mod sees nothing outside.
+    wamr_shared.set_wasi_args(m.module, nil, 0, nil, 0, nil, 0, nil, 0);
+    m.instance = wamr_shared.instantiate(
+      m.module,
+      MOD_STACK,
+      0,
+      &room[0] as str,
+      MOD_ERROR_ROOM as u32
+    );
+    if m.instance == nil {
+      wamr_shared.unload(m.module);
+      m.bytes.free();
+      ret format("{str} wouldn't start: {str}", path, reason(&room[0]));
+    }
+    m.env = wamr_shared.create_exec_env(m.instance, MOD_STACK);
+    m.start_fn = wamr_shared.lookup_function(m.instance, "start");
+    m.step_fn = wamr_shared.lookup_function(m.instance, "step");
+    m.draw_fn = wamr_shared.lookup_function(m.instance, "draw");
+    self.mods.push(m);
+    // WAMR hands each game function its call's environment, and through
+    // it, these mods.
+    wamr_shared.set_user_data(m.env, self as raw*);
+    ret "";
+  }
+
+  pub count() num {
+    ret self.mods.len();
+  }
+
+  pub name(num i) str {
+    ret self.mods.get_ptr(i).name;
+  }
+
+  pub failure(num i) str {
+    ret self.mods.get_ptr(i).failure;
+  }
+
+  pub start(ModApi api) {
+    num i = 0;
+    for i < self.mods.len() {
+      self.call(i, api, self.mods.get_ptr(i).start_fn, 0, nil);
+      i += 1;
+    }
+  }
+
+  pub step(ModApi api, f32 dt) {
+    // An f32 argument is one cell holding its bits.
+    u32[1] cells;
+    f32 d = dt;
+    memcpy(&cells[0], &d, 4);
+    num i = 0;
+    for i < self.mods.len() {
+      self.call(i, api, self.mods.get_ptr(i).step_fn, 1, &cells[0]);
+      i += 1;
+    }
+  }
+
+  pub draw(ModApi api) {
+    num i = 0;
+    for i < self.mods.len() {
+      self.call(i, api, self.mods.get_ptr(i).draw_fn, 0, nil);
+      i += 1;
+    }
+  }
+}

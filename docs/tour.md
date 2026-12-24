@@ -90,7 +90,8 @@ GPU when they end. `ww characters`, `ww city` and the scan need
   loads another. `-scene assets/scenes/city.toml` walks a city, where E
   gets into the car at the kerb and `-drive` drives it. `-hot` plays by
   the `walkplay` library, swapped in on every `fun build walkplay`
-  without restarting.
+  without restarting. `-mods fun-out/mods` plays along with the sample
+  [mods](mods.md) `ww mods` builds.
 - `ww netwalk`: players walking a level together through a server, over a
   simulated connection with latency and loss. Without `-window`, bots
   walk and it checks every client agrees with the server; with it, you
@@ -100,6 +101,7 @@ GPU when they end. `ww characters`, `ww city` and the scan need
 ## Tools
 
 - `ww new`, `ww run`, `ww serve`, `ww package`: [games](games.md).
+- `ww mods`: builds the mods under `mods/`, as [Mods](mods.md) shows.
 - `ww edit`: the [scene editor](scenes.md#the-editor).
 - `ww cook IN OUT`: cooks a model, as [Models and scans](models.md)
   describes.

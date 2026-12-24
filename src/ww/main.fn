@@ -138,16 +138,19 @@ fun print_usage() {
     `      on the walk's level elsewhere: click to select, drag the handles to
     `      move, turn (E) and size (R), type into the inspector, N adds a box,
     `      Ctrl+Z undoes, Ctrl+S saves, F5 plays the game beside it
-    `  walk [-scene FILE] [-hot] [-drive] [-frames N] [-uncapped] [-shot FILE]
-    `      [-trace FILE] [-profile]
+    `  walk [-scene FILE] [-hot] [-drive] [-mods A.wasm,B.wasm] [-frames N]
+    `      [-uncapped] [-shot FILE] [-trace FILE] [-profile]
     `      a fox walking a level in third person: WASD walks, arrows turn, space
     `      jumps, E gets into a car near and out again (then WASD drives and
     `      space is the hand brake), F3 shows where each frame's time goes; left
     `      alone it tours the level, or with -drive gets into a car and drives.
     `      -scene loads another level (default assets/scenes/walk.toml),
     `      rebuilt whenever it's saved; -hot plays by the walkplay library,
-    `      swapped in on every fun build; -trace writes a profile a trace viewer
-    `      opens; -profile shows where the time goes and says so once it ends
+    `      swapped in on every fun build; -mods plays along with mods built
+    `      from Fun to WebAssembly, files or folders of them (see docs/mods.md);
+    `      -trace writes a profile a
+    `      trace viewer opens; -profile shows where the time goes and says so
+    `      once it ends
     `  netwalk [-window] [-players N] [-frames N] [-latency SECONDS] [-loss SHARE]
     `      [-scene FILE] [-drive] [-uncapped] [-shot FILE]
     `      players walking a level together through a server, over a simulated
@@ -178,16 +181,20 @@ fun print_usage() {
     `      default): a level to play, the fox to play it as, and the code that
     `      plays it, depending on this engine
     `  run [OPTIONS]
-    `      in a game's directory: cook its models, build it and play it, passing
-    `      OPTIONS to the game (-frames N, -shot FILE, -uncapped, -size WxH;
-    `      -host [-port N] [-seats N] to host it, -join HOST:PORT to join a
-    `      host, -directory HOST:PORT [-name NAME] to list or find it)
+    `      in a game's directory: cook its models, build it and its mods and play
+    `      it, passing OPTIONS to the game (-frames N, -shot FILE, -uncapped,
+    `      -size WxH, -mods A.wasm,B.wasm; -host [-port N] [-seats N] to host
+    `      it, -join HOST:PORT to join a host, -directory HOST:PORT [-name NAME]
+    `      to list or find it)
     `  package [-out DIR]
-    `      in a game's directory: cook its models, build it, and zip it with all it
-    `      needs to run on a machine with nothing installed (its server, Jolt's
-    `      library, on Windows the Visual C++ runtime, the engine's font, the
-    `      scenes, cooked models and licences) into DIR/NAME-VERSION-OS-ARCH.zip
-    `      (DIR is dist by default)
+    `      in a game's directory: cook its models, build it and its mods, and zip
+    `      it with all it needs to run on a machine with nothing installed (its
+    `      server, its mods, Jolt's library, WAMR's for mods, on Windows the
+    `      Visual C++ runtime, the engine's font, the scenes, cooked models and
+    `      licences) into DIR/NAME-VERSION-OS-ARCH.zip (DIR is dist by default)
+    `  mods [-out DIR]
+    `      build every mod under mods/, each a Fun package with a [[wasm]]
+    `      target, into DIR (fun-out/mods); see docs/mods.md
     `  serve [OPTIONS]
     `      the same for the game's dedicated server, no window (-port N, -seats N,
     `      -directory HOST:PORT, -name NAME, -seconds S)
@@ -282,6 +289,7 @@ fun main(str[] args) num {
   value_flags.push("people");
   value_flags.push("strands");
   value_flags.push("moment");
+  value_flags.push("mods");
   let cli = cli_parse_flags(args, &value_flags);
   value_flags.free();
   str command = cli.at_positional(0).unwrap_or("help");
@@ -857,6 +865,7 @@ fun main(str[] args) num {
     run.shot = cli.get_or("shot", "");
     run.trace = cli.get_or("trace", "");
     run.profile = cli.has("profile");
+    run.mods = cli.get_or("mods", "");
     let stats = run_walk(
       run,
       cli.get_or("scene", "assets/scenes/walk.toml"),
@@ -918,6 +927,20 @@ fun main(str[] args) num {
   }
   if equals(command, "package") {
     ret package_project(cli.get_or("out", "dist"));
+  }
+  if equals(command, "mods") {
+    Vec<str> made;
+    made.init(4);
+    defer made.free();
+    str unbuilt = build_mods("mods", cli.get_or("out", "fun-out/mods"), &made);
+    if len(unbuilt) > 0 {
+      println_fmt("ww: {str}", unbuilt);
+      ret 1;
+    }
+    for module : made {
+      println_fmt("built {str}", module);
+    }
+    ret 0;
   }
   if equals(command, "cook") {
     let from = cli.at_positional(1);
