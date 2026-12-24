@@ -593,21 +593,130 @@ fun joltc_name() str {
   ret "libjoltc.so";
 }
 
+// The name this system gives WAMR's shared library, which runs mods.
+fun wamr_name() str {
+  if equals(TARGET_OS, "windows") {
+    ret "libiwasm.dll";
+  }
+  if equals(TARGET_OS, "macos") {
+    ret "libiwasm.dylib";
+  }
+  ret "libiwasm.so";
+}
+
+// The engine's libraries a game ships, relative to the engine: Jolt's,
+// and WAMR's too for a game with mods. Why one is missing, or "".
+fun engine_libraries(str root, flag mods, Vec<str>* out) str {
+  str jolt = format("vendor/joltc/lib/{str}", joltc_name());
+  if !exists(path_join(root, jolt)) {
+    ret format("the engine has no {str}; run scripts/fetch-jolt.sh in it", jolt);
+  }
+  out.push(jolt);
+  if mods {
+    str wamr = format("vendor/wamr/lib/{str}", wamr_name());
+    if !exists(path_join(root, wamr)) {
+      ret format(
+        "the game has mods and the engine has no {str}; run scripts/fetch-wamr.sh in it",
+        wamr
+      );
+    }
+    out.push(wamr);
+  }
+  ret "";
+}
+
+// The licences of the engine's libraries a game ships, relative to the
+// engine.
+fun engine_library_licences(flag mods, Vec<str>* out) {
+  out.push("vendor/joltc/LICENSE.jolt");
+  out.push("vendor/joltc/LICENSE.joltc");
+  if mods {
+    out.push("vendor/wamr/LICENSE.wamr");
+  }
+}
+
 // Puts the files every game needs from the engine at `root` beside a
 // program in `bin`: its font with the font's licence, under the same
-// paths, and Jolt's library. Why it couldn't, or "".
-pub fun stage_engine_files(str root, str bin) str {
+// paths, and its libraries, WAMR's only when the game has `mods`. Why it
+// couldn't, or "".
+pub fun stage_engine_files(str root, str bin, flag mods) str {
   for rel : [FONT, FONT_LICENCE] {
     str why = copy_if_newer(path_join(root, rel), path_join(bin, rel));
     if len(why) > 0 {
       ret why;
     }
   }
-  str lib = format("vendor/joltc/lib/{str}", joltc_name());
-  if !exists(path_join(root, lib)) {
-    ret format("the engine has no {str}; run scripts/fetch-jolt.sh in it", lib);
+  Vec<str> libs;
+  libs.init(2);
+  defer libs.free();
+  str missing = engine_libraries(root, mods, &libs);
+  if len(missing) > 0 {
+    ret missing;
   }
-  ret copy_if_newer(path_join(root, lib), path_join(bin, joltc_name()));
+  for lib : libs {
+    str why = copy_if_newer(path_join(root, lib), path_join(bin, basename(lib)));
+    if len(why) > 0 {
+      ret why;
+    }
+  }
+  ret "";
+}
+
+// Builds every mod in `dir`, a folder of Fun packages each with a
+// `[[wasm]]` target, with `fun build` in its own folder, and copies the
+// modules they make into `out`, adding each copy's path to `made`. Why
+// one couldn't be built, or "".
+pub fun build_mods(str dir, str out, Vec<str>* made) str {
+  if !is_dir(dir) {
+    ret "";
+  }
+  let listed = list_dir(dir);
+  if listed.is_err() {
+    ret format("can't read {str}", dir);
+  }
+  Vec<str> names = listed.unwrap();
+  defer names.free();
+  names.sort();
+  str here = current_dir();
+  for name : names {
+    str package = path_join(dir, name);
+    if !exists(path_join(package, "fun.toml")) {
+      continue;
+    }
+    if !set_current_dir(package) {
+      ret format("can't go into {str}", package);
+    }
+    Vec<str> build;
+    build.init(2);
+    build.push("fun");
+    build.push("build");
+    num built = run_through(&build);
+    build.free();
+    if !set_current_dir(here) {
+      ret format("can't come back to {str}", here);
+    }
+    if built != 0 {
+      ret format("the mod in {str} didn't build", package);
+    }
+    str lib = path_join(package, "fun-out/lib");
+    let modules = list_dir(lib);
+    if modules.is_err() {
+      ret format("the mod in {str} made no modules; it needs a [[wasm]] target", package);
+    }
+    Vec<str> files = modules.unwrap();
+    defer files.free();
+    for file : files {
+      if ends_with(file, ".wasm") {
+        str to = path_join(out, file);
+        str why = copy_if_newer(path_join(lib, file), to);
+        if len(why) > 0 {
+          ret why;
+        }
+        made.push(to);
+      }
+    }
+  }
+  ret "";
 }
 
 // The project's version, from its fun.toml, or "0.0.0".
@@ -711,10 +820,11 @@ fun add_project_tree(ZipWriter* z, str dir, str prefix) Result<flag, Error> {
 // `ww package`: the game in this directory cooked, built for release and
 // zipped, with everything it needs to run on a machine with nothing
 // installed, into `out_dir`/NAME-VERSION-OS-ARCH.zip. Its one folder holds
-// the game and its dedicated server; Jolt's library, and on Windows the
-// Visual C++ runtime, beside them; the engine's font; the scenes and
-// cooked models; every licence notice under assets/, under licences/; and
-// a short README. Its exit code.
+// the game and its dedicated server; Jolt's library, WAMR's for a game
+// with mods, and on Windows the Visual C++ runtime, beside them; the
+// mods, built, under mods/; the engine's font; the scenes and cooked
+// models; the libraries' licences and every licence notice under assets/,
+// under licences/; and a short README. Its exit code.
 pub fun package_project(str out_dir) num {
   str program = project_program(false);
   if len(program) == 0 {
@@ -740,6 +850,14 @@ pub fun package_project(str out_dir) num {
   if run_through(&build) != 0 {
     ret 1;
   }
+  Vec<str> mods;
+  mods.init(4);
+  defer mods.free();
+  str unbuilt = build_mods("mods", "fun-out/bin/mods", &mods);
+  if len(unbuilt) > 0 {
+    println_fmt("ww: {str}", unbuilt);
+    ret 1;
+  }
   str exe_suffix = equals(TARGET_OS, "windows") ? ".exe" : "";
   str label = format(
     "{str}-{str}-{str}-{str}",
@@ -759,7 +877,7 @@ pub fun package_project(str out_dir) num {
     ret 1;
   }
   ZipWriter z = opened.unwrap();
-  str why = add_package_files(&z, root, program, server, exe_suffix);
+  str why = add_package_files(&z, root, program, server, exe_suffix, &mods);
   let finished = z.finish();
   if len(why) > 0 || finished.is_err() {
     println_fmt("ww: {str}", len(why) > 0 ? why : finished.unwrap_err().message);
@@ -775,9 +893,16 @@ fun why_not(Result<flag, Error> r) str {
   ret r.is_err() ? r.unwrap_err().message : "";
 }
 
-// Puts the package's files into `z` under the program's name; what went
-// wrong, or "".
-fun add_package_files(ZipWriter* z, str root, str program, str server, str exe_suffix) str {
+// Puts the package's files into `z` under the program's name, the built
+// `mods` under mods/; what went wrong, or "".
+fun add_package_files(
+  ZipWriter* z,
+  str root,
+  str program,
+  str server,
+  str exe_suffix,
+  Vec<str>* mods
+) str {
   str top = program;
   for name : [program, server] {
     if len(name) == 0 {
@@ -789,15 +914,38 @@ fun add_package_files(ZipWriter* z, str root, str program, str server, str exe_s
       ret format("could not add {str}: {str}", exe, added.unwrap_err().message);
     }
   }
-  str lib = format("vendor/joltc/lib/{str}", joltc_name());
-  if !exists(path_join(root, lib)) {
-    ret format("the engine has no {str}; run scripts/fetch-jolt.sh in it", lib);
+  Vec<str> libs;
+  libs.init(5);
+  defer libs.free();
+  str missing = engine_libraries(root, mods.len() > 0, &libs);
+  if len(missing) > 0 {
+    ret missing;
   }
-  str failed1 = why_not(
-    z.add_file(format("{str}/{str}", top, joltc_name()), path_join(root, lib))
-  );
-  if len(failed1) > 0 {
-    ret failed1;
+  for lib : libs {
+    str failed1 = why_not(
+      z.add_file(format("{str}/{str}", top, basename(lib)), path_join(root, lib))
+    );
+    if len(failed1) > 0 {
+      ret failed1;
+    }
+  }
+  Vec<str> licences;
+  licences.init(3);
+  defer licences.free();
+  engine_library_licences(mods.len() > 0, &licences);
+  for licence : licences {
+    str failed8 = why_not(
+      z.add_file(format("{str}/licences/{str}", top, basename(licence)), path_join(root, licence))
+    );
+    if len(failed8) > 0 {
+      ret failed8;
+    }
+  }
+  for module : *mods {
+    str failed9 = why_not(z.add_file(format("{str}/mods/{str}", top, basename(module)), module));
+    if len(failed9) > 0 {
+      ret failed9;
+    }
   }
   Vec<str> runtime = windows_runtime_files();
   defer runtime.free();
@@ -838,7 +986,7 @@ fun add_package_files(ZipWriter* z, str root, str program, str server, str exe_s
     `
     `Run {str}{str} to play. Options: -host to host a game for others on
     `port 4040 (-port N to change), -join HOST:PORT to join one.
-    `{str}
+    `{str}{str}
     `Made with Whirlwind. The licences of what it ships with are under
     `licences/ and assets/.
     ``,
@@ -846,10 +994,17 @@ fun add_package_files(ZipWriter* z, str root, str program, str server, str exe_s
     program,
     exe_suffix,
     len(server) > 0 ? format(
-      "\n{str}{str} serves the game with no window, for players to join\n(-port N, -seats N, -seconds S).\n",
+      `
+      `{str}{str} serves the game with no window, for players to join
+      `(-port N, -seats N, -seconds S).
+      ``,
       server,
       exe_suffix
-    ) : ""
+    ) : "",
+    mods.len() > 0 ? `
+    `The mods in mods/ play along. Each is a WebAssembly module that reaches
+    `the game only through what the game offers it.
+    `` : ""
   );
   defer free(readme);
   str failed7 = why_not(z.add_bytes(format("{str}/README.txt", top), readme as u8*, len(readme)));
@@ -868,8 +1023,9 @@ fun run_through(Vec<str>* argv) num {
 }
 
 // `ww run`, or `ww serve` with `server`: cooks the project's models,
-// builds it with `fun build`, puts the engine's files beside it, and runs
-// the game, or its dedicated server, with `args`. Its exit code.
+// builds it with `fun build` and its mods under mods/, puts the engine's
+// files and the mods beside it, and runs the game, or its dedicated
+// server, with `args`. Its exit code.
 pub fun run_project(Vec<str>* args, flag server) num {
   str program = project_program(server);
   if len(program) == 0 {
@@ -902,7 +1058,15 @@ pub fun run_project(Vec<str>* args, flag server) num {
     }
     ret 1;
   }
-  str staged = stage_engine_files(root, "fun-out/bin");
+  Vec<str> mods;
+  mods.init(4);
+  defer mods.free();
+  str unbuilt = build_mods("mods", "fun-out/bin/mods", &mods);
+  if len(unbuilt) > 0 {
+    println_fmt("ww: {str}", unbuilt);
+    ret 1;
+  }
+  str staged = stage_engine_files(root, "fun-out/bin", mods.len() > 0);
   if len(staged) > 0 {
     println_fmt("ww: {str}", staged);
     ret 1;
