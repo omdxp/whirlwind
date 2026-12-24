@@ -4,12 +4,13 @@
 # fast paths, again with every fallback forced, and path traced where
 # rays are traced: frames of one view drawn different ways must agree
 # (`ww check same`), every frame must be a picture (`ww check picture`).
-# Then a game is walked, edited, made, packaged, served and joined, and
-# players walk together over a bad network, on streamed ground and in a
-# city shared by a server for each region. `systems` leaves out the
-# scenes but the city, for a runner whose software GPU is slow. Run from
-# the repository root after building, cooking the lantern and the scan
-# and fetching the sample models.
+# Then a game is walked with mods, edited, made with a mod, packaged,
+# served and joined, and players walk together over a bad network, on
+# streamed ground and in a city shared by a server for each region.
+# `systems` leaves out the scenes but the city, for a runner whose
+# software GPU is slow. Run from the repository root after building,
+# cooking the lantern and the scan, fetching the sample models and
+# wasi-sdk, with WASI_SDK_PATH pointing at it, and building WAMR.
 set -euo pipefail
 
 part="${1:-all}"
@@ -113,6 +114,18 @@ if grep -q "ended at" fun-out/walk.txt; then
   grep -q '"name":"physics"' fun-out/walk-trace.json
 fi
 
+# The sample mods built to WebAssembly and walked with: the beacon heard
+# and counting its steps, the rogue kept from the scene's file and
+# stopped for looping forever while the game and the beacon play on.
+"$ww" mods
+scene walk -mods fun-out/mods -frames 240 | tee fun-out/mods.txt
+if grep -q "ran 240 frames" fun-out/mods.txt; then
+  grep -q "lit at .* mod=beacon" fun-out/mods.txt
+  grep -q "can't read the scene mod=rogue" fun-out/mods.txt
+  grep -q "stopped: .*instruction limit exceeded mod=rogue" fun-out/mods.txt
+  grep -q "100 steps mod=beacon" fun-out/mods.txt
+fi
+
 # The editor on the city, a tower edited by hand selected.
 scene edit -scene assets/scenes/city.toml -select lot:30,20 -frames 8 -shot edit.png
 
@@ -127,6 +140,11 @@ temp="${RUNNER_TEMP:-$root/fun-out}"
 rm -rf fun-out/hop "$temp/dist" "$temp/shipped"
 "$ww" new hop -in fun-out
 "$ww" check tutorial docs/tutorial.md fun-out/hop
+# With the beacon as the game's own mod, built and shipped beside it.
+mkdir -p fun-out/hop/mods
+cp -r mods/beacon fun-out/hop/mods/
+rm -rf fun-out/hop/mods/beacon/fun-out fun-out/hop/mods/beacon/fun.lock
+sed -i.bak "s|\.\./\.\./modapi|$(pwd -W 2> /dev/null || pwd)/modapi|" fun-out/hop/mods/beacon/fun.toml
 (cd fun-out/hop && "$root/$ww" package -out "$temp/dist")
 mkdir -p "$temp/shipped/elsewhere"
 cd "$temp/shipped"
@@ -146,9 +164,10 @@ for i in $(seq 1 60); do grep -q "serving" server.log && break; sleep 1; done
 grep -q "serving" server.log
 if [ "${RUNNER_OS:-}" != "macOS" ]; then
   cd elsewhere
-  WW="$exe" bash "$root/scripts/run-scene.sh" -join 127.0.0.1:4071 -frames 60 -size 320x180 -shot "$root/hop.png"
+  WW="$exe" bash "$root/scripts/run-scene.sh" -join 127.0.0.1:4071 -frames 60 -size 320x180 -shot "$root/hop.png" | tee ../game.log
   cd ..
   grep -q "players joined=1" server.log
+  grep -q "lit at .* mod=beacon" game.log
   "$root/$ww" check picture "$root/hop.png" "$root/walk.png" "$root/edit.png"
 fi
 kill "$server" 2> /dev/null || true
