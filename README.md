@@ -12,6 +12,7 @@ the engine's game runtime, and packaged for macOS, Linux and Windows.
 ```sh
 bash scripts/fetch-glfw.sh
 bash scripts/fetch-jolt.sh
+bash scripts/fetch-wamr.sh
 bash scripts/fetch-assets.sh
 fun build
 ./fun-out/bin/ww world
@@ -28,7 +29,8 @@ ww run
 ```
 
 makes a small game and plays it. The [tutorial](docs/tutorial.md) takes it
-from there to a game played together and packaged.
+from there to a game played together and packaged, and
+[mods](docs/mods.md), Fun compiled to WebAssembly, play along in a sandbox.
 
 ## Documentation
 

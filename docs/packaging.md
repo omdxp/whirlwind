@@ -10,10 +10,13 @@ builds the game and its dedicated server for release, and zips them into
 folder holding:
 
 - the game and its server, `NAME` and `NAME_server`;
-- Jolt's library beside them, and on Windows the Visual C++ runtime they
-  were built against;
+- Jolt's library beside them, WAMR's too when the game has
+  [mods](mods.md), and on Windows the Visual C++ runtime they were built
+  against;
+- the game's mods, built, in `mods/`;
 - the engine's font, the game's scenes and its cooked models;
-- every licence notice under `assets/`, in `licences/`;
+- the libraries' licences and every licence notice under `assets/`, in
+  `licences/`;
 - a short README saying how to play it, host it and serve it.
 
 Unzipped anywhere, it runs on a machine with nothing installed but a
