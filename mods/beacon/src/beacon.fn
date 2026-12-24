@@ -1,0 +1,61 @@
+// A sample mod: a beacon bobbing a few metres from where the player
+// starts, noting how far away it is, and logging when it's lit, every
+// hundred steps, and when the player first reaches it.
+
+use deps.wwmod.src.ww;
+use std.io;
+use std.math;
+use std.c.mem;
+
+f32 beacon_x;
+f32 beacon_y;
+f32 beacon_z;
+num steps;
+flag reached;
+
+pub fun start() {
+  beacon_x = ww_player_x() + 3;
+  beacon_y = ww_player_y();
+  beacon_z = ww_player_z() - 3;
+  str lit = format("lit at {f32} {f32} {f32}", beacon_x, beacon_y, beacon_z);
+  ww_log(lit);
+  free(lit);
+}
+
+pub fun step(f32 dt) {
+  steps += 1;
+  if steps % 100 == 0 {
+    str counted = format("{num} steps", steps);
+    ww_log(counted);
+    free(counted);
+  }
+  if !reached && ww_near(beacon_x, beacon_y + 1, beacon_z, 1) {
+    reached = true;
+    ww_log("reached");
+  }
+}
+
+pub fun draw() {
+  f32 t = ww_time() as f32;
+  f32 bob = sin_f32(t * 2) * 0.25;
+  ww_draw_box(
+    beacon_x,
+    beacon_y + 2.5 + bob,
+    beacon_z,
+    0.4,
+    0.4,
+    0.4,
+    t,
+    1,
+    0.75,
+    0.2
+  );
+  f32 dx = ww_player_x() - beacon_x;
+  f32 dz = ww_player_z() - beacon_z;
+  str away = reached ? format("beacon reached") : format(
+    "beacon {f32} m away",
+    sqrt_f32(dx * dx + dz * dz)
+  );
+  ww_note(away);
+  free(away);
+}
