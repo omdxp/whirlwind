@@ -67,7 +67,8 @@ bash scripts/check.sh
 Shaders are written once, in `shaders/`, in Vulkan's GLSL.
 `scripts/build-shaders.sh` compiles each to SPIR-V for Vulkan, and those
 outside `shaders/vulkan/` to GLSL 330 for OpenGL too, into
-`src/gpu/shaders.fn`. That file is committed, so building Whirlwind needs
+`src/gpu/compiled/`, and writes `src/gpu/shaders.fn`, which embeds them in
+the engine as it's built. Both are committed, so building Whirlwind needs
 neither tool; after editing a shader, run the script, which needs
 `glslangValidator` and `spirv-cross` (Homebrew `glslang spirv-cross`,
 Ubuntu `glslang-tools spirv-cross`, or the Vulkan SDK). A shader with a
