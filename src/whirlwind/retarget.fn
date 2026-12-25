@@ -31,6 +31,19 @@ pub compound Retarget {
   num target_hips;
   // Target leg length over source leg length.
   f32 scale;
+  // For each target joint pointed along its partner rather than turned as
+  // it is, the target joint at the far end of its bone, and the source's,
+  // or -1; and the bone's way in the world at rest.
+  Vec<num> point_to;
+  Vec<num> source_point_to;
+  Vec<Vec3> rest_way;
+  // Whether a target joint holds its rest turn from its parent, whatever
+  // its partner does.
+  Vec<flag> held;
+  // For a pointed forearm, the hand and thumb whose turn about the
+  // forearm is set so the thumb leads, or -1.
+  Vec<num> twist_hand;
+  Vec<num> twist_thumb;
 }
 
 fun index_named(Vec<str>* names, str name) num {
@@ -95,6 +108,12 @@ pub fun retarget_new(
   r.target_rest.init(nt);
   r.source_rest.init(ns);
   r.order.init(nt);
+  r.point_to.init(nt);
+  r.source_point_to.init(nt);
+  r.rest_way.init(nt);
+  r.held.init(nt);
+  r.twist_hand.init(nt);
+  r.twist_thumb.init(nt);
   // Where every joint is at rest: the target's from its binding, the
   // source's from its rest pose.
   Mat4* tw = malloc(max(nt, 1) * sizeof(Mat4));
@@ -107,6 +126,12 @@ pub fun retarget_new(
     r.partner.push(-1);
     r.align.push(quat_identity());
     r.target_rest.push(turn_of(tw[j]));
+    r.point_to.push(-1);
+    r.source_point_to.push(-1);
+    r.rest_way.push(vec3(0, 0, 0));
+    r.held.push(false);
+    r.twist_hand.push(-1);
+    r.twist_thumb.push(-1);
     j += 1;
   }
   Pose rest = pose_rest(source);
@@ -204,6 +229,50 @@ pub fun retarget_new(
 }
 
 impl Retarget {
+  // Points target joint `joint` along its partner's bone, the one toward
+  // the partner of `end`, by the least swing from how it hangs off its
+  // parent at rest: the joints down a limb then fall where the source's
+  // do, keeping their own twist, which a turn copied whole across rests
+  // that differ (arms held out against arms let down) gets wrong.
+  pub point(Model* target, str joint, str end) {
+    num a = target.find_joint(joint);
+    num e = target.find_joint(end);
+    if a < 0 || e < 0 || self.partner.get(a) < 0 || self.partner.get(e) < 0 {
+      ret;
+    }
+    Mat4 at = self.target.inverse_bind.get(a).inverse();
+    Mat4 to = self.target.inverse_bind.get(e).inverse();
+    Vec3 way = to.transform_point(vec3(0, 0, 0)) - at.transform_point(vec3(0, 0, 0));
+    if way.length() < 0.000001 {
+      ret;
+    }
+    self.point_to.set(a, e);
+    self.source_point_to.set(a, self.partner.get(e));
+    self.rest_way.set(a, way.normalize());
+  }
+
+  // Turns pointed forearm `forearm` about itself so that its hand's thumb,
+  // `thumb`, leads the way the body faces, as a relaxed arm hangs with the
+  // palm toward the thigh, whatever way the rests' palms face.
+  pub thumb_leads(Model* target, str forearm, str hand, str thumb) {
+    num a = target.find_joint(forearm);
+    num h = target.find_joint(hand);
+    num th = target.find_joint(thumb);
+    if a >= 0 && h >= 0 && th >= 0 {
+      self.twist_hand.set(a, h);
+      self.twist_thumb.set(a, th);
+    }
+  }
+
+  // Holds target joint `joint` at its rest turn from its parent: a hand
+  // straight off its forearm, as a relaxed wrist is.
+  pub hold(Model* target, str joint) {
+    num a = target.find_joint(joint);
+    if a >= 0 {
+      self.held.set(a, true);
+    }
+  }
+
   // Poses `out`, the target's, as `from`, the source's, stands: paired
   // joints turned to match, the rest left as `out` holds them.
   pub apply(Pose* from, Pose* out) {
@@ -222,6 +291,36 @@ impl Retarget {
       Quat above = p < 0 ? base : turned[p];
       JointPose local = out.joints.get(j);
       num b = self.partner.get(j);
+      // How it hangs off its parent at rest, carried by its parent now.
+      Quat rest_local = p < 0 ? self.target_rest.get(j) : (self.target_rest.get(p).conjugate() * self.target_rest.get(
+        j
+      ))
+        .normalize();
+      Quat hanging = (above * rest_local).normalize();
+      if self.held.get(j) {
+        local.r = rest_local;
+        out.joints.set(j, local);
+        turned[j] = hanging;
+        continue;
+      }
+      num sb = self.source_point_to.get(j);
+      if b >= 0 && sb >= 0 {
+        Vec3 now = (hanging * self.target_rest.get(j).conjugate()).rotate(self.rest_way.get(j));
+        Vec3 want = sw[sb].transform_point(vec3(0, 0, 0)) - sw[b].transform_point(vec3(0, 0, 0));
+        if want.length() > 0.000001 {
+          Quat world = (quat_from_to(now.normalize(), want.normalize()) * hanging).normalize();
+          num th = self.twist_thumb.get(j);
+          if th >= 0 && self.target_hips >= 0 {
+            Quat hips = (turned[self.target_hips] * self.target_rest.get(self.target_hips).conjugate())
+              .normalize();
+            world = self.thumb_forward(world, j, th, want.normalize(), hips);
+          }
+          local.r = (above.conjugate() * world).normalize();
+          out.joints.set(j, local);
+          turned[j] = world;
+          continue;
+        }
+      }
       if b >= 0 {
         Quat moved = (turn_of(sw[b]) * self.source_rest.get(b).conjugate()).normalize();
         Quat want = (moved * self.align.get(j) * self.target_rest.get(j)).normalize();
@@ -235,6 +334,27 @@ impl Retarget {
       }
       turned[j] = (above * local.r).normalize();
     }
+  }
+
+  // `world`, forearm `j`'s turn, twisted about `axis`, its way, until the
+  // thumb `thumb` leads along the facing of hips turned by `hips`.
+  thumb_forward(Quat world, num j, num thumb, Vec3 axis, Quat hips) Quat {
+    num h = self.twist_hand.get(j);
+    Mat4 hand_rest = self.target.inverse_bind.get(h).inverse();
+    Mat4 thumb_rest = self.target.inverse_bind.get(thumb).inverse();
+    Vec3 across = thumb_rest.transform_point(vec3(0, 0, 0)) -
+      hand_rest.transform_point(vec3(0, 0, 0));
+    Vec3 now = (world * self.target_rest.get(j).conjugate()).rotate(across);
+    Vec3 lead = hips.rotate(vec3(0, 0, 1));
+    now = now - axis.scale(now.dot(axis));
+    lead = lead - axis.scale(lead.dot(axis));
+    if now.length() < 0.000001 || lead.length() < 0.000001 {
+      ret world;
+    }
+    now = now.normalize();
+    lead = lead.normalize();
+    f32 angle = atan2_f32(now.cross(lead).dot(axis), now.dot(lead));
+    ret (quat_axis_angle(axis, angle) * world).normalize();
   }
 
   // Corrects for a capture's own conventions from `stance`, its
@@ -298,6 +418,12 @@ impl Retarget {
     self.target_rest.free();
     self.source_rest.free();
     self.order.free();
+    self.point_to.free();
+    self.source_point_to.free();
+    self.rest_way.free();
+    self.held.free();
+    self.twist_hand.free();
+    self.twist_thumb.free();
   }
 }
 
