@@ -194,6 +194,8 @@ pub compound Model {
   Vec<AnimClip> clips;
   // The names of the shapes its shaped meshes blend toward, in order.
   Vec<str> shapes;
+  // Each joint's name, in the skeleton's order, "" for one with none.
+  Vec<str> joint_names;
   // Its parts drawn through virtualized geometry, as `virtualize` made
   // them.
   Vec<VirtualPart> virtuals;
@@ -211,6 +213,7 @@ pub fun model_new() Model {
   m.skeleton.base = mat4_identity();
   m.clips.init(0);
   m.shapes.init(0);
+  m.joint_names.init(0);
   m.virtuals.init(0);
   ret m;
 }
@@ -491,10 +494,12 @@ impl Model {
         w.put_bytes(ch.values.data as raw*, ch.values.len() * 4);
       }
     }
-    w.put_u32(self.shapes.len());
-    for name : self.shapes {
-      w.put_u32(len(name));
-      w.put_bytes(name as raw*, len(name));
+    for names : [&self.shapes, &self.joint_names] {
+      w.put_u32(names.len());
+      for name : *names {
+        w.put_u32(len(name));
+        w.put_bytes(name as raw*, len(name));
+      }
     }
     w.put_u32(self.virtuals.len());
     for v : self.virtuals {
@@ -539,11 +544,27 @@ impl Model {
       free(name);
     }
     self.shapes.free();
+    for name : self.joint_names {
+      free(name);
+    }
+    self.joint_names.free();
     for v : self.virtuals {
       v.pages.free();
       free(v.pages);
     }
     self.virtuals.free();
+  }
+
+  // Which of the skeleton's joints is named `name`, or -1.
+  pub find_joint(str name) num {
+    num i = 0;
+    for i < self.joint_names.len() {
+      if equals(self.joint_names.get(i), name) {
+        ret i;
+      }
+      i += 1;
+    }
+    ret -1;
   }
 
   // Which of the model's shapes is named `name`, or -1.
@@ -769,18 +790,20 @@ pub fun model_load(str path) Result<Model, Error> {
     m.clips.push(clip);
     i += 1;
   }
-  num shape_count = c.get_u32();
-  i = 0;
-  for i < shape_count && c.ok() {
-    num name_len = c.get_u32();
-    Vec<u8> name_bytes;
-    name_bytes.init(name_len + 1);
-    get_into(&c, &name_bytes, name_len);
-    name_bytes.push(0);
-    str read_name = name_bytes.data as str;
-    m.shapes.push(substr(read_name, 0, len(read_name)));
-    name_bytes.free();
-    i += 1;
+  for names : [&m.shapes, &m.joint_names] {
+    num name_count = c.get_u32();
+    i = 0;
+    for i < name_count && c.ok() {
+      num name_len = c.get_u32();
+      Vec<u8> name_bytes;
+      name_bytes.init(name_len + 1);
+      get_into(&c, &name_bytes, name_len);
+      name_bytes.push(0);
+      str read_name = name_bytes.data as str;
+      names.push(substr(read_name, 0, len(read_name)));
+      name_bytes.free();
+      i += 1;
+    }
   }
   // Each virtual part's pages stay in the file, read as they're wanted.
   num virtual_count = c.get_u32();
@@ -843,6 +866,7 @@ test "a model cooks and loads back the same" {
   mat.alpha_cutoff = 0.4;
   mat.double_sided = true;
   m.materials.push(mat);
+  m.joint_names.push(substr("head", 0, 4));
   m.parts.push(
     ModelPart{mesh = 0, material = 0, world = mat4_translation(vec3(1, 2, 3))}
   );
@@ -864,6 +888,7 @@ test "a model cooks and loads back the same" {
     b.materials.get(0).sheen_texture == 0, "expected the look kept";
   assert b.materials.get(0).alpha_cutoff == 0.4 &&
     b.materials.get(0).double_sided, "expected the alpha cut and both sides kept";
+  assert b.find_joint("head") == 0 && b.find_joint("tail") == -1, "expected the joint's name kept";
   assert b.images.len() == 1 && b.images.get(0).encoded.len() == 3, "expected the image's bytes kept";
   assert b.parts.get(1).material == -1, "expected the default material kept";
   Vec3 lo = vec3_splat(0);
