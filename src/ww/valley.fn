@@ -30,6 +30,7 @@ use ..whirlwind.scene3d_host;
 use ..whirlwind.atmosphere;
 use std.io;
 use std.fs;
+use std.path;
 use std.toml;
 use std.vec;
 use std.math;
@@ -276,7 +277,7 @@ fun river_course(str text, Vec<Vec3>* course) f32 {
 
 // Loads the glTF model at `path` beside the others in `models`, unless
 // it's there already; returns its place there, or -1 when it won't load.
-fun load_once(Vec<Model>* models, Vec<str>* paths, str path) num {
+fun load_once(Vec<Model>* models, Vec<str>* paths, str path, flag still) num {
   num i = 0;
   for i < paths.len() {
     if equals(paths.get(i), path) {
@@ -292,11 +293,49 @@ fun load_once(Vec<Model>* models, Vec<str>* paths, str path) num {
     }
     models.push(cooked.unwrap());
   } else {
+    // A large model that never moves is cut into virtual parts once and
+    // kept cooked beside the build, read from there while it's newer than
+    // what it came from.
+    if !still {
+      let plain = gltf_load(file);
+      if plain.is_err() {
+        ret -1;
+      }
+      // Drawn a material at a time, not a piece at a time.
+      Model moving = plain.unwrap();
+      _ = moving.merge_parts();
+      models.push(moving);
+      paths.push(path);
+      ret models.len() - 1;
+    }
+    str cooked = format("fun-out/cooked/{str}.wwm", path);
+    let made = modified_time(file);
+    let kept = modified_time(cooked);
+    if made.is_ok() && kept.is_ok() && kept.unwrap() >= made.unwrap() && model_current(cooked) {
+      let ready = model_load(cooked);
+      if ready.is_ok() {
+        models.push(ready.unwrap());
+        paths.push(path);
+        free(cooked);
+        ret models.len() - 1;
+      }
+    }
     let loaded = gltf_load(file);
     if loaded.is_err() {
+      free(cooked);
       ret -1;
     }
-    models.push(loaded.unwrap());
+    Model m = loaded.unwrap();
+    if !m.virtualize() {
+      _ = m.merge_parts();
+    } else {
+      str folder = dirname(cooked);
+      _ = make_dir_all(folder);
+      free(folder);
+      _ = m.save(cooked);
+    }
+    free(cooked);
+    models.push(m);
   }
   paths.push(path);
   ret models.len() - 1;
@@ -669,8 +708,13 @@ pub fun run_valley(ValleyOptions o) ValleyStats {
   Vec<num> which;
   which.init(wanted.len());
   defer which.free();
+  // People and cars move; the ground and what's placed on it stay put.
+  num moving_from = cast_count + len(GROUNDS) + layout.props.len();
+  num nth = 0;
   for path : wanted {
-    num at = load_once(&models, &paths, path);
+    flag still = nth >= cast_count && nth < moving_from;
+    nth += 1;
+    num at = load_once(&models, &paths, path, still);
     if at < 0 {
       stats.frames = NO_WINDOW;
       stats.error = format("could not load {str}; run scripts/fetch-assets.sh", path);
@@ -694,8 +738,8 @@ pub fun run_valley(ValleyOptions o) ValleyStats {
       str p1 = format("{str}_lod1.glb", stem);
       str p2 = format("{str}_lod2.glb", stem);
       if exists(shipped_file(p1)) && exists(shipped_file(p2)) {
-        one = load_once(&models, &paths, p1);
-        two = load_once(&models, &paths, p2);
+        one = load_once(&models, &paths, p1, true);
+        two = load_once(&models, &paths, p2, true);
       }
       free(stem);
     }
