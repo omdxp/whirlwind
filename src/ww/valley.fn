@@ -400,6 +400,64 @@ fun trailer_pose(Vec<Shot>* shots, f32 t, Vec<RouteWalker>* walkers, num* shot, 
   ret CamPose{eye = eye, at = look, fov = sh.fov, f_number = sh.f_number};
 }
 
+// The land's height on a grid, read from its mesh, which lays its
+// vertices on one: `step` metres apart from (`x0`, `z0`), `nx` by `nz`.
+compound Heights {
+  Vec<f32> at;
+  f32 x0;
+  f32 z0;
+  f32 step;
+  num nx;
+  num nz;
+}
+
+// The heights of the land model `land`, its vertices on a grid `step`
+// apart from (`x0`, `z0`), `nx` by `nz` points.
+fun heights_of(Model* land, f32 x0, f32 z0, f32 step, num nx, num nz) Heights {
+  Heights h = Heights{x0 = x0, z0 = z0, step = step, nx = nx, nz = nz};
+  h.at.init(nx * nz);
+  num i = 0;
+  for i < nx * nz {
+    h.at.push(-1000);
+    i += 1;
+  }
+  for mesh : land.meshes {
+    num v = 0;
+    for v + 2 < mesh.vertices.len() {
+      f32 x = mesh.vertices.get(v);
+      f32 y = mesh.vertices.get(v + 1);
+      f32 z = mesh.vertices.get(v + 2);
+      num gx = round_f32((x - x0) / step) as num;
+      num gz = round_f32((z - z0) / step) as num;
+      if gx >= 0 && gx < nx && gz >= 0 && gz < nz {
+        h.at.set(gz * nx + gx, max(h.at.get(gz * nx + gx), y));
+      }
+      v += MESH_FLOATS;
+    }
+  }
+  ret h;
+}
+
+impl Heights {
+  // The land's height at (`x`, `z`), between its grid's points; 0 off it.
+  sample(f32 x, f32 z) f32 {
+    f32 fx = (x - self.x0) / self.step;
+    f32 fz = (z - self.z0) / self.step;
+    num gx = floor_f32(fx) as num;
+    num gz = floor_f32(fz) as num;
+    if gx < 0 || gz < 0 || gx + 1 >= self.nx || gz + 1 >= self.nz {
+      ret 0;
+    }
+    f32 tx = fx - (gx as f32);
+    f32 tz = fz - (gz as f32);
+    f32 a = self.at.get(gz * self.nx + gx);
+    f32 b = self.at.get(gz * self.nx + gx + 1);
+    f32 c = self.at.get((gz + 1) * self.nx + gx);
+    f32 d = self.at.get((gz + 1) * self.nx + gx + 1);
+    ret (a * (1 - tx) + b * tx) * (1 - tz) + (c * (1 - tx) + d * tx) * tz;
+  }
+}
+
 pub fun run_valley(ValleyOptions o) ValleyStats {
   ValleyStats stats = ValleyStats{frames = 0, seconds = 0, error = ""};
   str layout_path = shipped_file(format("{str}valley.toml", VALLEY_DIR));
@@ -771,13 +829,21 @@ pub fun run_valley(ValleyOptions o) ValleyStats {
   Vec3 ahead = (o.at - o.eye).normalize();
   Cam3D cam = cam3d(o.eye, atan2_f32(ahead.x(), 0 - ahead.z()), asin_f32(ahead.y()));
   f32 seconds = 0;
+  // The land's heights, read from its mesh: built on a 3 m grid from
+  // (-260, -518) to (640, 520), z running the other way to Blender's y.
+  Heights land = heights_of(models.get_ptr(which.get(len(PEOPLE))), -260, -518, 3, 301, 347);
+  defer land.at.free();
   // The street's levels: its pavements stand a kerb's height over the
-  // road between them, along the town; the road runs on level beyond.
+  // road between them, along the town, the road level beyond; off the
+  // road, the land.
   let flat = fun(f32 x, f32 z) f32 {
     if x > -66 && x < 66 && abs(z) > 3.4 && abs(z) < 7.0 {
       ret 0.15;
     }
-    ret 0;
+    if abs(z) < 3.4 && x < 116 {
+      ret 0;
+    }
+    ret max(land.sample(x, z), 0);
   };
   let on_step = fun(f32 dt) {
     seconds += dt;
@@ -901,6 +967,15 @@ pub fun run_valley(ValleyOptions o) ValleyStats {
       }
       if *flying {
         cam.update(input, gfx.frame_time());
+        // The camera stays above the land, and between the town's house
+        // fronts while it's down among them.
+        Vec3 p = cam.position;
+        f32 floor = max(land.sample(p.x(), p.z()), 0) + 0.4;
+        f32 z = p.z();
+        if p.x() > -67 && p.x() < 67 && p.y() < 19 {
+          z = clamp(z, -6.4, 6.4);
+        }
+        cam.position = vec3(p.x(), max(p.y(), floor), z);
         r.physical_camera(0, 0.01, 100, 12);
       } else {
         CamPose p = trailer_pose(&shots, *clock, &walkers, &shot, &through);
