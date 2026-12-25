@@ -165,15 +165,15 @@ def atlas_bands(img):
 
 
 BROADLEAF = dict(
-    children=[7, 7, 9, 0],
-    span=[(0.45, 0.95), (0.15, 0.95), (0.1, 0.95)],
-    angle=[38, 48, 52],
-    length=[0.5, 0.48, 0.42],
+    children=[7, 8, 11, 0],
+    span=[(0.3, 0.97), (0.15, 0.95), (0.1, 0.95)],
+    angle=[48, 50, 52],
+    length=[0.78, 0.55, 0.42],
     shorter=[0.5, 0.4, 0.3],
     thin=[0.55, 0.5, 0.45],
     taper=0.35,
-    rise=[1.0, 0.35, 0.15, 0.1],
-    droop=[0.0, 0.4, 0.6, 0.5],
+    rise=[1.0, 0.3, 0.15, 0.1],
+    droop=[0.0, 0.25, 0.55, 0.5],
     wobble=[0.03, 0.08, 0.12, 0.15],
 )
 
@@ -194,13 +194,13 @@ PINE_BRANCH = dict(
 def broadleaf(seed, height, out_path):
     common.reset()
     rng = random.Random(seed)
-    bark = common.surface_material("bark_beech", "Bark007", base=(0.9, 0.9, 0.88, 1))
+    bark = common.surface_material("bark_beech", "Bark012", base=(0.62, 0.58, 0.55, 1))
     leaf_img = common.with_alpha(common.surface_file("LeafSet024", "Color", fmt="PNG"),
                                  common.surface_file("LeafSet024", "Opacity", fmt="PNG"), "leaf_beech")
     leaf = common.material("leaf_beech", colour=leaf_img, normal=common.surface_file("LeafSet024", "NormalGL", fmt="PNG"),
                            roughness=0.55, alpha=True)
     branches = []
-    trunk_len = height * 0.85
+    trunk_len = height * 0.62
     grow(rng, Vector((0, 0, -0.2)), Vector((rng.gauss(0, 0.05), rng.gauss(0, 0.05), 1)).normalized(),
          trunk_len, height * 0.025, 0, BROADLEAF, branches)
     b = common.MeshBuilder()
@@ -216,14 +216,14 @@ def broadleaf(seed, height, out_path):
         if br.level >= 2:
             n = len(br.points)
             for i in range(1, n):
-                for k in range(3 if br.level == 3 else 1):
+                for k in range(8 if br.level == 3 else 3):
                     p = br.points[i]
                     along = (br.points[i] - br.points[i - 1]).normalized()
                     side = perpendicular(along)
                     side = Quaternion(along, rng.random() * math.tau) @ side
                     d = (side * 0.8 + along * 0.4 + UP * 0.35 + Vector((rng.gauss(0, 0.2), rng.gauss(0, 0.2), rng.gauss(0, 0.2)))).normalized()
                     out = (UP * 0.8 + side * 0.4).normalized()
-                    size = 0.1 * (0.8 + rng.random() * 0.45)
+                    size = 0.13 * (0.8 + rng.random() * 0.5)
                     leaf_card(b, p, d, out, size, rng.choice(cells), leaf, rng)
                     leaves += 1
     ob = b.build("broadleaf")
