@@ -11,6 +11,7 @@
 // cast into a second map kept from frame to frame, a cascade drawn again
 // only when it or they change.
 
+use std.log;
 use vkcontext;
 use vkpipeline;
 use shaders;
@@ -63,6 +64,8 @@ pub const f32 SUN_ANGULAR_RADIUS = 0.004654;
 pub const num MAX_LIGHTS = 1024;
 // The fewest pixels across a mesh's bounds may cover and still be drawn.
 const f32 SMALLEST_DRAWN = 2.0;
+// The same for a mesh whose material alpha cuts.
+const f32 SMALLEST_MASKED = 10.0;
 // Light probes: how many along x, y and z, how many are captured a frame,
 // and how many texels across each of a capture's six faces is.
 const num PROBES_X = 16;
@@ -273,7 +276,7 @@ compound MotionPush {
 }
 
 // Skinned draws a frame may bend.
-const num MAX_BENT_DRAWS = 128;
+const num MAX_BENT_DRAWS = 512;
 
 // A material's textures, as a descriptor set, as the first of their
 // four in the array path tracing reads, as their views, and for a
@@ -527,6 +530,8 @@ pub compound Render3D {
   GpuPipeline sky_pipe;
   // Streaks of falling rain, added over the frame.
   GpuPipeline rain_pipe;
+  // Whether it's said a skinned part was drawn unposed for want of room.
+  flag told_unbent;
   // The clouds over what's drawn, from above their base.
   GpuPipeline clouds_over_pipe;
   u64 shadow_sampler;
@@ -558,7 +563,7 @@ pub compound Render3D {
   Vec<GpuModel*> models;
   GpuSkinning* skinning;
   // This frame's bent copies of skinned meshes, drawn like any other.
-  GpuMesh[128] bent_meshes;
+  GpuMesh[MAX_BENT_DRAWS] bent_meshes;
   num bent_count;
   // Virtual meshes, in the pool they share, the copies queued of them
   // this frame, and what `VirtualId` handles index, nil once unloaded.
@@ -3124,7 +3129,9 @@ impl Render3D {
     Vec3 middle = model.transform_point(vec3(mesh.bounds[0], mesh.bounds[1], mesh.bounds[2]));
     f32 away = (middle - vec3(self.block.eye[0], self.block.eye[1], self.block.eye[2])).length();
     f32 across = mesh.bounds[3] * model.max_scale() / max(away, 0.001) * self.focal * self.block.screen[1] * 0.5;
-    if !bent && across < SMALLEST_DRAWN {
+    // Foliage, alpha-cut, goes sooner: a clump a few pixels across is
+    // shimmer, and costs as much as one up close.
+    if !bent && across < (d.masked ? SMALLEST_MASKED : SMALLEST_DRAWN) {
       ret;
     }
     MeshDraw q = d;
@@ -3410,6 +3417,14 @@ impl Render3D {
           self.queue(d, bent, world);
           continue;
         }
+      }
+      if mesh.skin_first >= 0 && !self.told_unbent {
+        // Drawn as bound, it stands in its rest pose: said once, not
+        // left to be found by eye.
+        log_now(
+          logs_for("whirlwind").warn_r("skinned parts past this frame's room are drawn unposed")
+        );
+        self.told_unbent = true;
       }
       self.queue(d, mesh, world * part.world);
     }
