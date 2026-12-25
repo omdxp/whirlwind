@@ -16,6 +16,8 @@ use ..whirlwind.files;
 use ..whirlwind.scene;
 use ..whirlwind.walkers;
 use ..whirlwind.drivers;
+use ..whirlwind.audio;
+use ..whirlwind.soundscape;
 use ..whirlwind.motion;
 use ..whirlwind.retarget;
 use ..whirlwind.animation;
@@ -655,6 +657,80 @@ pub fun run_valley(ValleyOptions o) ValleyStats {
   Vec<Vec3> crossing;
   crossing.init(16);
   defer crossing.free();
+  // The valley's sound, all of it made as it plays: wind and the town's
+  // hum all round, the river along its banks, each car's engine and
+  // tyres, footsteps where feet land, birds in the trees.
+  Audio* au = malloc(sizeof(Audio));
+  defer free(au);
+  audio_open(au);
+  Vec<Sound> steps;
+  steps.init(4);
+  defer steps.free();
+  Vec<Sound> calls;
+  calls.init(6);
+  defer calls.free();
+  Vec<i16> made = wind_loop(12);
+  Sound wind_sound = au.load_samples(made.data, made.len(), TONE_RATE);
+  made.free();
+  made = hum_loop(8);
+  Sound hum_sound = au.load_samples(made.data, made.len(), TONE_RATE);
+  made.free();
+  made = river_loop(6);
+  Sound river_sound = au.load_samples(made.data, made.len(), TONE_RATE);
+  made.free();
+  made = engine_loop(36, 1);
+  Sound engine_sound = au.load_samples(made.data, made.len(), TONE_RATE);
+  made.free();
+  made = tyre_loop(3);
+  Sound tyre_sound = au.load_samples(made.data, made.len(), TONE_RATE);
+  made.free();
+  num v = 0;
+  for v < 4 {
+    made = footstep(v as u32);
+    steps.push(au.load_samples(made.data, made.len(), TONE_RATE));
+    made.free();
+    v += 1;
+  }
+  v = 0;
+  for v < 6 {
+    made = birdsong(v as u32);
+    calls.push(au.load_samples(made.data, made.len(), TONE_RATE));
+    made.free();
+    v += 1;
+  }
+  _ = au.hold(wind_sound, 0.32, 0, 0, 0, 0);
+  _ = au.hold(hum_sound, 0.12, 0, 0, 0, 0);
+  // The river heard from a few places along its banks near the bridge.
+  for p : course {
+    if abs(p.z()) < 60 && ((p.z() as num) % 24 == 0 || abs(p.z()) < 5) {
+      _ = au.hold(river_sound, 0.9, p.x(), p.y(), p.z(), 7);
+    }
+  }
+  Vec<num> engines;
+  engines.init(cars.len() * 2);
+  defer engines.free();
+  for car : cars {
+    engines.push(au.hold(engine_sound, 0.5, 0, 0, 0, 4));
+    engines.push(au.hold(tyre_sound, 0.35, 0, 0, 0, 4));
+  }
+  // Where birds might sing: up in the trees.
+  Vec<Vec3> perches;
+  perches.init(64);
+  defer perches.free();
+  for pr : layout.props {
+    if contains(pr.model, "trees/") || contains(pr.model, "pine_") {
+      perches.push(pr.at + vec3(0, 6, 0));
+    }
+  }
+  f32* next_call = malloc(sizeof(f32));
+  defer free(next_call);
+  *next_call = 1.5;
+  num* chance = malloc(sizeof(num));
+  defer free(chance);
+  *chance = 1;
+  Vec3* heard_at = malloc(sizeof(Vec3));
+  defer free(heard_at);
+  *heard_at = o.eye;
   Vec<RouteWalker> walkers;
   walkers.init(plans.len());
   defer walkers.free();
@@ -723,6 +799,72 @@ pub fun run_valley(ValleyOptions o) ValleyStats {
       crossing.push(w.at);
     }
     drive(&cars, &lanes, &crossing, dt);
+    // Each car's engine and tyres where it is, the engine revving with
+    // its speed, both carried by it so they pass with a fall in pitch.
+    num e = 0;
+    for car : cars {
+      Mat4 at = car_place(car, &lanes);
+      Vec3 p = at.transform_point(vec3(0, 0.5, 0));
+      Vec3 going = at.transform_dir(vec3(0, 0, car.speed));
+      f32 revs = 0.75 + car.speed / 14 * 1.1;
+      au.move(
+        engines.get(e),
+        p.x(),
+        p.y(),
+        p.z(),
+        going.x(),
+        going.y(),
+        going.z(),
+        0.45,
+        revs
+      );
+      au.move(
+        engines.get(e + 1),
+        p.x(),
+        p.y() - 0.3,
+        p.z(),
+        going.x(),
+        going.y(),
+        going.z(),
+        min(car.speed / 12, 1) * 0.4,
+        0.8 + car.speed / 30
+      );
+      e += 2;
+    }
+    // Footsteps where each foot lands.
+    for w : walkers {
+      if w.stepped {
+        *chance = (*chance * 1103515245 + 12345) % 2147483648;
+        Sound s = steps.get(*chance % steps.len());
+        f32 pitch = 0.92 + ((*chance / 7) % 100) as f32 * 0.0016;
+        au.play_at(s, 0.55, pitch, w.step_at.x(), w.step_at.y(), w.step_at.z(), 1.5);
+      }
+    }
+    // Now and then a bird in a tree near the listener.
+    *next_call -= dt;
+    if *next_call <= 0 && perches.len() > 0 {
+      *chance = (*chance * 1103515245 + 12345) % 2147483648;
+      Vec3 best = perches.get(*chance % perches.len());
+      num tries = 0;
+      for tries < 12 && (best - *heard_at).length() > 90 {
+        *chance = (*chance * 1103515245 + 12345) % 2147483648;
+        best = perches.get(*chance % perches.len());
+        tries += 1;
+      }
+      if (best - *heard_at).length() <= 90 {
+        Sound call = calls.get((*chance / 3) % calls.len());
+        au.play_at(
+          call,
+          0.55,
+          0.9 + ((*chance / 11) % 20) as f32 * 0.01,
+          best.x(),
+          best.y(),
+          best.z(),
+          12
+        );
+      }
+      *next_call = 1.2 + ((*chance / 13) % 100) as f32 * 0.05;
+    }
   };
   let on_draw = fun(f32 alpha) {
     _ = alpha;
@@ -780,6 +922,25 @@ pub fun run_valley(ValleyOptions o) ValleyStats {
       }
     }
     r.look(cam.view(), fov, gfx.width() / gfx.height(), 0.05, 4000, cam.position);
+    // Heard from where the camera is, moving as it moves.
+    f32 frame = max(gfx.frame_time(), 0.001);
+    Vec3 moving = (cam.position - *heard_at).scale(1 / frame);
+    if moving.length() > 80 {
+      moving = vec3(0, 0, 0);
+    }
+    Vec3 facing = cam.forward();
+    au.listen(
+      cam.position.x(),
+      cam.position.y(),
+      cam.position.z(),
+      moving.x(),
+      moving.y(),
+      moving.z(),
+      facing.x(),
+      facing.y(),
+      facing.z()
+    );
+    *heard_at = cam.position;
     num g = 0;
     for g < len(GROUNDS) {
       r.draw_model(ids.get(which.get(len(PEOPLE) + g)), mat4_identity());
@@ -864,6 +1025,7 @@ pub fun run_valley(ValleyOptions o) ValleyStats {
   for plan : plans {
     plan.route.free();
   }
+  au.close();
   for rt : retargets {
     rt.free();
   }

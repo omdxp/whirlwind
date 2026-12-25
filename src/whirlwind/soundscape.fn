@@ -1,0 +1,274 @@
+// Sounds made in code, as the things that make them do, so a scene needs
+// no recordings: wind breathing through a place in gusts, a river
+// rushing with drops bubbling through it, a town's distant hum, an
+// engine's firing note and its harmonics, tyres rolling on the road,
+// footsteps of heel and toe, and birdsong swept through its notes. Each
+// is mono 16-bit at `TONE_RATE`, the loops ending where they begin.
+
+use audio;
+use std.math;
+use std.vec;
+use std.c.mem;
+
+// A small random number generator, the same sounds every run.
+compound Noise {
+  u32 state;
+}
+
+impl Noise {
+  next() f32 {
+    u32 x = self.state;
+    x = x ^ (x << 13);
+    x = x ^ (x >> 17);
+    x = x ^ (x << 5);
+    self.state = x;
+    ret ((x & 0xFFFFFF) as f32) / 8388608.0 - 1;
+  }
+}
+
+fun noise_new(u32 seed) Noise {
+  ret Noise{state = seed * 2654435761 + 1};
+}
+
+// Samples to 16 bits, scaled so the loudest is at `peak` of full scale,
+// and its end faded into its start over `blend` samples so it loops.
+fun finish(f32* wave, num n, f32 peak, num blend) Vec<i16> {
+  num b = min(blend, n / 2);
+  num i = 0;
+  for i < b {
+    f32 t = (i as f32) / (b as f32);
+    wave[i] = wave[i] * t + wave[n - b + i] * (1 - t);
+    i += 1;
+  }
+  num length = n - b;
+  f32 loudest = 0.0001;
+  i = 0;
+  for i < length {
+    loudest = max(loudest, abs(wave[i]));
+    i += 1;
+  }
+  Vec<i16> out;
+  out.init(length);
+  i = 0;
+  for i < length {
+    out.push((wave[i] / loudest * peak * 32767) as i16);
+    i += 1;
+  }
+  ret out;
+}
+
+fun seconds_of(f32 s) num {
+  ret (s * (TONE_RATE as f32)) as num;
+}
+
+// Wind: pink noise, louder and brighter in slow gusts.
+pub fun wind_loop(f32 seconds) Vec<i16> {
+  num n = seconds_of(seconds);
+  f32* w = malloc(n * 4);
+  defer free(w);
+  Noise rng = noise_new(11);
+  f32[3] pole = [0, 0, 0];
+  f32 bright = 0;
+  num i = 0;
+  for i < n {
+    f32 t = (i as f32) / (TONE_RATE as f32);
+    f32 gust = 0.45 + 0.35 * sin_f32(t * 0.37 * 6.2832) +
+      0.2 * sin_f32(t * 1.13 * 6.2832 + 1.3);
+    f32 white = rng.next();
+    // Three poles toward pink, and a brighter whistle in the gusts.
+    pole[0] = pole[0] * 0.997 + white * 0.03;
+    pole[1] = pole[1] * 0.96 + white * 0.08;
+    pole[2] = pole[2] * 0.6 + white * 0.4;
+    bright = bright * 0.92 + (white - bright) * 0.08;
+    w[i] = (pole[0] * 1.2 + pole[1] * 0.6 + pole[2] * 0.12 * gust) * gust;
+    i += 1;
+  }
+  ret finish(w, n, 0.8, seconds_of(1.5));
+}
+
+// A river: broad rushing noise, and drops bubbling through it, each a
+// short rising tone dying away.
+pub fun river_loop(f32 seconds) Vec<i16> {
+  num n = seconds_of(seconds);
+  f32* w = malloc(n * 4);
+  defer free(w);
+  memset(w, 0, n * 4);
+  Noise rng = noise_new(23);
+  f32 low = 0;
+  f32 band = 0;
+  num i = 0;
+  for i < n {
+    f32 white = rng.next();
+    low = low * 0.9 + white * 0.1;
+    band = band * 0.5 + (white - low) * 0.5;
+    w[i] = low * 0.7 + band * 0.35;
+    i += 1;
+  }
+  // The bubbles.
+  num drops = (seconds * 55) as num;
+  num d = 0;
+  for d < drops {
+    num at = ((rng.next() * 0.5 + 0.5) * ((n - 4000) as f32)) as num;
+    f32 hz = 380 + (rng.next() * 0.5 + 0.5) * 900;
+    f32 rise = 1.0 + (rng.next() * 0.5 + 0.5) * 1.5;
+    num length = 900 + ((rng.next() * 0.5 + 0.5) * 2200) as num;
+    f32 phase = 0;
+    num k = 0;
+    for k < length {
+      f32 t = (k as f32) / (length as f32);
+      phase += (hz * (1 + rise * t)) / (TONE_RATE as f32) * 6.2832;
+      w[at + k] += sin_f32(phase) * exp((0 - t * 5) as f64) as f32 * 0.25;
+      k += 1;
+    }
+    d += 1;
+  }
+  ret finish(w, n, 0.8, seconds_of(0.8));
+}
+
+// A town far off: a low, slowly wavering rumble.
+pub fun hum_loop(f32 seconds) Vec<i16> {
+  num n = seconds_of(seconds);
+  f32* w = malloc(n * 4);
+  defer free(w);
+  Noise rng = noise_new(31);
+  f32 brown = 0;
+  f32 low = 0;
+  num i = 0;
+  for i < n {
+    f32 t = (i as f32) / (TONE_RATE as f32);
+    brown = clamp(brown + rng.next() * 0.02, -1, 1) * 0.999;
+    low = low * 0.98 + brown * 0.02;
+    w[i] = low * (0.8 + 0.2 * sin_f32(t * 0.21 * 6.2832));
+    i += 1;
+  }
+  ret finish(w, n, 0.8, seconds_of(1.2));
+}
+
+// An engine idling: its firing note at `hz` and the harmonics over it,
+// each firing a little different from the last, with the rasp of the
+// exhaust; played faster as it revs.
+pub fun engine_loop(f32 hz, f32 seconds) Vec<i16> {
+  num n = seconds_of(seconds);
+  f32* w = malloc(n * 4);
+  defer free(w);
+  Noise rng = noise_new(41);
+  f32 rasp = 0;
+  f32 wobble = 0;
+  num i = 0;
+  for i < n {
+    f32 t = (i as f32) / (TONE_RATE as f32);
+    f32 phase = t * hz * 6.2832;
+    f32 v = 0;
+    num k = 1;
+    for k <= 10 {
+      f32 a = 1.0 / (k as f32);
+      if k % 2 == 0 {
+        a *= 1.4;
+      }
+      v += sin_f32(phase * (k as f32) + (k as f32) * 0.7) * a;
+      k += 1;
+    }
+    // Each firing a pulse of exhaust noise.
+    f32 pulse = max(0, sin_f32(phase));
+    rasp = rasp * 0.7 + rng.next() * 0.3;
+    wobble = wobble * 0.999 + rng.next() * 0.001;
+    w[i] = v * (0.75 + wobble * 3) + rasp * pulse * pulse * 1.4;
+    i += 1;
+  }
+  ret finish(w, n, 0.7, seconds_of(0.05));
+}
+
+// Tyres rolling on asphalt: a soft roar.
+pub fun tyre_loop(f32 seconds) Vec<i16> {
+  num n = seconds_of(seconds);
+  f32* w = malloc(n * 4);
+  defer free(w);
+  Noise rng = noise_new(53);
+  f32 a = 0;
+  f32 b = 0;
+  num i = 0;
+  for i < n {
+    f32 white = rng.next();
+    a = a * 0.85 + white * 0.15;
+    b = b * 0.97 + a * 0.03;
+    w[i] = a - b;
+    i += 1;
+  }
+  ret finish(w, n, 0.7, seconds_of(0.5));
+}
+
+// A footstep on stone, variation `seed`: the heel strike, a thud and a
+// tick, then the toe's lighter scuff.
+pub fun footstep(u32 seed) Vec<i16> {
+  num n = seconds_of(0.28);
+  f32* w = malloc(n * 4);
+  defer free(w);
+  memset(w, 0, n * 4);
+  Noise rng = noise_new(seed + 61);
+  f32 thud_hz = 70 + (rng.next() * 0.5 + 0.5) * 50;
+  num toe = seconds_of(0.07 + (rng.next() * 0.5 + 0.5) * 0.04);
+  f32 lowpass = 0;
+  num i = 0;
+  for i < n {
+    f32 t = (i as f32) / (TONE_RATE as f32);
+    f32 heel = exp((0 - t * 55) as f64) as f32;
+    f32 white = rng.next();
+    lowpass = lowpass * 0.55 + white * 0.45;
+    f32 v = sin_f32(t * thud_hz * 6.2832) * heel * 0.9 + lowpass * heel * 0.8;
+    if i > toe {
+      f32 tt = ((i - toe) as f32) / (TONE_RATE as f32);
+      v += (white - lowpass) * exp((0 - tt * 30) as f64) as f32 * 0.35;
+    }
+    w[i] = v;
+    i += 1;
+  }
+  ret finish(w, n, 0.9, 1);
+}
+
+// A bird's call, variation `seed`: a few chirps, each swept from one note
+// to another, a little apart.
+pub fun birdsong(u32 seed) Vec<i16> {
+  Noise rng = noise_new(seed + 71);
+  num notes = 3 + ((rng.next() * 0.5 + 0.5) * 5) as num;
+  f32 gap = 0.03 + (rng.next() * 0.5 + 0.5) * 0.06;
+  f32 length = 0.05 + (rng.next() * 0.5 + 0.5) * 0.08;
+  num n = seconds_of((length + gap) * (notes as f32) + 0.1);
+  f32* w = malloc(n * 4);
+  defer free(w);
+  memset(w, 0, n * 4);
+  f32 base = 2400 + (rng.next() * 0.5 + 0.5) * 2600;
+  num k = 0;
+  for k < notes {
+    num at = seconds_of((length + gap) * (k as f32));
+    f32 from = base * (0.8 + (rng.next() * 0.5 + 0.5) * 0.5);
+    f32 to = base * (0.8 + (rng.next() * 0.5 + 0.5) * 0.6);
+    num m = seconds_of(length);
+    f32 phase = 0;
+    num i = 0;
+    for i < m && at + i < n {
+      f32 t = (i as f32) / (m as f32);
+      phase += (from + (to - from) * t) / (TONE_RATE as f32) * 6.2832;
+      f32 swell = sin_f32(t * 3.1416);
+      w[at + i] += sin_f32(phase + 0.3 * sin_f32(phase * 0.5)) * swell * swell;
+      i += 1;
+    }
+    k += 1;
+  }
+  ret finish(w, n, 0.8, 1);
+}
+
+test "made sounds are loud enough, quiet at their ends, and loop where they begin" {
+  Vec<i16> step = footstep(3);
+  defer step.free();
+  assert step.len() > 1000, "expected a footstep a few hundredths of a second long";
+  i16 loudest = 0;
+  for s : step {
+    loudest = max(loudest, abs(s));
+  }
+  assert loudest > 20000, "expected the step loud at its heel";
+  assert abs(step.get(step.len() - 1)) < 2000, "expected it to die away";
+  Vec<i16> wind = wind_loop(2);
+  defer wind.free();
+  // Faded end into start, so the first and last samples sit close.
+  assert abs(wind.get(0) as num - wind.get(wind.len() - 1) as num) < 6000, "expected the wind to loop smoothly";
+}

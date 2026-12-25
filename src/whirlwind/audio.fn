@@ -23,8 +23,10 @@ pub enum Waveform {
 // Samples per second for generated sounds.
 pub const num TONE_RATE = 44100;
 
-// How many sounds can play at once.
-const num VOICES = 16;
+// How many sounds can play at once: the first `SHOTS` for sounds played
+// once, the rest held by sounds that loop until they're let go.
+const num VOICES = 48;
+const num SHOTS = 24;
 
 const i32 AL_BUFFER = 0x1009;
 const i32 AL_GAIN = 0x100A;
@@ -32,6 +34,15 @@ const i32 AL_PITCH = 0x1003;
 const i32 AL_SOURCE_STATE = 0x1010;
 const i32 AL_PLAYING = 0x1012;
 const i32 AL_FORMAT_MONO16 = 0x1101;
+const i32 AL_POSITION = 0x1004;
+const i32 AL_VELOCITY = 0x1006;
+const i32 AL_LOOPING = 0x1007;
+const i32 AL_ORIENTATION = 0x100F;
+const i32 AL_SOURCE_RELATIVE = 0x202;
+const i32 AL_REFERENCE_DISTANCE = 0x1020;
+const i32 AL_ROLLOFF_FACTOR = 0x1021;
+const i32 AL_MAX_DISTANCE = 0x1023;
+const i32 AL_INVERSE_DISTANCE_CLAMPED = 0xD002;
 
 // A loaded sound, ready to play. A buffer of 0 plays as silence.
 pub compound Sound {
@@ -43,8 +54,10 @@ pub compound Audio {
   Library lib;
   raw* device;
   raw* context;
-  // Sources sounds play through, reused once they finish.
-  u32[16] voices;
+  // Sources sounds play through, reused once they finish; and which of
+  // the looping ones are held.
+  u32[48] voices;
+  flag[48] held;
   // False when no OpenAL or no audio device was found.
   flag ready;
   fun(str) raw* alcOpenDevice;
@@ -62,6 +75,11 @@ pub compound Audio {
   fun(u32, i32, i32*) void alGetSourcei;
   fun(u32) void alSourcePlay;
   fun(u32) void alSourceStop;
+  fun(u32, i32, f32, f32, f32) void alSource3f;
+  fun(i32, f32, f32, f32) void alListener3f;
+  fun(i32, f32*) void alListenerfv;
+  fun(i32) void alDistanceModel;
+  fun(f32) void alDopplerFactor;
 }
 
 // Where OpenAL lives on macOS, Linux and Windows.
@@ -121,6 +139,11 @@ pub fun audio_open(Audio* a) {
   a.alGetSourcei = al_proc(lib, "alGetSourcei", &m) as fun(u32, i32, i32*) void;
   a.alSourcePlay = al_proc(lib, "alSourcePlay", &m) as fun(u32) void;
   a.alSourceStop = al_proc(lib, "alSourceStop", &m) as fun(u32) void;
+  a.alSource3f = al_proc(lib, "alSource3f", &m) as fun(u32, i32, f32, f32, f32) void;
+  a.alListener3f = al_proc(lib, "alListener3f", &m) as fun(i32, f32, f32, f32) void;
+  a.alListenerfv = al_proc(lib, "alListenerfv", &m) as fun(i32, f32*) void;
+  a.alDistanceModel = al_proc(lib, "alDistanceModel", &m) as fun(i32) void;
+  a.alDopplerFactor = al_proc(lib, "alDopplerFactor", &m) as fun(f32) void;
   if m > 0 {
     a.lib.close();
     ret;
@@ -138,6 +161,15 @@ pub fun audio_open(Audio* a) {
   }
   _ = a.alcMakeContextCurrent(a.context);
   a.alGenSources(VOICES as i32, &a.voices[0]);
+  num v = 0;
+  for v < VOICES {
+    a.held[v] = false;
+    v += 1;
+  }
+  // Sounds fall off with distance as they do in the open, and pitch with
+  // how fast their source and the listener close.
+  a.alDistanceModel(AL_INVERSE_DISTANCE_CLAMPED);
+  a.alDopplerFactor(1);
   a.ready = true;
 }
 
@@ -170,26 +202,126 @@ impl Audio {
     ret self.load_samples(data, frames, TONE_RATE);
   }
 
-  // Plays `s` at `volume`, from 0 to 1, on a voice that isn't busy. With
-  // every voice busy, the sound is skipped.
+  // Plays `s` at `volume`, from 0 to 1, on a voice that isn't busy, as
+  // heard wherever the listener is. With every voice busy, the sound is
+  // skipped.
   pub play(Sound s, f32 volume) {
-    if !self.ready || s.buffer == 0 {
+    num v = self.free_shot();
+    if v < 0 || s.buffer == 0 {
       ret;
     }
+    u32 src = self.voices[v];
+    self.alSourcei(src, AL_SOURCE_RELATIVE, 1);
+    self.alSource3f(src, AL_POSITION, 0, 0, 0);
+    self.start(src, s, volume, 1, false);
+  }
+
+  // Plays `s` once from the point (`x`, `y`, `z`), at `volume` where it's
+  // `near` metres off, quieter further, and at `pitch` times its speed.
+  pub play_at(Sound s, f32 volume, f32 pitch, f32 x, f32 y, f32 z, f32 near) {
+    num v = self.free_shot();
+    if v < 0 || s.buffer == 0 {
+      ret;
+    }
+    u32 src = self.voices[v];
+    self.place(src, x, y, z, near);
+    self.alSource3f(src, AL_VELOCITY, 0, 0, 0);
+    self.start(src, s, volume, pitch, false);
+  }
+
+  // Starts `s` looping from the point (`x`, `y`, `z`), heard at `volume`
+  // `near` metres off; returns the voice it holds, for `move` and
+  // `release`, or -1 when none is free. A loop `near` 0 is heard the same
+  // wherever the listener is, as wind is.
+  pub hold(Sound s, f32 volume, f32 x, f32 y, f32 z, f32 near) num {
+    if !self.ready || s.buffer == 0 {
+      ret -1;
+    }
+    num v = SHOTS;
+    for v < VOICES && self.held[v] {
+      v += 1;
+    }
+    if v >= VOICES {
+      ret -1;
+    }
+    self.held[v] = true;
+    u32 src = self.voices[v];
+    if near <= 0 {
+      self.alSourcei(src, AL_SOURCE_RELATIVE, 1);
+      self.alSource3f(src, AL_POSITION, 0, 0, 0);
+    } else {
+      self.place(src, x, y, z, near);
+    }
+    self.start(src, s, volume, 1, true);
+    ret v;
+  }
+
+  // Moves held voice `v` to (`x`, `y`, `z`), moving at (`vx`, `vy`,
+  // `vz`) metres a second, and sets its volume and pitch.
+  pub move(num v, f32 x, f32 y, f32 z, f32 vx, f32 vy, f32 vz, f32 volume, f32 pitch) {
+    if !self.ready || v < SHOTS || v >= VOICES || !self.held[v] {
+      ret;
+    }
+    u32 src = self.voices[v];
+    self.alSource3f(src, AL_POSITION, x, y, z);
+    self.alSource3f(src, AL_VELOCITY, vx, vy, vz);
+    self.alSourcef(src, AL_GAIN, volume);
+    self.alSourcef(src, AL_PITCH, max(pitch, 0.05));
+  }
+
+  // Stops held voice `v` and frees it.
+  pub release(num v) {
+    if !self.ready || v < SHOTS || v >= VOICES || !self.held[v] {
+      ret;
+    }
+    self.alSourceStop(self.voices[v]);
+    self.held[v] = false;
+  }
+
+  // Hears from (`x`, `y`, `z`), moving at (`vx`, `vy`, `vz`), facing
+  // (`fx`, `fy`, `fz`) with y up.
+  pub listen(f32 x, f32 y, f32 z, f32 vx, f32 vy, f32 vz, f32 fx, f32 fy, f32 fz) {
+    if !self.ready {
+      ret;
+    }
+    self.alListener3f(AL_POSITION, x, y, z);
+    self.alListener3f(AL_VELOCITY, vx, vy, vz);
+    f32[6] facing = [fx, fy, fz, 0, 1, 0];
+    self.alListenerfv(AL_ORIENTATION, &facing[0]);
+  }
+
+  // A voice for a sound played once that isn't busy, or -1.
+  free_shot() num {
+    if !self.ready {
+      ret -1;
+    }
     num v = 0;
-    for v < VOICES {
-      u32 src = self.voices[v];
+    for v < SHOTS {
       i32 state = 0;
-      self.alGetSourcei(src, AL_SOURCE_STATE, &state);
+      self.alGetSourcei(self.voices[v], AL_SOURCE_STATE, &state);
       if state != AL_PLAYING {
-        self.alSourcei(src, AL_BUFFER, s.buffer as i32);
-        self.alSourcef(src, AL_GAIN, volume);
-        self.alSourcef(src, AL_PITCH, 1);
-        self.alSourcePlay(src);
-        ret;
+        ret v;
       }
       v += 1;
     }
+    ret -1;
+  }
+
+  place(u32 src, f32 x, f32 y, f32 z, f32 near) {
+    self.alSourcei(src, AL_SOURCE_RELATIVE, 0);
+    self.alSource3f(src, AL_POSITION, x, y, z);
+    self.alSourcef(src, AL_REFERENCE_DISTANCE, max(near, 0.1));
+    self.alSourcef(src, AL_ROLLOFF_FACTOR, 1);
+    self.alSourcef(src, AL_MAX_DISTANCE, 2000);
+  }
+
+  start(u32 src, Sound s, f32 volume, f32 pitch, flag looping) {
+    self.alSourceStop(src);
+    self.alSourcei(src, AL_BUFFER, s.buffer as i32);
+    self.alSourcei(src, AL_LOOPING, looping ? 1 : 0);
+    self.alSourcef(src, AL_GAIN, volume);
+    self.alSourcef(src, AL_PITCH, pitch);
+    self.alSourcePlay(src);
   }
 
   pub unload(Sound* s) {

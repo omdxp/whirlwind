@@ -124,6 +124,11 @@ pub compound RouteWalker {
   // How far the body is lowered or raised so its lower foot meets the
   // ground, eased from frame to frame.
   f32 sole;
+  // How high over the ground each foot was last step, and where a foot
+  // came down this step, if one did.
+  f32[2] feet;
+  flag stepped;
+  Vec3 step_at;
   // Joint matrices drawn this frame, one a joint.
   Mat4* joints;
   num joint_count;
@@ -185,6 +190,9 @@ pub fun route_walker_new(WalkerLook* looks, num look, Vec<Vec3>* route, num seed
   w.gaze_to = 0;
   w.gaze_left = 2;
   w.sole = 0;
+  w.feet = [1, 1];
+  w.stepped = false;
+  w.step_at = vec3(0, 0, 0);
   w.joint_count = m.skeleton.parents.len();
   w.joints = malloc(max(w.joint_count, 1) * sizeof(Mat4));
   w.rng = rand_init(seed);
@@ -372,6 +380,23 @@ impl RouteWalker {
     f32 want = SOLE - lowest;
     f32 ease = 1 - exp((0 - dt / 0.08) as f64) as f32;
     self.sole += (want - self.sole) * ease;
+    // A foot coming down onto the ground is a step, heard there.
+    self.stepped = false;
+    Mat4 place = self.placed();
+    num k = 0;
+    for name : ["foot_l", "foot_r"] {
+      num j = m.find_joint(name);
+      if j >= 0 {
+        Vec3 at = w[j].transform_point(vec3(0, 0, 0));
+        f32 high = at.y() + self.sole - SOLE;
+        if high < 0.02 && self.feet[k] >= 0.02 {
+          self.stepped = true;
+          self.step_at = place.transform_point(at);
+        }
+        self.feet[k] = high;
+      }
+      k += 1;
+    }
   }
 
   // Where the model stands and which way it faces: models face +z as
