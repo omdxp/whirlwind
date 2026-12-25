@@ -86,6 +86,76 @@ const str[3] CAR_BODIES = [
   "fun-out/khronos/CarConcept/car_body_graphite.gltf",
 ];
 const str CAR_WHEEL = "fun-out/khronos/CarConcept/car_wheel.gltf";
+const str CARS_DIR = "assets/models/valley/cars/";
+// How many cars drive the valley's road, both ways.
+const num CARS_ON_ROAD = 14;
+
+// A kind of car on the road: its body, its wheel and where the four go,
+// and the wheels' radius.
+compound CarKind {
+  str model;
+  str wheel;
+  Vec3[4] corners;
+  f32 radius;
+}
+
+// The cars the valley drives: those scripts/blender/cars.py made, listed
+// in `text`, then the scanned concept car in its paints.
+fun car_kinds(str text) Vec<CarKind> {
+  Vec<CarKind> kinds;
+  kinds.init(16);
+  if len(text) > 0 {
+    TomlDoc doc = parse_document(text);
+    defer doc.free();
+    Vec<TomlTable> tables = doc.array("car");
+    defer tables.free();
+    for t : tables {
+      CarKind k = CarKind{
+        model = format("{str}{str}", CARS_DIR, t.get_str("model")),
+        wheel = format("{str}car_wheel.glb", CARS_DIR),
+        radius = 0.335
+      };
+      let radius = t.get("radius");
+      if radius.is_some() {
+        k.radius = radius.unwrap().as_num().unwrap_or(0.335) as f32;
+      }
+      let corners = t.get("corners");
+      num n = 0;
+      if corners.is_some() {
+        let points = corners.unwrap().as_array();
+        if points.is_some() {
+          for p : points.unwrap() {
+            if n < 4 && vec3_of(p, &k.corners[n]) {
+              n += 1;
+            }
+          }
+        }
+      }
+      if n == 4 {
+        kinds.push(k);
+      }
+    }
+  }
+  for body : CAR_BODIES {
+    kinds.push(
+      CarKind{
+        model = body,
+        wheel = CAR_WHEEL,
+        corners = [vec3(0.975, 0.384, 1.486), vec3(-0.977, 0.384, 1.484), vec3(
+          0.983,
+          0.384,
+          -1.314
+          ), vec3(
+            -0.982,
+            0.384,
+            -1.314
+        )],
+        radius = 0.384
+      }
+    );
+  }
+  ret kinds;
+}
 const str PEOPLE_DIR = "assets/models/valley/people/";
 
 // What the valley's ground is made of, each drawn where it was built.
@@ -145,6 +215,21 @@ fun street_level(f32 x, f32 z) f32 {
     ret abs(x - (CROSS_WEST + CROSS_EAST) / 2) < ROAD_HALF ? 0 : 0.15;
   }
   ret -1;
+}
+
+// `z` kept on the pavement it's on at `x` along the town's blocks: off
+// the house fronts, which are walked along, not through.
+fun on_pavement(f32 x, f32 z) f32 {
+  if !along_blocks(x) {
+    ret z;
+  }
+  f32 s = 0;
+  f32 across = nearest_street(z, &s);
+  f32 most = FRONT - 0.8;
+  if across <= most {
+    ret z;
+  }
+  ret z > s ? s + most : s - most;
 }
 
 // `z` moved out of any of the town's buildings it's in at (x, height y),
@@ -701,9 +786,17 @@ pub fun run_valley(ValleyOptions o) ValleyStats {
   for pr : layout.props {
     wanted.push(pr.model);
   }
-  wanted.push(CAR_WHEEL);
-  for body : CAR_BODIES {
-    wanted.push(body);
+  str cars_path = shipped_file(format("{str}cars.toml", CARS_DIR));
+  str cars_text = exists(cars_path) ? read_to_string(cars_path) : "";
+  Vec<CarKind> kinds = car_kinds(cars_text);
+  defer kinds.free();
+  if len(cars_text) > 0 {
+    free(cars_text);
+  }
+  // Each kind's wheel, then its body.
+  for k : kinds {
+    wanted.push(k.wheel);
+    wanted.push(k.model);
   }
   Vec<num> which;
   which.init(wanted.len());
@@ -779,7 +872,16 @@ pub fun run_valley(ValleyOptions o) ValleyStats {
   }
   // People walk by motion matching over the 100STYLE capture, its poses
   // carried onto each of their bodies.
-  let captures = load_captures(shipped_file("assets/mocap/100style"));
+  // Townspeople walk forward, turn and stand: the captures of walking
+  // backwards, sidestepping and running are left out, or the matcher
+  // reaches for them.
+  Vec<str> styles;
+  styles.init(3);
+  defer styles.free();
+  for name : ["FW", "ID", "TR1"] {
+    styles.push(name);
+  }
+  let captures = load_captures_of(shipped_file("assets/mocap/100style"), &styles);
   if captures.is_err() {
     host.close();
     stats.frames = NO_WINDOW;
@@ -801,7 +903,7 @@ pub fun run_valley(ValleyOptions o) ValleyStats {
   defer retargets.free();
   // The performer standing at rest, from the idle capture, which the
   // retargeting is calibrated against.
-  Capture* idle = motion.captures.get_ptr(6);
+  Capture* idle = motion.captures.get_ptr(1);
   Pose stance = pose_rest(&idle.skeleton);
   defer stance.free();
   f32 at_rest = (most_at_rest(idle, 1800) as f32) * idle.frame_time;
@@ -884,23 +986,20 @@ pub fun run_valley(ValleyOptions o) ValleyStats {
   // right, five each way at their own speeds.
   num car_at = cast_count + len(GROUNDS) + layout.props.len();
   Vec<LaneCarLook> car_looks;
-  car_looks.init(len(CAR_BODIES));
+  car_looks.init(kinds.len());
   defer car_looks.free();
-  num paint = 0;
-  for paint < len(CAR_BODIES) {
+  num kind = 0;
+  for kind < kinds.len() {
+    CarKind k = kinds.get(kind);
     car_looks.push(
       LaneCarLook{
-        body = ids.get(which.get(car_at + 1 + paint)),
-        wheel = ids.get(which.get(car_at)),
-        corners = [vec3(0.975, 0.384, 1.486), vec3(-0.977, 0.384, 1.484), vec3(
-          0.983,
-          0.384,
-          -1.314
-          ), vec3(-0.982, 0.384, -1.314)],
-        radius = 0.384
+        wheel = ids.get(which.get(car_at + kind * 2)),
+        body = ids.get(which.get(car_at + kind * 2 + 1)),
+        corners = k.corners,
+        radius = k.radius
       }
     );
-    paint += 1;
+    kind += 1;
   }
   Vec<Lane> lanes;
   lanes.init(2);
@@ -908,12 +1007,12 @@ pub fun run_valley(ValleyOptions o) ValleyStats {
   lanes.push(Lane{from = vec3(-190, 0, 1.7), to = vec3(210, 0, 1.7)});
   lanes.push(Lane{from = vec3(210, 0, -1.7), to = vec3(-190, 0, -1.7)});
   Vec<LaneCar> cars;
-  cars.init(10);
+  cars.init(CARS_ON_ROAD);
   defer cars.free();
   num c = 0;
-  for c < 10 {
+  for c < CARS_ON_ROAD {
     cars.push(
-      lane_car(c % 2, 30 + (c / 2) * 78 + (c % 2) * 31, 9 + ((c * 7) % 5) as f32 * 0.9)
+      lane_car(c % 2, 20 + (c / 2) * 55 + (c % 2) * 27, 9 + ((c * 7) % 5) as f32 * 0.9)
     );
     c += 1;
   }
@@ -1007,6 +1106,9 @@ pub fun run_valley(ValleyOptions o) ValleyStats {
   for plan : plans {
     num person = plan.person % looks.len();
     walkers.push(route_walker_new(looks.data, person, &plan.route, 17 + i * 31));
+    // On a town's pavement people keep walking; they stop only at the
+    // kerb, for cars.
+    walkers.get_ptr(walkers.len() - 1).lingers = 0;
     i += 1;
   }
   // The sun turned to set just off the far end of the street, along +x,
@@ -1090,7 +1192,9 @@ pub fun run_valley(ValleyOptions o) ValleyStats {
     for k < walkers.len() {
       RouteWalker* w = walkers.get_ptr(k);
       // A walker about to step off the kerb waits while a car comes.
-      if abs(w.at.z()) > 3.4 && abs(w.at.z()) < 4.6 && w.waiting <= 0 {
+      // Asked soon enough that it comes to rest on the pavement, both feet
+      // down, short of the kerb.
+      if abs(w.at.z()) > 3.9 && abs(w.at.z()) < 5.2 && w.waiting <= 0 {
         Vec3 heading = vec3(sin_f32(w.facing), 0, cos_f32(w.facing));
         flag stepping = heading.z() * w.at.z() < -0.3;
         for car : cars {
@@ -1102,6 +1206,7 @@ pub fun run_valley(ValleyOptions o) ValleyStats {
       }
       w.away = (w.at - *heard_at).length();
       w.step(looks.data, dt, flat, wind, &avoid);
+      w.at = vec3(w.at.x(), w.at.y(), on_pavement(w.at.x(), w.at.z()));
       k += 1;
     }
     crossing.clear();
