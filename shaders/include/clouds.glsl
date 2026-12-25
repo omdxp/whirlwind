@@ -72,6 +72,23 @@ float cloud_density(vec3 p, float coverage, bool detailed) {
   return max(base, 0.0) * CLOUD_DENSITY;
 }
 
+// The cloud at `p` as seen `t` kilometres from the eye: close by, a finer
+// noise tears its edges into the wisps and holes that stream past when
+// flying through it, fading out with distance where they'd only shimmer.
+float cloud_density_near(vec3 p, float coverage, float t) {
+  float density = cloud_density(p, coverage, true);
+  float near = exp(-t / 0.5);
+  if (density <= 0.0 || near < 0.02) {
+    return density;
+  }
+  vec3 d = textureLod(cloud_detail, p / 0.045, 0.0).rgb;
+  vec3 e = textureLod(cloud_detail, p / 0.012 + vec3(0.31, 0.17, 0.53), 0.0).rgb;
+  float fine = (d.r * 0.625 + d.g * 0.25 + d.b * 0.125) * 0.7 + (e.r * 0.625 + e.g * 0.25) * 0.3;
+  float base = density / CLOUD_DENSITY;
+  base = cloud_remap(base, fine * 0.55 * near, 1.0, 0.0, 1.0);
+  return max(base, 0.0) * CLOUD_DENSITY;
+}
+
 float cloud_hg(float c, float g) {
   float d = 1.0 + g * g - 2.0 * g * c;
   return (1.0 - g * g) / (4.0 * CLOUD_PI * d * sqrt(d));
@@ -170,7 +187,14 @@ vec4 clouds_along(
     return vec4(0.0, 0.0, 0.0, 1.0);
   }
   t1 = min(t1, t0 + CLOUD_REACH_KM);
-  int count = clamp(int((t1 - t0) / 0.25), steps, steps * 2);
+  // In the layer, or about to enter it, steps start a metre or so apart
+  // and stretch out cubically, so the cloud right round the eye is seen in
+  // the detail it's flown through in, the distant in coarse strides.
+  bool close = t0 < 0.4;
+  if (close) {
+    t1 = min(t1, t0 + 30.0);
+  }
+  int count = close ? steps * 3 : clamp(int((t1 - t0) / 0.25), steps, steps * 2);
   float dt = (t1 - t0) / float(count);
   float turn = dot(dir, sun);
   vec3 origin = vec3(0.0, r, 0.0);
@@ -180,9 +204,15 @@ vec4 clouds_along(
   float hidden = 0.0;
   for (int i = 0; i < count; i++) {
     float t = t0 + (float(i) + jitter) * dt;
+    if (close) {
+      float u = (float(i) + jitter) / float(count);
+      float v = (float(i) + 1.0 + jitter) / float(count);
+      t = t0 + (t1 - t0) * u * u * u;
+      dt = (t1 - t0) * (v * v * v - u * u * u);
+    }
     vec3 at = origin + dir * t;
     vec3 p = vec3(at.x + shift.x, length(at) - GROUND_KM, at.z + shift.y);
-    float density = cloud_density(p, coverage, true);
+    float density = cloud_density_near(p, coverage, t);
     if (density > 0.0) {
       float depth = cloud_sun_depth(p, sun, coverage);
       float sunlit = cloud_sunlit(depth, turn);

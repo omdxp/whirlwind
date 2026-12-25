@@ -61,6 +61,8 @@ pub const f32 SUN_ANGULAR_RADIUS = 0.004654;
 
 // Point lights a frame can have.
 pub const num MAX_LIGHTS = 1024;
+// The fewest pixels across a mesh's bounds may cover and still be drawn.
+const f32 SMALLEST_DRAWN = 2.0;
 // Light probes: how many along x, y and z, how many are captured a frame,
 // and how many texels across each of a capture's six faces is.
 const num PROBES_X = 16;
@@ -525,6 +527,8 @@ pub compound Render3D {
   GpuPipeline sky_pipe;
   // Streaks of falling rain, added over the frame.
   GpuPipeline rain_pipe;
+  // The clouds over what's drawn, from above their base.
+  GpuPipeline clouds_over_pipe;
   u64 shadow_sampler;
   // The shadow maps each frame slot's descriptor set samples: the one
   // drawn every frame, and the one kept.
@@ -1524,6 +1528,23 @@ pub fun render3d_new(VkContext* c) Result<Render3D*, str> {
     ret .Err(rain_pipe.unwrap_err());
   }
   r.rain_pipe = rain_pipe.unwrap();
+  PipelineDesc overd = PipelineDesc{
+    vert = &SKY_VERT_SPV[0],
+    vert_words = SKY_VERT_SPV_WORDS,
+    frag = &CLOUDS_OVER_FRAG_SPV[0],
+    frag_words = CLOUDS_OVER_FRAG_SPV_WORDS,
+    set_layout = r.frame_layout,
+    transmit = true,
+    depth = true,
+    depth_behind = true,
+    color_format = HDR_FORMAT,
+  };
+  let clouds_over_pipe = gpu_pipeline_build(c, &overd);
+  if clouds_over_pipe.is_err() {
+    r.free();
+    ret .Err(clouds_over_pipe.unwrap_err());
+  }
+  r.clouds_over_pipe = clouds_over_pipe.unwrap();
   let cluster_pipe = gpu_compute_new(
     c,
     &CLUSTER_COMP_SPV[0],
@@ -3095,11 +3116,20 @@ impl Render3D {
   // Queues `d`, `mesh` placed by `model`, with the sphere holding it in
   // the world.
   queue(MeshDraw d, GpuMesh* mesh, Mat4 model) {
+    // A bent copy's vertices change with its pose, whatever its matrix.
+    flag bent = mesh.skin_first >= 0 && mesh.vertices.buffer == self.skinning.bent_buffer().buffer;
+    // Too far off to cover more than a pixel or two, it's left out: such
+    // draws cost a pass's every stage for nothing seen. Bent copies are
+    // always queued, their order being their slot in what rays trace.
+    Vec3 middle = model.transform_point(vec3(mesh.bounds[0], mesh.bounds[1], mesh.bounds[2]));
+    f32 away = (middle - vec3(self.block.eye[0], self.block.eye[1], self.block.eye[2])).length();
+    f32 across = mesh.bounds[3] * model.max_scale() / max(away, 0.001) * self.focal * self.block.screen[1] * 0.5;
+    if !bent && across < SMALLEST_DRAWN {
+      ret;
+    }
     MeshDraw q = d;
     q.mesh = mesh;
     model.store(&q.data.model[0]);
-    // A bent copy's vertices change with its pose, whatever its matrix.
-    flag bent = mesh.skin_first >= 0 && mesh.vertices.buffer == self.skinning.bent_buffer().buffer;
     num bent_at = bent ? mesh.vertex_offset as num : -1;
     MotionEntry was = mesh.motion.note(self.motion_frame, &q.data.model[0], bent_at);
     memcpy(&q.prev_model[0], &was.model[0], 64);
@@ -3858,12 +3888,18 @@ impl Render3D {
     self.record_rain();
   }
 
-  // The sky, where nothing in front of it was drawn.
+  // The sky, where nothing in front of it was drawn; and the clouds over
+  // everything when the eye is above them.
   record_sky() {
     VkContext* c = self.ctx;
     self.sky_pipe.bind(c);
     self.sky_pipe.bind_set_at(c, 0, self.frame_sets[c.slot()]);
     c.vk.CmdDraw(c.cmd(), 3, 1, 0, 0);
+    if self.block.eye[1] > 1400 && self.cloud_cover > 0 {
+      self.clouds_over_pipe.bind(c);
+      self.clouds_over_pipe.bind_set_at(c, 0, self.frame_sets[c.slot()]);
+      c.vk.CmdDraw(c.cmd(), 3, 1, 0, 0);
+    }
   }
 
   // Frees everything, once the GPU is done with it.
@@ -3928,6 +3964,9 @@ impl Render3D {
     }
     if self.shadow_masked_pipe.pipeline != 0 {
       self.shadow_masked_pipe.free(c);
+    }
+    if self.clouds_over_pipe.pipeline != 0 {
+      self.clouds_over_pipe.free(c);
     }
     if self.rain_pipe.pipeline != 0 {
       self.rain_pipe.free(c);
