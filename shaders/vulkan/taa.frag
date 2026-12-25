@@ -20,7 +20,8 @@ layout(push_constant) uniform Push {
   // goes into it.
   vec4 params;
   // x 1 when the world was drawn smaller than the history, which this
-  // pass then builds up to full size.
+  // pass then builds up to full size; y and z the camera's near and far
+  // planes.
   vec4 upscale;
 } pc;
 
@@ -61,6 +62,13 @@ vec3 history_at(vec2 uv) {
     texture(history, vec2(t12.x, t3.y)).rgb * (w12.x * w3.y);
   float total = w12.x * w0.y + w0.x * w12.y + w12.x * w12.y + w3.x * w12.y + w12.x * w3.y;
   return max(c / total, vec3(0.0));
+}
+
+// How far from the camera depth `d` is, in metres.
+float distance_at(float d) {
+  float n = pc.upscale.y;
+  float f = pc.upscale.z;
+  return n * f / max(f - d * (f - n), 1e-6);
 }
 
 float luma(vec3 c) {
@@ -135,7 +143,9 @@ void main() {
   if (expected >= 0.0) {
     ivec2 hp = clamp(ivec2(was_uv * vec2(textureSize(history, 0))), ivec2(0), textureSize(history, 0) - 1);
     float then_depth = 1.0 - texelFetch(history, hp, 0).a;
-    if (abs(then_depth - expected) > max(expected, 1e-6) * 0.04) {
+    float then_far = distance_at(then_depth);
+    float expected_far = distance_at(expected);
+    if (abs(then_far - expected_far) > expected_far * 0.03 + 0.02) {
       frag = vec4(now, kept);
       return;
     }
