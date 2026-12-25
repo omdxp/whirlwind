@@ -191,7 +191,13 @@ PINE_BRANCH = dict(
 )
 
 
-def broadleaf(seed, height, out_path):
+# A street tree: its trunk clear of branches over people's heads, its
+# crown narrower so it stands between the kerb and the fronts.
+STREET = dict(BROADLEAF, span=[(0.5, 0.97), (0.15, 0.95), (0.1, 0.95)], angle=[38, 46, 52],
+              length=[0.6, 0.5, 0.42])
+
+
+def broadleaf(seed, height, out_path, spec=BROADLEAF, trunk=0.62):
     common.reset()
     rng = random.Random(seed)
     bark = common.surface_material("bark_beech", "Bark012", base=(0.62, 0.58, 0.55, 1))
@@ -200,9 +206,9 @@ def broadleaf(seed, height, out_path):
     leaf = common.material("leaf_beech", colour=leaf_img, normal=common.surface_file("LeafSet024", "NormalGL", fmt="PNG"),
                            roughness=0.55, alpha=True)
     branches = []
-    trunk_len = height * 0.62
+    trunk_len = height * trunk
     grow(rng, Vector((0, 0, -0.2)), Vector((rng.gauss(0, 0.05), rng.gauss(0, 0.05), 1)).normalized(),
-         trunk_len, height * 0.025, 0, BROADLEAF, branches)
+         trunk_len, height * 0.025, 0, spec, branches)
     b = common.MeshBuilder()
     cells = [(c / 3, r / 3, (c + 1) / 3, (r + 1) / 3) for r in range(3) for c in range(3)]
     leaves = 0
@@ -288,6 +294,8 @@ def main():
     out_dir = sys.argv[sys.argv.index("--") + 1]
     broadleaf(3, 13.0, os.path.join(out_dir, "beech_a.glb"))
     broadleaf(11, 10.0, os.path.join(out_dir, "beech_b.glb"))
+    broadleaf(31, 9.0, os.path.join(out_dir, "street_a.glb"), STREET, 0.8)
+    broadleaf(47, 8.0, os.path.join(out_dir, "street_b.glb"), STREET, 0.8)
     pine(5, 17.0, os.path.join(out_dir, "pine_a.glb"))
     pine(23, 13.0, os.path.join(out_dir, "pine_b.glb"))
 

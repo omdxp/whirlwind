@@ -104,9 +104,12 @@ def material(name, colour=None, normal=None, rough=None, base=(1, 1, 1, 1), roug
     return m
 
 
-def surface_material(name, asset, scale=(1.0, 1.0), base=(1, 1, 1, 1), roughness=1.0, metallic=0.0):
+def surface_material(name, asset, scale=(1.0, 1.0), base=(1, 1, 1, 1), roughness=1.0, metallic=0.0, matte=False):
+    """A material of ambientCG surface `asset`. A `matte` one leaves its
+    roughness map out for `roughness` alone, as ground whose map reads
+    glossier than grass or soil seen from a few metres should."""
     return material(name, colour=surface_file(asset, "Color"), normal=surface_file(asset, "NormalGL"),
-                    rough=surface_file(asset, "Roughness"), base=base, roughness=roughness,
+                    rough=None if matte else surface_file(asset, "Roughness"), base=base, roughness=roughness,
                     metallic=metallic, scale=scale)
 
 
@@ -200,3 +203,56 @@ def export(path, rules, objects=None):
 
 def reset():
     bpy.ops.wm.read_factory_settings(use_empty=True)
+
+
+def obox(b, centre, size, mat, rot=None, scale=1.0):
+    """A box of `size` round `centre`, turned by matrix `rot`, its faces'
+    texture coordinates in its own metres times `scale`."""
+    from mathutils import Matrix, Vector
+    rot = rot or Matrix.Identity(3)
+    hx, hy, hz = size[0] / 2, size[1] / 2, size[2] / 2
+    corners = [Vector((sx * hx, sy * hy, sz * hz)) for sz in (-1, 1) for sy in (-1, 1) for sx in (-1, 1)]
+    c = Vector(centre)
+    s = b.add([tuple(c + rot @ p) for p in corners])
+    # Corner order: x fastest, then y, then z.
+    def uv(face, a, bb):
+        return [(p[a] * scale, p[bb] * scale) for p in face]
+    quads = [
+        ((0, 2, 3, 1), 0, 1), ((4, 5, 7, 6), 0, 1),
+        ((0, 1, 5, 4), 0, 2), ((2, 6, 7, 3), 0, 2),
+        ((0, 4, 6, 2), 1, 2), ((1, 3, 7, 5), 1, 2),
+    ]
+    for idx, a, bb in quads:
+        pts = [corners[i] + Vector((hx, hy, hz)) for i in idx]
+        b.face([s + i for i in idx], uv(pts, a, bb), mat)
+
+
+def cylinder(b, base, height, radius, mat, sides=12, top_radius=None, caps=True, axis=None):
+    """A cylinder up `axis` (z by default) from `base`, narrowing to
+    `top_radius`, its sides' texture coordinates in metres."""
+    from mathutils import Vector
+    axis = Vector(axis or (0, 0, 1)).normalized()
+    side = axis.cross(Vector((0, 0, 1)) if abs(axis.z) < 0.9 else Vector((1, 0, 0))).normalized()
+    other = axis.cross(side)
+    tr = radius if top_radius is None else top_radius
+    base = Vector(base)
+    ring0 = []
+    ring1 = []
+    for i in range(sides + 1):
+        a = i / sides * math.tau
+        d = side * math.cos(a) + other * math.sin(a)
+        ring0.append(tuple(base + d * radius))
+        ring1.append(tuple(base + axis * height + d * tr))
+    s0 = b.add(ring0)
+    s1 = b.add(ring1)
+    girth = radius * math.tau
+    for i in range(sides):
+        u0 = i / sides * girth
+        u1 = (i + 1) / sides * girth
+        b.face([s0 + i, s0 + i + 1, s1 + i + 1, s1 + i], [(u0, 0), (u1, 0), (u1, height), (u0, height)], mat)
+    if caps:
+        top = b.add([tuple(base + axis * height)])
+        bot = b.add([tuple(base)])
+        for i in range(sides):
+            b.face([top, s1 + i, s1 + i + 1], [(0.5, 0.5), (0, 0), (1, 0)], mat)
+            b.face([bot, s0 + i + 1, s0 + i], [(0.5, 0.5), (1, 0), (0, 0)], mat)

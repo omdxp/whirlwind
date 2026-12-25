@@ -1,0 +1,323 @@
+# Builds the old town's street `ww valley` opens on, from Poly Haven's CC0
+# photoscanned modular facades (urban apartments and a factory), assembled
+# piece by piece the way their kits are meant to be: a base along the
+# pavement, doors and shop windows on the ground floor, a band over it,
+# window bays up each storey, a cornice and crown along the top, piers
+# between neighbours, and a body and roof behind each front. The road,
+# kerbs and pavements are modelled here in ambientCG's CC0 surfaces, and
+# the street is furnished with Poly Haven's scanned lamps, hydrant, bins,
+# boxes, air conditioners, fire escapes and a car under its cover.
+# Writes town.glb and town.toml, placing the props, into the folder
+# given. Run it as `blender -b --python scripts/blender/town.py -- OUTDIR`.
+import bpy
+import math
+import os
+import random
+import sys
+
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import common
+import polyhaven
+from common import MeshBuilder, box
+from mathutils import Matrix, Vector
+
+CACHE = os.path.join(common.HERE, "..", "..", "fun-out", "polyhaven")
+# The road's half width, the pavements' width, and where the fronts stand.
+ROAD_HALF = 3.4
+PAVEMENT = 3.4
+FRONT = ROAD_HALF + PAVEMENT
+STREET = (-66.0, 66.0)
+MODULE = 3.0
+LAMP_SCALE = 1.4
+# What roofs are made of, made once materials can be; and where rooftop
+# air conditioners go.
+ROOF = {"units": []}
+
+
+def engine(p):
+    return (round(p[0], 3), round(p[2], 3), round(-p[1], 3))
+
+
+def import_kit(name):
+    """Imports Poly Haven kit `name` and hides its pieces; returns them by
+    name."""
+    path = polyhaven.fetch(name, CACHE, "1k")
+    before = set(bpy.data.objects)
+    bpy.ops.import_scene.gltf(filepath=path)
+    pieces = {}
+    for o in set(bpy.data.objects) - before:
+        # Kits share piece names, which Blender numbers apart.
+        pieces[o.name.split(".")[0]] = o
+        o.hide_render = True
+        o.hide_set(True)
+    return pieces
+
+
+class Kit:
+    def __init__(self, name, ground, upper, floors, cornice, crown, plaster_word):
+        self.pieces = import_kit(name)
+        self.ground = ground
+        self.upper = upper
+        self.floors = floors
+        self.cornice = cornice
+        self.crown = crown
+        self.plaster = None
+        for o in self.pieces.values():
+            for slot in o.material_slots:
+                if slot.material and plaster_word in slot.material.name:
+                    self.plaster = slot.material
+
+    def has(self, name):
+        return name in self.pieces
+
+    def width(self, name):
+        o = self.pieces[name]
+        return -min(v.co.x for v in o.data.vertices)
+
+
+class Placer:
+    """Linked copies of kit pieces, placed into one collection."""
+
+    def __init__(self):
+        self.objects = []
+
+    def put(self, piece, at, turn):
+        o = piece.copy()
+        o.hide_render = False
+        bpy.context.scene.collection.objects.link(o)
+        o.hide_set(False)
+        o.matrix_world = Matrix.Translation(at) @ Matrix.Rotation(turn, 4, "Z")
+        o.parent = None
+        self.objects.append(o)
+        return o
+
+
+def apartments():
+    # Ground-floor bays (each a wall and what fills it), and window bays
+    # up the storeys, each with its first, second and third floor's piece.
+    return Kit(
+        "modular_urban_apartments_facade",
+        ground=["door_centered_large_01", "door_centered_small_01", "door_centered_small_02",
+                "door_offset_small_01", "door_offset_small_03", "door_window_small_03", "door_window_small_04"],
+        upper=[["window_centered_large_01", "window_centered_large_02", "window_centered_large_03"],
+               ["window_centered_small_01", "window_centered_small_02", "window_centered_small_03"],
+               ["window_centered_double_01", "window_centered_double_02", "window_centered_double_03"],
+               ["window_offset_small_01", "window_offset_small_03", "window_offset_small_05"],
+               ["door_window_small_01", "door_window_small_05", "door_window_small_09"]],
+        floors=(3, 5),
+        cornice="cornice_standard_standard_01",
+        crown="crown_standard_standard_01",
+        plaster_word="plaster",
+    )
+
+
+def factory():
+    return Kit(
+        "modular_factory_facade",
+        ground=["door_recessed_large_01", "door_recessed_small_01", "door_centered_large_01",
+                "door_centered_small_01", "door_garage_door_01", "door_garage_centered_01"],
+        upper=[["window_centered_large_01", "window_centered_large_02", "window_centered_large_03",
+                "window_centered_large_04", "window_centered_large_05", "window_centered_large_06"],
+               ["window_centered_medium_01", "window_centered_medium_02", "window_centered_medium_03",
+                "window_centered_medium_04", "window_centered_medium_05", "window_centered_medium_06"],
+               ["window_centered_double_01", "window_centered_double_02", "window_centered_double_03",
+                "window_centered_double_04"],
+               ["window_tall_large_01", "window_tall_large_02", "window_tall_large_03", "window_tall_large_04",
+                "window_tall_large_05"],
+               ["window_offset_small_01", "window_offset_small_03", "window_offset_small_05",
+                "window_offset_small_07"]],
+        floors=(2, 5),
+        cornice="cornice02_standard_standard_01",
+        crown="crown_standard_standard_01",
+        plaster_word="brick",
+    )
+
+
+def bay(kit, place, name, x, z, y, turn):
+    """A wall bay `name` and what fills it, its right edge at x, its foot
+    at height z, on the front at y."""
+    side = 1 if turn == 0 else -1
+    w = kit.width("wall_" + name) if kit.has("wall_" + name) else MODULE
+    at = Vector((x, y, z)) if side > 0 else Vector((x - w, y, z))
+    if kit.has("wall_" + name):
+        place.put(kit.pieces["wall_" + name], at, turn)
+    if kit.has(name):
+        place.put(kit.pieces[name], at, turn)
+
+
+def building(kit, place, body, rng, x0, columns, side):
+    """A building `columns` bays wide from x0 along the street, its front
+    on `side` (1 north of the road, facing it across -y; -1 south)."""
+    turn = 0.0 if side > 0 else math.pi
+    y = side * FRONT
+    floors = rng.randint(*kit.floors)
+    pattern = [rng.choice(kit.upper) for _ in range(columns)]
+    if rng.random() < 0.6:
+        # Most fronts repeat one bay across.
+        pattern = [pattern[0]] * columns
+    x = x0
+    for c in range(columns):
+        g = rng.choice(kit.ground)
+        w = kit.width("wall_" + g) if kit.has("wall_" + g) else MODULE
+        if w > MODULE + 0.1 and c + int(round(w / MODULE)) > columns:
+            g = kit.ground[0]
+            w = MODULE
+        right = x + w if side > 0 else x + w
+        bay(kit, place, g, right if side > 0 else right, 0.0, y, turn)
+        for f in range(1, floors):
+            pieces = pattern[min(c, len(pattern) - 1)]
+            name = pieces[min(f - 1, len(pieces) - 1)]
+            for k in range(int(round(w / MODULE))):
+                bay(kit, place, name, x + (k + 1) * MODULE, f * MODULE, y, turn)
+        x += w
+    width = x - x0
+    top = floors * MODULE
+    # Bands along the base, over the ground floor and along the top.
+    k = 0
+    while k * MODULE < width - 0.01:
+        right = x0 + (k + 1) * MODULE
+        at_x = right if side > 0 else right - MODULE
+        for name, z in (("base_standard_01", 0.0), ("base_standard_standard_01", 0.0),
+                        ("dado_standard_standard_01", MODULE - 0.25), (kit.cornice, top), (kit.crown, top + 0.18)):
+            if kit.has(name):
+                place.put(kit.pieces[name], Vector((at_x, y, z)), turn)
+        k += 1
+    for name in ("wall_pier_standard_01",):
+        if kit.has(name):
+            for f in range(floors):
+                for px in (x0, x0 + width):
+                    place.put(kit.pieces[name], Vector((px, y, f * MODULE)), turn)
+    # The body behind; a flat tar roof inside parapets on the other three
+    # sides, a chimney stack or two, and the odd air conditioner.
+    depth = rng.uniform(11.0, 16.0)
+    ya, yb = sorted((y + side * 0.05, y + side * depth))
+    box(body, (x0, ya, 0.0), (x0 + width, yb, top - 0.2), kit.plaster, 0.33)
+    box(body, (x0 + 0.3, ya + 0.3, top - 0.2), (x0 + width - 0.3, yb - 0.3, top), ROOF["tar"], 0.5)
+    for (a0, a1, b0, b1) in ((x0, x0 + 0.3, ya, yb), (x0 + width - 0.3, x0 + width, ya, yb),
+                             (x0, x0 + width, yb - 0.3, yb) if side > 0 else (x0, x0 + width, ya, ya + 0.3)):
+        box(body, (a0, b0, top - 0.2), (a1, b1, top + 0.85), kit.plaster, 0.33)
+        box(body, (a0 - 0.04, b0 - 0.04, top + 0.85), (a1 + 0.04, b1 + 0.04, top + 0.95), ROOF["coping"], 1.0)
+    for _ in range(rng.randint(1, 2)):
+        cx = rng.uniform(x0 + 1.0, x0 + width - 2.0)
+        cy = rng.uniform(min(ya, yb) + 2.0, max(ya, yb) - 2.0)
+        box(body, (cx, cy, top - 0.2), (cx + 1.0, cy + 0.6, top + rng.uniform(1.6, 2.6)), ROOF["brick"], 1.0)
+    ROOF["units"].append(((x0 + width * rng.uniform(0.3, 0.7), (ya + yb) / 2 + side * rng.uniform(-2, 2), top),
+                          rng.uniform(0, 360)))
+    return width, floors
+
+
+def road(b, m):
+    x0, x1 = STREET
+    box(b, (x0 - 60, -ROAD_HALF, -0.4), (x1 + 60, ROAD_HALF, 0.0), m["asphalt"], 0.25)
+    for side in (1, -1):
+        # A granite kerb with its edge rounded, then the pavement.
+        k0 = side * ROAD_HALF
+        for i, (dy, z) in enumerate(((0.0, 0.12), (0.03, 0.15), (0.3, 0.15))):
+            pass
+        ka, kb = sorted((k0, k0 + side * 0.3))
+        box(b, (x0 - 2, ka, -0.4), (x1 + 2, kb, 0.13), m["kerb"], 1.0)
+        ca, cb = sorted((k0 + side * 0.02, k0 + side * 0.28))
+        box(b, (x0 - 2, ca, 0.13), (x1 + 2, cb, 0.15), m["kerb"], 1.0)
+        pa, pb = sorted((k0 + side * 0.3, side * (FRONT + 0.2)))
+        box(b, (x0 - 2, pa, -0.4), (x1 + 2, pb, 0.15), m["paving"], 0.5)
+    # Lines down the road, worn.
+    x = x0 - 60
+    while x < x1 + 60:
+        box(b, (x, -0.07, 0.0), (x + 3.0, 0.07, 0.004), m["line"])
+        x += 7.0
+
+
+def furnish(rng, layout):
+    """The street's props, placed in valley.toml rather than built in."""
+    def prop(name, p, yaw, scale=1.0):
+        layout["props"].append(("fun-out/polyhaven/%s/%s_1k.gltf" % (name, name), engine(p), yaw, scale))
+    x0, x1 = STREET
+    for side in (1, -1):
+        yaw = 0.0 if side > 0 else 180.0
+        x = x0 + 8
+        while x < x1 - 4:
+            # The scanned lamp is a short garden lantern; made a street
+            # lamp's height, its bulb burns 4.6 metres up.
+            at = (x, side * (ROAD_HALF + 0.6), 0.15)
+            prop("street_lamp_01", at, yaw + 90, LAMP_SCALE)
+            layout["lights"].append((engine((at[0], at[1], 0.15 + 3.27 * LAMP_SCALE)), (1.0, 0.72, 0.42), 16.0))
+            # A street tree in its pit halfway to the next lamp.
+            tx = x + 9.0
+            if tx < x1 - 4:
+                ty = side * (ROAD_HALF + 1.25)
+                layout["props"].append(("assets/models/valley/trees/street_%s.glb" % rng.choice("ab"),
+                                        engine((tx, ty, 0.15)), rng.uniform(0, 360), rng.uniform(0.9, 1.1)))
+                layout["pits"].append((tx, ty))
+            x += 18.0
+        layout["props"].append(("fun-out/polyhaven/fire_hydrant/fire_hydrant_aged.gltf",
+                                engine((x0 + 31 if side > 0 else x0 + 74, side * (ROAD_HALF + 0.75), 0.15)),
+                                rng.uniform(0, 360), 1.0))
+        for k in range(4):
+            prop("metal_trash_can", (x0 + 20 + k * 31 + side * 5, side * (FRONT - 0.5), 0.15), rng.uniform(0, 360))
+        for k in range(3):
+            prop("utility_box_01", (x0 + 14 + k * 40 + side * 9, side * (FRONT - 0.35), 0.15), yaw)
+        prop("modular_street_seating", (x0 + 52 if side > 0 else x0 + 96, side * (FRONT - 1.0), 0.15), yaw)
+    for at, yaw in ROOF["units"]:
+        prop("exterior_aircon_unit", at, yaw)
+    prop("covered_car", (x0 + 58, -(ROAD_HALF - 1.2), 0.0), 2.0)
+    prop("covered_car", (x0 + 101, ROAD_HALF - 1.2, 0.0), 181.0)
+
+
+def main():
+    out_dir = sys.argv[sys.argv.index("--") + 1]
+    os.makedirs(out_dir, exist_ok=True)
+    common.reset()
+    rng = random.Random(11)
+    kits = [apartments(), factory()]
+    ROOF["tar"] = common.surface_material("roof_tar", "Asphalt026C", base=(0.45, 0.45, 0.45, 1), roughness=0.9, matte=True)
+    ROOF["coping"] = common.surface_material("roof_coping", "Concrete034")
+    ROOF["brick"] = common.surface_material("chimney_brick", "Bricks094")
+    m = {
+        "asphalt": common.surface_material("asphalt", "Asphalt026C", roughness=1.0),
+        "kerb": common.surface_material("kerb", "Concrete034"),
+        "paving": common.surface_material("paving", "PavingStones138"),
+        "line": common.material("road_line", base=(0.78, 0.76, 0.7, 1), roughness=0.7),
+    }
+    place = Placer()
+    body = MeshBuilder()
+    for side in (1, -1):
+        x = STREET[0]
+        while x < STREET[1] - 6:
+            kit = rng.choice(kits)
+            columns = rng.randint(3, 6)
+            w, floors = building(kit, place, body, rng, x, columns, side)
+            x += w
+    b = MeshBuilder()
+    road(b, m)
+    ground = b.build("street")
+    bodies = body.build("bodies")
+    # The kits' unplaced pieces go before export.
+    for kit in kits:
+        for o in kit.pieces.values():
+            bpy.data.objects.remove(o)
+    layout = {"props": [], "walkers": [], "lights": [], "pits": []}
+    furnish(rng, layout)
+    pits = MeshBuilder()
+    iron = common.material("iron_grate", base=(0.05, 0.05, 0.05, 1), metallic=0.9, roughness=0.55)
+    soil = common.surface_material("soil", "Ground078")
+    for (tx, ty) in layout["pits"]:
+        # A square of soil sunk in the pavement, an iron grate over it.
+        box(pits, (tx - 0.75, ty - 0.75, 0.0), (tx + 0.75, ty + 0.75, 0.1), soil, 1.0)
+        for k in range(9):
+            o = -0.7 + k * 0.175
+            box(pits, (tx - 0.75, ty + o - 0.02, 0.13), (tx + 0.75, ty + o + 0.02, 0.155), iron)
+            box(pits, (tx + o - 0.02, ty - 0.75, 0.13), (tx + o + 0.02, ty + 0.75, 0.155), iron)
+    grates = pits.build("pits")
+    common.export(os.path.join(out_dir, "town.glb"), [("glass", "opaque")], [ground, bodies, grates] + place.objects)
+    lines = []
+    for model, at, yaw, scale in layout["props"]:
+        lines += ["[[prop]]", 'model = "%s"' % model, "at = [%s, %s, %s]" % at,
+                  "turn = [0.0, %s, 0.0]" % round(yaw, 2), "scale = %s" % scale, "solid = false", ""]
+    for at, colour, reach in layout["lights"]:
+        lines += ["[[light]]", "at = [%s, %s, %s]" % at, "color = [%s, %s, %s]" % colour,
+                  "range = %s" % reach, ""]
+    open(os.path.join(out_dir, "town.toml"), "w", newline="\n").write("\n".join(lines))
+    print("TOWN", len(place.objects), "pieces", len(layout["props"]), "props")
+
+
+main()

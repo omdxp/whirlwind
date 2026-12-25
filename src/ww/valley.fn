@@ -6,13 +6,18 @@ use ..whirlwind.gfx;
 use ..whirlwind.gfx_host;
 use ..whirlwind.app;
 use ..whirlwind.color;
+use ..whirlwind.types;
 use ..whirlwind.hud;
 use ..whirlwind.vmath;
 use ..whirlwind.mesh;
 use ..whirlwind.model;
 use ..whirlwind.gltf;
 use ..whirlwind.files;
+use ..whirlwind.scene;
 use ..whirlwind.walkers;
+use ..whirlwind.motion;
+use ..whirlwind.retarget;
+use ..whirlwind.animation;
 use ..whirlwind.camera3d;
 use ..whirlwind.keys;
 use ..whirlwind.input;
@@ -20,6 +25,8 @@ use ..whirlwind.scene3d;
 use ..whirlwind.scene3d_host;
 use ..whirlwind.atmosphere;
 use std.io;
+use std.fs;
+use std.toml;
 use std.vec;
 use std.math;
 use std.result;
@@ -50,7 +57,7 @@ pub fun valley_options() ValleyOptions {
     shot = "",
     uncapped = false,
     profile = false,
-    hour = 18.6,
+    hour = 19.0,
     framed = false,
     eye = vec3(0, 1.6, 4),
     at = vec3(0, 1.2, 0),
@@ -65,15 +72,18 @@ pub compound ValleyStats {
   str error;
 }
 
+const str VALLEY_DIR = "assets/models/valley/";
 const str PEOPLE_DIR = "assets/models/valley/people/";
-const str TREES_DIR = "assets/models/valley/trees/";
-const str[4] TREES = ["beech_a", "beech_b", "pine_a", "pine_b"];
 
 // The people, by file, and the speed each one's walk covers ground at.
 const str[9] PEOPLE = [
   "walker_a", "walker_b", "walker_c", "walker_d", "walker_e", "walker_f", "walker_g", "walker_h", "rancher",
 ];
-const f32[9] PEOPLE_PACE = [1.162, 1.032, 1.211, 1.075, 1.164, 0.972, 1.048, 1.072, 1.164];
+// How briskly each walks, within the capture's walking paces.
+const f32[9] PEOPLE_PACE = [0.95, 0.9, 0.98, 0.92, 0.85, 0.88, 0.96, 0.82, 0.94];
+
+// What the valley's ground is made of, each drawn where it was built.
+const str[5] GROUNDS = ["land", "mountains", "town", "bridge", "track"];
 
 // A point written "x,y,z", missing parts 0.
 pub fun parse_vec3(str text) Vec3 {
@@ -88,33 +98,377 @@ pub fun parse_vec3(str text) Vec3 {
   ret vec3(v[0], v[1], v[2]);
 }
 
-pub fun run_valley(ValleyOptions o) ValleyStats {
-  ValleyStats stats = ValleyStats{frames = 0, seconds = 0, error = ""};
-  Vec<Model> models;
-  models.init(len(PEOPLE));
-  defer models.free();
-  for name : PEOPLE {
-    str path = shipped_file(format("{str}{str}.glb", PEOPLE_DIR, name));
-    let loaded = gltf_load(path);
+// A route a person walks, as the layout gives it.
+compound WalkerPlan {
+  num person;
+  Vec<Vec3> route;
+}
+
+// The routes in layout `text`: each `[[walker]]` table's `person` and its
+// `route` of points.
+fun walker_plans(str text) Vec<WalkerPlan> {
+  TomlDoc doc = parse_document(text);
+  defer doc.free();
+  Vec<TomlTable> tables = doc.array("walker");
+  defer tables.free();
+  Vec<WalkerPlan> plans;
+  plans.init(tables.len());
+  for t : tables {
+    WalkerPlan plan = WalkerPlan{person = 0};
+    plan.route.init(8);
+    let person = t.get("person");
+    if person.is_some() {
+      plan.person = person.unwrap().as_num().unwrap_or(0) as num;
+    }
+    let route = t.get("route");
+    if route.is_some() {
+      let points = route.unwrap().as_array();
+      if points.is_some() {
+        for p : points.unwrap() {
+          Vec3 at = vec3(0, 0, 0);
+          if vec3_of(p, &at) {
+            plan.route.push(at);
+          }
+        }
+      }
+    }
+    plans.push(plan);
+  }
+  ret plans;
+}
+
+// A lamp's light, as the layout gives it.
+compound Lamp {
+  Vec3 at;
+  Vec3 color;
+  f32 range;
+}
+
+// The lamps in layout `text`: each `[[light]]` table's place, colour and
+// reach.
+fun lamps(str text) Vec<Lamp> {
+  TomlDoc doc = parse_document(text);
+  defer doc.free();
+  Vec<TomlTable> tables = doc.array("light");
+  defer tables.free();
+  Vec<Lamp> out;
+  out.init(tables.len());
+  for t : tables {
+    Lamp l = Lamp{at = vec3(0, 0, 0), color = vec3(1, 1, 1), range = 10};
+    let at = t.get("at");
+    let color = t.get("color");
+    let range = t.get("range");
+    if at.is_some() && vec3_of(at.unwrap(), &l.at) {
+      if color.is_some() {
+        _ = vec3_of(color.unwrap(), &l.color);
+      }
+      if range.is_some() {
+        l.range = range.unwrap().as_num().unwrap_or(10) as f32;
+      }
+      out.push(l);
+    }
+  }
+  ret out;
+}
+
+// The river in layout `text`: its course's points, downstream, and its
+// width, 0 for none.
+fun river_course(str text, Vec<Vec3>* course) f32 {
+  TomlDoc doc = parse_document(text);
+  defer doc.free();
+  let river = doc.table("river");
+  if river.is_none() {
+    ret 0;
+  }
+  TomlTable t = river.unwrap();
+  let points = t.get("course");
+  if points.is_some() {
+    let items = points.unwrap().as_array();
+    if items.is_some() {
+      for p : items.unwrap() {
+        Vec3 at = vec3(0, 0, 0);
+        if vec3_of(p, &at) {
+          course.push(at);
+        }
+      }
+    }
+  }
+  let width = t.get("width");
+  ret width.is_some() ? width.unwrap().as_num().unwrap_or(0) as f32 : 0;
+}
+
+// Loads the glTF model at `path` beside the others in `models`, unless
+// it's there already; returns its place there, or -1 when it won't load.
+fun load_once(Vec<Model>* models, Vec<str>* paths, str path) num {
+  num i = 0;
+  for i < paths.len() {
+    if equals(paths.get(i), path) {
+      ret i;
+    }
+    i += 1;
+  }
+  str file = shipped_file(path);
+  if ends_with(path, ".wwm") {
+    let cooked = model_load(file);
+    if cooked.is_err() {
+      ret -1;
+    }
+    models.push(cooked.unwrap());
+  } else {
+    let loaded = gltf_load(file);
     if loaded.is_err() {
-      stats.frames = NO_WINDOW;
-      stats.error = format("could not load {str}; run scripts/fetch-assets.sh", path);
-      ret stats;
+      ret -1;
     }
     models.push(loaded.unwrap());
   }
-  Vec<Model> tree_models;
-  tree_models.init(len(TREES));
-  defer tree_models.free();
-  for name : TREES {
-    str path = shipped_file(format("{str}{str}.glb", TREES_DIR, name));
-    let loaded = gltf_load(path);
-    if loaded.is_err() {
+  paths.push(path);
+  ret models.len() - 1;
+}
+
+// Where the camera is in a moment of the trailer: its eye, what it looks
+// at, its vertical field of view in radians, its lens's f-number (0 for
+// everything sharp) and the exposure, as EV at ISO 100. A shot that
+// follows a walker gives its index in `follow`, the eye and target then
+// being offsets beside it: across, up, and ahead.
+compound Shot {
+  f32 seconds;
+  Vec3 eye0;
+  Vec3 eye1;
+  Vec3 at0;
+  Vec3 at1;
+  f32 fov;
+  f32 f_number;
+  num follow;
+}
+
+compound CamPose {
+  Vec3 eye;
+  Vec3 at;
+  f32 fov;
+  f32 f_number;
+}
+
+// The trailer, shot by shot: the town seen from over the valley, a dolly
+// down the street into the low sun, alongside a walker and close on her
+// hair, people passing a low corner, then up over the roofs to the land
+// and the forest, before the title.
+fun trailer() Vec<Shot> {
+  Vec<Shot> s;
+  s.init(8);
+  s.push(
+    Shot{
+      seconds = 9,
+      eye0 = vec3(-190, 70, 120),
+      eye1 = vec3(-120, 26, 46),
+      at0 = vec3(0, 0, 0),
+      at1 = vec3(-10, 6, 0),
+      fov = 0.55,
+      f_number = 0,
+      follow = -1
+    }
+  );
+  s.push(
+    Shot{
+      seconds = 8,
+      eye0 = vec3(-60, 1.1, 1.6),
+      eye1 = vec3(-24, 1.5, 0.6),
+      at0 = vec3(40, 3, 0),
+      at1 = vec3(40, 4, 0),
+      fov = 0.5,
+      f_number = 4,
+      follow = -1
+    }
+  );
+  s.push(
+    Shot{
+      seconds = 8,
+      eye0 = vec3(-1.9, 1.45, 0.4),
+      eye1 = vec3(-1.7, 1.55, 1.2),
+      at0 = vec3(0, 1.45, 0.3),
+      at1 = vec3(0, 1.5, 0.3),
+      fov = 0.42,
+      f_number = 1.8,
+      follow = 1
+    }
+  );
+  s.push(
+    Shot{
+      seconds = 6,
+      eye0 = vec3(-0.75, 1.62, -0.55),
+      eye1 = vec3(-0.6, 1.6, 0.25),
+      at0 = vec3(0, 1.55, 0),
+      at1 = vec3(0, 1.58, 0.05),
+      fov = 0.38,
+      f_number = 1.4,
+      follow = 1
+    }
+  );
+  s.push(
+    Shot{
+      seconds = 7,
+      eye0 = vec3(-10, 0.35, -3.7),
+      eye1 = vec3(-9, 0.4, -3.6),
+      at0 = vec3(20, 2.2, -5),
+      at1 = vec3(20, 2.6, -5),
+      fov = 0.62,
+      f_number = 2.8,
+      follow = -1
+    }
+  );
+  s.push(
+    Shot{
+      seconds = 10,
+      eye0 = vec3(58, 2, 0),
+      eye1 = vec3(96, 34, -16),
+      at0 = vec3(90, 4, 0),
+      at1 = vec3(260, 10, -60),
+      fov = 0.6,
+      f_number = 0,
+      follow = -1
+    }
+  );
+  s.push(
+    Shot{
+      seconds = 8,
+      eye0 = vec3(150, 3, -40),
+      eye1 = vec3(190, 4, -70),
+      at0 = vec3(220, 6, -90),
+      at1 = vec3(250, 8, -120),
+      fov = 0.6,
+      f_number = 5.6,
+      follow = -1
+    }
+  );
+  s.push(
+    Shot{
+      seconds = 5,
+      eye0 = vec3(190, 4, -70),
+      eye1 = vec3(194, 5, -73),
+      at0 = vec3(250, 8, -120),
+      at1 = vec3(250, 9, -120),
+      fov = 0.6,
+      f_number = 0,
+      follow = -1
+    }
+  );
+  ret s;
+}
+
+// Eases 0 to 1 slowly in and out, as a camera on a crane moves.
+fun ease(f32 t) f32 {
+  f32 x = clamp(t, 0, 1);
+  ret x * x * x * (x * (x * 6 - 15) + 10);
+}
+
+// The trailer's camera `t` seconds in, the shot it's in and how far
+// through, looping; walkers' places for the shots following them.
+fun trailer_pose(Vec<Shot>* shots, f32 t, Vec<RouteWalker>* walkers, num* shot, f32* through) CamPose {
+  f32 total = 0;
+  for sh : *shots {
+    total += sh.seconds;
+  }
+  f32 at = t - total * floor_f32(t / total);
+  num i = 0;
+  for i < shots.len() - 1 && at >= shots.get(i).seconds {
+    at -= shots.get(i).seconds;
+    i += 1;
+  }
+  Shot sh = shots.get(i);
+  f32 k = ease(at / sh.seconds);
+  *shot = i;
+  *through = at / sh.seconds;
+  Vec3 eye = sh.eye0 + (sh.eye1 - sh.eye0).scale(k);
+  Vec3 look = sh.at0 + (sh.at1 - sh.at0).scale(k);
+  if sh.follow >= 0 && sh.follow < walkers.len() {
+    RouteWalker* w = walkers.get_ptr(sh.follow);
+    Vec3 forward = vec3(sin_f32(w.facing), 0, cos_f32(w.facing));
+    Vec3 across = vec3(forward.z(), 0, 0 - forward.x());
+    eye = w.at + across.scale(eye.x()) + vec3(0, eye.y(), 0) + forward.scale(eye.z());
+    look = w.at + across.scale(look.x()) + vec3(0, look.y(), 0) + forward.scale(look.z());
+  }
+  ret CamPose{eye = eye, at = look, fov = sh.fov, f_number = sh.f_number};
+}
+
+pub fun run_valley(ValleyOptions o) ValleyStats {
+  ValleyStats stats = ValleyStats{frames = 0, seconds = 0, error = ""};
+  str layout_path = shipped_file(format("{str}valley.toml", VALLEY_DIR));
+  str town_path = shipped_file(format("{str}town.toml", VALLEY_DIR));
+  if !exists(layout_path) {
+    stats.frames = NO_WINDOW;
+    stats.error = format("could not read {str}; run scripts/fetch-assets.sh", layout_path);
+    ret stats;
+  }
+  str text = read_to_string(layout_path);
+  defer free(text);
+  let parsed = scene_parse(text, layout_path);
+  if parsed.is_err() {
+    stats.frames = NO_WINDOW;
+    stats.error = parsed.unwrap_err();
+    ret stats;
+  }
+  Scene layout = parsed.unwrap();
+  defer layout.free();
+  Vec<Vec3> course;
+  course.init(160);
+  defer course.free();
+  f32 river_width = river_course(text, &course);
+  Vec<Lamp> lights;
+  lights.init(16);
+  defer lights.free();
+  // The town's street furniture and lamps, placed by the script that
+  // built it.
+  if exists(town_path) {
+    str town_text = read_to_string(town_path);
+    Vec<Lamp> town_lamps = lamps(town_text);
+    lights.push_many(town_lamps.data, town_lamps.len());
+    town_lamps.free();
+    let town = scene_parse(town_text, town_path);
+    free(town_text);
+    if town.is_err() {
+      stats.frames = NO_WINDOW;
+      stats.error = town.unwrap_err();
+      ret stats;
+    }
+    Scene furniture = town.unwrap();
+    for pr : furniture.props {
+      layout.props.push(pr);
+    }
+    furniture.props.init(0);
+    furniture.free();
+  }
+  Vec<WalkerPlan> plans = walker_plans(text);
+  defer plans.free();
+  // Every model, loaded once however often it's placed: the people
+  // first, in the cast's order, then the ground, then what's placed.
+  Vec<Model> models;
+  models.init(32);
+  defer models.free();
+  Vec<str> paths;
+  paths.init(32);
+  defer paths.free();
+  Vec<str> wanted;
+  wanted.init(32);
+  defer wanted.free();
+  for name : PEOPLE {
+    wanted.push(format("{str}{str}.glb", PEOPLE_DIR, name));
+  }
+  for name : GROUNDS {
+    wanted.push(format("{str}{str}.glb", VALLEY_DIR, name));
+  }
+  for pr : layout.props {
+    wanted.push(pr.model);
+  }
+  Vec<num> which;
+  which.init(wanted.len());
+  defer which.free();
+  for path : wanted {
+    num at = load_once(&models, &paths, path);
+    if at < 0 {
       stats.frames = NO_WINDOW;
       stats.error = format("could not load {str}; run scripts/fetch-assets.sh", path);
       ret stats;
     }
-    tree_models.push(loaded.unwrap());
+    which.push(at);
   }
   GfxHost* host = malloc(sizeof(GfxHost));
   defer free(host);
@@ -132,9 +486,9 @@ pub fun run_valley(ValleyOptions o) ValleyStats {
     stats.error = why;
     ret stats;
   }
-  Vec<WalkerLook> looks;
-  looks.init(models.len());
-  defer looks.free();
+  Vec<ModelId> ids;
+  ids.init(models.len());
+  defer ids.free();
   num i = 0;
   for i < models.len() {
     let up = r.upload_model(models.get_ptr(i));
@@ -144,50 +498,117 @@ pub fun run_valley(ValleyOptions o) ValleyStats {
       stats.error = up.unwrap_err();
       ret stats;
     }
-    looks.push(
-      WalkerLook{model = models.get_ptr(i), id = up.unwrap(), walk_speed = PEOPLE_PACE[i]}
+    ids.push(up.unwrap());
+    i += 1;
+  }
+  // People walk by motion matching over the 100STYLE capture, its poses
+  // carried onto each of their bodies.
+  let captures = load_captures(shipped_file("assets/mocap/100style"));
+  if captures.is_err() {
+    host.close();
+    stats.frames = NO_WINDOW;
+    stats.error = captures.unwrap_err();
+    ret stats;
+  }
+  let built = motion_database(captures.unwrap());
+  if built.is_err() {
+    host.close();
+    stats.frames = NO_WINDOW;
+    stats.error = built.unwrap_err();
+    ret stats;
+  }
+  MotionDatabase* motion = malloc(sizeof(MotionDatabase));
+  *motion = built.unwrap();
+  defer free(motion);
+  Vec<Retarget> retargets;
+  retargets.init(len(PEOPLE));
+  defer retargets.free();
+  // The performer standing, from the idle capture's first frame, which
+  // the retargeting is calibrated against.
+  Capture* idle = motion.captures.get_ptr(6);
+  Pose stance = pose_rest(&idle.skeleton);
+  defer stance.free();
+  clip_sample(&idle.clip, &idle.skeleton, 0, &stance);
+  i = 0;
+  for i < len(PEOPLE) {
+    retargets.push(
+      makehuman_retarget(motion.captures.get_ptr(0), &stance, models.get_ptr(which.get(i)))
     );
     i += 1;
   }
-  Vec<ModelId> trees;
-  trees.init(tree_models.len());
-  defer trees.free();
-  for tm : tree_models {
-    Model held = tm;
-    let up = r.upload_model(&held);
-    if up.is_err() {
-      host.close();
-      stats.frames = NO_WINDOW;
-      stats.error = up.unwrap_err();
-      ret stats;
-    }
-    trees.push(up.unwrap());
-  }
-  MeshData slab = mesh_cube(1);
-  defer slab.free();
-  MeshId ground = r.upload_mesh(&slab).unwrap();
-  // Each walker round a square of its own, the second the other way.
-  Vec<RouteWalker> walkers;
-  walkers.init(looks.len());
-  defer walkers.free();
+  Vec<WalkerLook> looks;
+  looks.init(len(PEOPLE));
+  defer looks.free();
   i = 0;
-  for i < looks.len() {
-    f32 side = 6 + 2 * (i as f32);
-    Vec<Vec3> route;
-    route.init(4);
-    defer route.free();
-    f32 sign = i % 2 == 0 ? 1 : -1;
-    route.push(vec3(0 - side, 0, 0 - side));
-    route.push(vec3(sign * side, 0, 0 - sign * side));
-    route.push(vec3(side, 0, side));
-    route.push(vec3(0 - sign * side, 0, sign * side));
-    walkers.push(route_walker_new(looks.data, i, &route, 17 + i * 31));
+  for i < len(PEOPLE) {
+    num m = which.get(i);
+    looks.push(
+      WalkerLook{
+        model = models.get_ptr(m),
+        id = ids.get(m),
+        walk_speed = PEOPLE_PACE[i],
+        motion = motion,
+        retarget = retargets.get_ptr(i)
+      }
+    );
     i += 1;
   }
+  // Where each placed model goes.
+  Vec<Mat4> placed;
+  placed.init(layout.props.len());
+  defer placed.free();
+  Vec<ModelId> placed_ids;
+  placed_ids.init(layout.props.len());
+  defer placed_ids.free();
+  i = 0;
+  for pr : layout.props {
+    f32 rad = (PI as f32) / 180;
+    Quat turn = quat_axis_angle(vec3(0, 1, 0), pr.turn.y() * rad);
+    placed.push(mat4_trs(pr.at, turn, vec3_splat(pr.scale)));
+    placed_ids.push(ids.get(which.get(len(PEOPLE) + len(GROUNDS) + i)));
+    i += 1;
+  }
+  MeshData river_data = river_mesh(course.data, course.len(), river_width);
+  defer river_data.free();
+  flag has_river = course.len() > 1;
+  MeshId river = MeshId{id = 0};
+  if has_river {
+    river = r.upload_mesh(&river_data).unwrap();
+  }
+  // A small bright bead at each lamp's bulb, as the light sees it.
+  MeshData bead_data = mesh_sphere(0.07, 8, 10);
+  defer bead_data.free();
+  MeshId bead = r.upload_mesh(&bead_data).unwrap();
+  Vec<RouteWalker> walkers;
+  walkers.init(plans.len());
+  defer walkers.free();
+  i = 0;
+  for plan : plans {
+    num person = plan.person % looks.len();
+    walkers.push(route_walker_new(looks.data, person, &plan.route, 17 + i * 31));
+    i += 1;
+  }
+  // The sun turned to set just off the far end of the street, along +x,
+  // so it rakes down it and shines through its haze; the same as turning
+  // the valley.
   Vec3 toward = sun_toward(o.hour, 172, 40);
-  r.light(toward.scale(-1), vec3(3.4, 3.4, 3.4));
+  f32 bearing = atan2_f32(0 - toward.z(), toward.x()) - 0.16;
+  toward = mat4_trs(vec3(0, 0, 0), quat_axis_angle(vec3(0, 1, 0), 0 - bearing), vec3_splat(1))
+    .transform_dir(toward);
+  r.light(toward.scale(-1), vec3(3.6, 3.4, 3.1));
   r.atmosphere(true, vec3(0.2, 0.19, 0.16));
-  r.shadow_distance(60);
+  r.clouds(0.25, vec3(2, 0, 1));
+  r.fog(0.0035, 0.04);
+  r.shadow_distance(220);
+  r.global_illumination(4);
+  Vec<Shot> shots = trailer();
+  defer shots.free();
+  f32* clock = malloc(sizeof(f32));
+  defer free(clock);
+  *clock = 0;
+  flag* flying = malloc(sizeof(flag));
+  defer free(flying);
+  *flying = false;
   Gfx gfx = host.gfx();
   if o.profile {
     str not_profiling = host.start_profiling();
@@ -201,7 +622,7 @@ pub fun run_valley(ValleyOptions o) ValleyStats {
   let flat = fun(f32 x, f32 z) f32 {
     _ = x;
     _ = z;
-    ret 0;
+    ret 0.14;
   };
   let on_step = fun(f32 dt) {
     seconds += dt;
@@ -217,15 +638,22 @@ pub fun run_valley(ValleyOptions o) ValleyStats {
   let on_draw = fun(f32 alpha) {
     _ = alpha;
     if o.follow >= 0 && o.follow < walkers.len() {
-      // Beside and a little ahead of the walker, looking at its head.
+      // Square on to the walker's side, the whole body in view.
       RouteWalker* w = walkers.get_ptr(o.follow);
       Vec3 forward = vec3(sin_f32(w.facing), 0, cos_f32(w.facing));
       Vec3 side = vec3(forward.z(), 0, 0 - forward.x());
-      Vec3 head = w.at + vec3(0, 1.55, 0);
-      Vec3 eye = head + side.scale(1.6) + forward.scale(0.9) + vec3(0, 0.05, 0);
-      Vec3 look = (head - eye).normalize();
+      Vec3 middle = w.at + vec3(0, 1.15, 0);
+      Vec3 eye = middle + side.scale(2.4) + forward.scale(0.8) + vec3(0, 0.1, 0);
+      Vec3 look = (middle - eye).normalize();
       cam = cam3d(eye, atan2_f32(look.x(), 0 - look.z()), asin_f32(look.y()));
-    } elif !o.framed {
+    }
+    // The trailer's clock runs by frames when they're counted, so a frame
+    // saved is always the same moment.
+    *clock += o.frames > 0 ? 1.0 / 60 : gfx.frame_time();
+    num shot = -1;
+    f32 through = 0;
+    f32 fov = 0.7;
+    if !o.framed && o.follow < 0 {
       Cam3DInput input = Cam3DInput{
         forward = key_axis(gfx, .W, .S),
         right = key_axis(gfx, .D, .A),
@@ -234,35 +662,87 @@ pub fun run_valley(ValleyOptions o) ValleyStats {
         turn_up = key_axis(gfx, .Up, .Down),
         boost = gfx.key_down(.LeftShift) ? 4 : 1,
       };
-      cam.update(input, gfx.frame_time());
+      flag moved = input.forward != 0 || input.right != 0 || input.up != 0 ||
+        input.turn_right != 0 || input.turn_up != 0;
+      if moved {
+        // Flying takes over from the trailer where it is.
+        *flying = true;
+      }
+      if *flying {
+        cam.update(input, gfx.frame_time());
+        r.physical_camera(0, 0.01, 100, 12);
+      } else {
+        CamPose p = trailer_pose(&shots, *clock, &walkers, &shot, &through);
+        Vec3 look = (p.at - p.eye).normalize();
+        cam = cam3d(p.eye, atan2_f32(look.x(), 0 - look.z()), asin_f32(look.y()));
+        fov = p.fov;
+        // Exposure held at a sunset's EV 11 whatever the aperture, so
+        // only depth of field changes from shot to shot.
+        if p.f_number > 0 {
+          r.physical_camera(
+            p.f_number,
+            p.f_number * p.f_number / 2048,
+            100,
+            (p.at - p.eye).length()
+          );
+        } else {
+          r.physical_camera(0, 0.01, 100, 12);
+        }
+      }
     }
-    r.look(cam.view(), 0.7, gfx.width() / gfx.height(), 0.05, 3000, cam.position);
-    r.draw_surface(
-      ground,
-      mat4_trs(vec3(0, -0.5, 0), quat_identity(), vec3(200, 1, 200)),
-      vec3(0.32, 0.36, 0.22),
-      0,
-      0.9
-    );
+    r.look(cam.view(), fov, gfx.width() / gfx.height(), 0.05, 4000, cam.position);
+    num g = 0;
+    for g < len(GROUNDS) {
+      r.draw_model(ids.get(which.get(len(PEOPLE) + g)), mat4_identity());
+      g += 1;
+    }
+    num k = 0;
+    for k < placed.len() {
+      r.draw_model(placed_ids.get(k), placed.get(k));
+      k += 1;
+    }
+    if has_river {
+      r.draw_water(river, mat4_identity(), river_width, 1.1, *clock);
+    }
+    for l : lights {
+      r.point_light(l.at, l.color.scale(9), l.range);
+      r.draw_glow(bead, mat4_translation(l.at), l.color.scale(40));
+    }
     for w : walkers {
       w.draw(looks.data, r);
     }
-    num t = 0;
-    for t < trees.len() {
-      f32 a = (t as f32) * 1.3;
-      r.draw_model(
-        trees.get(t),
-        mat4_trs(
-          vec3(cos_f32(a) * 16, 0, sin_f32(a) * 16 + 4),
-          quat_axis_angle(vec3(0, 1, 0), a),
-          vec3_splat(1)
-        )
-      );
-      t += 1;
+    if shot >= 0 {
+      // Bars to 2.39 to 1, a fade in and out at the trailer's ends, and
+      // the title over its last shot.
+      f32 w = gfx.width();
+      f32 h = gfx.height();
+      f32 bar = max((h - w / 2.39) / 2, 0);
+      Color black = rgba(0, 0, 0, 255);
+      gfx.rect(Rectangle{x = 0, y = 0, width = w, height = bar}, black);
+      gfx.rect(Rectangle{x = 0, y = h - bar, width = w, height = bar}, black);
+      f32 fade = 0;
+      if shot == 0 {
+        fade = 1 - clamp(through * 9 / 1.5, 0, 1);
+      }
+      if shot == shots.len() - 1 {
+        fade = clamp((through - 0.15) * 3, 0, 1);
+        str title = "WHIRLWIND";
+        f32 size = h * 0.11;
+        f32 tw = gfx.text_width(title, size);
+        u8 a = (clamp((through - 0.35) * 4, 0, 1) * 255) as u8;
+        gfx.rect(Rectangle{x = 0, y = 0, width = w, height = h}, rgba(0, 0, 0, (fade * 255) as u8));
+        gfx.text(title, (w - tw) / 2, h * 0.42, size, rgba(236, 232, 222, a));
+        str sub = "an engine written in Fun";
+        f32 ss = h * 0.03;
+        gfx.text(sub, (w - gfx.text_width(sub, ss)) / 2, h * 0.56, ss, rgba(200, 196, 188, a));
+      } elif fade > 0 {
+        gfx.rect(Rectangle{x = 0, y = 0, width = w, height = h}, rgba(0, 0, 0, (fade * 255) as u8));
+      }
+    } else {
+      str line1 = format("{num} fps on {str}", gfx.fps(), gfx.name());
+      defer free(line1);
+      hud(gfx, line1, ["an old town and a forest at golden hour"], 1);
     }
-    str line1 = format("{num} fps on {str}", gfx.fps(), gfx.name());
-    defer free(line1);
-    hud(gfx, line1, ["a town and a ranch in a valley at golden hour"], 1);
   };
   f64 started = gfx.time();
   stats.frames = loop_gfx(gfx, rgba(150, 185, 220, 255), o.frames, o.shot, 60, on_step, on_draw);
@@ -278,10 +758,20 @@ pub fun run_valley(ValleyOptions o) ValleyStats {
   for w : walkers {
     w.free();
   }
-  for look : looks {
-    r.unload_model(look.id);
+  for plan : plans {
+    plan.route.free();
   }
-  r.unload_mesh(ground);
+  for rt : retargets {
+    rt.free();
+  }
+  motion.free();
+  for id : ids {
+    r.unload_model(id);
+  }
+  if has_river {
+    r.unload_mesh(river);
+  }
+  r.unload_mesh(bead);
   for m : models {
     m.free();
   }
