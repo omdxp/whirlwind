@@ -1,0 +1,186 @@
+// Cars driving lanes: each holds its own cruising speed, keeps a safe gap
+// behind the car ahead, brakes to a stop for people in its way and
+// pulls off again, turns its wheels by the ground they cover, and pitches
+// on its springs as it speeds up and brakes, nose dipping and lifting.
+
+use vmath;
+use scene3d;
+use scene3d_host;
+use std.vec;
+use std.math;
+
+// How hard cars speed up and brake, in metres a second each second; the
+// gap they keep, in metres and seconds of travel; and how far ahead and
+// to each side they look for people.
+const f32 PULL = 2.2;
+const f32 BRAKE = 6.5;
+const f32 GAP = 6.0;
+const f32 HEADWAY = 1.4;
+const f32 LOOK_AHEAD = 14.0;
+const f32 LANE_HALF = 1.7;
+// How stiff and how damped the springs are, and how far the body pitches
+// for each metre a second squared it speeds up or brakes, in radians.
+const f32 SPRING = 38.0;
+const f32 DAMPING = 9.0;
+const f32 PITCH_PER_PULL = 0.0075;
+
+// What a car is drawn as: its body and one wheel, which is drawn at each
+// corner, its axle along x; the corners' places in the body's frame, front
+// left, front right, rear left, rear right; and the wheels' radius.
+pub compound LaneCarLook {
+  ModelId body;
+  ModelId wheel;
+  Vec3[4] corners;
+  f32 radius;
+}
+
+// A straight lane from `from` to `to`, driven that way.
+pub compound Lane {
+  Vec3 from;
+  Vec3 to;
+}
+
+pub compound LaneCar {
+  num lane;
+  f32 along;
+  f32 speed;
+  f32 cruise;
+  // How far its wheels have turned, and its body's pitch and how fast
+  // that's changing.
+  f32 spin;
+  f32 pitch;
+  f32 pitch_rate;
+}
+
+pub fun lane_car(num lane, f32 along, f32 cruise) LaneCar {
+  ret LaneCar{
+    lane = lane,
+    along = along,
+    speed = cruise,
+    cruise = cruise,
+    spin = 0,
+    pitch = 0,
+    pitch_rate = 0
+  };
+}
+
+// Lane `l`'s length and the way it runs.
+fun lane_run(Lane l, Vec3* dir) f32 {
+  Vec3 d = l.to - l.from;
+  f32 n = d.length();
+  *dir = d.scale(1 / max(n, 0.0001));
+  ret n;
+}
+
+// Moves every car `dt` seconds on along `lanes`, minding `people`, each a
+// person's place.
+pub fun drive(Vec<LaneCar>* cars, Vec<Lane>* lanes, Vec<Vec3>* people, f32 dt) {
+  num i = 0;
+  for i < cars.len() {
+    LaneCar* car = cars.get_ptr(i);
+    Lane l = lanes.get(car.lane);
+    Vec3 dir = vec3(0, 0, 0);
+    f32 length = lane_run(l, &dir);
+    // The nearest car ahead in its lane, round past the lane's end.
+    f32 gap = 1000000;
+    num k = 0;
+    for k < cars.len() {
+      LaneCar other = cars.get(k);
+      if k != i && other.lane == car.lane {
+        f32 d = other.along - car.along;
+        if d < 0 {
+          d += length;
+        }
+        gap = min(gap, d);
+      }
+      k += 1;
+    }
+    f32 want = min(car.cruise, max(0, (gap - GAP) / HEADWAY));
+    // Anyone in the lane close ahead, it stops short of.
+    Vec3 at = l.from + dir.scale(car.along);
+    Vec3 side = vec3(dir.z(), 0, 0 - dir.x());
+    for p : *people {
+      Vec3 off = p - at;
+      f32 ahead = off.dot(dir);
+      if ahead > 0 && ahead < LOOK_AHEAD && abs(off.dot(side)) < LANE_HALF {
+        want = min(want, max(0, (ahead - 4.5) * 0.9));
+      }
+    }
+    f32 before = car.speed;
+    f32 change = want > car.speed ? PULL * dt : BRAKE* dt;
+    car.speed += clamp(want - car.speed, 0 - change, change);
+    f32 pull = (car.speed - before) / max(dt, 0.0001);
+    car.along += car.speed * dt;
+    if car.along > length {
+      car.along -= length;
+    }
+    // The springs: braking dips the nose, pulling away lifts it.
+    f32 settle = 0 - pull * PITCH_PER_PULL;
+    car.pitch_rate += ((settle - car.pitch) * SPRING - car.pitch_rate * DAMPING) * dt;
+    car.pitch += car.pitch_rate * dt;
+    i += 1;
+  }
+}
+
+// Where car `car` is and which way it faces, on lane `lanes[car.lane]`:
+// bodies face +z as built, turned to face along the lane, pitched on
+// their springs.
+pub fun car_place(LaneCar car, Vec<Lane>* lanes) Mat4 {
+  Lane l = lanes.get(car.lane);
+  Vec3 dir = vec3(0, 0, 0);
+  _ = lane_run(l, &dir);
+  Vec3 at = l.from + dir.scale(car.along);
+  Quat facing = quat_axis_angle(vec3(0, 1, 0), atan2_f32(dir.x(), dir.z()));
+  Quat pitched = facing * quat_axis_angle(vec3(1, 0, 0), car.pitch);
+  ret mat4_trs(at, pitched, vec3_splat(1));
+}
+
+// Queues car `car` through `r`: its body, and its wheels turned by the
+// ground covered, the right-hand pair turned round to face out.
+pub fun draw_car(SceneRenderer* r, LaneCarLook* look, LaneCar car, Vec<Lane>* lanes) {
+  Mat4 place = car_place(car, lanes);
+  r.draw_model(look.body, place);
+  f32 turned = car.along / max(look.radius, 0.01);
+  num k = 0;
+  for k < 4 {
+    Vec3 c = look.corners[k];
+    flag right = c.x() < 0;
+    Quat roll = right
+    ? quat_axis_angle(vec3(0, 1, 0), PI as f32) * quat_axis_angle(vec3(1, 0, 0), 0 - turned)
+    : quat_axis_angle(vec3(1, 0, 0), turned);
+    r.draw_model(look.wheel, place * mat4_trs(c, roll, vec3_splat(1)));
+    k += 1;
+  }
+}
+
+test "a car closes on the one ahead, holds a gap, and stops for someone in its way" {
+  Vec<Lane> lanes;
+  lanes.init(1);
+  defer lanes.free();
+  lanes.push(Lane{from = vec3(0, 0, 0), to = vec3(500, 0, 0)});
+  Vec<LaneCar> cars;
+  cars.init(2);
+  defer cars.free();
+  cars.push(lane_car(0, 0, 14));
+  cars.push(lane_car(0, 30, 6));
+  Vec<Vec3> people;
+  people.init(1);
+  defer people.free();
+  num t = 0;
+  for t < 600 {
+    drive(&cars, &lanes, &people, 1.0 / 60);
+    t += 1;
+  }
+  f32 gap = cars.get(1).along - cars.get(0).along;
+  assert gap > GAP * 0.8 && gap < 30, "expected the faster car to close up and hold back";
+  assert abs(cars.get(0).speed - 6) < 1, "expected it to match the speed of the car ahead";
+  // Someone steps out ahead of the front car: it stops short of them.
+  people.push(vec3(cars.get(1).along + 12, 0, 0.5));
+  t = 0;
+  for t < 600 {
+    drive(&cars, &lanes, &people, 1.0 / 60);
+    t += 1;
+  }
+  assert cars.get(1).speed < 0.1, "expected the car to stop";
+  assert people.get(0).x() - cars.get(1).along > 3, "expected it short of the person";
+}

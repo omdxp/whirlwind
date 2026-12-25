@@ -24,6 +24,19 @@ def unpack_glb(src, dst):
     return dst
 
 
+def variant(src, dst, index):
+    """Writes glTF `src` to `dst` with variant `index` of its
+    KHR_materials_variants made each primitive's own material."""
+    doc = json.load(open(src))
+    for m in doc["meshes"]:
+        for p in m["primitives"]:
+            for mapping in p.get("extensions", {}).get("KHR_materials_variants", {}).get("mappings", []):
+                if index in mapping["variants"]:
+                    p["material"] = mapping["material"]
+    json.dump(doc, open(dst, "w"))
+    return dst
+
+
 def pick(src, dst, roots, extras=None, drop=(), recentre=True, wrap=None):
     """Writes to `dst` the root nodes of glTF `src` named in `roots`,
     recentred unless `recentre` is false, leaving out nodes named in `drop`
@@ -94,4 +107,7 @@ if __name__ == "__main__":
     pick(whole, os.path.join(car, "car_body.gltf"), ["BodyUnderside"], drop=wheels, recentre=False)
     # One wheel, its axle along x, its tyre, rim and brake on it.
     pick(whole, os.path.join(car, "car_wheel.gltf"), [], wrap=["WheelRearL"], recentre=False)
+    # Its body in each of its paints.
+    for k, paint in enumerate(["carmine", "pearl", "graphite"]):
+        variant(os.path.join(car, "car_body.gltf"), os.path.join(car, "car_body_%s.gltf" % paint), k)
     print("picked")

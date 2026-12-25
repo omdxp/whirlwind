@@ -15,6 +15,7 @@ use ..whirlwind.gltf;
 use ..whirlwind.files;
 use ..whirlwind.scene;
 use ..whirlwind.walkers;
+use ..whirlwind.drivers;
 use ..whirlwind.motion;
 use ..whirlwind.retarget;
 use ..whirlwind.animation;
@@ -73,6 +74,14 @@ pub compound ValleyStats {
 }
 
 const str VALLEY_DIR = "assets/models/valley/";
+// The car that drives the street, its body and one wheel, and where its
+// wheels sit and how big they are.
+const str[3] CAR_BODIES = [
+  "fun-out/khronos/CarConcept/car_body_carmine.gltf",
+  "fun-out/khronos/CarConcept/car_body_pearl.gltf",
+  "fun-out/khronos/CarConcept/car_body_graphite.gltf",
+];
+const str CAR_WHEEL = "fun-out/khronos/CarConcept/car_wheel.gltf";
 const str PEOPLE_DIR = "assets/models/valley/people/";
 
 // The people, by file, and the speed each one's walk covers ground at.
@@ -458,6 +467,10 @@ pub fun run_valley(ValleyOptions o) ValleyStats {
   for pr : layout.props {
     wanted.push(pr.model);
   }
+  wanted.push(CAR_WHEEL);
+  for body : CAR_BODIES {
+    wanted.push(body);
+  }
   Vec<num> which;
   which.init(wanted.len());
   defer which.free();
@@ -602,6 +615,46 @@ pub fun run_valley(ValleyOptions o) ValleyStats {
   Vec<Vec3> avoid;
   avoid.init(96);
   defer avoid.free();
+  // Cars both ways along the street and over the bridge, keeping to the
+  // right, five each way at their own speeds.
+  num car_at = len(PEOPLE) + len(GROUNDS) + layout.props.len();
+  Vec<LaneCarLook> car_looks;
+  car_looks.init(len(CAR_BODIES));
+  defer car_looks.free();
+  num paint = 0;
+  for paint < len(CAR_BODIES) {
+    car_looks.push(
+      LaneCarLook{
+        body = ids.get(which.get(car_at + 1 + paint)),
+        wheel = ids.get(which.get(car_at)),
+        corners = [vec3(0.975, 0.384, 1.486), vec3(-0.977, 0.384, 1.484), vec3(
+          0.983,
+          0.384,
+          -1.314
+          ), vec3(-0.982, 0.384, -1.314)],
+        radius = 0.384
+      }
+    );
+    paint += 1;
+  }
+  Vec<Lane> lanes;
+  lanes.init(2);
+  defer lanes.free();
+  lanes.push(Lane{from = vec3(-190, 0, 1.7), to = vec3(210, 0, 1.7)});
+  lanes.push(Lane{from = vec3(210, 0, -1.7), to = vec3(-190, 0, -1.7)});
+  Vec<LaneCar> cars;
+  cars.init(10);
+  defer cars.free();
+  num c = 0;
+  for c < 10 {
+    cars.push(
+      lane_car(c % 2, 30 + (c / 2) * 78 + (c % 2) * 31, 9 + ((c * 7) % 5) as f32 * 0.9)
+    );
+    c += 1;
+  }
+  Vec<Vec3> crossing;
+  crossing.init(16);
+  defer crossing.free();
   Vec<RouteWalker> walkers;
   walkers.init(plans.len());
   defer walkers.free();
@@ -665,6 +718,11 @@ pub fun run_valley(ValleyOptions o) ValleyStats {
       walkers.get_ptr(k).step(looks.data, dt, flat, wind, &avoid);
       k += 1;
     }
+    crossing.clear();
+    for w : walkers {
+      crossing.push(w.at);
+    }
+    drive(&cars, &lanes, &crossing, dt);
   };
   let on_draw = fun(f32 alpha) {
     _ = alpha;
@@ -741,6 +799,20 @@ pub fun run_valley(ValleyOptions o) ValleyStats {
     }
     for w : walkers {
       w.draw(looks.data, r);
+    }
+    num painted = 0;
+    for car : cars {
+      draw_car(r, car_looks.get_ptr(painted % car_looks.len()), car, &lanes);
+      painted += 1;
+      // After dusk its headlamps light the road ahead.
+      if o.hour > 18.8 {
+        Mat4 at = car_place(car, &lanes);
+        r.point_light(
+          at.transform_point(vec3(0, 0.6, 5.5)),
+          vec3(9, 8.4, 7.2),
+          18
+        );
+      }
     }
     if shot >= 0 {
       // Bars to 2.39 to 1, a fade in and out at the trailer's ends, and

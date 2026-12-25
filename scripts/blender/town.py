@@ -259,8 +259,7 @@ def furnish(rng, layout):
         prop("modular_street_seating", (x0 + 52 if side > 0 else x0 + 96, side * (FRONT - 1.0), 0.15), yaw)
     for at, yaw in ROOF["units"]:
         prop("exterior_aircon_unit", at, yaw)
-    prop("covered_car", (x0 + 58, -(ROAD_HALF - 1.2), 0.0), 2.0)
-    prop("covered_car", (x0 + 101, ROAD_HALF - 1.2, 0.0), 181.0)
+
 
 
 def main():
