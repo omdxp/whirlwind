@@ -170,6 +170,14 @@ vec3 traced_light_twice(vec3 origin, vec3 dir, vec2 pixel) {
   return hit_light(hit, p, nrm, dir, dist, uv, texels, around);
 }
 
+// `c` brought down to no brighter than `most`: one ray a pixel that
+// happens on a lamp or a bright patch of sky would otherwise leave a
+// lone white dot no blend of frames can average out.
+vec3 ray_clamped(vec3 c, float most) {
+  float bright = max(c.r, max(c.g, c.b));
+  return bright > most ? c * (most / bright) : c;
+}
+
 // The light reflected toward the eye along `v` from `world`, with shading
 // normal `n`, geometric normal `geometric` and roughness `rough`, seen by
 // one ray this frame at `pixel`.
@@ -184,7 +192,9 @@ vec3 traced_reflection(vec3 world, vec3 geometric, vec3 n, vec3 v, float rough, 
       return sky_irradiance(n);
     }
   }
-  return traced_light_twice(off_surface(world, geometric), dir, pixel);
+  // A mirror keeps its bright reflections; the rougher a surface, the
+  // more a bright sample is noise rather than what it shows.
+  return ray_clamped(traced_light_twice(off_surface(world, geometric), dir, pixel), mix(24.0, 2.0, sqrt(rough)));
 }
 
 // The light arriving at `world` from all round, facing `n` with geometric
@@ -198,5 +208,5 @@ vec3 traced_diffuse(vec3 world, vec3 geometric, vec3 n, vec2 pixel) {
   if (dot(dir, geometric) <= 0.0) {
     dir = geometric;
   }
-  return traced_light(off_surface(world, geometric), dir);
+  return ray_clamped(traced_light(off_surface(world, geometric), dir), 3.0);
 }

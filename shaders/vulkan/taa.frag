@@ -114,6 +114,13 @@ void main() {
   }
   vec3 mean = sum / 9.0;
   vec3 spread = sqrt(max(sum2 / 9.0 - mean * mean, vec3(0.0))) * 1.25;
+  // A lone sample far brighter than those round it, a ray that happened
+  // on a highlight, is brought down to them, so it doesn't flash.
+  float bright = to_ycocg(now).x;
+  float ceiling = mean.x + spread.x * 1.6;
+  if (bright > ceiling && bright > 0.0) {
+    now *= ceiling / bright;
+  }
   lo = max(lo, mean - spread);
   hi = min(hi, mean + spread);
   // Where this pixel was last frame: as its motion says, for something
@@ -143,9 +150,21 @@ void main() {
   if (expected >= 0.0) {
     ivec2 hp = clamp(ivec2(was_uv * vec2(textureSize(history, 0))), ivec2(0), textureSize(history, 0) - 1);
     float then_depth = 1.0 - texelFetch(history, hp, 0).a;
+    // Judged against every depth round the pixel, so an edge the camera's
+    // nudge moves across from frame to frame keeps its history.
     float then_far = distance_at(then_depth);
-    float expected_far = distance_at(expected);
-    if (abs(then_far - expected_far) > expected_far * 0.03 + 0.02) {
+    float nearest = 1e9;
+    float farthest = 0.0;
+    for (int y = -1; y <= 1; y++) {
+      for (int x = -1; x <= 1; x++) {
+        ivec2 q = clamp(p + ivec2(x, y), ivec2(0), size - 1);
+        float around = distance_at(texelFetch(depth, q, 0).r);
+        nearest = min(nearest, around);
+        farthest = max(farthest, around);
+      }
+    }
+    float moved_by = abs(distance_at(expected) - distance_at(texelFetch(depth, p, 0).r));
+    if (then_far < nearest * 0.97 - 0.02 - moved_by || then_far > farthest * 1.03 + 0.02 + moved_by) {
       frag = vec4(now, kept);
       return;
     }

@@ -345,11 +345,16 @@ vec4 shade_surface(Surface s) {
   // Where rays are traced, what a surface reflects is what's there,
   // however rough: the sky's estimate below can't tell a street walled
   // off at its end from one open to the horizon.
-  vec3 env = traced_reflection(s.world, geometric, n, v, rough, s.pixel);
+  // Each ray is held to a few times the light the probes or sky already
+  // give here, whatever the hour: a ray far brighter than all round it,
+  // one that happened on a lamp, is noise no blend of frames can settle.
+  float typical = max(max(around.r, max(around.g, around.b)), 0.002);
+  vec3 env = ray_clamped(traced_reflection(s.world, geometric, n, v, rough, s.pixel),
+    typical * mix(40.0, 5.0, sqrt(rough)));
   if (frame.gi_grid.w != 0) {
     // What's really round this pixel: a ray a frame, the probes lighting
     // what it meets.
-    around = traced_diffuse(s.world, geometric, n, s.pixel);
+    around = ray_clamped(traced_diffuse(s.world, geometric, n, s.pixel), typical * 4.0);
   }
 #else
   // The sky without the sun's disk, whose light the sun's own specular
