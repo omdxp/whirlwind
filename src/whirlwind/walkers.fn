@@ -22,6 +22,12 @@ use std.c.mem;
 // each second.
 const f32 TURN_RATE = 2.4;
 const f32 SPEED_RATE = 1.2;
+// How far from a corner a walker starts swinging round it, and how much
+// room it leaves round people and things, in metres.
+const f32 CORNER = 3.5;
+const f32 PERSONAL_SPACE = 0.45;
+// How high a foot's lowest joint stands over the sole of its shoe.
+const f32 SOLE = 0.045;
 
 // A model walkers are drawn as: its clips named "Walk" and "Idle", and
 // the speed its walk covers ground at, in metres a second. With `motion`
@@ -109,6 +115,14 @@ pub compound RouteWalker {
   Vec3 at;
   f32 facing;
   f32 speed;
+  // Where its gaze has wandered, as a turn of the head off straight
+  // ahead, where it's wandering to, and seconds until it looks elsewhere.
+  f32 gaze;
+  f32 gaze_to;
+  f32 gaze_left;
+  // How far the body is lowered or raised so its lower foot meets the
+  // ground, eased from frame to frame.
+  f32 sole;
   // Joint matrices drawn this frame, one a joint.
   Mat4* joints;
   num joint_count;
@@ -166,6 +180,10 @@ pub fun route_walker_new(WalkerLook* looks, num look, Vec<Vec3>* route, num seed
     w.facing = atan2_f32(d.x(), d.z());
   }
   w.speed = 0;
+  w.gaze = 0;
+  w.gaze_to = 0;
+  w.gaze_left = 2;
+  w.sole = 0;
   w.joint_count = m.skeleton.parents.len();
   w.joints = malloc(max(w.joint_count, 1) * sizeof(Mat4));
   w.rng = rand_init(seed);
@@ -187,11 +205,13 @@ fun turn_between(f32 a, f32 b) f32 {
 
 impl RouteWalker {
   // Moves `dt` seconds on over ground as high as `ground` says, in a wind
-  // pushing `wind` metres a second squared.
-  pub step(WalkerLook* looks, f32 dt, closure(f32, f32) f32 ground, Vec3 wind) {
+  // pushing `wind` metres a second squared, keeping clear of `avoid`:
+  // each a spot to walk round, its radius in y, people as well as things.
+  pub step(WalkerLook* looks, f32 dt, closure(f32, f32) f32 ground, Vec3 wind, Vec<Vec3>* avoid) {
     WalkerLook look = looks[self.look];
     f32 pace = look.walk_speed;
     f32 want = 0;
+    f32 heading = self.facing;
     if self.route.len() > 1 {
       if self.waiting > 0 {
         self.waiting -= dt;
@@ -199,42 +219,56 @@ impl RouteWalker {
         Vec3 target = self.route.get(self.next);
         Vec3 flat = vec3(target.x() - self.at.x(), 0, target.z() - self.at.z());
         f32 left = flat.length();
-        if left < 0.4 {
+        if left < 0.6 {
           self.next = (self.next + 1) % self.route.len();
           if self.rng.chance(self.lingers as dec) {
             self.waiting = 1 + (self.rng.next_dec() as f32) * (self.linger_most - 1);
           }
         } else {
-          f32 heading = atan2_f32(flat.x(), flat.z());
+          // Aim at the corner, swinging toward the leg after it from a few
+          // metres out, so the corner's taken on a curve.
+          Vec3 after = self.route.get((self.next + 1) % self.route.len());
+          f32 swing = clamp(1 - left / CORNER, 0, 1);
+          Vec3 aim = target + (after - target).scale(swing * 0.5);
+          Vec3 toward = vec3(aim.x() - self.at.x(), 0, aim.z() - self.at.z()).normalize();
+          toward = (toward + self.keep_clear(avoid, toward)).normalize();
+          heading = atan2_f32(toward.x(), toward.z());
           f32 turn = turn_between(self.facing, heading);
-          f32 most = TURN_RATE * dt;
-          self.facing += clamp(turn, 0 - most, most);
           // Slower through a sharp turn, as people are.
-          want = pace * clamp(1 - abs(turn) / 2.2, 0.25, 1);
+          want = pace * clamp(1 - abs(turn) / 2.4, 0.35, 1);
         }
       }
     }
     f32 change = SPEED_RATE * dt;
     self.speed += clamp(want - self.speed, 0 - change, change);
+    f32 turn = turn_between(self.facing, heading);
+    f32 most = TURN_RATE * dt;
+    self.facing += clamp(turn, 0 - most, most);
     Vec3 forward = vec3(sin_f32(self.facing), 0, cos_f32(self.facing));
     Pose* pose = &self.animator.pose;
     if self.matched != nil {
-      // The matcher is steered toward the way the route goes; the body
-      // follows a velocity easing toward it, as a person's does.
-      Vec3 wanted = forward.scale(want);
-      f32 ease = 1 - exp((0 - dt / 0.22) as f64) as f32;
-      self.velocity = self.velocity + (wanted - self.velocity).scale(ease);
+      // The matcher is asked for the speed and heading the route wants,
+      // so it picks the capture's own steps for turning and slowing; the
+      // body then moves as the frame playing carries it, scaled to its
+      // legs, so its feet stay where they land.
+      Vec3 wanted = vec3(sin_f32(heading), 0, cos_f32(heading)).scale(want);
       self.matched.step(
         dt,
         Steering{
           velocity = self.velocity,
           wanted = wanted,
           facing = self.facing,
-          wanted_facing = self.facing
+          wanted_facing = heading
         }
       );
+      Vec3 carried = self.matched.playing_velocity().scale(look.retarget.scale);
+      Quat facing_turn = quat_axis_angle(vec3(0, 1, 0), self.facing);
+      Vec3 moving = facing_turn.rotate(carried);
+      // A little of the route's own pull keeps it on its line.
+      self.velocity = moving + (wanted - moving).scale(0.2);
       look.retarget.apply(&self.matched.pose, &self.body);
       pose = &self.body;
+      self.glance(look.model, dt);
       self.at = self.at + self.velocity.scale(dt);
     } else {
       self.at = self.at + forward.scale(self.speed * dt);
@@ -242,15 +276,109 @@ impl RouteWalker {
       self.animator.update(dt);
     }
     self.at = vec3(self.at.x(), ground(self.at.x(), self.at.z()), self.at.z());
+    if self.matched != nil {
+      self.ground_feet(look.model, dt);
+    }
     Mat4 place = self.placed();
     self.springs.step(look.model, pose, place, dt, wind);
     pose_skin(&look.model.skeleton, pose, self.joints);
   }
 
+  // Which way to lean off `toward` to keep clear of what's in `avoid`
+  // close ahead: away from each, harder the nearer it is.
+  keep_clear(Vec<Vec3>* avoid, Vec3 toward) Vec3 {
+    Vec3 push = vec3(0, 0, 0);
+    for o : *avoid {
+      Vec3 off = vec3(self.at.x() - o.x(), 0, self.at.z() - o.z());
+      f32 d = off.length();
+      f32 reach = o.y() + PERSONAL_SPACE;
+      // Itself, or something behind it, it leaves be.
+      if d < 0.05 || d > reach + 1.2 || off.dot(toward) > 0.3 * d {
+        continue;
+      }
+      f32 near = clamp(1 - (d - o.y()) / (reach + 1.2 - o.y()), 0, 1);
+      // Round it on the side it's already on, not through it.
+      Vec3 side = vec3(toward.z(), 0, 0 - toward.x());
+      f32 which = off.dot(side) >= 0 ? 1 : -1;
+      push = push + side.scale(which * near * near * 1.6) + off.scale(near * 0.4 / d);
+    }
+    ret push;
+  }
+
+  // Turns the head and neck now and then toward something to look at,
+  // easing there and back, after its pose is set.
+  glance(Model* m, f32 dt) {
+    self.gaze_left -= dt;
+    if self.gaze_left <= 0 {
+      f32 r = self.rng.next_dec() as f32;
+      // Mostly straight ahead; now and then a look aside.
+      self.gaze_to = r < 0.5 ? 0 : (r - 0.75) * 2.2;
+      self.gaze_left = 1.5 + (self.rng.next_dec() as f32) * 4;
+    }
+    f32 ease = 1 - exp((0 - dt / 0.35) as f64) as f32;
+    self.gaze += (self.gaze_to - self.gaze) * ease;
+    self.turn_joint(m, "neck_01", self.gaze * 0.4);
+    self.turn_joint(m, "head", self.gaze * 0.6);
+  }
+
+  // Turns joint `name` of the body `angle` radians about the body's up.
+  turn_joint(Model* m, str name, f32 angle) {
+    num j = m.find_joint(name);
+    if j < 0 {
+      ret;
+    }
+    JointPose local = self.body.joints.get(j);
+    Quat up_turn = quat_axis_angle(vec3(0, 1, 0), angle);
+    Quat frame = self.frame_of(m, j);
+    local.r = (frame.conjugate() * up_turn * frame * local.r).normalize();
+    self.body.joints.set(j, local);
+  }
+
+  // The turn joint `j`'s parent has in the model's space, as posed.
+  frame_of(Model* m, num j) Quat {
+    num n = m.skeleton.parents.len();
+    Mat4* w = malloc(max(n, 1) * sizeof(Mat4));
+    defer free(w);
+    pose_world(&m.skeleton, &self.body, w);
+    num p = m.skeleton.parents.get(j);
+    if p < 0 {
+      ret quat_identity();
+    }
+    Vec3 o = w[p].transform_point(vec3(0, 0, 0));
+    Vec3 x = (w[p].transform_point(vec3(1, 0, 0)) - o).normalize();
+    Vec3 y = (w[p].transform_point(vec3(0, 1, 0)) - o).normalize();
+    Vec3 z = x.cross(y).normalize();
+    ret quat_from_axes(x, z.cross(x), z);
+  }
+
+  // Lowers or raises the body so the lower of its feet, at heel or ball,
+  // rests on the ground, as the capture's own hips height needn't put it.
+  ground_feet(Model* m, f32 dt) {
+    num n = m.skeleton.parents.len();
+    Mat4* w = malloc(max(n, 1) * sizeof(Mat4));
+    defer free(w);
+    pose_world(&m.skeleton, &self.body, w);
+    f32 lowest = 1000000;
+    for name : ["foot_l", "foot_r", "ball_l", "ball_r"] {
+      num j = m.find_joint(name);
+      if j >= 0 {
+        lowest = min(lowest, w[j].transform_point(vec3(0, 0, 0)).y());
+      }
+    }
+    if lowest > 100000 {
+      ret;
+    }
+    f32 want = SOLE - lowest;
+    f32 ease = 1 - exp((0 - dt / 0.08) as f64) as f32;
+    self.sole += (want - self.sole) * ease;
+  }
+
   // Where the model stands and which way it faces: models face +z as
-  // exported, turned about y to face along `facing`.
+  // exported, turned about y to face along `facing`, its feet on the
+  // ground.
   pub placed() Mat4 {
-    ret mat4_trs(self.at, quat_axis_angle(vec3(0, 1, 0), self.facing), vec3_splat(1));
+    Vec3 at = self.at + vec3(0, self.sole, 0);
+    ret mat4_trs(at, quat_axis_angle(vec3(0, 1, 0), self.facing), vec3_splat(1));
   }
 
   // Queues the walker through `r`.

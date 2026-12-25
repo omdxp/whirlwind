@@ -579,6 +579,29 @@ pub fun run_valley(ValleyOptions o) ValleyStats {
   MeshData bead_data = mesh_sphere(0.07, 8, 10);
   defer bead_data.free();
   MeshId bead = r.upload_mesh(&bead_data).unwrap();
+  // What people step round on the pavements: lamps, trees, hydrants, bins,
+  // boxes and benches, each with the room it takes.
+  Vec<Vec3> fixed;
+  fixed.init(64);
+  defer fixed.free();
+  for pr : layout.props {
+    f32 room = 0;
+    if contains(pr.model, "street_lamp") || contains(pr.model, "fire_hydrant") {
+      room = 0.3;
+    } elif contains(pr.model, "street_a") || contains(pr.model, "street_b") {
+      room = 0.75;
+    } elif contains(pr.model, "trash_can") || contains(pr.model, "utility_box") {
+      room = 0.55;
+    } elif contains(pr.model, "street_seating") {
+      room = 1.2;
+    }
+    if room > 0 {
+      fixed.push(vec3(pr.at.x(), room, pr.at.z()));
+    }
+  }
+  Vec<Vec3> avoid;
+  avoid.init(96);
+  defer avoid.free();
   Vec<RouteWalker> walkers;
   walkers.init(plans.len());
   defer walkers.free();
@@ -619,19 +642,27 @@ pub fun run_valley(ValleyOptions o) ValleyStats {
   Vec3 ahead = (o.at - o.eye).normalize();
   Cam3D cam = cam3d(o.eye, atan2_f32(ahead.x(), 0 - ahead.z()), asin_f32(ahead.y()));
   f32 seconds = 0;
+  // The street's levels: its pavements stand a kerb's height over the
+  // road between them, along the town; the road runs on level beyond.
   let flat = fun(f32 x, f32 z) f32 {
-    _ = x;
-    _ = z;
-    ret 0.14;
+    if x > -66 && x < 66 && abs(z) > 3.4 && abs(z) < 7.0 {
+      ret 0.15;
+    }
+    ret 0;
   };
   let on_step = fun(f32 dt) {
     seconds += dt;
     // A breeze that rises and falls.
     f32 gust = 0.6 + 0.5 * sin_f32(seconds * 0.7) + 0.3 * sin_f32(seconds * 2.3);
     Vec3 wind = vec3(1.2, 0, 0.5).scale(gust);
+    avoid.clear();
+    avoid.push_many(fixed.data, fixed.len());
+    for w : walkers {
+      avoid.push(vec3(w.at.x(), 0.3, w.at.z()));
+    }
     num k = 0;
     for k < walkers.len() {
-      walkers.get_ptr(k).step(looks.data, dt, flat, wind);
+      walkers.get_ptr(k).step(looks.data, dt, flat, wind, &avoid);
       k += 1;
     }
   };
@@ -642,8 +673,8 @@ pub fun run_valley(ValleyOptions o) ValleyStats {
       RouteWalker* w = walkers.get_ptr(o.follow);
       Vec3 forward = vec3(sin_f32(w.facing), 0, cos_f32(w.facing));
       Vec3 side = vec3(forward.z(), 0, 0 - forward.x());
-      Vec3 middle = w.at + vec3(0, 1.15, 0);
-      Vec3 eye = middle + side.scale(2.4) + forward.scale(0.8) + vec3(0, 0.1, 0);
+      Vec3 middle = w.at + vec3(0, 0.95, 0);
+      Vec3 eye = middle + side.scale(3.4) + forward.scale(0.6) + vec3(0, 0.1, 0);
       Vec3 look = (middle - eye).normalize();
       cam = cam3d(eye, atan2_f32(look.x(), 0 - look.z()), asin_f32(look.y()));
     }
