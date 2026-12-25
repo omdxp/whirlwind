@@ -361,21 +361,24 @@ impl Model {
     ret n;
   }
 
-  // Cuts the model into virtual parts, one a material, its meshes placed
-  // as its parts place them, when it has `VIRTUAL_TRIANGLES` or more, is
-  // neither skinned nor shaped, and its materials are plainly
-  // metallic-roughness with no emission texture and nothing cut by alpha,
-  // as virtual meshes' textures hold them; leaves it no plain parts.
-  // Whether it did.
-  pub virtualize() flag {
-    if self.skeleton.parents.len() > 0 || self.shapes.len() > 0 ||
-      self.triangle_count() < VIRTUAL_TRIANGLES {
-      ret false;
+  // Whether material `material` (-1 for none) can be drawn through
+  // virtualized geometry: plainly metallic-roughness with no emission
+  // texture and nothing cut by alpha, as virtual meshes' textures hold them.
+  virtual_material(num material) flag {
+    if material < 0 {
+      ret true;
     }
-    for mat : self.materials {
-      if mat.look != .Plain || mat.emissive_texture >= 0 || mat.alpha_cutoff > 0 {
-        ret false;
-      }
+    ModelMaterial mat = self.materials.get(material);
+    ret mat.look == .Plain && mat.emissive_texture < 0 && mat.alpha_cutoff <= 0;
+  }
+
+  // Merges its parts into one a material, each part's mesh placed as the
+  // part places it, so it's drawn as few times as it has materials; when
+  // it's neither skinned nor shaped, whose meshes must stay as they are.
+  // Whether it merged any.
+  pub merge_parts() flag {
+    if self.skeleton.parents.len() > 0 || self.shapes.len() > 0 {
+      ret false;
     }
     Vec<num> used;
     used.init(4);
@@ -385,27 +388,103 @@ impl Model {
         used.push(part.material);
       }
     }
-    for material : used {
+    if used.len() == self.parts.len() {
+      ret false;
+    }
+    self.merge_by_material(&used);
+    ret true;
+  }
+
+  // Makes the model one part a material in `used`, its meshes placed in it.
+  merge_by_material(Vec<num>* used) {
+    Vec<MeshData> merged_meshes;
+    merged_meshes.init(used.len());
+    Vec<ModelPart> merged_parts;
+    merged_parts.init(used.len());
+    for material : *used {
       MeshData merged = mesh_new();
       for part : self.parts {
         if part.material == material {
           merged.append(self.meshes.get_ptr(part.mesh), part.world);
         }
       }
-      VirtualMesh vm = virtual_mesh(&merged);
-      VirtualPages* pages = malloc(sizeof(VirtualPages));
-      *pages = virtual_pages(&vm, &merged);
-      VirtualPart v = VirtualPart{material = material, pages = pages};
-      merged.bounds(&v.lo, &v.hi);
-      vm.free();
-      merged.free();
-      self.virtuals.push(v);
+      merged_parts.push(
+        ModelPart{mesh = merged_meshes.len(), material = material, world = mat4_identity()}
+      );
+      merged_meshes.push(merged);
     }
     for m : self.meshes {
       m.free();
     }
-    self.meshes.clear();
-    self.parts.clear();
+    self.meshes.free();
+    self.parts.free();
+    self.meshes = merged_meshes;
+    self.parts = merged_parts;
+  }
+
+  // Cuts the model into virtual parts, one a material, its meshes placed
+  // as its parts place them, when it has `VIRTUAL_TRIANGLES` or more and
+  // is neither skinned nor shaped. Parts whose material virtual meshes
+  // can't show stay plain, merged into one part a material so they're
+  // drawn as few times as there are such materials. Whether any part
+  // was cut.
+  pub virtualize() flag {
+    ret self.virtualize_from(VIRTUAL_TRIANGLES);
+  }
+
+  // `virtualize` for a model with `triangles` or more: fewer is worth it
+  // for one placed many times, each copy culled and simplified on the GPU.
+  pub virtualize_from(num triangles) flag {
+    if self.skeleton.parents.len() > 0 || self.shapes.len() > 0 ||
+      self.triangle_count() < triangles {
+      ret false;
+    }
+    Vec<num> used;
+    used.init(4);
+    defer used.free();
+    flag any = false;
+    for part : self.parts {
+      if !used.contains(part.material) {
+        used.push(part.material);
+        any = any || self.virtual_material(part.material);
+      }
+    }
+    if !any {
+      ret false;
+    }
+    self.merge_by_material(&used);
+    // Each part is one material's whole now: those virtual meshes can show
+    // are cut, the rest kept as they are.
+    Vec<MeshData> kept;
+    kept.init(4);
+    Vec<ModelPart> kept_parts;
+    kept_parts.init(4);
+    num i = 0;
+    for i < self.parts.len() {
+      ModelPart part = self.parts.get(i);
+      MeshData* mesh = self.meshes.get_ptr(part.mesh);
+      if !self.virtual_material(part.material) {
+        kept_parts.push(
+          ModelPart{mesh = kept.len(), material = part.material, world = mat4_identity()}
+        );
+        kept.push(*mesh);
+        i += 1;
+        continue;
+      }
+      VirtualMesh vm = virtual_mesh(mesh);
+      VirtualPages* pages = malloc(sizeof(VirtualPages));
+      *pages = virtual_pages(&vm, mesh);
+      VirtualPart v = VirtualPart{material = part.material, pages = pages};
+      mesh.bounds(&v.lo, &v.hi);
+      vm.free();
+      mesh.free();
+      self.virtuals.push(v);
+      i += 1;
+    }
+    self.meshes.free();
+    self.parts.free();
+    self.meshes = kept;
+    self.parts = kept_parts;
     ret true;
   }
 
@@ -969,6 +1048,41 @@ test "a small model, or one whose material virtual meshes can't hold, stays as i
   cloth.materials.push(mat);
   cloth.parts.push(ModelPart{mesh = 0, material = 0, world = mat4_identity()});
   assert !cloth.virtualize() && cloth.parts.len() == 1, "expected cloth kept plain";
+}
+
+test "a large model's plain material is cut into virtual parts, the rest merged a part a material" {
+  Model m = model_new();
+  defer m.free();
+  m.meshes.push(mesh_sphere(1, 160, 240));
+  m.meshes.push(mesh_cube(1));
+  m.materials.push(default_material());
+  ModelMaterial glass = default_material();
+  glass.look = .Window;
+  m.materials.push(glass);
+  m.parts.push(ModelPart{mesh = 0, material = 0, world = mat4_identity()});
+  m.parts.push(ModelPart{mesh = 1, material = 1, world = mat4_translation(vec3(3, 0, 0))});
+  m.parts.push(ModelPart{mesh = 1, material = 1, world = mat4_translation(vec3(-3, 0, 0))});
+  MeshData probe = mesh_cube(1);
+  num glass_triangles = probe.indices.len() / 3 * 2;
+  probe.free();
+  assert m.virtualize(), "expected the plain sphere cut";
+  assert m.virtuals.len() == 1 && m.virtuals.get(0).material == 0, "expected one virtual part, the plain one";
+  assert m.parts.len() == 1 && m.parts.get(0).material == 1, "expected the windows kept as one part";
+  assert m.meshes.get(m.parts.get(0).mesh).indices.len() / 3 == glass_triangles, "expected both windows in it";
+}
+
+test "parts sharing a material merge into one, placed as they were" {
+  Model m = model_new();
+  defer m.free();
+  m.meshes.push(mesh_cube(1));
+  m.parts.push(ModelPart{mesh = 0, material = -1, world = mat4_translation(vec3(4, 0, 0))});
+  m.parts.push(ModelPart{mesh = 0, material = -1, world = mat4_translation(vec3(-4, 0, 0))});
+  assert m.merge_parts() && m.parts.len() == 1 && m.meshes.len() == 1, "expected one part";
+  Vec3 lo = vec3_splat(0);
+  Vec3 hi = vec3_splat(0);
+  m.bounds(&lo, &hi);
+  assert abs(lo.x() + 4.5) < 0.01 && abs(hi.x() - 4.5) < 0.01, "expected both cubes where they stood";
+  assert !m.merge_parts(), "expected nothing left to merge";
 }
 
 test "a file that isn't a cooked model is refused" {
