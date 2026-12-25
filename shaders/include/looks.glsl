@@ -15,6 +15,7 @@ const float LOOK_CLOTH = 3.0;
 const float LOOK_SKIN = 4.0;
 const float LOOK_HAIR = 5.0;
 const float LOOK_EYE = 6.0;
+const float LOOK_WINDOW = 7.0;
 
 bool look_is(float kind, float look) {
   return abs(kind - look) < 0.5;

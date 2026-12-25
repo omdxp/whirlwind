@@ -190,7 +190,7 @@ def building(kit, place, body, rng, x0, columns, side):
     # The body behind; a flat tar roof inside parapets on the other three
     # sides, a chimney stack or two, and the odd air conditioner.
     depth = rng.uniform(11.0, 16.0)
-    ya, yb = sorted((y + side * 0.05, y + side * depth))
+    ya, yb = sorted((y + side * 0.5, y + side * depth))
     box(body, (x0, ya, 0.0), (x0 + width, yb, top - 0.2), kit.plaster, 0.33)
     box(body, (x0 + 0.3, ya + 0.3, top - 0.2), (x0 + width - 0.3, yb - 0.3, top), ROOF["tar"], 0.5)
     for (a0, a1, b0, b1) in ((x0, x0 + 0.3, ya, yb), (x0 + width - 0.3, x0 + width, ya, yb),
@@ -307,7 +307,7 @@ def main():
             box(pits, (tx - 0.75, ty + o - 0.02, 0.13), (tx + 0.75, ty + o + 0.02, 0.155), iron)
             box(pits, (tx + o - 0.02, ty - 0.75, 0.13), (tx + o + 0.02, ty + 0.75, 0.155), iron)
     grates = pits.build("pits")
-    common.export(os.path.join(out_dir, "town.glb"), [("glass", "opaque")], [ground, bodies, grates] + place.objects)
+    common.export(os.path.join(out_dir, "town.glb"), [("glass", "window")], [ground, bodies, grates] + place.objects)
     lines = []
     for model, at, yaw, scale in layout["props"]:
         lines += ["[[prop]]", 'model = "%s"' % model, "at = [%s, %s, %s]" % at,

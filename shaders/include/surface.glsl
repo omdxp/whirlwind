@@ -88,6 +88,7 @@ struct Surface {
 const float PI = 3.14159265;
 
 #include "looks.glsl"
+#include "interior.glsl"
 
 // The directions the texture coordinates' u and v run across `s` in the
 // world, about normal `n`, from how both change across the screen.
@@ -401,6 +402,12 @@ vec4 shade_surface(Surface s) {
     direct += point_light(lights[cluster_lights[cluster * CLUSTER_LIGHTS + i]], s.world, n, v, m);
   }
   vec3 emitted = look_is(kind, LOOK_WATER) ? vec3(0.0) : SURFACE_SAMPLE_2D(emissive_tex, s).rgb * s.emissive.rgb;
+  // A window shows the room behind it through what its glass doesn't
+  // reflect.
+  if (look_is(kind, LOOK_WINDOW)) {
+    float through = 1.0 - (reflected_share.r + reflected_share.g + reflected_share.b) / 3.0;
+    emitted += room_seen(s.world, geometric, -v, s.look) * through;
+  }
   vec3 light = direct + ambient + emitted;
   // Fog drawn through a volume afterwards is left to that.
   return vec4(frame.fog.z > 0.5 ? light : fogged(light, s.world), base.a);
