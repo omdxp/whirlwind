@@ -608,12 +608,13 @@ pub fun run_valley(ValleyOptions o) ValleyStats {
   Vec<Retarget> retargets;
   retargets.init(len(PEOPLE));
   defer retargets.free();
-  // The performer standing, from the idle capture's first frame, which
-  // the retargeting is calibrated against.
+  // The performer standing at rest, from the idle capture, which the
+  // retargeting is calibrated against.
   Capture* idle = motion.captures.get_ptr(6);
   Pose stance = pose_rest(&idle.skeleton);
   defer stance.free();
-  clip_sample(&idle.clip, &idle.skeleton, 0, &stance);
+  f32 at_rest = (most_at_rest(idle, 1800) as f32) * idle.frame_time;
+  clip_sample(&idle.clip, &idle.skeleton, at_rest, &stance);
   i = 0;
   for i < len(PEOPLE) {
     retargets.push(
@@ -773,7 +774,9 @@ pub fun run_valley(ValleyOptions o) ValleyStats {
   // The river heard from a few places along its banks near the bridge.
   for p : course {
     if abs(p.z()) < 60 && ((p.z() as num) % 24 == 0 || abs(p.z()) < 5) {
-      _ = au.hold(river_sound, 0.9, p.x(), p.y(), p.z(), 7);
+      num water = au.hold(river_sound, 0.9, p.x(), p.y(), p.z(), 5);
+      // Heard by the water and soon lost beyond its banks.
+      au.falloff(water, 3.5);
     }
   }
   Vec<num> engines;
@@ -867,9 +870,29 @@ pub fun run_valley(ValleyOptions o) ValleyStats {
     for w : walkers {
       avoid.push(vec3(w.at.x(), 0.3, w.at.z()));
     }
+    // Cars are solid to walk round, along their length.
+    for car : cars {
+      Mat4 at = car_place(car, &lanes);
+      for along : [-1.6, 0, 1.6] {
+        Vec3 p = at.transform_point(vec3(0, 0, along));
+        avoid.push(vec3(p.x(), 1.1, p.z()));
+      }
+    }
     num k = 0;
     for k < walkers.len() {
-      walkers.get_ptr(k).step(looks.data, dt, flat, wind, &avoid);
+      RouteWalker* w = walkers.get_ptr(k);
+      // A walker about to step off the kerb waits while a car comes.
+      if abs(w.at.z()) > 3.4 && abs(w.at.z()) < 4.6 && w.waiting <= 0 {
+        Vec3 heading = vec3(sin_f32(w.facing), 0, cos_f32(w.facing));
+        flag stepping = heading.z() * w.at.z() < -0.3;
+        for car : cars {
+          Vec3 p = car_place(car, &lanes).transform_point(vec3(0, 0, 0));
+          if stepping && abs(p.x() - w.at.x()) < 22 && car.speed > 0.5 {
+            w.waiting = 0.6;
+          }
+        }
+      }
+      w.step(looks.data, dt, flat, wind, &avoid);
       k += 1;
     }
     crossing.clear();
