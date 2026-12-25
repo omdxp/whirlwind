@@ -1,0 +1,350 @@
+// Secondary motion: hair, tails and whatever else hangs from an animated
+// joint, following it by physics rather than by clips. Each joint named
+// with a chain's prefix whose parent is one too is a point mass, pulled
+// down by gravity and pushed by the wind, carried along by how it moved
+// last step, drawn back toward where the animation holds it, kept its
+// length from its parent and outside the spheres colliders put round the
+// body; the joints above are then turned to point at where their
+// children went, so the mesh bends with them.
+
+use vmath;
+use model;
+use animation;
+use std.vec;
+use std.math;
+use std.string;
+use std.c.mem;
+
+// A sphere a joint carries, `offset` from it in its own frame, that
+// chains stay outside of.
+pub compound SpringCollider {
+  num joint;
+  Vec3 offset;
+  f32 radius;
+}
+
+// How chains move. `stiffness` is how much of the way back to its
+// animated place a point goes in a sixtieth of a second, 0 to 1;
+// `damping` how much of its speed it loses in that time; `gravity` in
+// metres a second squared, downward.
+pub compound SpringSettings {
+  f32 stiffness;
+  f32 damping;
+  f32 gravity;
+}
+
+// What suits hair: heavy enough to swing and settle, stiff enough to keep
+// its style.
+pub fun spring_settings() SpringSettings {
+  ret SpringSettings{stiffness = 0.06, damping = 0.12, gravity = 9.8};
+}
+
+pub compound Springs {
+  SpringSettings settings;
+  // The joints that are point masses, parents before children, each
+  // with its rest distance from its parent, and where it is now and was
+  // a step ago, in the world.
+  Vec<num> points;
+  Vec<f32> lengths;
+  Vec<Vec3> now;
+  Vec<Vec3> before;
+  // The joints turned to follow them: each with a point mass among its
+  // children, parents before children, and the child it points at.
+  Vec<num> benders;
+  Vec<num> aims;
+  Vec<SpringCollider> colliders;
+  flag started;
+}
+
+// Whether joint `j` of `m` belongs to a chain, its name starting `prefix`.
+fun in_chain(Model* m, num j, str prefix) flag {
+  ret j >= 0 && j < m.joint_names.len() && starts_with(m.joint_names.get(j), prefix);
+}
+
+// Joints of `m`'s skeleton in an order where every parent comes before
+// its children.
+fun parents_first(Skeleton* s) Vec<num> {
+  num n = s.parents.len();
+  Vec<num> order;
+  order.init(n);
+  flag* placed = malloc(n * sizeof(flag));
+  defer free(placed);
+  memset(placed, 0, n * sizeof(flag));
+  num rounds = 0;
+  for order.len() < n && rounds <= n {
+    num j = 0;
+    for j < n {
+      num parent = s.parents.get(j);
+      if !placed[j] && (parent < 0 || placed[parent]) {
+        placed[j] = true;
+        order.push(j);
+      }
+      j += 1;
+    }
+    rounds += 1;
+  }
+  ret order;
+}
+
+// The chains of `m` whose joints are named starting `prefix`, as "hair"
+// finds `hair_0`, `hair_1` and so on, moving by `settings`. With no such
+// joints there's nothing to move, and `step` leaves poses as they are.
+pub fun springs_new(Model* m, str prefix, SpringSettings settings) Springs {
+  Springs sp;
+  sp.settings = settings;
+  sp.points.init(8);
+  sp.lengths.init(8);
+  sp.now.init(8);
+  sp.before.init(8);
+  sp.benders.init(8);
+  sp.aims.init(8);
+  sp.colliders.init(4);
+  sp.started = false;
+  Skeleton* s = &m.skeleton;
+  Vec<num> order = parents_first(s);
+  defer order.free();
+  for j : order {
+    num parent = s.parents.get(j);
+    if in_chain(m, j, prefix) && in_chain(m, parent, prefix) {
+      sp.points.push(j);
+      sp.lengths.push(s.rest.get(j).t.length());
+      sp.now.push(vec3(0, 0, 0));
+      sp.before.push(vec3(0, 0, 0));
+      if !sp.benders.contains(parent) {
+        sp.benders.push(parent);
+        sp.aims.push(j);
+      }
+    }
+  }
+  ret sp;
+}
+
+impl Springs {
+  // Whether there's anything to move.
+  pub any() flag {
+    ret self.points.len() > 0;
+  }
+
+  // Keeps chains outside a sphere of `radius` metres round joint `joint`,
+  // `offset` from it in its own frame; a joint the model doesn't have
+  // keeps nothing out.
+  pub collide(Model* m, str joint, Vec3 offset, f32 radius) {
+    num j = m.find_joint(joint);
+    if j >= 0 {
+      self.colliders.push(SpringCollider{joint = j, offset = offset, radius = radius});
+    }
+  }
+
+  // Moves the chains `dt` seconds on for the model placed by `place`,
+  // posed by `pose`, in a wind blowing `wind` metres a second squared,
+  // and turns `pose`'s joints above them to follow. The first step puts
+  // every point where the animation holds it.
+  pub step(Model* m, Pose* pose, Mat4 place, f32 dt, Vec3 wind) {
+    if !self.any() || dt <= 0 {
+      ret;
+    }
+    Skeleton* s = &m.skeleton;
+    num n = s.parents.len();
+    Mat4* world = malloc(n * sizeof(Mat4));
+    defer free(world);
+    pose_world(s, pose, world);
+    num j = 0;
+    for j < n {
+      world[j] = place * world[j];
+      j += 1;
+    }
+    // Rates for a sixtieth of a second, made right for this step's length.
+    f32 frames = dt * 60;
+    f32 pull = 1 - pow_f32(1 - clamp(self.settings.stiffness, 0, 1), frames);
+    f32 keep = pow_f32(1 - clamp(self.settings.damping, 0, 1), frames);
+    Vec3 accel = vec3(0, 0 - self.settings.gravity, 0) + wind;
+    num i = 0;
+    for i < self.points.len() {
+      num p = self.points.get(i);
+      Vec3 held = position(world[p]);
+      if !self.started {
+        self.now.set(i, held);
+        self.before.set(i, held);
+      }
+      Vec3 at = self.now.get(i);
+      Vec3 moved = (at - self.before.get(i)).scale(keep);
+      self.before.set(i, at);
+      at = at + moved + accel.scale(dt * dt);
+      at = at + (held - at).scale(pull);
+      self.now.set(i, at);
+      i += 1;
+    }
+    self.started = true;
+    // Lengths, then colliders, settled twice so a chain pushed out of the
+    // body keeps its length as near as it can.
+    num round = 0;
+    for round < 2 {
+      i = 0;
+      for i < self.points.len() {
+        num p = self.points.get(i);
+        Vec3 anchor = self.anchor(s.parents.get(p), world);
+        Vec3 at = self.now.get(i);
+        Vec3 along = at - anchor;
+        f32 d = along.length();
+        if d > 0.000001 {
+          at = anchor + along.scale(self.lengths.get(i) / d);
+        }
+        for c : self.colliders {
+          Vec3 centre = world[c.joint].transform_point(c.offset);
+          Vec3 out = at - centre;
+          f32 away = out.length();
+          if away < c.radius && away > 0.000001 {
+            at = centre + out.scale(c.radius / away);
+          }
+        }
+        self.now.set(i, at);
+        i += 1;
+      }
+      round += 1;
+    }
+    self.bend(m, pose, place);
+  }
+
+  // Where joint `j` is: its point mass's place when it is one, where the
+  // animation holds it otherwise.
+  anchor(num j, Mat4* world) Vec3 {
+    num i = self.points.index_of(j);
+    ret i >= 0 ? self.now.get(i) : position(world[j]);
+  }
+
+  // Turns each bender so the child it aims at points where that child's
+  // point mass is, parents first, each seeing its parent turned already.
+  bend(Model* m, Pose* pose, Mat4 place) {
+    Skeleton* s = &m.skeleton;
+    num b = 0;
+    for b < self.benders.len() {
+      num joint = self.benders.get(b);
+      num parent = s.parents.get(joint);
+      Mat4 above = parent < 0 ? place * s.base : self.world_of(s, pose, place, parent);
+      JointPose local = pose.joints.get(joint);
+      Mat4 placed = above * mat4_trs(local.t, local.r, local.s);
+      Vec3 head = position(placed);
+      JointPose child = pose.joints.get(self.aims.get(b));
+      Vec3 now_toward = placed.transform_point(child.t) - head;
+      Vec3 want = self.now.get(self.points.index_of(self.aims.get(b))) - head;
+      if now_toward.length() > 0.000001 && want.length() > 0.000001 {
+        // The turn taken into the parent's frame, where the joint's own
+        // rotation lives.
+        Quat turn = quat_from_to(now_toward, want);
+        Quat parent_rot = rotation_of(above);
+        Quat in_parent = parent_rot.conjugate() * turn * parent_rot;
+        local.r = (in_parent * local.r).normalize();
+        pose.joints.set(joint, local);
+      }
+      b += 1;
+    }
+  }
+
+  // Joint `j`'s place in the world for `pose` as it stands.
+  world_of(Skeleton* s, Pose* pose, Mat4 place, num j) Mat4 {
+    num n = s.parents.len();
+    Mat4* world = malloc(n * sizeof(Mat4));
+    defer free(world);
+    pose_world(s, pose, world);
+    ret place * world[j];
+  }
+
+  pub free() {
+    self.points.free();
+    self.lengths.free();
+    self.now.free();
+    self.before.free();
+    self.benders.free();
+    self.aims.free();
+    self.colliders.free();
+  }
+}
+
+// Where matrix `m` puts the origin.
+fun position(Mat4 m) Vec3 {
+  ret m.transform_point(vec3(0, 0, 0));
+}
+
+// The rotation in matrix `m`, its scale taken out.
+fun rotation_of(Mat4 m) Quat {
+  Vec3 o = position(m);
+  Vec3 x = (m.transform_point(vec3(1, 0, 0)) - o).normalize();
+  Vec3 y = (m.transform_point(vec3(0, 1, 0)) - o).normalize();
+  Vec3 z = x.cross(y).normalize();
+  ret quat_from_axes(x, z.cross(x), z);
+}
+
+test "a chain at rest hangs where its animation holds it, and swings when its anchor moves" {
+  Model m = model_new();
+  defer m.free();
+  // A head, and two hair joints hanging below it, 10 cm apart.
+  m.skeleton.parents.push(-1);
+  m.skeleton.parents.push(0);
+  m.skeleton.parents.push(1);
+  m.skeleton.parents.push(2);
+  m.skeleton.rest.push(joint_pose_identity());
+  JointPose down = joint_pose_identity();
+  down.t = vec3(0, -0.1, 0);
+  m.skeleton.rest.push(down);
+  m.skeleton.rest.push(down);
+  m.skeleton.rest.push(down);
+  num i = 0;
+  for i < 4 {
+    m.skeleton.inverse_bind.push(mat4_identity());
+    i += 1;
+  }
+  for name : ["head", "hair_0", "hair_1", "hair_2"] {
+    m.joint_names.push(substr(name, 0, len(name)));
+  }
+  Springs sp = springs_new(&m, "hair", spring_settings());
+  defer sp.free();
+  assert sp.points.len() == 2 && sp.benders.len() == 2, "expected two point masses below the chain's root";
+  Pose pose = pose_rest(&m.skeleton);
+  defer pose.free();
+  sp.step(&m, &pose, mat4_identity(), 1.0 / 60, vec3(0, 0, 0));
+  Vec3 tip = sp.now.get(1);
+  assert abs(tip.y() + 0.3) < 0.001 && abs(tip.x()) < 0.001, "expected the tip where it hangs";
+  // The head darts a metre along x; the hair trails behind it.
+  sp.step(&m, &pose, mat4_translation(vec3(1, 0, 0)), 1.0 / 60, vec3(0, 0, 0));
+  Vec3 trailing = sp.now.get(1);
+  assert trailing.x() < 0.9, "expected the tip to trail its moving head";
+  assert abs((trailing - sp.now.get(0)).length() - 0.1) < 0.001, "expected the chain to keep its length";
+  // A joint above was turned to point at where its child went.
+  JointPose turned = pose.joints.get(1);
+  assert abs(turned.r.v[3]) < 0.99999, "expected the chain's root turned";
+}
+
+test "a collider keeps a chain out of the body" {
+  Model m = model_new();
+  defer m.free();
+  m.skeleton.parents.push(-1);
+  m.skeleton.parents.push(0);
+  m.skeleton.parents.push(1);
+  m.skeleton.rest.push(joint_pose_identity());
+  JointPose down = joint_pose_identity();
+  down.t = vec3(0, -0.2, 0);
+  m.skeleton.rest.push(joint_pose_identity());
+  m.skeleton.rest.push(down);
+  num i = 0;
+  for i < 3 {
+    m.skeleton.inverse_bind.push(mat4_identity());
+    i += 1;
+  }
+  for name : ["neck", "hair_0", "hair_1"] {
+    m.joint_names.push(substr(name, 0, len(name)));
+  }
+  Springs sp = springs_new(&m, "hair", spring_settings());
+  defer sp.free();
+  // A shoulder 20 cm below the neck and a little to the side, in the way
+  // of the hanging hair.
+  sp.collide(&m, "neck", vec3(0.03, -0.2, 0), 0.08);
+  Pose pose = pose_rest(&m.skeleton);
+  defer pose.free();
+  num k = 0;
+  for k < 30 {
+    sp.step(&m, &pose, mat4_identity(), 1.0 / 60, vec3(0, 0, 0));
+    k += 1;
+  }
+  Vec3 tip = sp.now.get(0);
+  assert (tip - vec3(0.03, -0.2, 0)).length() >= 0.079, "expected the tip kept outside the shoulder";
+}

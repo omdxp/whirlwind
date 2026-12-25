@@ -153,14 +153,11 @@ pub fun pose_blend(Pose* a, Pose* b, f32 w, Pose* out) {
   }
 }
 
-// The matrix bending each joint's vertices for `pose`, into `out`, one a
-// joint: from the mesh as bound to where the joint has moved it.
-pub fun pose_skin(Skeleton* s, Pose* pose, Mat4* out) {
+// Each joint's place in the model for `pose`, into `out`, one a joint,
+// worked out parents first.
+pub fun pose_world(Skeleton* s, Pose* pose, Mat4* out) {
   num n = s.parents.len();
-  // Each joint's place in the model, worked out parents first.
-  Mat4* world = malloc(n * sizeof(Mat4));
   flag* done = malloc(n * sizeof(flag));
-  defer free(world);
   defer free(done);
   memset(done, 0, n * sizeof(flag));
   num left = n;
@@ -172,7 +169,7 @@ pub fun pose_skin(Skeleton* s, Pose* pose, Mat4* out) {
       if !done[j] && (parent < 0 || done[parent]) {
         JointPose p = pose.joints.get(j);
         Mat4 local = mat4_trs(p.t, p.r, p.s);
-        world[j] = (parent < 0 ? s.base : world[parent]) * local;
+        out[j] = (parent < 0 ? s.base : out[parent]) * local;
         done[j] = true;
         left -= 1;
       }
@@ -180,9 +177,16 @@ pub fun pose_skin(Skeleton* s, Pose* pose, Mat4* out) {
     }
     rounds += 1;
   }
+}
+
+// The matrix bending each joint's vertices for `pose`, into `out`, one a
+// joint: from the mesh as bound to where the joint has moved it.
+pub fun pose_skin(Skeleton* s, Pose* pose, Mat4* out) {
+  num n = s.parents.len();
+  pose_world(s, pose, out);
   num j = 0;
   for j < n {
-    out[j] = world[j] * s.inverse_bind.get(j);
+    out[j] = out[j] * s.inverse_bind.get(j);
     j += 1;
   }
 }
