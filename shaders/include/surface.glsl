@@ -259,6 +259,17 @@ vec4 screen_reflection(vec3 world, vec3 dir) {
 }
 #endif
 
+// A copy's `params.w` holds whether it has a normal texture, 0 or 1, and
+// twice the cutoff below which its base colour's alpha leaves no surface,
+// in 255ths: 0 where alpha cuts nothing.
+bool surface_has_normal(vec4 params) {
+  return mod(params.w, 2.0) > 0.5;
+}
+
+float surface_cutoff(vec4 params) {
+  return floor(params.w * 0.5) / 255.0;
+}
+
 // The light leaving `s` toward the eye, fogged, with its base color's
 // alpha.
 vec4 shade_surface(Surface s) {
@@ -268,7 +279,7 @@ vec4 shade_surface(Surface s) {
   float rough = clamp(s.params.y * mr.g, 0.04, 1.0);
   vec3 geometric = normalize(s.normal);
   vec3 n = geometric;
-  if (s.params.w > 0.5) {
+  if (surface_has_normal(s.params)) {
     n = mapped_normal(s, n);
   }
   float kind = s.emissive.w;

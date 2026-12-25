@@ -14,9 +14,14 @@
 // variant: LAYERED RAY_QUERY
 // variant: MESH
 // variant: MESH RAY_QUERY
+// variant: MASKED
+// variant: MASKED RAY_QUERY
 // A mesh's fragment, shaded as `surface.glsl` describes from what its
 // vertices pass on, with the fragment's own derivatives. Virtual meshes
-// read their textures as layers, mesh shaders drawing only them.
+// read their textures as layers, mesh shaders drawing only them. Built
+// MASKED, a copy whose material alpha cuts leaves no surface where its
+// base colour's alpha falls below the cutoff, and its back is lit as its
+// front.
 #ifdef MESH
 #define LAYERED
 #endif
@@ -67,6 +72,15 @@ void main() {
   s.look = v_look;
 #endif
   s.pixel = gl_FragCoord.xy;
+#ifdef MASKED
+  if (SURFACE_SAMPLE(base_tex, s).a * s.base.a < surface_cutoff(s.params)) {
+    discard;
+  }
+  if (!gl_FrontFacing) {
+    s.normal = -s.normal;
+  }
+  vec4 shaded = shade_surface(s);
+#else
   vec4 shaded = shade_surface(s);
   // A light probe's capture marks what it sees from behind, as from
   // inside a wall, so a probe buried in one is told apart.
@@ -74,6 +88,7 @@ void main() {
     frag = vec4(0.0);
     return;
   }
+#endif
   // Linear light: tone mapped once the frame is whole.
   frag = shaded;
 }

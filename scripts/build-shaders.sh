@@ -57,8 +57,8 @@ spirv() {
     # mentions: RAY_QUERY, tracing rays where it reads shadow maps, as
     # NAME_RQ; MESH, reading what mesh shaders give it, as NAME_MESH;
     # LAYERED, reading virtual meshes' textures as layers, as
-    # NAME_LAYERED. A line naming several defines them all, as
-    # NAME_MESH_RQ.
+    # NAME_LAYERED; MASKED, cutting away what alpha cuts, as NAME_MASKED.
+    # A line naming several defines them all, as NAME_MESH_RQ.
     while IFS= read -r line; do
       suffix=""; what=""; defines=()
       for variant in $line; do
@@ -66,6 +66,7 @@ spirv() {
           MESH) suffix="${suffix}_MESH"; what="$what after mesh shaders" ;;
           RAY_QUERY) suffix="${suffix}_RQ"; what="$what with ray queries" ;;
           LAYERED) suffix="${suffix}_LAYERED"; what="$what for virtual meshes" ;;
+          MASKED) suffix="${suffix}_MASKED"; what="$what cut by alpha" ;;
           *) echo "unknown variant $variant in $src" >&2; exit 1 ;;
         esac
         defines+=("-D$variant")

@@ -13,7 +13,7 @@
 layout(set = 0, binding = 8) uniform accelerationStructureEXT scene;
 
 // Whether a ray from `origin` along `toward` reaches the sky, 0 or 1. Every
-// instance is opaque, so the first hit settles it.
+// instance counts as opaque, so the first hit settles it.
 float sky_visible(vec3 origin, vec3 toward, float tmin) {
   rayQueryEXT q;
   rayQueryInitializeEXT(
@@ -66,6 +66,40 @@ vec3 off_surface(vec3 p, vec3 n) {
 
 #ifdef SUN_SHADOW_SURFACES
 
+#include "traced_bindings.glsl"
+
+// Whether the triangle a ray query is weighing, of a copy whose material
+// alpha cuts, is there where the ray meets it: its base colour texture's
+// alpha there at least the material's cutoff, which its surface holds in
+// `glow.w`.
+bool traced_alpha_holds(rayQueryEXT q) {
+  TracedSurface hit = traced_surfaces[rayQueryGetIntersectionInstanceIdEXT(q, false)];
+  uint prim = rayQueryGetIntersectionPrimitiveIndexEXT(q, false);
+  ReflectIndices indices = ReflectIndices(hit.geometry.zw);
+  ReflectFloats vertices = ReflectFloats(hit.geometry.xy);
+  vec2 ta = reflect_uv(vertices, indices.i[prim * 3u]);
+  vec2 tb = reflect_uv(vertices, indices.i[prim * 3u + 1u]);
+  vec2 tc = reflect_uv(vertices, indices.i[prim * 3u + 2u]);
+  vec2 bary = rayQueryGetIntersectionBarycentricsEXT(q, false);
+  vec2 uv = ta * (1.0 - bary.x - bary.y) + tb * bary.x + tc * bary.y;
+  uint slot = min(uint(hit.material.x), TRACED_TEXTURES - 1u);
+  return textureLod(ray_textures[nonuniformEXT(slot)], uv, 0.0).a >= hit.glow.w;
+}
+
+// `sky_visible` for a surface's shadow: what alpha cuts away from a
+// copy, as hair cut from cards, lets the ray through.
+float sky_visible_cut(vec3 origin, vec3 toward, float tmin) {
+  rayQueryEXT q;
+  rayQueryInitializeEXT(q, scene, gl_RayFlagsTerminateOnFirstHitEXT, 0xFF, origin, tmin, toward, 1e6);
+  while (rayQueryProceedEXT(q)) {
+    if (rayQueryGetIntersectionTypeEXT(q, false) == gl_RayQueryCandidateIntersectionTriangleEXT &&
+        traced_alpha_holds(q)) {
+      rayQueryConfirmIntersectionEXT(q);
+    }
+  }
+  return rayQueryGetIntersectionTypeEXT(q, true) == gl_RayQueryCommittedIntersectionNoneEXT ? 1.0 : 0.0;
+}
+
 // Interleaved gradient noise at `pixel`, moved on every frame, 0 to 1; its
 // neighbours differ as much as they can, which anti-aliasing's blend of
 // frames evens out fastest. From Jimenez, "Next Generation Post Processing
@@ -97,7 +131,7 @@ float sunlight(vec3 world, vec3 n, float nl) {
   float pixel_size = length(world - frame.eye.xyz) * 2.0 * frame.inv_proj[1][1] / frame.screen.y;
   vec3 facing = dot(n, toward) >= 0.0 ? n : -n;
   vec3 origin = off_surface(world + facing * pixel_size, facing);
-  return sky_visible(origin, toward, pixel_size) * cloud_shadow(world);
+  return sky_visible_cut(origin, toward, pixel_size) * cloud_shadow(world);
 }
 
 #endif

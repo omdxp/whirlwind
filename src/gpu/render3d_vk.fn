@@ -293,6 +293,10 @@ pub compound GpuMaterial {
   // The emission texture's mean linear colour, for the same rays; 1 for
   // none.
   f32[4] glow_mean;
+  // Where alpha below this leaves no surface, or 0; and whether both sides
+  // are drawn.
+  f32 cutoff;
+  flag double_sided;
 }
 
 // A model's part drawn through virtualized geometry: its virtual mesh,
@@ -349,6 +353,10 @@ compound MeshDraw {
   flag moved;
   f32[16] prev_model;
   num prev_bent;
+  // Whether it's drawn through the masked pipelines: both its sides, and
+  // nothing where its material's alpha falls below the cutoff, which is 0
+  // for a material alpha doesn't cut.
+  flag masked;
 }
 
 // Copies of one mesh, with one material, written to the instance buffer
@@ -358,6 +366,7 @@ compound DrawRun {
   u64 set;
   u32 first;
   u32 count;
+  flag masked;
 }
 
 pub compound Render3D {
@@ -373,6 +382,10 @@ pub compound Render3D {
   // `pipe` drawing both sides, for light probes to tell when they're
   // inside something.
   GpuPipeline probe_pipe;
+  // `pipe` for copies whose material alpha cuts: both sides, and nothing
+  // where alpha falls below the cutoff. Light probes draw them through it
+  // too.
+  GpuPipeline masked_pipe;
   u64 frame_layout;
   u64 frame_pool;
   // One uniform buffer and descriptor set per frame slot.
@@ -502,8 +515,10 @@ pub compound Render3D {
   u64 reflection_view;
   u64[2] reflection_written;
   u64 plain_set;
-  // Draws depth alone, from the light, into the shadow map.
+  // Draws depth alone, from the light, into the shadow map; and the same
+  // for copies whose material alpha cuts, cut as they're drawn.
   GpuPipeline shadow_pipe;
+  GpuPipeline shadow_masked_pipe;
   // Draws the sky behind everything else.
   GpuPipeline sky_pipe;
   // Streaks of falling rain, added over the frame.
@@ -1081,7 +1096,7 @@ fun trace_surface(InstanceData* data, f32[4] textures, f32[4] mean, f32[4] glow_
       flowing ? 0 : data.emissive[0] * (textured ? glow_mean[0] : 1),
       flowing ? 0 : data.emissive[1] * (textured ? glow_mean[1] : 1),
       flowing ? 0 : data.emissive[2] * (textured ? glow_mean[2] : 1),
-      0
+      floor_f32(data.params[3] * 0.5) / 255
     ],
   };
 }
@@ -1423,6 +1438,15 @@ pub fun render3d_new(VkContext* c) Result<Render3D*, str> {
     ret .Err(probe_pipe.unwrap_err());
   }
   r.probe_pipe = probe_pipe.unwrap();
+  PipelineDesc cut = both;
+  cut.frag = r.accel != nil ? &MESH_FRAG_MASKED_RQ_SPV[0] : &MESH_FRAG_MASKED_SPV[0];
+  cut.frag_words = r.accel != nil ? MESH_FRAG_MASKED_RQ_SPV_WORDS : MESH_FRAG_MASKED_SPV_WORDS;
+  let masked_pipe = gpu_pipeline_build(c, &cut);
+  if masked_pipe.is_err() {
+    r.free();
+    ret .Err(masked_pipe.unwrap_err());
+  }
+  r.masked_pipe = masked_pipe.unwrap();
   PipelineDesc sd = PipelineDesc{
     vert = &SHADOW_VERT_SPV[0],
     vert_words = SHADOW_VERT_SPV_WORDS,
@@ -1443,6 +1467,28 @@ pub fun render3d_new(VkContext* c) Result<Render3D*, str> {
     ret .Err(shadow_pipe.unwrap_err());
   }
   r.shadow_pipe = shadow_pipe.unwrap();
+  // Copies whose alpha cuts them read their texture coordinates and
+  // their base colour texture.
+  VkVertexInputAttributeDescription[2] cut_attrs = [
+    vertex_attr(0, VK_FORMAT_R32G32B32_SFLOAT, 0),
+    vertex_attr(2, VK_FORMAT_R32G32_SFLOAT, 24)
+  ];
+  PipelineDesc smd = sd;
+  smd.vert = &SHADOW_VERT_MASKED_SPV[0];
+  smd.vert_words = SHADOW_VERT_MASKED_SPV_WORDS;
+  smd.frag = &SHADOW_MASKED_FRAG_SPV[0];
+  smd.frag_words = SHADOW_MASKED_FRAG_SPV_WORDS;
+  smd.attrs = &cut_attrs[0];
+  smd.attr_count = 2;
+  smd.set_layout = 0;
+  smd.set_layouts = [r.frame_layout, r.material_layout, 0, 0];
+  smd.set_count = 2;
+  let shadow_masked_pipe = gpu_pipeline_build(c, &smd);
+  if shadow_masked_pipe.is_err() {
+    r.free();
+    ret .Err(shadow_masked_pipe.unwrap_err());
+  }
+  r.shadow_masked_pipe = shadow_masked_pipe.unwrap();
   PipelineDesc skyd = PipelineDesc{
     vert = &SKY_VERT_SPV[0],
     vert_words = SKY_VERT_SPV_WORDS,
@@ -1882,6 +1928,8 @@ impl Render3D {
           look = mm.look_params,
           mean = mean,
           glow_mean = glow_mean,
+          cutoff = mm.alpha_cutoff,
+          double_sided = mm.double_sided,
         }
       );
     }
@@ -2165,10 +2213,8 @@ impl Render3D {
         memcpy(self.probe_frames[slot * PROBE_FACES + k].mapped, &face, sizeof(FrameBlock));
         u64 set = self.probe_sets[slot * PROBE_FACES + k];
         c.set_viewport_area((k * PROBE_FACE) as u32, 0, PROBE_FACE as u32, PROBE_FACE as u32);
-        self.probe_pipe.bind(c);
-        self.probe_pipe.bind_set_at(c, 0, set);
         Vec<DrawRun> runs = self.runs(frustum_of(vp), true);
-        _ = self.draw_runs(&self.probe_pipe, &runs);
+        _ = self.draw_runs(&self.probe_pipe, set, &runs);
         runs.free();
         self.sky_pipe.bind(c);
         self.sky_pipe.bind_set_at(c, 0, set);
@@ -2960,10 +3006,8 @@ impl Render3D {
         REFLECTION_FACE as u32,
         REFLECTION_FACE as u32
       );
-      self.probe_pipe.bind(c);
-      self.probe_pipe.bind_set_at(c, 0, set);
       Vec<DrawRun> runs = self.runs(frustum_of(vp), true);
-      _ = self.draw_runs(&self.probe_pipe, &runs);
+      _ = self.draw_runs(&self.probe_pipe, set, &runs);
       runs.free();
       self.sky_pipe.bind(c);
       self.sky_pipe.bind_set_at(c, 0, set);
@@ -3241,6 +3285,10 @@ impl Render3D {
       d.data.look = mat.look;
       d.mean = mat.mean;
       d.glow_mean = mat.glow_mean;
+      // Shaders read the cutoff from `params.w` beside whether there's a
+      // normal texture, in 255ths.
+      d.masked = mat.cutoff > 0 || mat.double_sided;
+      d.data.params[3] = mat.params[3] + 2 * round_f32(clamp(mat.cutoff, 0, 1) * 255);
     } else {
       ModelMaterial plain = default_material();
       d.data.base = plain.color;
@@ -3529,7 +3577,10 @@ impl Render3D {
     seen.sort_by(fun(num a, num b) num {
       MeshDraw* da = me.draws.get_ptr(a);
       MeshDraw* db = me.draws.get_ptr(b);
-      if material && da.set != db.set {
+      if da.masked != db.masked {
+        ret da.masked ? 1 : -1;
+      }
+      if (material || da.masked) && da.set != db.set {
         ret da.set < db.set ? -1 : 1;
       }
       num ma = da.mesh as num;
@@ -3550,7 +3601,8 @@ impl Render3D {
       slots[self.instance_count] = d.data;
       num last = out.len() - 1;
       flag joins = last >= 0 && out.get(last).mesh == d.mesh &&
-        (!by_material || out.get(last).set == d.set);
+        out.get(last).masked == d.masked &&
+        ((!by_material && !d.masked) || out.get(last).set == d.set);
       if joins {
         out.get_ptr(last).count += 1;
       } else {
@@ -3559,7 +3611,8 @@ impl Render3D {
             mesh = d.mesh,
             set = d.set,
             first = self.instance_count as u32,
-            count = 1
+            count = 1,
+            masked = d.masked
           }
         );
       }
@@ -3575,10 +3628,10 @@ impl Render3D {
   pub record_shadows() {
     VkContext* c = self.ctx;
     raw* cmd = c.cmd();
-    self.shadow_pipe.bind(c);
-    self.shadow_pipe.bind_set(c, self.frame_sets[c.slot()]);
     num i = 0;
     for i < CASCADES {
+      self.shadow_pipe.bind(c);
+      self.shadow_pipe.bind_set(c, self.frame_sets[c.slot()]);
       c.set_viewport_area(
         (i * SHADOW_SIZE) as u32,
         0,
@@ -3590,7 +3643,20 @@ impl Render3D {
       light.store(&light_cols[0]);
       self.shadow_pipe.push(c, &light_cols[0]);
       Vec<DrawRun> runs = self.runs(frustum_of(light), false);
+      flag cutting = false;
+      u64 bound = 0;
       for run : runs {
+        // Masked runs come last, each cut by its own material.
+        if run.masked && !cutting {
+          self.shadow_masked_pipe.bind(c);
+          self.shadow_masked_pipe.bind_set_at(c, 0, self.frame_sets[c.slot()]);
+          self.shadow_masked_pipe.push(c, &light_cols[0]);
+          cutting = true;
+        }
+        if cutting && run.set != bound {
+          self.shadow_masked_pipe.bind_set_at(c, 1, run.set);
+          bound = run.set;
+        }
         u64 offset = run.mesh.vertex_offset;
         c.vk.CmdBindVertexBuffers(cmd, 0, 1, &run.mesh.vertices.buffer, &offset);
         c.vk.CmdBindIndexBuffer(cmd, run.mesh.indices.buffer, 0, VK_INDEX_TYPE_UINT32);
@@ -3654,28 +3720,35 @@ impl Render3D {
     raw* cmd = c.cmd();
     num slot = c.slot();
     self.upload_frame();
-    self.pipe.bind(c);
-    self.pipe.bind_set_at(c, 0, self.frame_sets[slot]);
     Vec<DrawRun> runs = self.runs(frustum_of(self.view_proj), true);
     defer runs.free();
     self.calls = runs.len();
-    self.drawn = self.draw_runs(&self.pipe, &runs);
+    self.drawn = self.draw_runs(&self.pipe, self.frame_sets[slot], &runs);
     self.virtual_geometry.record_draw(self.frame_sets[slot], self.virtual_set, 0);
     if self.ocean_drawn {
       self.ocean.record_draw(self.frame_sets[slot], self.plain_set);
     }
   }
 
-  // Records `runs` with mesh pipeline `pipe` bound, each run's material
-  // set bound as it changes; returns how many copies they draw.
-  draw_runs(GpuPipeline* pipe, Vec<DrawRun>* runs) num {
+  // Records `runs` through mesh pipeline `pipe`, those masked through
+  // `masked_pipe`, with frame set `frame` and each run's material set
+  // bound as they change; returns how many copies they draw.
+  draw_runs(GpuPipeline* pipe, u64 frame, Vec<DrawRun>* runs) num {
     VkContext* c = self.ctx;
     raw* cmd = c.cmd();
     u64 bound = 0;
     num drawn = 0;
+    GpuPipeline* current = nil;
     for run : *runs {
+      GpuPipeline* wanted = run.masked ? &self.masked_pipe : pipe;
+      if wanted != current {
+        wanted.bind(c);
+        wanted.bind_set_at(c, 0, frame);
+        current = wanted;
+        bound = 0;
+      }
       if run.set != bound {
-        pipe.bind_set_at(c, 1, run.set);
+        current.bind_set_at(c, 1, run.set);
         bound = run.set;
       }
       u64 offset = run.mesh.vertex_offset;
@@ -3825,6 +3898,9 @@ impl Render3D {
     if self.probe_pipe.pipeline != 0 {
       self.probe_pipe.free(c);
     }
+    if self.masked_pipe.pipeline != 0 {
+      self.masked_pipe.free(c);
+    }
     num f = 0;
     for f < FRAMES_IN_FLIGHT {
       c.free_buffer(&self.frames[f]);
@@ -3836,6 +3912,9 @@ impl Render3D {
     c.free_image(&self.flat);
     if self.shadow_pipe.pipeline != 0 {
       self.shadow_pipe.free(c);
+    }
+    if self.shadow_masked_pipe.pipeline != 0 {
+      self.shadow_masked_pipe.free(c);
     }
     if self.rain_pipe.pipeline != 0 {
       self.rain_pipe.free(c);

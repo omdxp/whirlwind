@@ -1,9 +1,16 @@
 #version 450
 #extension GL_GOOGLE_include_directive : require
+// variant: MASKED
 // A mesh vertex as one cascade's shadow map sees it from the light; only
 // its depth is kept. The cascade's view is pushed; the instance gives the
-// model matrix.
+// model matrix. Built MASKED, it passes on its texture coordinates and its
+// copy's cutoff and base alpha, for `shadow_masked.frag` to cut by.
 layout(location = 0) in vec3 pos;
+#ifdef MASKED
+layout(location = 2) in vec2 uv;
+layout(location = 0) out vec2 v_uv;
+layout(location = 1) flat out vec2 v_cut;
+#endif
 
 #include "instances.glsl"
 
@@ -12,6 +19,11 @@ layout(push_constant) uniform Push {
 } pc;
 
 void main() {
+#ifdef MASKED
+  v_uv = uv;
+  vec4 params = instances[gl_InstanceIndex].params;
+  v_cut = vec2(floor(params.w * 0.5) / 255.0, instances[gl_InstanceIndex].base.a);
+#endif
   gl_Position = pc.light_vp * instances[gl_InstanceIndex].model * vec4(pos, 1.0);
   // The light's projection maps depth to 0..1; halved toward the middle,
   // a caster between the light and the cascade's near plane still casts
