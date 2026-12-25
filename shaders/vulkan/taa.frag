@@ -87,17 +87,27 @@ void main() {
     frag = vec4(now, kept);
     return;
   }
-  // The range of colours around this pixel now.
+  // The range of colours around this pixel now: within their extremes,
+  // and within a standard deviation and a quarter of their mean, which
+  // stays tight where the frame is noisy, as one ray a pixel leaves it.
   vec3 lo = vec3(1e9);
   vec3 hi = vec3(-1e9);
+  vec3 sum = vec3(0.0);
+  vec3 sum2 = vec3(0.0);
   for (int y = -1; y <= 1; y++) {
     for (int x = -1; x <= 1; x++) {
       ivec2 q = clamp(p + ivec2(x, y), ivec2(0), size - 1);
       vec3 c = to_ycocg(max(texelFetch(current, q, 0).rgb, vec3(0.0)));
       lo = min(lo, c);
       hi = max(hi, c);
+      sum += c;
+      sum2 += c * c;
     }
   }
+  vec3 mean = sum / 9.0;
+  vec3 spread = sqrt(max(sum2 / 9.0 - mean * mean, vec3(0.0))) * 1.25;
+  lo = max(lo, mean - spread);
+  hi = min(hi, mean + spread);
   // Where this pixel was last frame: as its motion says, for something
   // that moved on its own; otherwise back to the world through its depth,
   // and on through last frame's camera.
@@ -106,21 +116,38 @@ void main() {
   }
   vec4 moved = texelFetch(motion, p, 0);
   vec2 was_uv = moved.xy;
+  float expected = -1.0;
   if (moved.a < 0.5) {
     float d = texelFetch(depth, p, 0).r;
     vec4 then = pc.reproject * vec4(uv.x * 2.0 - 1.0, 1.0 - uv.y * 2.0, d, 1.0);
     vec2 was = then.xy / then.w;
     was_uv = vec2(was.x * 0.5 + 0.5, 0.5 - was.y * 0.5);
+    expected = then.z / then.w;
   }
   if (any(lessThan(was_uv, vec2(0.0))) || any(greaterThan(was_uv, vec2(1.0)))) {
     frag = vec4(now, kept);
     return;
   }
+  // A surface that wasn't where its history was, something nearer having
+  // stood there last frame, has just come into view: its history is of
+  // that other thing, which colour alone can't tell apart where the frame
+  // is noisy, so it starts afresh. The history's alpha holds its depth.
+  if (expected >= 0.0) {
+    ivec2 hp = clamp(ivec2(was_uv * vec2(textureSize(history, 0))), ivec2(0), textureSize(history, 0) - 1);
+    float then_depth = 1.0 - texelFetch(history, hp, 0).a;
+    if (abs(then_depth - expected) > max(expected, 1e-6) * 0.04) {
+      frag = vec4(now, kept);
+      return;
+    }
+  }
   vec3 before = to_ycocg(history_at(was_uv));
   before = from_ycocg(clamp(before, lo, hi));
   // Blended weighting each by how dark it is, so a bright pixel coming
   // and going doesn't flicker.
-  float w_now = pc.params.y / (1.0 + luma(now));
-  float w_before = (1.0 - pc.params.y) / (1.0 + luma(before));
+  // What moved on its own leans more on this frame, its history being
+  // of a pose a frame old.
+  float share = moved.a >= 0.5 ? max(pc.params.y, 0.3) : pc.params.y;
+  float w_now = share / (1.0 + luma(now));
+  float w_before = (1.0 - share) / (1.0 + luma(before));
   frag = vec4((now * w_now + before * w_before) / (w_now + w_before), kept);
 }
