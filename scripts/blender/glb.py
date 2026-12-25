@@ -1,0 +1,46 @@
+# Rewrites a glb's materials once Blender has exported it: each material is
+# matched by a word in its name to a kind, which sets how alpha cuts it,
+# whether both its sides are drawn and the look Whirlwind shades it with.
+import json
+import struct
+
+# What a kind does: alpha cutoff (None for opaque), both sides, look.
+KINDS = {
+    "opaque": (None, False, None),
+    "two": (None, True, None),
+    "mask": (0.5, True, None),
+    "hair": (0.5, True, "hair"),
+    "skin": (None, False, "skin"),
+    "leaf": (0.4, True, None),
+}
+
+
+def patch(path, rules, default="opaque"):
+    """Applies `rules`, (word, kind) pairs tried in order against each
+    material's lower-cased name, to the glb at `path` in place."""
+    data = open(path, "rb").read()
+    length = struct.unpack("<I", data[12:16])[0]
+    doc = json.loads(data[20:20 + length])
+    rest = data[20 + length:]
+    for m in doc.get("materials", []):
+        name = m.get("name", "").lower()
+        kind = default
+        for word, k in rules:
+            if word in name:
+                kind = k
+                break
+        cutoff, both, look = KINDS[kind]
+        m.pop("alphaMode", None)
+        m.pop("alphaCutoff", None)
+        m["doubleSided"] = both
+        if cutoff is not None:
+            m["alphaMode"] = "MASK"
+            m["alphaCutoff"] = cutoff
+        if look is not None:
+            m.setdefault("extras", {})["look"] = look
+    text = json.dumps(doc, separators=(",", ":")).encode()
+    text += b" " * ((4 - len(text) % 4) % 4)
+    total = 12 + 8 + len(text) + len(rest)
+    out = struct.pack("<III", 0x46546C67, 2, total)
+    out += struct.pack("<II", len(text), 0x4E4F534A) + text + rest
+    open(path, "wb").write(out)

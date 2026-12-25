@@ -1,0 +1,246 @@
+// The `ww valley` scene: a small town and a ranch in a valley at golden
+// hour, walked by people whose hair swings as they go. Needs
+// `scripts/fetch-assets.sh` run first.
+
+use ..whirlwind.gfx;
+use ..whirlwind.gfx_host;
+use ..whirlwind.app;
+use ..whirlwind.color;
+use ..whirlwind.hud;
+use ..whirlwind.vmath;
+use ..whirlwind.mesh;
+use ..whirlwind.model;
+use ..whirlwind.gltf;
+use ..whirlwind.files;
+use ..whirlwind.walkers;
+use ..whirlwind.camera3d;
+use ..whirlwind.keys;
+use ..whirlwind.input;
+use ..whirlwind.scene3d;
+use ..whirlwind.scene3d_host;
+use ..whirlwind.atmosphere;
+use std.io;
+use std.vec;
+use std.math;
+use std.result;
+use std.string;
+use std.c.mem;
+
+// How the scene runs: for `frames` frames, or until the window closes
+// when 0; `shot` saves the last frame; `uncapped` turns vsync off;
+// `profile` prints each render pass's time on the GPU; the sun where it
+// stands at `hour` on midsummer's day; and, when `framed`, the camera at
+// `eye` looking at `at` rather than flying the valley.
+pub compound ValleyOptions {
+  num frames;
+  str shot;
+  flag uncapped;
+  flag profile;
+  f32 hour;
+  flag framed;
+  Vec3 eye;
+  Vec3 at;
+  // The walker the camera keeps beside, or -1.
+  num follow;
+}
+
+pub fun valley_options() ValleyOptions {
+  ret ValleyOptions{
+    frames = 0,
+    shot = "",
+    uncapped = false,
+    profile = false,
+    hour = 18.6,
+    framed = false,
+    eye = vec3(0, 1.6, 4),
+    at = vec3(0, 1.2, 0),
+    follow = -1
+  };
+}
+
+// What `run_valley` reports back: frames drawn, or `NO_WINDOW` and why.
+pub compound ValleyStats {
+  num frames;
+  f64 seconds;
+  str error;
+}
+
+const str PEOPLE_DIR = "assets/models/valley/people/";
+
+// The people, by file, and the speed each one's walk covers ground at.
+const str[2] PEOPLE = ["walker_a", "walker_b"];
+const f32[2] PEOPLE_PACE = [0.93, 0.83];
+
+// A point written "x,y,z", missing parts 0.
+pub fun parse_vec3(str text) Vec3 {
+  Vec<str> parts = split(text, ',');
+  defer parts.free();
+  f32[3] v = [0, 0, 0];
+  num i = 0;
+  for i < 3 && i < parts.len() {
+    v[i] = parse_dec(parts.get(i)) as f32;
+    i += 1;
+  }
+  ret vec3(v[0], v[1], v[2]);
+}
+
+pub fun run_valley(ValleyOptions o) ValleyStats {
+  ValleyStats stats = ValleyStats{frames = 0, seconds = 0, error = ""};
+  Vec<Model> models;
+  models.init(len(PEOPLE));
+  defer models.free();
+  for name : PEOPLE {
+    str path = shipped_file(format("{str}{str}.glb", PEOPLE_DIR, name));
+    let loaded = gltf_load(path);
+    if loaded.is_err() {
+      stats.frames = NO_WINDOW;
+      stats.error = format("could not load {str}; run scripts/fetch-assets.sh", path);
+      ret stats;
+    }
+    models.push(loaded.unwrap());
+  }
+  GfxHost* host = malloc(sizeof(GfxHost));
+  defer free(host);
+  str failed = gfx_open(host, "vulkan", 1280, 720, "Whirlwind valley", !o.uncapped);
+  if len(failed) > 0 {
+    stats.frames = NO_WINDOW;
+    stats.error = failed;
+    ret stats;
+  }
+  str why = "";
+  SceneRenderer* r = scene3d_open(host, &why);
+  if r == nil {
+    host.close();
+    stats.frames = NO_WINDOW;
+    stats.error = why;
+    ret stats;
+  }
+  Vec<WalkerLook> looks;
+  looks.init(models.len());
+  defer looks.free();
+  num i = 0;
+  for i < models.len() {
+    let up = r.upload_model(models.get_ptr(i));
+    if up.is_err() {
+      host.close();
+      stats.frames = NO_WINDOW;
+      stats.error = up.unwrap_err();
+      ret stats;
+    }
+    looks.push(
+      WalkerLook{model = models.get_ptr(i), id = up.unwrap(), walk_speed = PEOPLE_PACE[i]}
+    );
+    i += 1;
+  }
+  MeshData slab = mesh_cube(1);
+  defer slab.free();
+  MeshId ground = r.upload_mesh(&slab).unwrap();
+  // Each walker round a square of its own, the second the other way.
+  Vec<RouteWalker> walkers;
+  walkers.init(looks.len());
+  defer walkers.free();
+  i = 0;
+  for i < looks.len() {
+    f32 side = 6 + 2 * (i as f32);
+    Vec<Vec3> route;
+    route.init(4);
+    defer route.free();
+    f32 sign = i % 2 == 0 ? 1 : -1;
+    route.push(vec3(0 - side, 0, 0 - side));
+    route.push(vec3(sign * side, 0, 0 - sign * side));
+    route.push(vec3(side, 0, side));
+    route.push(vec3(0 - sign * side, 0, sign * side));
+    walkers.push(route_walker_new(looks.data, i, &route, 17 + i * 31));
+    i += 1;
+  }
+  Vec3 toward = sun_toward(o.hour, 172, 40);
+  r.light(toward.scale(-1), vec3(3.4, 3.4, 3.4));
+  r.atmosphere(true, vec3(0.2, 0.19, 0.16));
+  r.shadow_distance(60);
+  Gfx gfx = host.gfx();
+  if o.profile {
+    str not_profiling = host.start_profiling();
+    if len(not_profiling) > 0 {
+      println_fmt("ww: {str}", not_profiling);
+    }
+  }
+  Vec3 ahead = (o.at - o.eye).normalize();
+  Cam3D cam = cam3d(o.eye, atan2_f32(ahead.x(), 0 - ahead.z()), asin_f32(ahead.y()));
+  f32 seconds = 0;
+  let flat = fun(f32 x, f32 z) f32 {
+    _ = x;
+    _ = z;
+    ret 0;
+  };
+  let on_step = fun(f32 dt) {
+    seconds += dt;
+    // A breeze that rises and falls.
+    f32 gust = 0.6 + 0.5 * sin_f32(seconds * 0.7) + 0.3 * sin_f32(seconds * 2.3);
+    Vec3 wind = vec3(1.2, 0, 0.5).scale(gust);
+    num k = 0;
+    for k < walkers.len() {
+      walkers.get_ptr(k).step(looks.data, dt, flat, wind);
+      k += 1;
+    }
+  };
+  let on_draw = fun(f32 alpha) {
+    _ = alpha;
+    if o.follow >= 0 && o.follow < walkers.len() {
+      // Beside and a little ahead of the walker, looking at its head.
+      RouteWalker* w = walkers.get_ptr(o.follow);
+      Vec3 forward = vec3(sin_f32(w.facing), 0, cos_f32(w.facing));
+      Vec3 side = vec3(forward.z(), 0, 0 - forward.x());
+      Vec3 head = w.at + vec3(0, 1.55, 0);
+      Vec3 eye = head + side.scale(1.6) + forward.scale(0.9) + vec3(0, 0.05, 0);
+      Vec3 look = (head - eye).normalize();
+      cam = cam3d(eye, atan2_f32(look.x(), 0 - look.z()), asin_f32(look.y()));
+    } elif !o.framed {
+      Cam3DInput input = Cam3DInput{
+        forward = key_axis(gfx, .W, .S),
+        right = key_axis(gfx, .D, .A),
+        up = key_axis(gfx, .E, .Q),
+        turn_right = key_axis(gfx, .Right, .Left),
+        turn_up = key_axis(gfx, .Up, .Down),
+        boost = gfx.key_down(.LeftShift) ? 4 : 1,
+      };
+      cam.update(input, gfx.frame_time());
+    }
+    r.look(cam.view(), 0.7, gfx.width() / gfx.height(), 0.05, 3000, cam.position);
+    r.draw_surface(
+      ground,
+      mat4_trs(vec3(0, -0.5, 0), quat_identity(), vec3(200, 1, 200)),
+      vec3(0.32, 0.36, 0.22),
+      0,
+      0.9
+    );
+    for w : walkers {
+      w.draw(looks.data, r);
+    }
+    str line1 = format("{num} fps on {str}", gfx.fps(), gfx.name());
+    defer free(line1);
+    hud(gfx, line1, ["a town and a ranch in a valley at golden hour"], 1);
+  };
+  f64 started = gfx.time();
+  stats.frames = loop_gfx(gfx, rgba(150, 185, 220, 255), o.frames, o.shot, 60, on_step, on_draw);
+  stats.seconds = gfx.time() - started;
+  on_step.free();
+  on_draw.free();
+  flat.free();
+  if o.profile {
+    str passes = host.profile();
+    print(passes);
+    free(passes);
+  }
+  for w : walkers {
+    w.free();
+  }
+  for look : looks {
+    r.unload_model(look.id);
+  }
+  r.unload_mesh(ground);
+  for m : models {
+    m.free();
+  }
+  host.close();
+  ret stats;
+}
