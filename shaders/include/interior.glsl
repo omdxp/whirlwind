@@ -71,7 +71,7 @@ vec3 room_seen(vec3 world, vec3 n, vec3 along, vec4 params) {
   // to the walls; lit in more rooms as the sun sets.
   float sun_height = -normalize(frame.light_dir.xyz).y;
   float evening = smoothstep(0.3, -0.02, sun_height);
-  float on = step(1.0 - mix(0.12, 0.7, evening), room_hash(vec3(cell * 1.7, facade + 5.0)));
+  float on = step(1.0 - mix(0.06, 0.38, evening), room_hash(vec3(cell * 1.7, facade + 5.0)));
   vec3 lamp = vec3(wide * 0.5, high * 0.92, deep * 0.5);
   float near = 1.0 / (1.0 + 0.35 * dot(hit - lamp, hit - lamp));
   vec3 warm = mix(vec3(1.0, 0.78, 0.5), vec3(1.0, 0.88, 0.72), seed2);
