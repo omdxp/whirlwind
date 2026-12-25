@@ -1,0 +1,381 @@
+// Motion carried from one skeleton onto another of the same build, as a
+// motion capture's onto a rigged character: each paired joint turned in
+// the world as its partner turned from rest, so the target keeps its own
+// proportions and rest pose. Chains whose rests differ, arms held out in
+// one and hanging in the other, are first turned to lie as the source's
+// do, down each chain so every joint keeps the twist its parent was
+// given. The hips' place goes over scaled by how long the legs are.
+
+use vmath;
+use model;
+use animation;
+use std.vec;
+use std.math;
+use std.string;
+use std.c.mem;
+
+pub compound Retarget {
+  Skeleton* source;
+  Skeleton* target;
+  // For each target joint, its partner among the source's, or -1.
+  Vec<num> partner;
+  // For each target joint, the turn that lays it as its partner lies at
+  // rest, and its own turn in the world at rest; for each source joint,
+  // its turn in the world at rest.
+  Vec<Quat> align;
+  Vec<Quat> target_rest;
+  Vec<Quat> source_rest;
+  // Target joints, parents before children.
+  Vec<num> order;
+  num source_hips;
+  num target_hips;
+  // Target leg length over source leg length.
+  f32 scale;
+}
+
+fun index_named(Vec<str>* names, str name) num {
+  num i = 0;
+  for i < names.len() {
+    if equals(names.get(i), name) {
+      ret i;
+    }
+    i += 1;
+  }
+  ret -1;
+}
+
+// The rotation in matrix `m`, its scale taken out.
+fun turn_of(Mat4 m) Quat {
+  Vec3 o = m.transform_point(vec3(0, 0, 0));
+  Vec3 x = (m.transform_point(vec3(1, 0, 0)) - o).normalize();
+  Vec3 y = (m.transform_point(vec3(0, 1, 0)) - o).normalize();
+  Vec3 z = x.cross(y).normalize();
+  ret quat_from_axes(x, z.cross(x), z);
+}
+
+// The first child of joint `j` in `s`, or -1.
+fun first_child(Skeleton* s, num j) num {
+  num c = 0;
+  for c < s.parents.len() {
+    if s.parents.get(c) == j {
+      ret c;
+    }
+    c += 1;
+  }
+  ret -1;
+}
+
+// Carries motion from `source`, its joints named `source_names`, onto the
+// skinned model `target`. `pairs` names joints two by two, target then
+// source; `realign` names the target joints whose rest is turned to lie
+// as their partners', parents first along each chain; `hips` and
+// `source_hips` the roots that move, `foot` and `source_foot` a foot
+// each, for the legs' lengths; and `forward` the way both face at rest,
+// which joints bent at rest, as elbows are, bend toward.
+pub fun retarget_new(
+  Skeleton* source,
+  Vec<str>* source_names,
+  Model* target,
+  Vec<str>* pairs,
+  Vec<str>* realign,
+  str hips,
+  str source_hips,
+  str foot,
+  str source_foot,
+  Vec3 forward
+) Retarget {
+  Skeleton* t = &target.skeleton;
+  num nt = t.parents.len();
+  num ns = source.parents.len();
+  Retarget r;
+  r.source = source;
+  r.target = t;
+  r.partner.init(nt);
+  r.align.init(nt);
+  r.target_rest.init(nt);
+  r.source_rest.init(ns);
+  r.order.init(nt);
+  // Where every joint is at rest: the target's from its binding, the
+  // source's from its rest pose.
+  Mat4* tw = malloc(max(nt, 1) * sizeof(Mat4));
+  Mat4* sw = malloc(max(ns, 1) * sizeof(Mat4));
+  defer free(tw);
+  defer free(sw);
+  num j = 0;
+  for j < nt {
+    tw[j] = t.inverse_bind.get(j).inverse();
+    r.partner.push(-1);
+    r.align.push(quat_identity());
+    r.target_rest.push(turn_of(tw[j]));
+    j += 1;
+  }
+  Pose rest = pose_rest(source);
+  defer rest.free();
+  pose_world(source, &rest, sw);
+  j = 0;
+  for j < ns {
+    r.source_rest.push(turn_of(sw[j]));
+    j += 1;
+  }
+  num k = 0;
+  for k + 1 < pairs.len() {
+    num a = target.find_joint(pairs.get(k));
+    num b = index_named(source_names, pairs.get(k + 1));
+    if a >= 0 && b >= 0 {
+      r.partner.set(a, b);
+    }
+    k += 2;
+  }
+  // Chains realigned parent first, each joint's turn laid over its
+  // parent's so its twist follows.
+  Quat above = quat_identity();
+  num prev = -2;
+  for name : *realign {
+    num a = target.find_joint(name);
+    if a < 0 || r.partner.get(a) < 0 {
+      continue;
+    }
+    if t.parents.get(a) != prev {
+      above = quat_identity();
+    }
+    num b = r.partner.get(a);
+    num ac = first_child(t, a);
+    num bc = first_child(source, b);
+    num acc = ac >= 0 ? first_child(t, ac) : -1;
+    if ac >= 0 && bc >= 0 {
+      Vec3 dt = (tw[ac].transform_point(vec3(0, 0, 0)) - tw[a].transform_point(vec3(0, 0, 0)))
+        .normalize();
+      Vec3 ds = (sw[bc].transform_point(vec3(0, 0, 0)) - sw[b].transform_point(vec3(0, 0, 0)))
+        .normalize();
+      // A joint bent at rest, as an elbow is, keeps its hinge: the plane
+      // it and its child bend in at rest is turned onto the plane the
+      // source's would bend forward in, so it folds the way it should.
+      Vec3 bend = vec3(0, 0, 0);
+      if acc >= 0 {
+        Vec3 next = tw[acc].transform_point(vec3(0, 0, 0)) - tw[ac].transform_point(vec3(0, 0, 0));
+        bend = dt.cross(next.normalize());
+      }
+      Vec3 hinge = ds.cross(forward);
+      if bend.length() > 0.2 && hinge.length() > 0.2 {
+        Vec3 bend_axis = bend.normalize();
+        Vec3 hinge_axis = hinge.normalize();
+        Quat from = quat_from_axes(dt, bend_axis, dt.cross(bend_axis).normalize());
+        Quat to = quat_from_axes(ds, hinge_axis, ds.cross(hinge_axis).normalize());
+        above = (to * from.conjugate()).normalize();
+      } else {
+        above = (quat_from_to(above.rotate(dt), ds) * above).normalize();
+      }
+    }
+    r.align.set(a, above);
+    prev = a;
+  }
+  // Parents before children.
+  flag* placed = malloc(max(nt, 1) * sizeof(flag));
+  defer free(placed);
+  memset(placed, 0, max(nt, 1) * sizeof(flag));
+  num rounds = 0;
+  for r.order.len() < nt && rounds <= nt {
+    j = 0;
+    for j < nt {
+      num p = t.parents.get(j);
+      if !placed[j] && (p < 0 || placed[p]) {
+        placed[j] = true;
+        r.order.push(j);
+      }
+      j += 1;
+    }
+    rounds += 1;
+  }
+  r.target_hips = target.find_joint(hips);
+  r.source_hips = index_named(source_names, source_hips);
+  num tf = target.find_joint(foot);
+  num sf = index_named(source_names, source_foot);
+  r.scale = 1;
+  if r.target_hips >= 0 && r.source_hips >= 0 && tf >= 0 && sf >= 0 {
+    f32 tl = tw[r.target_hips].transform_point(vec3(0, 0, 0)).y() -
+      tw[tf].transform_point(vec3(0, 0, 0)).y();
+    f32 sl = sw[r.source_hips].transform_point(vec3(0, 0, 0)).y() -
+      sw[sf].transform_point(vec3(0, 0, 0)).y();
+    if sl > 0.0001 {
+      r.scale = tl / sl;
+    }
+  }
+  ret r;
+}
+
+impl Retarget {
+  // Poses `out`, the target's, as `from`, the source's, stands: paired
+  // joints turned to match, the rest left as `out` holds them.
+  pub apply(Pose* from, Pose* out) {
+    Skeleton* s = self.source;
+    Skeleton* t = self.target;
+    num ns = s.parents.len();
+    num nt = t.parents.len();
+    Mat4* sw = malloc(max(ns, 1) * sizeof(Mat4));
+    Quat* turned = malloc(max(nt, 1) * sizeof(Quat));
+    defer free(sw);
+    defer free(turned);
+    pose_world(s, from, sw);
+    Quat base = turn_of(t.base);
+    for j : self.order {
+      num p = t.parents.get(j);
+      Quat above = p < 0 ? base : turned[p];
+      JointPose local = out.joints.get(j);
+      num b = self.partner.get(j);
+      if b >= 0 {
+        Quat moved = (turn_of(sw[b]) * self.source_rest.get(b).conjugate()).normalize();
+        Quat want = (moved * self.align.get(j) * self.target_rest.get(j)).normalize();
+        local.r = (above.conjugate() * want).normalize();
+        if j == self.target_hips && self.source_hips >= 0 {
+          Vec3 at = sw[self.source_hips].transform_point(vec3(0, 0, 0)).scale(self.scale);
+          Mat4 parent_rest = p < 0 ? t.base : t.inverse_bind.get(p).inverse();
+          local.t = parent_rest.inverse().transform_point(at);
+        }
+        out.joints.set(j, local);
+      }
+      turned[j] = (above * local.r).normalize();
+    }
+  }
+
+  // Corrects for a capture's own conventions from `stance`, its
+  // performer standing: each joint named in `hands` is twisted about the
+  // forearm until its palm, `palms` (one each, inward at rest, in the
+  // target's frame), faces the hips; and `neck` and `head` are tipped
+  // between them until the face looks level, the nod of each step kept.
+  pub calibrate(Pose* stance, Model* target, str[2] hands, Vec3[2] palms, str neck, str head) {
+    Skeleton* t = self.target;
+    num nt = t.parents.len();
+    Pose out = pose_rest(t);
+    defer out.free();
+    self.apply(stance, &out);
+    Mat4* w = malloc(max(nt, 1) * sizeof(Mat4));
+    defer free(w);
+    pose_world(t, &out, w);
+    Vec3 hips_at = w[self.target_hips].transform_point(vec3(0, 0, 0));
+    num k = 0;
+    for k < 2 {
+      num h = target.find_joint(hands[k]);
+      num arm = h >= 0 ? t.parents.get(h) : -1;
+      if h >= 0 && arm >= 0 {
+        Vec3 at = w[h].transform_point(vec3(0, 0, 0));
+        Vec3 axis = (at - w[arm].transform_point(vec3(0, 0, 0))).normalize();
+        Quat now = (turn_of(w[h]) * self.target_rest.get(h).conjugate()).normalize();
+        Vec3 palm = now.rotate(palms[k]);
+        Vec3 want = hips_at - at;
+        palm = (palm - axis.scale(palm.dot(axis))).normalize();
+        want = (want - axis.scale(want.dot(axis))).normalize();
+        f32 angle = atan2_f32(palm.cross(want).dot(axis), palm.dot(want));
+        Mat4 rest_hand = t.inverse_bind.get(h).inverse();
+        Mat4 rest_arm = t.inverse_bind.get(arm).inverse();
+        Vec3 rest_axis = (rest_hand.transform_point(vec3(0, 0, 0)) -
+          rest_arm.transform_point(vec3(0, 0, 0))).normalize();
+        self.align.set(h, (self.align.get(h) * quat_axis_angle(rest_axis, angle)).normalize());
+      }
+      k += 1;
+    }
+    num hd = target.find_joint(head);
+    num nk = target.find_joint(neck);
+    if hd >= 0 && nk >= 0 {
+      Quat now = (turn_of(w[hd]) * self.target_rest.get(hd).conjugate()).normalize();
+      Vec3 face = now.rotate(vec3(0, 0, 1));
+      f32 pitch = atan2_f32(face.y(), vec3(face.x(), 0, face.z()).length());
+      // Tipped up over the neck and head both, as a person lifts their
+      // chin; the turn is about the side axis at rest.
+      self.align.set(
+        nk,
+        (self.align.get(nk) * quat_axis_angle(vec3(1, 0, 0), pitch * 0.3)).normalize()
+      );
+      self.align.set(
+        hd,
+        (self.align.get(hd) * quat_axis_angle(vec3(1, 0, 0), pitch * 0.4)).normalize()
+      );
+    }
+  }
+
+  pub free() {
+    self.partner.free();
+    self.align.free();
+    self.target_rest.free();
+    self.source_rest.free();
+    self.order.free();
+  }
+}
+
+test "a target turned as its source turns keeps its own rest and leg length" {
+  // A source with straight legs, and a target twice as tall with a knee.
+  Skeleton s;
+  s.parents.init(2);
+  s.inverse_bind.init(2);
+  s.rest.init(2);
+  s.base = mat4_identity();
+  s.parents.push(-1);
+  s.parents.push(0);
+  JointPose hips = joint_pose_identity();
+  hips.t = vec3(0, 1, 0);
+  JointPose foot = joint_pose_identity();
+  foot.t = vec3(0, -1, 0);
+  s.rest.push(hips);
+  s.rest.push(foot);
+  s.inverse_bind.push(mat4_identity());
+  s.inverse_bind.push(mat4_identity());
+  Vec<str> names;
+  names.init(2);
+  names.push("Hips");
+  names.push("Foot");
+  Model m = model_new();
+  defer m.free();
+  m.skeleton.parents.push(-1);
+  m.skeleton.parents.push(0);
+  JointPose th = joint_pose_identity();
+  th.t = vec3(0, 2, 0);
+  JointPose tf = joint_pose_identity();
+  tf.t = vec3(0, -2, 0);
+  m.skeleton.rest.push(th);
+  m.skeleton.rest.push(tf);
+  m.skeleton.inverse_bind.push(mat4_translation(vec3(0, 2, 0)).inverse());
+  m.skeleton.inverse_bind.push(mat4_identity());
+  m.joint_names.push(substr("pelvis", 0, 6));
+  m.joint_names.push(substr("foot", 0, 4));
+  Vec<str> pairs;
+  pairs.init(4);
+  defer pairs.free();
+  for n : ["pelvis", "Hips", "foot", "Foot"] {
+    pairs.push(n);
+  }
+  Vec<str> realign;
+  realign.init(1);
+  defer realign.free();
+  realign.push("pelvis");
+  Retarget r = retarget_new(
+    &s,
+    &names,
+    &m,
+    &pairs,
+    &realign,
+    "pelvis",
+    "Hips",
+    "foot",
+    "Foot",
+    vec3(0, 0, 1)
+  );
+  defer r.free();
+  assert abs(r.scale - 2) < 0.001, "expected the legs twice as long";
+  // The source's hips turn a quarter round y and rise 10 cm.
+  Pose from = pose_rest(&s);
+  defer from.free();
+  JointPose moved = from.joints.get(0);
+  moved.r = quat_axis_angle(vec3(0, 1, 0), (PI as f32) / 2);
+  moved.t = vec3(0, 1.1, 0);
+  from.joints.set(0, moved);
+  Pose out = pose_rest(&m.skeleton);
+  defer out.free();
+  r.apply(&from, &out);
+  JointPose got = out.joints.get(0);
+  Vec3 fwd = got.r.rotate(vec3(0, 0, 1));
+  assert abs(fwd.x() - 1) < 0.001, "expected the target's hips turned the same quarter";
+  assert abs(got.t.y() - 2.2) < 0.001, "expected the hips' rise scaled by the legs";
+  names.free();
+  s.parents.free();
+  s.inverse_bind.free();
+  s.rest.free();
+}

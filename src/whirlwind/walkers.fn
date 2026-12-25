@@ -9,6 +9,8 @@ use vmath;
 use model;
 use animation;
 use springs;
+use motion;
+use retarget;
 use scene3d;
 use std.vec;
 use std.math;
@@ -22,16 +24,79 @@ const f32 TURN_RATE = 2.4;
 const f32 SPEED_RATE = 1.2;
 
 // A model walkers are drawn as: its clips named "Walk" and "Idle", and
-// the speed its walk covers ground at, in metres a second.
+// the speed its walk covers ground at, in metres a second. With `motion`
+// set it's moved by motion matching over that capture instead, its poses
+// carried onto the model by `retarget`, the clips only lending its hands.
 pub compound WalkerLook {
   Model* model;
   ModelId id;
   f32 walk_speed;
+  MotionDatabase* motion;
+  Retarget* retarget;
+}
+
+// The pairs of joints a 100STYLE capture moves on a MakeHuman body rigged
+// with MPFB's game-engine skeleton, body joint first; and the arm joints
+// whose rest is turned to lie as the capture's, held out straight.
+pub const str[44] MAKEHUMAN_FROM_100STYLE = [
+  "pelvis", "Hips", "spine_01", "Chest", "spine_02", "Chest2", "spine_03", "Chest4",
+  "neck_01", "Neck", "head", "Head",
+  "clavicle_l", "LeftCollar", "upperarm_l", "LeftShoulder", "lowerarm_l", "LeftElbow", "hand_l", "LeftWrist",
+  "clavicle_r", "RightCollar", "upperarm_r", "RightShoulder", "lowerarm_r", "RightElbow", "hand_r", "RightWrist",
+  "thigh_l", "LeftHip", "calf_l", "LeftKnee", "foot_l", "LeftAnkle", "ball_l", "LeftToe",
+  "thigh_r", "RightHip", "calf_r", "RightKnee", "foot_r", "RightAnkle", "ball_r", "RightToe",
+];
+pub const str[8] MAKEHUMAN_ARMS = [
+  "clavicle_l", "upperarm_l", "lowerarm_l", "hand_l", "clavicle_r", "upperarm_r", "lowerarm_r", "hand_r",
+];
+
+// How `model`, a MakeHuman body, takes the poses of `capture`, a 100STYLE
+// one, calibrated against `stance`, the capture's performer standing.
+pub fun makehuman_retarget(Capture* capture, Pose* stance, Model* model) Retarget {
+  Vec<str> pairs;
+  pairs.init(len(MAKEHUMAN_FROM_100STYLE));
+  defer pairs.free();
+  for n : MAKEHUMAN_FROM_100STYLE {
+    pairs.push(n);
+  }
+  Vec<str> arms;
+  arms.init(len(MAKEHUMAN_ARMS));
+  defer arms.free();
+  for n : MAKEHUMAN_ARMS {
+    arms.push(n);
+  }
+  Retarget r = retarget_new(
+    &capture.skeleton,
+    &capture.names,
+    model,
+    &pairs,
+    &arms,
+    "pelvis",
+    "Hips",
+    "foot_l",
+    "LeftAnkle",
+    vec3(0, 0, 1)
+  );
+  // MakeHuman's hands hang palm in, toward the thighs.
+  r.calibrate(
+    stance,
+    model,
+    ["hand_l", "hand_r"],
+    [vec3(-1, 0, 0), vec3(1, 0, 0)],
+    "neck_01",
+    "head"
+  );
+  ret r;
 }
 
 pub compound RouteWalker {
   num look;
   Animator animator;
+  // Moved by motion matching, when its look has a capture: the matcher,
+  // its body's pose, and how fast it's moving over the ground.
+  MotionMatcher* matched;
+  Pose body;
+  Vec3 velocity;
   Springs springs;
   Vec<Vec3> route;
   // The point it's heading for, and seconds left standing where it is.
@@ -68,6 +133,19 @@ pub fun route_walker_new(WalkerLook* looks, num look, Vec<Vec3>* route, num seed
   at.push(0);
   at.push(looks[look].walk_speed);
   _ = w.animator.add_blend("move", "speed", &clips, &at);
+  w.matched = nil;
+  w.velocity = vec3(0, 0, 0);
+  w.body = pose_rest(&m.skeleton);
+  if looks[look].motion != nil {
+    w.matched = malloc(sizeof(MotionMatcher));
+    *w.matched = motion_matcher(looks[look].motion);
+    // Its hands as its idle holds them, loosely curled; the capture has
+    // no fingers.
+    num idle = m.clip("Idle");
+    if idle >= 0 {
+      clip_sample(m.clips.get_ptr(idle), &m.skeleton, 0, &w.body);
+    }
+  }
   w.springs = springs_new(m, "hair", spring_settings());
   // The head, neck, upper back and shoulders, which hair stays out of.
   w.springs.collide(m, "head", vec3(0, 0.08, 0), 0.105);
@@ -139,23 +217,40 @@ impl RouteWalker {
     f32 change = SPEED_RATE * dt;
     self.speed += clamp(want - self.speed, 0 - change, change);
     Vec3 forward = vec3(sin_f32(self.facing), 0, cos_f32(self.facing));
-    self.at = self.at + forward.scale(self.speed * dt);
+    Pose* pose = &self.animator.pose;
+    if self.matched != nil {
+      // The matcher is steered toward the way the route goes; the body
+      // follows a velocity easing toward it, as a person's does.
+      Vec3 wanted = forward.scale(want);
+      f32 ease = 1 - exp((0 - dt / 0.22) as f64) as f32;
+      self.velocity = self.velocity + (wanted - self.velocity).scale(ease);
+      self.matched.step(
+        dt,
+        Steering{
+          velocity = self.velocity,
+          wanted = wanted,
+          facing = self.facing,
+          wanted_facing = self.facing
+        }
+      );
+      look.retarget.apply(&self.matched.pose, &self.body);
+      pose = &self.body;
+      self.at = self.at + self.velocity.scale(dt);
+    } else {
+      self.at = self.at + forward.scale(self.speed * dt);
+      self.animator.set("speed", self.speed);
+      self.animator.update(dt);
+    }
     self.at = vec3(self.at.x(), ground(self.at.x(), self.at.z()), self.at.z());
-    self.animator.set("speed", self.speed);
-    self.animator.update(dt);
     Mat4 place = self.placed();
-    self.springs.step(look.model, &self.animator.pose, place, dt, wind);
-    pose_skin(&look.model.skeleton, &self.animator.pose, self.joints);
+    self.springs.step(look.model, pose, place, dt, wind);
+    pose_skin(&look.model.skeleton, pose, self.joints);
   }
 
-  // Where the model stands and which way it faces. Models face -z as
-  // exported, so they're turned half round to face along `facing`.
+  // Where the model stands and which way it faces: models face +z as
+  // exported, turned about y to face along `facing`.
   pub placed() Mat4 {
-    ret mat4_trs(
-      self.at,
-      quat_axis_angle(vec3(0, 1, 0), self.facing + (PI as f32)),
-      vec3_splat(1)
-    );
+    ret mat4_trs(self.at, quat_axis_angle(vec3(0, 1, 0), self.facing), vec3_splat(1));
   }
 
   // Queues the walker through `r`.
@@ -165,6 +260,11 @@ impl RouteWalker {
 
   pub free() {
     self.animator.free();
+    if self.matched != nil {
+      self.matched.free();
+      free(self.matched);
+    }
+    self.body.free();
     self.springs.free();
     self.route.free();
     free(self.joints);
