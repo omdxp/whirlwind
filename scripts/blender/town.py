@@ -239,7 +239,8 @@ def furnish(rng, layout):
             # The scanned lamp is a short garden lantern; made a street
             # lamp's height, its bulb burns 4.6 metres up.
             at = (x, side * (ROAD_HALF + 0.6), 0.15)
-            prop("street_lamp_01", at, yaw + 90, LAMP_SCALE)
+            layout["props"].append(("fun-out/polyhaven/street_lamp_01/street_lamp_lit.gltf", engine(at), yaw + 90,
+                                    LAMP_SCALE))
             layout["lights"].append((engine((at[0], at[1], 0.15 + 3.27 * LAMP_SCALE)), (1.0, 0.72, 0.42), 16.0))
             # A street tree in its pit halfway to the next lamp.
             tx = x + 9.0

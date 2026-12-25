@@ -37,7 +37,7 @@ def variant(src, dst, index):
     return dst
 
 
-def pick(src, dst, roots, extras=None, drop=(), recentre=True, wrap=None):
+def pick(src, dst, roots, extras=None, drop=(), recentre=True, wrap=None, materials=None):
     """Writes to `dst` the root nodes of glTF `src` named in `roots`,
     recentred unless `recentre` is false, leaving out nodes named in `drop`
     and everything under them, with `extras` ({material name: {key:
@@ -87,6 +87,13 @@ def pick(src, dst, roots, extras=None, drop=(), recentre=True, wrap=None):
     for m in doc.get("materials", []):
         if extras and m.get("name") in extras:
             m.setdefault("extras", {}).update(extras[m["name"]])
+        # Fields set on a material by name; a field set to None is taken
+        # off.
+        for key, value in (materials or {}).get(m.get("name"), {}).items():
+            if value is None:
+                m.pop(key, None)
+            else:
+                m[key] = value
     json.dump(doc, open(dst, "w"))
     return dst
 
@@ -101,6 +108,12 @@ if __name__ == "__main__":
     pick(hydrant, os.path.join(base, "fire_hydrant", "fire_hydrant_aged.gltf"),
          ["fire_hydrant_aged", "fire_hydrant_cap_01_aged", "fire_hydrant_cap_02_aged", "fire_hydrant_cap_03_aged",
           "fire_hydrant_chain_aged"])
+    lamp = os.path.join(base, "street_lamp_01", "street_lamp_01_1k.gltf")
+    glow = {"emissiveFactor": [1.0, 0.74, 0.45], "alphaMode": None,
+            "extensions": {"KHR_materials_emissive_strength": {"emissiveStrength": 6.0}}}
+    bulb = dict(glow, extensions={"KHR_materials_emissive_strength": {"emissiveStrength": 40.0}})
+    pick(lamp, os.path.join(base, "street_lamp_01", "street_lamp_lit.gltf"), ["street_lamp_01"], recentre=False,
+         materials={"street_lamp_01_glass": glow, "street_lamp_01_bulb": bulb})
     car = os.path.join(base, "..", "khronos", "CarConcept")
     whole = unpack_glb(os.path.join(car, "CarConcept.glb"), os.path.join(car, "CarConcept.gltf"))
     wheels = ["WheelFrontL", "WheelFrontR", "WheelRearL", "WheelRearR"]
