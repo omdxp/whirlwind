@@ -37,6 +37,9 @@ CROSS_X = -72.0
 TOWN_WEST = -216.0
 ROWS = 5
 MODULE = 3.0
+# How high the fronts stand off the ground on their plinths: two steps up
+# from the pavement.
+LIFT = 0.45
 LAMP_SCALE = 1.4
 # What roofs are made of, made once materials can be; and where rooftop
 # air conditioners go.
@@ -165,43 +168,63 @@ def building(kit, place, body, rng, x0, columns, side, front=FRONT):
     if rng.random() < 0.6:
         # Most fronts repeat one bay across.
         pattern = [pattern[0]] * columns
+    # One way in for a narrow front, two for a wide one, never side by
+    # side; the ground floor's other bays are windows.
+    entrances = {rng.randrange(columns)} if columns < 5 else {1, columns - 2}
+    doors = []
     x = x0
     for c in range(columns):
-        g = rng.choice(kit.ground)
-        w = kit.width("wall_" + g) if kit.has("wall_" + g) else MODULE
-        if w > MODULE + 0.1 and c + int(round(w / MODULE)) > columns:
-            g = kit.ground[0]
+        pieces = pattern[min(c, len(pattern) - 1)]
+        if c in entrances:
+            g = rng.choice([n for n in kit.ground if "window" not in n] or kit.ground)
+            w = kit.width("wall_" + g) if kit.has("wall_" + g) else MODULE
+            if w > MODULE + 0.1 and c + int(round(w / MODULE)) > columns:
+                g = kit.ground[0]
+                w = MODULE
+            doors.append((x, x + w))
+        else:
+            g = pieces[0]
             w = MODULE
-        right = x + w if side > 0 else x + w
-        bay(kit, place, g, right if side > 0 else right, 0.0, y, turn)
+        bay(kit, place, g, x + w, LIFT, y, turn)
         for f in range(1, floors):
-            pieces = pattern[min(c, len(pattern) - 1)]
             name = pieces[min(f - 1, len(pieces) - 1)]
             for k in range(int(round(w / MODULE))):
-                bay(kit, place, name, x + (k + 1) * MODULE, f * MODULE, y, turn)
+                bay(kit, place, name, x + (k + 1) * MODULE, LIFT + f * MODULE, y, turn)
         x += w
     width = x - x0
-    top = floors * MODULE
-    # Bands along the base, over the ground floor and along the top.
+    top = floors * MODULE + LIFT
+    # Bands along the base, over the ground floor and along the top; no
+    # base across a doorway.
     k = 0
     while k * MODULE < width - 0.01:
         right = x0 + (k + 1) * MODULE
         at_x = right if side > 0 else right - MODULE
-        for name, z in (("base_standard_01", 0.0), ("base_standard_standard_01", 0.0),
-                        ("dado_standard_standard_01", MODULE - 0.25), (kit.cornice, top), (kit.crown, top + 0.18)):
-            if kit.has(name):
+        in_door = any(a - 0.01 <= right - MODULE / 2 <= b + 0.01 for a, b in doors)
+        for name, z in (("base_standard_01", LIFT), ("base_standard_standard_01", LIFT),
+                        ("dado_standard_standard_01", LIFT + MODULE - 0.25), (kit.cornice, top),
+                        (kit.crown, top + 0.18)):
+            if kit.has(name) and not (in_door and name.startswith("base")):
                 place.put(kit.pieces[name], Vector((at_x, y, z)), turn)
         k += 1
     for name in ("wall_pier_standard_01",):
         if kit.has(name):
             for f in range(floors):
                 for px in (x0, x0 + width):
-                    place.put(kit.pieces[name], Vector((px, y, f * MODULE)), turn)
+                    place.put(kit.pieces[name], Vector((px, y, LIFT + f * MODULE)), turn)
+    # The stone plinth the front stands on, and two steps up to each door
+    # from the pavement.
+    out = -side
+    ya, yb = sorted((y, y + out * 0.06))
+    box(body, (x0, ya, 0.0), (x0 + width, yb, LIFT), ROOF["coping"], 1.0)
+    for a, b in doors:
+        for depth, high in ((0.72, LIFT - 0.15), (0.38, LIFT)):
+            sa, sb = sorted((y, y + out * depth))
+            box(body, (a + 0.12, sa, 0.0), (b - 0.12, sb, high), ROOF["coping"], 1.0)
     # The body behind; a flat tar roof inside parapets on the other three
     # sides, a chimney stack or two, and the odd air conditioner.
     depth = rng.uniform(11.0, 16.0)
     ya, yb = sorted((y + side * 0.5, y + side * depth))
-    box(body, (x0, ya, 0.0), (x0 + width, yb, top - 0.2), kit.plaster, 0.33)
+    box(body, (x0, ya, LIFT), (x0 + width, yb, top - 0.2), kit.plaster, 0.33)
     box(body, (x0 + 0.3, ya + 0.3, top - 0.2), (x0 + width - 0.3, yb - 0.3, top), ROOF["tar"], 0.5)
     for (a0, a1, b0, b1) in ((x0, x0 + 0.3, ya, yb), (x0 + width - 0.3, x0 + width, ya, yb),
                              (x0, x0 + width, yb - 0.3, yb) if side > 0 else (x0, x0 + width, ya, ya + 0.3)):
