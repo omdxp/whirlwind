@@ -1101,6 +1101,22 @@ impl VkContext {
     );
   }
 
+  // A buffer the GPU writes and the CPU reads back, through `mapped`: in
+  // memory the CPU caches where there's any, reading uncached memory word
+  // by word being many times slower.
+  pub readback_buffer(u64 size, u32 usage) Result<GpuBuffer, str> {
+    let cached = self.make_buffer(
+      size,
+      usage,
+      VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT | VK_MEMORY_PROPERTY_HOST_CACHED_BIT,
+      true
+    );
+    if cached.is_ok() {
+      ret cached;
+    }
+    ret self.host_buffer(size, usage);
+  }
+
   // A buffer only the GPU reads and writes, in its own memory.
   pub device_buffer(u64 size, u32 usage) Result<GpuBuffer, str> {
     ret self.make_buffer(size, usage, VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT, false);
