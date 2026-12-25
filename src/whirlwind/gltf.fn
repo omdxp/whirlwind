@@ -43,6 +43,34 @@ compound Gltf {
   str error;
 }
 
+// How far light travels in skin before scattering, in metres, for red,
+// green and blue, as a material named skin is lit.
+const f32[3] SKIN_SCATTER = [0.0036, 0.0014, 0.0007];
+// How far hair's highlights shift along a strand and how wide they spread.
+const f32[2] HAIR_HIGHLIGHT = [-0.06, 0.18];
+
+// Gives `mat` the look its glTF extras name, `"look": "skin"` or `"hair"`,
+// with that look's usual parameters unless `look_params` gives its own;
+// a material naming none keeps its own.
+fun apply_named_look(ModelMaterial* mat, JsonValue extras) {
+  str name = list_of(extras, "look").as_str().unwrap_or("");
+  if equals(name, "skin") {
+    mat.look = .Skin;
+    mat.look_params = [SKIN_SCATTER[0], SKIN_SCATTER[1], SKIN_SCATTER[2], 0];
+  } elif equals(name, "hair") {
+    mat.look = .Hair;
+    mat.look_params = [HAIR_HIGHLIGHT[0], HAIR_HIGHLIGHT[1], 0, 0];
+  } else {
+    ret;
+  }
+  JsonValue given = list_of(extras, "look_params");
+  num c = 0;
+  for c < 4 && c < given.len() {
+    mat.look_params[c] = item(given, c).as_num().unwrap_or(0) as f32;
+    c += 1;
+  }
+}
+
 // The number at `key` in object `v`, or `fallback`.
 fun num_of(JsonValue v, str key, dec fallback) dec {
   let field = v.get(key);
@@ -786,6 +814,14 @@ impl Gltf {
         mat.look_params[3] = num_of(sheen, "sheenRoughnessFactor", 0) as f32;
         mat.sheen_texture = self.texture_image(list_of(sheen, "sheenColorTexture"));
       }
+      // Alpha cuts the surface only where the material asks it to; blended
+      // alpha is drawn cut at its middle.
+      str mode = list_of(material, "alphaMode").as_str().unwrap_or("OPAQUE");
+      if equals(mode, "MASK") || equals(mode, "BLEND") {
+        mat.alpha_cutoff = max(num_of(material, "alphaCutoff", 0.5) as f32, 0.01);
+      }
+      mat.double_sided = list_of(material, "doubleSided").as_bool().unwrap_or(false);
+      apply_named_look(&mat, list_of(material, "extras"));
       m.materials.push(mat);
       i += 1;
     }
@@ -1264,6 +1300,25 @@ test "a textured glTF keeps its image and the material reading it" {
     }
   }
   assert reads, "expected a material sampling the image as its base color";
+}
+
+test "alpha masks, both sides and named looks load from a material" {
+  str path = "fun-out/mask-test.gltf";
+  _ = write_string(
+    path,
+    `{"scene":0,"scenes":[{"nodes":[0]}],"nodes":[{"mesh":0}],"meshes":[{"primitives":[{"attributes":{"POSITION":1,"NORMAL":2,"TEXCOORD_0":3},"indices":0,"material":0}]}],"buffers":[{"uri":"data:application/octet-stream;base64,AAABAAIAAAAAAAAAAAAAAAAAAAAAAIA/AAAAAAAAAAAAAAAAAACAPwAAAAAAAAAAAAAAAAAAgD8AAAAAAAAAAAAAgD8AAAAAAAAAAAAAgD8=","byteLength":80}],"bufferViews":[{"buffer":0,"byteOffset":0,"byteLength":6,"target":34963},{"buffer":0,"byteOffset":8,"byteLength":72,"byteStride":12,"target":34962}],"accessors":[{"bufferView":0,"byteOffset":0,"componentType":5123,"count":3,"type":"SCALAR","max":[2],"min":[0]},{"bufferView":1,"byteOffset":0,"componentType":5126,"count":3,"type":"VEC3","max":[1.0,1.0,0.0],"min":[0.0,0.0,0.0]},{"bufferView":1,"byteOffset":36,"componentType":5126,"count":3,"type":"VEC3","max":[0.0,0.0,1.0],"min":[0.0,0.0,1.0]},{"bufferView":1,"byteOffset":0,"componentType":5126,"count":3,"type":"VEC2"}],"asset":{"version":"2.0"},"materials":[{"pbrMetallicRoughness":{"baseColorTexture":{"index":0}},"alphaMode":"MASK","alphaCutoff":0.3,"doubleSided":true,"extras":{"look":"skin"}},{"alphaMode":"BLEND","extras":{"look":"hair","look_params":[0.25,0.5,0,0]}}],"textures":[{"source":0}],"images":[{"uri":"data:image/png;base64,iVBORw0KGgo="}]}`
+  );
+  let loaded = gltf_load(path);
+  _ = remove_file(path);
+  assert loaded.is_ok(), "expected the glTF to load";
+  Model m = loaded.unwrap();
+  defer m.free();
+  ModelMaterial skin = m.materials.get(0);
+  assert skin.alpha_cutoff == 0.3 && skin.double_sided, "expected the mask's cutoff and both sides";
+  assert skin.look == .Skin && skin.look_params[0] == SKIN_SCATTER[0], "expected skin as its extras name it";
+  ModelMaterial hair = m.materials.get(1);
+  assert hair.alpha_cutoff == 0.5 && !hair.double_sided, "expected blending cut at its middle, one side";
+  assert hair.look == .Hair && hair.look_params[0] == 0.25, "expected hair with its own parameters";
 }
 
 test "a sheen material loads as cloth with its textures' transform in the coordinates" {

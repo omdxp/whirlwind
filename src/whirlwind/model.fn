@@ -24,8 +24,8 @@ use std.c.mem;
 use std.string;
 use std.path;
 
-// "WWM6", the first four bytes of a cooked model.
-const u32 COOKED_MAGIC = 0x364D5757;
+// "WWM7", the first four bytes of a cooked model.
+const u32 COOKED_MAGIC = 0x374D5757;
 
 // Triangles from which a model neither skinned nor shaped, its materials
 // plain, is drawn through virtualized geometry, as a scan is.
@@ -105,6 +105,11 @@ pub compound ModelMaterial {
   // Cloth's sheen color, in red, green and blue, and roughness, in alpha,
   // multiplying its look parameters.
   num sheen_texture;
+  // Where alpha below this leaves no surface at all, as hair cut from a
+  // card is; 0 for a surface alpha doesn't cut.
+  f32 alpha_cutoff;
+  // Whether both sides are drawn, its back lit as its front.
+  flag double_sided;
 }
 
 // A mesh placed in the model.
@@ -225,6 +230,8 @@ pub fun default_material() ModelMaterial {
     look = .Plain,
     look_params = [0, 0, 0, 0],
     sheen_texture = -1,
+    alpha_cutoff = 0,
+    double_sided = false,
   };
 }
 
@@ -348,15 +355,16 @@ impl Model {
   // Cuts the model into virtual parts, one a material, its meshes placed
   // as its parts place them, when it has `VIRTUAL_TRIANGLES` or more, is
   // neither skinned nor shaped, and its materials are plainly
-  // metallic-roughness with no emission texture, as virtual meshes'
-  // textures hold them; leaves it no plain parts. Whether it did.
+  // metallic-roughness with no emission texture and nothing cut by alpha,
+  // as virtual meshes' textures hold them; leaves it no plain parts.
+  // Whether it did.
   pub virtualize() flag {
     if self.skeleton.parents.len() > 0 || self.shapes.len() > 0 ||
       self.triangle_count() < VIRTUAL_TRIANGLES {
       ret false;
     }
     for mat : self.materials {
-      if mat.look != .Plain || mat.emissive_texture >= 0 {
+      if mat.look != .Plain || mat.emissive_texture >= 0 || mat.alpha_cutoff > 0 {
         ret false;
       }
     }
@@ -436,6 +444,8 @@ impl Model {
       w.put_u32(copy.look as num);
       w.put_bytes(&copy.look_params[0] as raw*, 16);
       w.put_u32(copy.sheen_texture + 1);
+      w.put_bytes(&copy.alpha_cutoff as raw*, 4);
+      w.put_u32(copy.double_sided ? 1 : 0);
     }
     for part : self.parts {
       w.put_u32(part.mesh);
@@ -658,6 +668,8 @@ pub fun model_load(str path) Result<Model, Error> {
     mat.look = look_from(c.get_u32());
     _ = c.get_bytes(&mat.look_params[0] as raw*, 16);
     mat.sheen_texture = get_index(&c);
+    _ = c.get_bytes(&mat.alpha_cutoff as raw*, 4);
+    mat.double_sided = c.get_u32() != 0;
     for t : [
       mat.base_texture,
       mat.metal_rough_texture,
@@ -828,6 +840,8 @@ test "a model cooks and loads back the same" {
   mat.look = .Cloth;
   mat.look_params = [0.5, 0.5, 0.5, 0.25];
   mat.sheen_texture = 0;
+  mat.alpha_cutoff = 0.4;
+  mat.double_sided = true;
   m.materials.push(mat);
   m.parts.push(
     ModelPart{mesh = 0, material = 0, world = mat4_translation(vec3(1, 2, 3))}
@@ -848,6 +862,8 @@ test "a model cooks and loads back the same" {
   assert b.materials.get(0).look == .Cloth &&
     b.materials.get(0).look_params[3] == 0.25 &&
     b.materials.get(0).sheen_texture == 0, "expected the look kept";
+  assert b.materials.get(0).alpha_cutoff == 0.4 &&
+    b.materials.get(0).double_sided, "expected the alpha cut and both sides kept";
   assert b.images.len() == 1 && b.images.get(0).encoded.len() == 3, "expected the image's bytes kept";
   assert b.parts.get(1).material == -1, "expected the default material kept";
   Vec3 lo = vec3_splat(0);
