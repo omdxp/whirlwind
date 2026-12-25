@@ -64,6 +64,8 @@ pub const f32 SUN_ANGULAR_RADIUS = 0.004654;
 pub const num MAX_LIGHTS = 1024;
 // The fewest pixels across a mesh's bounds may cover and still be drawn.
 const f32 SMALLEST_DRAWN = 2.0;
+// The rows a virtual mesh's clusters are chosen to a pixel's error for.
+const f32 DETAIL_ROWS = 1080.0;
 // The same for a mesh whose material alpha cuts.
 const f32 SMALLEST_MASKED = 10.0;
 // Light probes: how many along x, y and z, how many are captured a frame,
@@ -532,6 +534,8 @@ pub compound Render3D {
   GpuPipeline rain_pipe;
   // Whether it's said a skinned part was drawn unposed for want of room.
   flag told_unbent;
+  // Whether it's said a virtual mesh's material found no texture layer.
+  flag told_unlayered;
   // The clouds over what's drawn, from above their base.
   GpuPipeline clouds_over_pipe;
   u64 shadow_sampler;
@@ -1645,6 +1649,12 @@ impl Render3D {
       self.image_of(g, mat.views[2]),
       &grew
     );
+    if mat.layer < 0 && !self.told_unlayered {
+      // Without a layer its virtual parts have no textures to show: said
+      // once, not left to be found by eye.
+      log_now(logs_for("whirlwind").warn_r("no room for a virtual mesh's textures").num_field("layers", self.virtual_textures.capacity));
+      self.told_unlayered = true;
+    }
     if grew {
       u64 old = self.virtual_set;
       self.virtual_set = self.virtual_material_set();
@@ -3255,6 +3265,9 @@ impl Render3D {
     u32 w = 0;
     u32 h = 0;
     self.render_size(&w, &h);
+    // Detail kept to a pixel's error in a frame 1080 rows high, so a
+    // taller one costs no more clusters than it shows.
+    self.virtual_geometry.threshold = max(1, (h as f32) / DETAIL_ROWS);
     ret self.virtual_geometry.record_shadow_cull(
       self.frame_sets[c.slot()],
       self.pixels_per_unit(),
