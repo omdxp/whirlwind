@@ -66,7 +66,7 @@ use std.c.mem;
 
 // What the pool holds at most, in clusters, triangle corners and
 // vertices, across every virtual mesh uploaded.
-pub const num MAX_VIRTUAL_CLUSTERS = 1 << 17;
+pub const num MAX_VIRTUAL_CLUSTERS = 1 << 21;
 pub const num MAX_VIRTUAL_CORNERS = 1 << 23;
 pub const num MAX_VIRTUAL_VERTICES = 1 << 21;
 // The lists clusters are picked into: the camera's two phases, then one
@@ -89,7 +89,7 @@ pub const num MAX_SEEN = 1 << 27;
 const u32 NO_BITS = 0xFFFFFFFF;
 // Pages of clusters there can be, across every virtual mesh, and what
 // marks a page not loaded, or a cluster with no children.
-pub const num MAX_VIRTUAL_PAGES = 1 << 16;
+pub const num MAX_VIRTUAL_PAGES = 1 << 18;
 const u32 NO_PAGE = 0xFFFFFFFF;
 // Bytes a frame can load, and pages.
 const num STAGING_BYTES = 16 << 20;
@@ -268,14 +268,16 @@ compound LoaderShared {
 }
 
 // A copy queued this frame: its mesh, where it is in the frame's
-// instance buffer, and the sphere holding it in the world and how much
-// it's scaled.
+// instance buffer, the sphere holding it in the world, how much it's
+// scaled, and how many times finer than plain its clusters are kept.
 pub compound VirtualCopy {
   GpuVirtualMesh* mesh;
   u32 instance;
   Vec3 center;
   f32 radius;
   f32 scale;
+  // How many times finer than plain its clusters are kept.
+  f32 detail;
 }
 
 pub compound GpuVirtualGeometry {
@@ -1262,7 +1264,7 @@ impl GpuVirtualGeometry {
   // Queues a copy of `mesh`, its instance already written at `instance`
   // in the frame's instance buffer, held in the world by the sphere at
   // `center` of `radius` and scaled by `scale`.
-  pub queue(GpuVirtualMesh* mesh, u32 instance, Vec3 center, f32 radius, f32 scale) {
+  pub queue(GpuVirtualMesh* mesh, u32 instance, Vec3 center, f32 radius, f32 scale, f32 detail) {
     if self.copies.len() < MAX_COPIES {
       self.copies.push(
         VirtualCopy{
@@ -1270,7 +1272,8 @@ impl GpuVirtualGeometry {
           instance = instance,
           center = center,
           radius = radius,
-          scale = scale
+          scale = scale,
+          detail = detail
         }
       );
     }
@@ -1372,13 +1375,23 @@ impl GpuVirtualGeometry {
       num[4] skip;
       skip[0] = count;
       if camera_view.sees_sphere(q.center, q.radius) {
-        skip[0] = clusters_to_skip(q.mesh, q.scale, pixels_per_unit / nearest, self.threshold);
+        skip[0] = clusters_to_skip(
+          q.mesh,
+          q.scale,
+          pixels_per_unit / nearest,
+          self.threshold / q.detail
+        );
       }
       k = 0;
       for k < CASCADES {
         skip[k + 1] = count;
         if (redraw & (1 << k)) != 0 && cascade_views[k].sees_sphere(q.center, q.radius) {
-          skip[k + 1] = clusters_to_skip(q.mesh, q.scale, texels[k], self.shadow_threshold);
+          skip[k + 1] = clusters_to_skip(
+            q.mesh,
+            q.scale,
+            texels[k],
+            self.shadow_threshold / q.detail
+          );
         }
         k += 1;
       }

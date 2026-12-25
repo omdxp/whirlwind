@@ -297,6 +297,8 @@ pub compound GpuMaterial {
   // are drawn.
   f32 cutoff;
   flag double_sided;
+  // How many times finer virtual geometry keeps it.
+  f32 detail;
 }
 
 // A model's part drawn through virtualized geometry: its virtual mesh,
@@ -1930,6 +1932,7 @@ impl Render3D {
           glow_mean = glow_mean,
           cutoff = mm.alpha_cutoff,
           double_sided = mm.double_sided,
+          detail = mm.detail,
         }
       );
     }
@@ -3188,7 +3191,14 @@ impl Render3D {
         break;
       }
       slots[self.instance_count] = d.data;
-      self.virtual_geometry.queue(d.mesh, self.instance_count as u32, d.center, d.radius, d.scale);
+      self.virtual_geometry.queue(
+        d.mesh,
+        self.instance_count as u32,
+        d.center,
+        d.radius,
+        d.scale,
+        max(d.data.look[1], 1)
+      );
       self.instance_count += 1;
     }
   }
@@ -3319,7 +3329,10 @@ impl Render3D {
         data = looks.data
       };
       num layer = v.material >= 0 ? g.materials.get(v.material).layer : -1;
-      d.data.look = [layer as f32, 0, 0, 0];
+      f32 detail = v.material >= 0 ? g.materials.get(v.material).detail : 1;
+      // A virtual copy's look holds its textures' layer and how much
+      // finer than plain its clusters are kept.
+      d.data.look = [layer as f32, detail, 0, 0];
       self.queue_virtual(d, world);
     }
   }

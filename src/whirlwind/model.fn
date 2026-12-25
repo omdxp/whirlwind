@@ -110,6 +110,10 @@ pub compound ModelMaterial {
   f32 alpha_cutoff;
   // Whether both sides are drawn, its back lit as its front.
   flag double_sided;
+  // How many times finer than plain surfaces virtual geometry keeps it,
+  // as foliage of fine needles and leaves wants to keep its outline: 1
+  // for a plain surface.
+  f32 detail;
 }
 
 // A mesh placed in the model.
@@ -235,6 +239,7 @@ pub fun default_material() ModelMaterial {
     sheen_texture = -1,
     alpha_cutoff = 0,
     double_sided = false,
+    detail = 1,
   };
 }
 
@@ -449,6 +454,7 @@ impl Model {
       w.put_u32(copy.sheen_texture + 1);
       w.put_bytes(&copy.alpha_cutoff as raw*, 4);
       w.put_u32(copy.double_sided ? 1 : 0);
+      w.put_bytes(&copy.detail as raw*, 4);
     }
     for part : self.parts {
       w.put_u32(part.mesh);
@@ -691,6 +697,7 @@ pub fun model_load(str path) Result<Model, Error> {
     mat.sheen_texture = get_index(&c);
     _ = c.get_bytes(&mat.alpha_cutoff as raw*, 4);
     mat.double_sided = c.get_u32() != 0;
+    _ = c.get_bytes(&mat.detail as raw*, 4);
     for t : [
       mat.base_texture,
       mat.metal_rough_texture,
@@ -865,6 +872,7 @@ test "a model cooks and loads back the same" {
   mat.sheen_texture = 0;
   mat.alpha_cutoff = 0.4;
   mat.double_sided = true;
+  mat.detail = 6;
   m.materials.push(mat);
   m.joint_names.push(substr("head", 0, 4));
   m.parts.push(
@@ -887,7 +895,7 @@ test "a model cooks and loads back the same" {
     b.materials.get(0).look_params[3] == 0.25 &&
     b.materials.get(0).sheen_texture == 0, "expected the look kept";
   assert b.materials.get(0).alpha_cutoff == 0.4 &&
-    b.materials.get(0).double_sided, "expected the alpha cut and both sides kept";
+    b.materials.get(0).double_sided && b.materials.get(0).detail == 6, "expected the alpha cut, both sides and detail kept";
   assert b.find_joint("head") == 0 && b.find_joint("tail") == -1, "expected the joint's name kept";
   assert b.images.len() == 1 && b.images.get(0).encoded.len() == 3, "expected the image's bytes kept";
   assert b.parts.get(1).material == -1, "expected the default material kept";
