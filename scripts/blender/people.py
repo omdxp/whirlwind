@@ -49,6 +49,10 @@ CAST = [
 RULES = [("eyebrow", "mask"), ("eyelash", "mask"), ("fedora", "two"), ("body", "skin")]
 HAIRS = ["short", "long", "bob", "ponytail", "braid", "afro"]
 
+# The hair styles that hang loose enough to swing; short cuts keep to the
+# head.
+SWINGS = ["ponytail", "long", "braid", "bob"]
+
 # Chains a head of long hair hangs on, and joints along each.
 CHAINS = 7
 LINKS = 4
@@ -101,7 +105,7 @@ def add_hair_chains(rig, hair):
     # of it reaching far enough down to swing.
     below = centre.z - 0.02
     hanging = [i for i, p in enumerate(world) if p.z < below]
-    if len(hanging) < 40 or min(world[i].z for i in hanging) > below - 0.06:
+    if len(hanging) < 40:
         rig.data.pose_position = "POSE"
         return 0
     angle = {i: math.atan2(world[i].x - centre.x, -(world[i].y - centre.y)) for i in hanging}
@@ -182,7 +186,8 @@ def build(name, spec, out_dir):
     make_person(spec)
     rig = bpy.data.objects["Human.rig"]
     hair = hair_object(spec["hair"])
-    chains = add_hair_chains(rig, hair) if hair is not None else 0
+    swings = hair is not None and any(spec["hair"].startswith(h) for h in SWINGS)
+    chains = add_hair_chains(rig, hair) if swings else 0
     speed = retarget.retarget(rig, os.path.join(MOCAP, "Neutral_FW.bvh"), os.path.join(MOCAP, "Neutral_ID.bvh"))
     shrink_images()
     path = os.path.join(out_dir, name + ".glb")

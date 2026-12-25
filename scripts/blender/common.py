@@ -1,0 +1,202 @@
+# What the valley's Blender scripts share: ambientCG's CC0 surfaces
+# downloaded into a cache, materials made from them, meshes built from
+# lists of points, and glb export with the materials put right.
+import bpy
+import bmesh
+import io
+import math
+import os
+import urllib.request
+import zipfile
+
+import glb
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+CACHE = os.path.join(HERE, "..", "..", "fun-out", "blender-cache")
+
+
+def ambientcg(asset, res="1K", fmt="JPG"):
+    """The folder holding ambientCG surface `asset`'s maps, downloaded and
+    unpacked the first time it's asked for."""
+    folder = os.path.join(CACHE, asset)
+    if os.path.isdir(folder) and os.listdir(folder):
+        return folder
+    os.makedirs(folder, exist_ok=True)
+    url = "https://ambientcg.com/get?file=%s_%s-%s.zip" % (asset, res, fmt)
+    req = urllib.request.Request(url, headers={"User-Agent": "whirlwind-assets"})
+    data = urllib.request.urlopen(req, timeout=60).read()
+    zipfile.ZipFile(io.BytesIO(data)).extractall(folder)
+    return folder
+
+
+def surface_file(asset, kind, res="1K", fmt="JPG"):
+    folder = ambientcg(asset, res, fmt)
+    ext = "jpg" if fmt == "JPG" else "png"
+    path = os.path.join(folder, "%s_%s-%s_%s.%s" % (asset, res, fmt, kind, ext))
+    return path if os.path.exists(path) else None
+
+
+def load_image(path, colour=True):
+    img = bpy.data.images.load(path, check_existing=True)
+    if not colour:
+        img.colorspace_settings.name = "Non-Color"
+    return img
+
+
+def with_alpha(colour_path, opacity_path, name):
+    """A new image of `colour_path`'s colour with `opacity_path` as its
+    alpha, packed so it travels in the glb."""
+    import numpy as np
+    c = load_image(colour_path)
+    o = load_image(opacity_path, colour=False)
+    w, h = c.size
+    px = np.empty(w * h * 4, dtype=np.float32)
+    c.pixels.foreach_get(px)
+    op = np.empty(o.size[0] * o.size[1] * 4, dtype=np.float32)
+    o.pixels.foreach_get(op)
+    px = px.reshape(-1, 4)
+    px[:, 3] = op.reshape(-1, 4)[:, 0]
+    out = bpy.data.images.new(name, w, h, alpha=True)
+    out.pixels.foreach_set(px.ravel())
+    out.file_format = "PNG"
+    out.pack()
+    return out
+
+
+def material(name, colour=None, normal=None, rough=None, base=(1, 1, 1, 1), roughness=0.8,
+             metallic=0.0, scale=(1.0, 1.0), alpha=False):
+    """A Principled material reading the images given, its texture
+    coordinates scaled by `scale`."""
+    m = bpy.data.materials.new(name)
+    m.use_nodes = True
+    nt = m.node_tree
+    bsdf = nt.nodes["Principled BSDF"]
+    bsdf.inputs["Base Color"].default_value = base
+    bsdf.inputs["Roughness"].default_value = roughness
+    bsdf.inputs["Metallic"].default_value = metallic
+    uv = None
+    if scale != (1.0, 1.0):
+        coord = nt.nodes.new("ShaderNodeTexCoord")
+        uv = nt.nodes.new("ShaderNodeMapping")
+        uv.inputs["Scale"].default_value = (scale[0], scale[1], 1)
+        nt.links.new(coord.outputs["UV"], uv.inputs["Vector"])
+
+    def tex(img):
+        t = nt.nodes.new("ShaderNodeTexImage")
+        t.image = img
+        if uv is not None:
+            nt.links.new(uv.outputs["Vector"], t.inputs["Vector"])
+        return t
+
+    if colour is not None:
+        t = tex(colour if isinstance(colour, bpy.types.Image) else load_image(colour))
+        nt.links.new(t.outputs["Color"], bsdf.inputs["Base Color"])
+        if alpha:
+            nt.links.new(t.outputs["Alpha"], bsdf.inputs["Alpha"])
+    if rough is not None:
+        t = tex(load_image(rough, colour=False))
+        nt.links.new(t.outputs["Color"], bsdf.inputs["Roughness"])
+    if normal is not None:
+        t = tex(load_image(normal, colour=False))
+        nm = nt.nodes.new("ShaderNodeNormalMap")
+        nt.links.new(t.outputs["Color"], nm.inputs["Color"])
+        nt.links.new(nm.outputs["Normal"], bsdf.inputs["Normal"])
+    return m
+
+
+def surface_material(name, asset, scale=(1.0, 1.0), base=(1, 1, 1, 1), roughness=1.0, metallic=0.0):
+    return material(name, colour=surface_file(asset, "Color"), normal=surface_file(asset, "NormalGL"),
+                    rough=surface_file(asset, "Roughness"), base=base, roughness=roughness,
+                    metallic=metallic, scale=scale)
+
+
+class MeshBuilder:
+    """Vertices, texture coordinates and faces gathered by material, made
+    into one mesh object at the end."""
+
+    def __init__(self):
+        self.verts = []
+        self.faces = []
+        self.uvs = []
+        self.mats = []
+        self.materials = []
+
+    def slot(self, mat):
+        if mat not in self.materials:
+            self.materials.append(mat)
+        return self.materials.index(mat)
+
+    def add(self, points):
+        self.verts.extend(points)
+        return len(self.verts) - len(points)
+
+    def face(self, idx, uvs, mat):
+        self.faces.append(idx)
+        self.uvs.append(uvs)
+        self.mats.append(self.slot(mat))
+
+    def build(self, name, smooth=True):
+        me = bpy.data.meshes.new(name)
+        me.from_pydata(self.verts, [], self.faces)
+        layer = me.uv_layers.new(name="UVMap")
+        i = 0
+        for poly, uvs in zip(me.polygons, self.uvs):
+            for li, uv in zip(poly.loop_indices, uvs):
+                layer.data[li].uv = uv
+            i += 1
+        for m in self.materials:
+            me.materials.append(m)
+        for poly, mi in zip(me.polygons, self.mats):
+            poly.material_index = mi
+            poly.use_smooth = smooth
+        me.validate()
+        ob = bpy.data.objects.new(name, me)
+        bpy.context.scene.collection.objects.link(ob)
+        return ob
+
+
+def box(b, lo, hi, mat, scale=1.0):
+    """An axis-aligned box from `lo` to `hi` into builder `b`, its faces'
+    texture coordinates in metres times `scale`, so tiled surfaces keep
+    their size whatever the box's."""
+    x0, y0, z0 = lo
+    x1, y1, z1 = hi
+    p = [(x0, y0, z0), (x1, y0, z0), (x1, y1, z0), (x0, y1, z0),
+         (x0, y0, z1), (x1, y0, z1), (x1, y1, z1), (x0, y1, z1)]
+    s = b.add(p)
+    dx, dy, dz = (x1 - x0) * scale, (y1 - y0) * scale, (z1 - z0) * scale
+    ux, uy = x0 * scale, y0 * scale
+    faces = [
+        ((0, 3, 2, 1), [(ux, uy), (ux, uy + dy), (ux + dx, uy + dy), (ux + dx, uy)]),
+        ((4, 5, 6, 7), [(ux, uy), (ux + dx, uy), (ux + dx, uy + dy), (ux, uy + dy)]),
+        ((0, 1, 5, 4), [(ux, z0 * scale), (ux + dx, z0 * scale), (ux + dx, z0 * scale + dz), (ux, z0 * scale + dz)]),
+        ((2, 3, 7, 6), [(ux + dx, z0 * scale), (ux, z0 * scale), (ux, z0 * scale + dz), (ux + dx, z0 * scale + dz)]),
+        ((3, 0, 4, 7), [(uy + dy, z0 * scale), (uy, z0 * scale), (uy, z0 * scale + dz), (uy + dy, z0 * scale + dz)]),
+        ((1, 2, 6, 5), [(uy, z0 * scale), (uy + dy, z0 * scale), (uy + dy, z0 * scale + dz), (uy, z0 * scale + dz)]),
+    ]
+    for f, uv in faces:
+        b.face([s + i for i in f], uv, mat)
+
+
+def shrink_images(limit=1024):
+    for img in bpy.data.images:
+        if img.size[0] > limit or img.size[1] > limit:
+            f = limit / max(img.size[0], img.size[1])
+            img.scale(max(1, int(img.size[0] * f)), max(1, int(img.size[1] * f)))
+
+
+def export(path, rules, objects=None):
+    """Writes the scene's meshes, or `objects`, to the glb at `path`, its
+    materials then put right by `rules` as `glb.patch` reads them."""
+    bpy.ops.object.select_all(action="DESELECT")
+    for o in (objects or [o for o in bpy.context.scene.objects if o.type == "MESH"]):
+        o.select_set(True)
+    os.makedirs(os.path.dirname(path), exist_ok=True)
+    bpy.ops.export_scene.gltf(filepath=path, export_format="GLB", use_selection=True,
+                              export_apply=True, export_yup=True, export_image_format="AUTO",
+                              export_animations=False)
+    glb.patch(path, rules)
+
+
+def reset():
+    bpy.ops.wm.read_factory_settings(use_empty=True)

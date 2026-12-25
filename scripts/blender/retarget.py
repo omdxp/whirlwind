@@ -120,7 +120,7 @@ def yaw_matrix(angle):
     return Matrix.Rotation(angle, 4, "Z")
 
 
-def bake(src, tgt, start, length, name, in_place, stride=2):
+def bake(src, tgt, start, length, name, in_place, stride=2, pace=1.0, level_gaze=True):
     scene = bpy.context.scene
     frames = list(range(start, start + length + 1))
     world = sample(src, frames)
@@ -138,11 +138,18 @@ def bake(src, tgt, start, length, name, in_place, stride=2):
     tb = tgt.data.bones
     src_rest = {b.name: (src.matrix_world @ b.matrix_local) for b in sb}
     tgt_rest = {b.name: (tgt.matrix_world @ b.matrix_local) for b in tb}
-    align = {}
-    for t, s in MAP.items():
-        dt = tgt_rest[t].to_3x3() @ Vector((0, 1, 0))
-        ds = src_rest[s].to_3x3() @ Vector((0, 1, 0))
-        align[t] = dt.rotation_difference(ds).to_matrix()
+    # Both skeletons stand upright at rest, so the spine, head and legs
+    # keep the target's own rest; only the arms, held out straight in the
+    # capture's rest and hanging in the target's, are turned to match it,
+    # down each arm so a bone keeps the twist its parent was given.
+    align = {t: Matrix.Identity(3) for t in MAP}
+    for side in ("l", "r"):
+        above = Matrix.Identity(3)
+        for t in ("clavicle_" + side, "upperarm_" + side, "lowerarm_" + side, "hand_" + side):
+            dt = above @ tgt_rest[t].to_3x3() @ Vector((0, 1, 0))
+            ds = src_rest[MAP[t]].to_3x3() @ Vector((0, 1, 0))
+            align[t] = dt.rotation_difference(ds).to_matrix() @ above
+            above = align[t]
 
     src_hip_h = sum(w["Hips"].to_translation().z for w in world) / len(world)
     tgt_hip_h = tgt_rest["pelvis"].to_translation().z
@@ -213,6 +220,19 @@ def bake(src, tgt, start, length, name, in_place, stride=2):
             m.translation = loc
             basis[bn] = m
 
+    # The capture's performer carries their head low; the average tilt of
+    # the neck and head over the cycle comes off, the nod of each step
+    # staying.
+    if level_gaze:
+        for bn in ("neck_01", "head"):
+            tilt = sum((basis[bn].to_quaternion().to_euler("XYZ").x for _, basis in baked)) / len(baked)
+            fix = Quaternion(Vector((1, 0, 0)), -tilt * 0.85)
+            for _, basis in baked:
+                loc = basis[bn].translation.copy()
+                m = (fix @ basis[bn].to_quaternion()).to_matrix().to_4x4()
+                m.translation = loc
+                basis[bn] = m
+
     action = bpy.data.actions.new(name)
     action.use_fake_user = True
     if tgt.animation_data is None:
@@ -222,7 +242,7 @@ def bake(src, tgt, start, length, name, in_place, stride=2):
         pb.rotation_mode = "QUATERNION"
     fps = 60.0
     for i, basis in baked:
-        f = 1 + i * (scene.render.fps / fps)
+        f = 1 + i * (scene.render.fps / fps) / pace
         for bn, m in basis.items():
             if bn not in MAP:
                 continue
@@ -233,20 +253,50 @@ def bake(src, tgt, start, length, name, in_place, stride=2):
             if bn == "pelvis":
                 pb.location = loc
                 pb.keyframe_insert("location", frame=f)
+    relax_hands(tgt, baked[0][0], baked[-1][0], scene.render.fps / fps / pace)
     tgt.animation_data.action = None
     track = tgt.animation_data.nla_tracks.new()
     track.name = name
     strip = track.strips.new(name, int(1), action)
-    speed = (turn @ (h1 - h0)).length * k / (n / 60.0)
+    speed = (turn @ (h1 - h0)).length * k / (n / 60.0) * pace
     print("BAKED", name, len(baked), "keys, speed", round(speed, 3), "m/s, scale", round(k, 3))
     return speed
+
+
+# How far each finger joint curls, in degrees, from the first knuckle out,
+# and the thumb's; a hand at rest is loosely closed, not splayed flat.
+CURL = (14.0, 22.0, 18.0)
+THUMB = (8.0, 12.0, 10.0)
+
+
+def relax_hands(tgt, first, last, frame_scale):
+    """Keys every finger loosely curled at the action's first and last
+    frame, the capture having no fingers of its own."""
+    for side in ("l", "r"):
+        for finger in ("index", "middle", "ring", "pinky", "thumb"):
+            angles = THUMB if finger == "thumb" else CURL
+            spread = {"index": 3.0, "middle": 0.0, "ring": -3.0, "pinky": -6.0, "thumb": 0.0}[finger]
+            for k, deg in enumerate(angles):
+                name = "%s_%02d_%s" % (finger, k + 1, side)
+                pb = tgt.pose.bones.get(name)
+                if pb is None:
+                    continue
+                pb.rotation_mode = "QUATERNION"
+                q = Quaternion(Vector((1, 0, 0)), math.radians(deg))
+                if k == 0:
+                    q = Quaternion(Vector((0, 0, 1)), math.radians(spread * (1 if side == "l" else -1))) @ q
+                pb.rotation_quaternion = q
+                for f in (first, last):
+                    pb.keyframe_insert("rotation_quaternion", frame=1 + f * frame_scale)
 
 
 def retarget(tgt, walk_bvh, idle_bvh):
     bpy.context.scene.render.fps = 30
     src, first, last = import_bvh(walk_bvh)
     start, length = find_walk_cycle(src, first, last)
-    speed = bake(src, tgt, start, length, "Walk", True)
+    # The neutral walk is a slow stroll; a quarter faster, it steps as
+    # briskly as people walking somewhere do.
+    speed = bake(src, tgt, start, length, "Walk", True, pace=1.25)
     bpy.data.objects.remove(src)
     src, first, last = import_bvh(idle_bvh)
     start, length = find_idle(src, first, last)
