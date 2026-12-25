@@ -99,6 +99,10 @@ fun in_footing(Footing f, Vec3 p) Vec3 {
 // from straight down: arms held out level read above this.
 const f32 ARMS_OUT = -0.6;
 
+// How upright, as the cosine of the lean from the hips to the head, a
+// frame must stand for a walker to land on it.
+const f32 UPRIGHT = 0.88;
+
 // Whether both of capture `c`'s upper arms are raised near level in a
 // frame whose joints are placed at `places`.
 pub fun arms_out(Capture* c, Vec<Mat4>* places) flag {
@@ -116,6 +120,20 @@ pub fun arms_out(Capture* c, Vec<Mat4>* places) flag {
     }
   }
   ret raised == 2;
+}
+
+// Whether capture `c`'s performer stoops in a frame whose joints are
+// placed at `places`: the head leaning well off upright over the hips, as
+// in bending to look at something, which a walker must never land on.
+pub fun stooped(Capture* c, Vec<Mat4>* places) flag {
+  num hips = c.joint("Hips");
+  num head = c.joint("Head");
+  if hips < 0 || head < 0 {
+    ret false;
+  }
+  Vec3 up = places.get(head).transform_point(vec3_splat(0)) -
+    places.get(hips).transform_point(vec3_splat(0));
+  ret up.normalize().y() < UPRIGHT;
 }
 
 // The frame of capture `c` whose arms hang lowest, the performer most at
@@ -198,7 +216,7 @@ pub fun motion_database(Vec<Capture> captures) Result<MotionDatabase, str> {
     num f = 0;
     for f < c.frames {
       world_places(c, f, &pose, &places);
-      held_out.push(arms_out(c, &places));
+      held_out.push(arms_out(c, &places) || stooped(c, &places));
       footing.push(footing_of(places.get(db.hips)));
       left.push(places.get(db.left_foot).transform_point(vec3_splat(0)));
       right.push(places.get(db.right_foot).transform_point(vec3_splat(0)));
@@ -480,6 +498,16 @@ impl MotionMatcher {
       k += 1;
     }
     path_features(s, out);
+    // The hips' speed asked for when it's well past the pose's own: a
+    // character standing still, asked to walk, would otherwise keep
+    // matching standing frames by how still its hips are.
+    Vec3 asked = quat_axis_angle(vec3(0, 1, 0), 0 - s.facing).rotate(s.wanted);
+    Vec3 hips = vec3(out[12], out[13], out[14]);
+    if asked.length() > hips.length() + 0.2 {
+      Vec3 blend = hips + (asked - hips).scale(0.7);
+      out[12] = blend.x();
+      out[14] = blend.z();
+    }
     k = 0;
     for k < FEATURES {
       out[k] = (out[k] - db.mean[k]) / db.spread[k];
@@ -581,9 +609,22 @@ impl MotionMatcher {
 // The captures under `dir` this engine matches from: 100STYLE's neutral
 // style, read in metres.
 pub fun load_captures(str dir) Result<Vec<Capture>, str> {
+  Vec<str> all;
+  all.init(8);
+  defer all.free();
+  for name : ["FW", "FR", "BW", "BR", "SW", "SR", "ID", "TR1"] {
+    all.push(name);
+  }
+  ret load_captures_of(dir, &all);
+}
+
+// The Neutral captures of `styles` (FW walking forward, ID standing, TR1
+// turning and starting, and so on) from `dir`, in that order: fewer than
+// all, for one who should never be seen to walk backwards or sidestep.
+pub fun load_captures_of(str dir, Vec<str>* styles) Result<Vec<Capture>, str> {
   Vec<Capture> out;
   out.init(8);
-  for name : ["FW", "FR", "BW", "BR", "SW", "SR", "ID", "TR1"] {
+  for name : *styles {
     let read = bvh_load(format("{str}/Neutral_{str}.bvh", dir, name), 0.01);
     if read.is_err() {
       for c : out {

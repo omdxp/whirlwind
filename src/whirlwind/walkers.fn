@@ -90,6 +90,18 @@ pub fun makehuman_retarget(Capture* capture, Pose* stance, Model* model) Retarge
   r.point(model, "lowerarm_l", "hand_l");
   r.point(model, "upperarm_r", "lowerarm_r");
   r.point(model, "lowerarm_r", "hand_r");
+  // The spine and neck too, so the body stands as upright as the
+  // performer does rather than stooping by what the rests differ.
+  r.point(model, "spine_01", "spine_02");
+  r.point(model, "spine_02", "spine_03");
+  r.point(model, "spine_03", "neck_01");
+  r.point(model, "neck_01", "head");
+  // And the legs, so the feet track under the hips as the performer's
+  // do instead of splaying by how far apart the rests hold them.
+  for leg : [["thigh_l", "calf_l"], ["calf_l", "foot_l"], ["foot_l", "ball_l"], ["thigh_r", "calf_r"],
+    ["calf_r", "foot_r"], ["foot_r", "ball_r"]] {
+    r.point(model, leg[0], leg[1]);
+  }
   r.hold(model, "hand_l");
   r.hold(model, "hand_r");
   r.thumb_leads(model, "lowerarm_l", "hand_l", "thumb_01_l");
@@ -291,8 +303,10 @@ impl RouteWalker {
       Vec3 carried = self.matched.playing_velocity().scale(look.retarget.scale);
       Quat facing_turn = quat_axis_angle(vec3(0, 1, 0), self.facing);
       Vec3 moving = facing_turn.rotate(carried);
-      // A little of the route's own pull keeps it on its line.
-      self.velocity = moving + (wanted - moving).scale(0.2);
+      // A little of the route's own pull keeps it on its line, while the
+      // capture walks: pulled while it stands, it would slide.
+      f32 stepping = want > 0.05 ? clamp(moving.length() / want, 0, 1) : 0;
+      self.velocity = moving + (wanted - moving).scale(0.2 * stepping * stepping);
       look.retarget.apply(&self.matched.pose, &self.body);
       pose = &self.body;
       if self.away < FAR_DETAIL {
