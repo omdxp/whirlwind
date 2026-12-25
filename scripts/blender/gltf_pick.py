@@ -7,16 +7,44 @@ import json
 import os
 
 
-def pick(src, dst, roots, extras=None):
+def unpack_glb(src, dst):
+    """Writes glb `src` as a glTF at `dst` with its buffer beside it, so
+    `pick` can share it."""
+    import struct
+    data = open(src, "rb").read()
+    n = struct.unpack("<I", data[12:16])[0]
+    doc = json.loads(data[20:20 + n])
+    at = 20 + n
+    blen = struct.unpack("<I", data[at:at + 4])[0]
+    binary = data[at + 8:at + 8 + blen]
+    bin_name = os.path.splitext(os.path.basename(dst))[0] + ".bin"
+    open(os.path.join(os.path.dirname(dst), bin_name), "wb").write(binary)
+    doc["buffers"][0]["uri"] = bin_name
+    json.dump(doc, open(dst, "w"))
+    return dst
+
+
+def pick(src, dst, roots, extras=None, drop=(), recentre=True, wrap=None):
     """Writes to `dst` the root nodes of glTF `src` named in `roots`,
-    recentred, with `extras` ({material name: {key: value}}) set."""
+    recentred unless `recentre` is false, leaving out nodes named in `drop`
+    and everything under them, with `extras` ({material name: {key:
+    value}}) set. With `wrap`, the children of the nodes named in it are
+    taken from wherever they are and set under a new root as they sit
+    under their own parent, for a part such as a wheel lifted out whole."""
     doc = json.load(open(src))
     nodes = doc["nodes"]
+    if wrap:
+        lifted = [c for n in nodes if n.get("name") in wrap for c in n.get("children", [])]
+        nodes.append({"name": "picked", "children": lifted})
+        doc["scenes"] = [{"nodes": [len(nodes) - 1]}]
+        roots = ["picked"]
     keep_roots = [i for i in doc["scenes"][doc.get("scene", 0)]["nodes"] if nodes[i].get("name") in roots]
     # Every node under the kept roots, renumbered in order.
     order = []
 
     def walk(i):
+        if nodes[i].get("name") in drop:
+            return
         order.append(i)
         for c in nodes[i].get("children", []):
             walk(c)
@@ -28,10 +56,10 @@ def pick(src, dst, roots, extras=None):
     out_nodes = []
     for old in order:
         n = dict(nodes[old])
-        if old in keep_roots:
+        if old in keep_roots and recentre:
             n.pop("translation", None)
         if "children" in n:
-            n["children"] = [remap[c] for c in n["children"]]
+            n["children"] = [remap[c] for c in n["children"] if c in remap]
         if "mesh" in n:
             mesh_map.setdefault(n["mesh"], len(mesh_map))
             n["mesh"] = mesh_map[n["mesh"]]
@@ -60,4 +88,10 @@ if __name__ == "__main__":
     pick(hydrant, os.path.join(base, "fire_hydrant", "fire_hydrant_aged.gltf"),
          ["fire_hydrant_aged", "fire_hydrant_cap_01_aged", "fire_hydrant_cap_02_aged", "fire_hydrant_cap_03_aged",
           "fire_hydrant_chain_aged"])
+    car = os.path.join(base, "..", "khronos", "CarConcept")
+    whole = unpack_glb(os.path.join(car, "CarConcept.glb"), os.path.join(car, "CarConcept.gltf"))
+    wheels = ["WheelFrontL", "WheelFrontR", "WheelRearL", "WheelRearR"]
+    pick(whole, os.path.join(car, "car_body.gltf"), ["BodyUnderside"], drop=wheels, recentre=False)
+    # One wheel, its axle along x, its tyre, rim and brake on it.
+    pick(whole, os.path.join(car, "car_wheel.gltf"), [], wrap=["WheelRearL"], recentre=False)
     print("picked")

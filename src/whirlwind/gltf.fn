@@ -774,6 +774,30 @@ impl Gltf {
         mat.look_params[3] = num_of(sheen, "sheenRoughnessFactor", 0) as f32;
         mat.sheen_texture = self.texture_image(list_of(sheen, "sheenColorTexture"));
       }
+      JsonValue extensions = list_of(material, "extensions");
+      // Light given off past 1, for lamps and screens, scales the emission.
+      f32 strength = num_of(
+        list_of(extensions, "KHR_materials_emissive_strength"),
+        "emissiveStrength",
+        1
+      ) as f32;
+      c = 0;
+      for c < 3 {
+        mat.emissive[c] *= strength;
+        c += 1;
+      }
+      // Glass the light passes through is drawn as what it shows from
+      // outside, mostly what's dark behind it under a glossy face, until
+      // light is traced through it.
+      JsonValue transmission = list_of(extensions, "KHR_materials_transmission");
+      if transmission.is_object() {
+        f32 through = clamp(num_of(transmission, "transmissionFactor", 0) as f32, 0, 1);
+        c = 0;
+        for c < 3 {
+          mat.color[c] *= 1 - 0.94 * through;
+          c += 1;
+        }
+      }
       // Alpha cuts the surface only where the material asks it to; blended
       // alpha is drawn cut at its middle.
       str mode = list_of(material, "alphaMode").as_str().unwrap_or("OPAQUE");
@@ -1269,7 +1293,7 @@ test "alpha masks, both sides and named looks load from a material" {
   str path = "fun-out/mask-test.gltf";
   _ = write_string(
     path,
-    `{"scene":0,"scenes":[{"nodes":[0]}],"nodes":[{"mesh":0}],"meshes":[{"primitives":[{"attributes":{"POSITION":1,"NORMAL":2,"TEXCOORD_0":3},"indices":0,"material":0}]}],"buffers":[{"uri":"data:application/octet-stream;base64,AAABAAIAAAAAAAAAAAAAAAAAAAAAAIA/AAAAAAAAAAAAAAAAAACAPwAAAAAAAAAAAAAAAAAAgD8AAAAAAAAAAAAAgD8AAAAAAAAAAAAAgD8=","byteLength":80}],"bufferViews":[{"buffer":0,"byteOffset":0,"byteLength":6,"target":34963},{"buffer":0,"byteOffset":8,"byteLength":72,"byteStride":12,"target":34962}],"accessors":[{"bufferView":0,"byteOffset":0,"componentType":5123,"count":3,"type":"SCALAR","max":[2],"min":[0]},{"bufferView":1,"byteOffset":0,"componentType":5126,"count":3,"type":"VEC3","max":[1.0,1.0,0.0],"min":[0.0,0.0,0.0]},{"bufferView":1,"byteOffset":36,"componentType":5126,"count":3,"type":"VEC3","max":[0.0,0.0,1.0],"min":[0.0,0.0,1.0]},{"bufferView":1,"byteOffset":0,"componentType":5126,"count":3,"type":"VEC2"}],"asset":{"version":"2.0"},"materials":[{"pbrMetallicRoughness":{"baseColorTexture":{"index":0}},"alphaMode":"MASK","alphaCutoff":0.3,"doubleSided":true,"extras":{"look":"skin"}},{"alphaMode":"BLEND","extras":{"look":"hair","look_params":[0.25,0.5,0,0]}}],"textures":[{"source":0}],"images":[{"uri":"data:image/png;base64,iVBORw0KGgo="}]}`
+    `{"scene":0,"scenes":[{"nodes":[0]}],"nodes":[{"mesh":0}],"meshes":[{"primitives":[{"attributes":{"POSITION":1,"NORMAL":2,"TEXCOORD_0":3},"indices":0,"material":0}]}],"buffers":[{"uri":"data:application/octet-stream;base64,AAABAAIAAAAAAAAAAAAAAAAAAAAAAIA/AAAAAAAAAAAAAAAAAACAPwAAAAAAAAAAAAAAAAAAgD8AAAAAAAAAAAAAgD8AAAAAAAAAAAAAgD8=","byteLength":80}],"bufferViews":[{"buffer":0,"byteOffset":0,"byteLength":6,"target":34963},{"buffer":0,"byteOffset":8,"byteLength":72,"byteStride":12,"target":34962}],"accessors":[{"bufferView":0,"byteOffset":0,"componentType":5123,"count":3,"type":"SCALAR","max":[2],"min":[0]},{"bufferView":1,"byteOffset":0,"componentType":5126,"count":3,"type":"VEC3","max":[1.0,1.0,0.0],"min":[0.0,0.0,0.0]},{"bufferView":1,"byteOffset":36,"componentType":5126,"count":3,"type":"VEC3","max":[0.0,0.0,1.0],"min":[0.0,0.0,1.0]},{"bufferView":1,"byteOffset":0,"componentType":5126,"count":3,"type":"VEC2"}],"asset":{"version":"2.0"},"materials":[{"pbrMetallicRoughness":{"baseColorTexture":{"index":0}},"alphaMode":"MASK","alphaCutoff":0.3,"doubleSided":true,"extras":{"look":"skin"},"emissiveFactor":[1,0.5,0],"extensions":{"KHR_materials_emissive_strength":{"emissiveStrength":4}}},{"alphaMode":"BLEND","extras":{"look":"hair","look_params":[0.25,0.5,0,0]},"extensions":{"KHR_materials_transmission":{"transmissionFactor":1}}}],"textures":[{"source":0}],"images":[{"uri":"data:image/png;base64,iVBORw0KGgo="}]}`
   );
   let loaded = gltf_load(path);
   _ = remove_file(path);
@@ -1282,6 +1306,8 @@ test "alpha masks, both sides and named looks load from a material" {
   ModelMaterial hair = m.materials.get(1);
   assert hair.alpha_cutoff == 0.5 && !hair.double_sided, "expected blending cut at its middle, one side";
   assert hair.look == .Hair && hair.look_params[0] == 0.25, "expected hair with its own parameters";
+  assert skin.emissive[0] == 4 && skin.emissive[1] == 2, "expected the emission scaled by its strength";
+  assert hair.color[0] < 0.07, "expected glass light passes through drawn dark";
 }
 
 test "a sheen material loads as cloth with its textures' transform in the coordinates" {
