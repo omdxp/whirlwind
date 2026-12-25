@@ -27,6 +27,15 @@ ROAD_HALF = 3.4
 PAVEMENT = 3.4
 FRONT = ROAD_HALF + PAVEMENT
 STREET = (-66.0, 66.0)
+# The town round it: streets along x at these offsets across, each built
+# up on both sides in blocks along it, a cross street between the blocks.
+# The main street's eastern block is built in town.glb; every other side of
+# a block is one of the row models, placed.
+STREETS = (54.0, 0.0, -54.0)
+BLOCKS = ((-66.0, 66.0), (-210.0, -78.0))
+CROSS_X = -72.0
+TOWN_WEST = -216.0
+ROWS = 5
 MODULE = 3.0
 LAMP_SCALE = 1.4
 # What roofs are made of, made once materials can be; and where rooftop
@@ -145,11 +154,12 @@ def bay(kit, place, name, x, z, y, turn):
         place.put(kit.pieces[name], at, turn)
 
 
-def building(kit, place, body, rng, x0, columns, side):
+def building(kit, place, body, rng, x0, columns, side, front=FRONT):
     """A building `columns` bays wide from x0 along the street, its front
-    on `side` (1 north of the road, facing it across -y; -1 south)."""
+    on `side` (1 north of the road, facing it across -y; -1 south), `front`
+    metres from the road's middle."""
     turn = 0.0 if side > 0 else math.pi
-    y = side * FRONT
+    y = side * front
     floors = rng.randint(*kit.floors)
     pattern = [rng.choice(kit.upper) for _ in range(columns)]
     if rng.random() < 0.6:
@@ -206,25 +216,73 @@ def building(kit, place, body, rng, x0, columns, side):
     return width, floors
 
 
-def road(b, m):
-    x0, x1 = STREET
-    box(b, (x0 - 60, -ROAD_HALF, -0.4), (x1 + 60, ROAD_HALF, 0.0), m["asphalt"], 0.25)
+def road(b, m, x0, x1, y=0.0, along=True, lined=True, road_end=None):
+    """A street from x0 to x1 along x at y, or, not `along`, from x0 to x1
+    along y at x = y: its road, kerbs and pavements, the road running on to
+    `road_end`'s ends when given."""
+    def put(lo, hi, mat, scale=1.0):
+        if along:
+            box(b, (lo[0], lo[1] + y, lo[2]), (hi[0], hi[1] + y, hi[2]), mat, scale)
+        else:
+            box(b, (lo[1] + y, lo[0], lo[2]), (hi[1] + y, hi[0], hi[2]), mat, scale)
+    r0, r1 = road_end or (x0, x1)
+    put((r0, -ROAD_HALF, -0.4), (r1, ROAD_HALF, 0.0), m["asphalt"], 0.25)
     for side in (1, -1):
         # A granite kerb with its edge rounded, then the pavement.
         k0 = side * ROAD_HALF
-        for i, (dy, z) in enumerate(((0.0, 0.12), (0.03, 0.15), (0.3, 0.15))):
-            pass
         ka, kb = sorted((k0, k0 + side * 0.3))
-        box(b, (x0 - 2, ka, -0.4), (x1 + 2, kb, 0.13), m["kerb"], 1.0)
+        put((x0, ka, -0.4), (x1, kb, 0.13), m["kerb"], 1.0)
         ca, cb = sorted((k0 + side * 0.02, k0 + side * 0.28))
-        box(b, (x0 - 2, ca, 0.13), (x1 + 2, cb, 0.15), m["kerb"], 1.0)
+        put((x0, ca, 0.13), (x1, cb, 0.15), m["kerb"], 1.0)
         pa, pb = sorted((k0 + side * 0.3, side * (FRONT + 0.2)))
-        box(b, (x0 - 2, pa, -0.4), (x1 + 2, pb, 0.15), m["paving"], 0.5)
+        put((x0, pa, -0.4), (x1, pb, 0.15), m["paving"], 0.5)
     # Lines down the road, worn.
-    x = x0 - 60
-    while x < x1 + 60:
-        box(b, (x, -0.07, 0.0), (x + 3.0, 0.07, 0.004), m["line"])
+    x = r0
+    while lined and x < r1 - 3.0:
+        put((x, -0.07, 0.0), (x + 3.0, 0.07, 0.004), m["line"])
         x += 7.0
+
+
+def lamps(rng, layout, x0, x1, y):
+    """Lamps and trees in their pits along both sides of the street at y,
+    from x0 to x1."""
+    for side in (1, -1):
+        yaw = 0.0 if side > 0 else 180.0
+        x = x0 + 8
+        while x < x1 - 4:
+            at = (x, y + side * (ROAD_HALF + 0.6), 0.15)
+            layout["props"].append(("fun-out/polyhaven/street_lamp_01/street_lamp_lit.gltf", engine(at), yaw + 90,
+                                    LAMP_SCALE))
+            layout["lights"].append((engine((at[0], at[1], 0.15 + 3.27 * LAMP_SCALE)), (1.0, 0.72, 0.42), 16.0))
+            tx = x + 9.0
+            if tx < x1 - 4:
+                ty = y + side * (ROAD_HALF + 1.25)
+                layout["props"].append(("assets/models/valley/trees/street_%s.glb" % rng.choice("ab"),
+                                        engine((tx, ty, 0.15)), rng.uniform(0, 360), rng.uniform(0.9, 1.1)))
+                layout["pits"].append((tx, ty))
+            x += 18.0
+
+
+def row(kits, rng, index, out_dir):
+    """Row model `index`: a block's worth of buildings along one side of a
+    street, from -66 to 66 along x, their fronts on y = 0 facing -y, their
+    bodies behind. Returns where its rooftop air conditioners stand."""
+    place = Placer()
+    body = MeshBuilder()
+    ROOF["units"] = []
+    x = STREET[0]
+    while STREET[1] - x >= 9.0:
+        kit = rng.choice(kits)
+        columns = min(rng.randint(3, 6), int((STREET[1] - x) / MODULE))
+        w, floors = building(kit, place, body, rng, x, columns, 1, front=0.0)
+        x += w
+    bodies = body.build("row_bodies")
+    common.export(os.path.join(out_dir, "row_%d.glb" % index), [("glass", "window")], [bodies] + place.objects)
+    for o in place.objects + [bodies]:
+        bpy.data.objects.remove(o)
+    units = ROOF["units"]
+    ROOF["units"] = []
+    return units
 
 
 def furnish(rng, layout):
@@ -258,8 +316,6 @@ def furnish(rng, layout):
         for k in range(3):
             prop("utility_box_01", (x0 + 14 + k * 40 + side * 9, side * (FRONT - 0.35), 0.15), yaw)
         prop("modular_street_seating", (x0 + 52 if side > 0 else x0 + 96, side * (FRONT - 1.0), 0.15), yaw)
-    for at, yaw in ROOF["units"]:
-        prop("exterior_aircon_unit", at, yaw)
 
 
 
@@ -287,8 +343,19 @@ def main():
             columns = rng.randint(3, 6)
             w, floors = building(kit, place, body, rng, x, columns, side)
             x += w
+    main_units = ROOF["units"]
+    ROOF["units"] = []
+    units = [row(kits, random.Random(31 + k), k, out_dir) for k in range(ROWS)]
+    ROOF["units"] = main_units
     b = MeshBuilder()
-    road(b, m)
+    # The main street runs on past the town both ways, the others end with
+    # it; the cross street runs between their pavements.
+    road(b, m, TOWN_WEST, STREET[1] + 2, road_end=(TOWN_WEST - 60, STREET[1] + 60))
+    for y in STREETS:
+        if y != 0.0:
+            road(b, m, TOWN_WEST, STREET[1] + 6, y)
+    for lo, hi in ((FRONT + 0.2, STREETS[0] - FRONT - 0.2), (STREETS[2] + FRONT + 0.2, -FRONT - 0.2)):
+        road(b, m, lo, hi, CROSS_X, along=False, lined=False)
     ground = b.build("street")
     bodies = body.build("bodies")
     # The kits' unplaced pieces go before export.
@@ -297,6 +364,30 @@ def main():
             bpy.data.objects.remove(o)
     layout = {"props": [], "walkers": [], "lights": [], "pits": []}
     furnish(rng, layout)
+    lamps(rng, layout, TOWN_WEST, STREET[0] - 12, 0.0)
+    for y in STREETS:
+        if y != 0.0:
+            lamps(rng, layout, TOWN_WEST, STREET[1], y)
+    # Every side of every block but the main street's eastern one, a row.
+    k = 0
+    for y in STREETS:
+        for (a, b2) in BLOCKS:
+            for side in (1, -1):
+                if y == 0.0 and a == STREET[0]:
+                    continue
+                cx = (a + b2) / 2
+                cy = y + side * FRONT
+                turn = 0.0 if side > 0 else math.pi
+                which = k % ROWS
+                layout["props"].append(("assets/models/valley/row_%d.glb" % which, engine((cx, cy, 0.0)),
+                                        math.degrees(turn), 1.0))
+                for (ux, uy, uz), yaw in units[which]:
+                    c, s = math.cos(turn), math.sin(turn)
+                    ROOF["units"].append(((cx + c * ux - s * uy, cy + s * ux + c * uy, uz), yaw + math.degrees(turn)))
+                k += 1
+    for at, yaw in ROOF["units"]:
+        layout["props"].append(("fun-out/polyhaven/exterior_aircon_unit/exterior_aircon_unit_1k.gltf", engine(at),
+                                yaw, 1.0))
     pits = MeshBuilder()
     iron = common.material("iron_grate", base=(0.05, 0.05, 0.05, 1), metallic=0.9, roughness=0.55)
     soil = common.surface_material("soil", "Ground078")

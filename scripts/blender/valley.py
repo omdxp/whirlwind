@@ -35,6 +35,10 @@ BANK = 22.0
 WATER = -4.2
 # The forest begins past the river.
 FOREST_X = 128.0
+# The land's extent, west to east then south to north; and the town's,
+# which town.py builds on it and which stays level.
+LAND = (-458.0, 640.0, -520.0, 520.0)
+TOWN = (-236.0, 84.0, -92.0, 92.0)
 
 
 def engine(p):
@@ -58,6 +62,8 @@ def valley_height(x, y):
     hills = 60.0 + 50.0 * noise.noise(Vector((x / 380.0, y / 380.0, 0.3)))
     # The forest's floor rolls gently; the town's stays flat.
     roll_in = max(0.0, min(1.0, (x - FOREST_X) / 60.0)) + max(0.0, min(1.0, (far - 40.0) / 60.0))
+    out_of_town = max(TOWN[0] - x, x - TOWN[1], TOWN[2] - y, y - TOWN[3])
+    roll_in = min(roll_in, max(0.0, min(1.0, out_of_town / 30.0)))
     roll = 2.2 * noise.noise(Vector((x / 55.0, y / 55.0, 1.7))) * min(roll_in, 1.0)
     return rise * hills + roll
 
@@ -99,7 +105,7 @@ def land_kind(x, y):
 
 def build_land(m, out_dir):
     b = MeshBuilder()
-    x0, x1, y0, y1 = -260.0, 640.0, -520.0, 520.0
+    x0, x1, y0, y1 = LAND
     step = 3.0
     nx = int((x1 - x0) / step)
     ny = int((y1 - y0) / step)
@@ -130,13 +136,13 @@ PIERS = ((88.0, 90.5), (101.5, 104.0))
 def mountain_height(x, y):
     """The mountains ringing the valley: ridges from a ridged multifractal,
     rising from the land's edge to peaks over a kilometre high."""
-    dx = max(0.0, max(-260.0 - x, x - 640.0))
-    dy = max(0.0, max(-520.0 - y, y - 520.0))
+    dx = max(0.0, max(LAND[0] - x, x - LAND[1]))
+    dy = max(0.0, max(LAND[2] - y, y - LAND[3]))
     out = math.hypot(dx, dy)
     rise = max(0.0, min(1.0, out / 900.0))
     rise = rise * rise * (3 - 2 * rise)
     ridges = noise.ridged_multi_fractal(Vector((x / 900.0, y / 900.0, 0.7)), 0.9, 2.1, 6, 1.0, 2.0)
-    return valley_height(max(-260, min(640, x)), max(-520, min(520, y))) * (1 - rise) + rise * (120 + 520 * ridges)
+    return valley_height(max(LAND[0], min(LAND[1], x)), max(LAND[2], min(LAND[3], y))) * (1 - rise) + rise * (120 + 520 * ridges)
 
 
 def build_mountains(m, out_dir):
@@ -153,7 +159,7 @@ def build_mountains(m, out_dir):
         hs = []
         for i in range(n + 1):
             x = cx - size / 2 + i * step
-            inside = -250 < x < 630 and -510 < y < 510
+            inside = LAND[0] + 10 < x < LAND[1] - 10 and LAND[2] + 10 < y < LAND[3] - 10
             h = -60.0 if inside else mountain_height(x, y)
             row.append((x, y, h))
             hs.append(h)
@@ -164,7 +170,7 @@ def build_mountains(m, out_dir):
         for i in range(n):
             x = cx - size / 2 + i * step
             y = cy - size / 2 + j * step
-            if -250 < x + step and x < 630 and -510 < y + step and y < 510:
+            if LAND[0] + 10 < x + step and x < LAND[1] - 10 and LAND[2] + 10 < y + step and y < LAND[3] - 10:
                 continue
             h = [heights[j][i], heights[j][i + 1], heights[j + 1][i + 1], heights[j + 1][i]]
             slope = max(abs(h[1] - h[0]), abs(h[3] - h[0]), abs(h[2] - h[1]), abs(h[2] - h[3])) / step
@@ -315,20 +321,18 @@ def scatter(layout, rng):
         return True
 
     tries = 0
-    while len(placed) < 170 and tries < 6000:
+    while len(placed) < 520 and tries < 20000:
         tries += 1
         x = rng.uniform(FOREST_X + 6, 560)
         y = rng.uniform(-420, 420)
-        if abs(y - track_middle(x)) < 6 or not free(x, y, 4.5):
+        if abs(y - track_middle(x)) < 6 or not free(x, y, 3.2):
             continue
-        placed.append((x, y, 4.5))
+        placed.append((x, y, 3.2))
         kind = rng.random()
-        if kind < 0.55:
-            # Scanned pines, drawn through virtualized geometry at full
-            # detail.
-            put("fun-out/polyhaven/pine_%s.wwm" % rng.choice("abc"), x, y, scale=rng.uniform(0.8, 1.15))
-        elif kind < 0.85:
-            put(trees % rng.choice(["pine_a", "pine_b"]), x, y, scale=rng.uniform(0.9, 1.25))
+        if kind < 0.9:
+            # Scanned pines, their needles real geometry, drawn through
+            # virtualized geometry, whose detail falls away with distance.
+            put("fun-out/polyhaven/pine_%s.wwm" % rng.choice("abc"), x, y, scale=rng.uniform(0.8, 1.2))
         else:
             put(trees % rng.choice(["beech_a", "beech_b"]), x, y, scale=rng.uniform(0.9, 1.2))
     for _ in range(420):
@@ -362,13 +366,15 @@ def scatter(layout, rng):
         if abs(y) < ROAD_HALF + 4:
             continue
         put(ph("grass_medium_01" if rng.random() < 0.3 else "grass_medium_02"), x, y, scale=rng.uniform(0.8, 1.3))
-    for (x, y) in ((70, 26), (58, -34), (78, 48), (46, 60)):
+    for (x, y) in ((70, 26), (76, -34), (78, 48), (72, 70)):
         put(trees % rng.choice(["beech_a", "beech_b"]), x, y, scale=rng.uniform(1.0, 1.25))
     # Further off, round the town and up the hills, scanned pines, whose
     # detail holds at any distance.
-    for _ in range(90):
-        x = rng.uniform(-250, STREET_END + 20)
-        y = rng.choice([-1, 1]) * rng.uniform(40, 420)
+    for _ in range(260):
+        x = rng.uniform(LAND[0] + 10, STREET_END + 20)
+        y = rng.uniform(LAND[2] + 20, LAND[3] - 20)
+        if TOWN[0] - 6 < x < TOWN[1] + 6 and TOWN[2] - 6 < y < TOWN[3] + 6:
+            continue
         put("fun-out/polyhaven/pine_%s.wwm" % rng.choice("abc"), x, y, scale=rng.uniform(0.85, 1.2))
 
 

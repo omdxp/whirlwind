@@ -89,6 +89,78 @@ const str PEOPLE_DIR = "assets/models/valley/people/";
 
 // What the valley's ground is made of, each drawn where it was built.
 const str[5] GROUNDS = ["land", "mountains", "town", "bridge", "track"];
+// The most rows the world is rendered at; a taller frame is upsampled.
+const f32 MOST_ROWS = 1440;
+// Past these distances a tree is drawn with its lighter models.
+const f32 TREE_NEAR = 28;
+const f32 TREE_FAR = 80;
+
+// The town as scripts/blender/town.py lays it out: streets along x at
+// these z, built up on both sides from `TOWN_WEST` to `TOWN_EAST`, the
+// buildings' fronts `FRONT` from each street's middle and their backs at
+// most `BACK`; the gaps between blocks along x, which the buildings leave
+// open.
+const f32[3] TOWN_STREETS = [-54, 0, 54];
+const f32 TOWN_WEST = -216;
+const f32 TOWN_EAST = 68;
+const f32 ROAD_HALF = 3.4;
+const f32 FRONT = 6.8;
+const f32 BACK = 23.4;
+const f32 CROSS_WEST = -78;
+const f32 CROSS_EAST = -66;
+
+// How far across from the nearest of the town's streets (x, z) is, and that
+// street's z.
+fun nearest_street(f32 z, f32* street) f32 {
+  f32 best = 1e9;
+  for s : TOWN_STREETS {
+    if abs(z - s) < best {
+      best = abs(z - s);
+      *street = s;
+    }
+  }
+  ret best;
+}
+
+// Whether (x, z) is within the town's built-up length, out of its cross
+// street.
+fun along_blocks(f32 x) flag {
+  ret x > TOWN_WEST && x < TOWN_EAST && !(x > CROSS_WEST && x < CROSS_EAST);
+}
+
+// The ground's level among the town's streets at (x, z): a pavement's a
+// kerb's height over the road; or -1 off them.
+fun street_level(f32 x, f32 z) f32 {
+  f32 s = 0;
+  f32 across = nearest_street(z, &s);
+  if across < ROAD_HALF &&
+    (x > TOWN_WEST - 60 && (s != 0 || x < 116) && (s == 0 || x < TOWN_EAST + 4)) {
+    ret 0;
+  }
+  if across < FRONT + 0.2 && x > TOWN_WEST && x < TOWN_EAST {
+    ret 0.15;
+  }
+  if x > CROSS_WEST && x < CROSS_EAST && abs(z) < 54 - FRONT {
+    ret abs(x - (CROSS_WEST + CROSS_EAST) / 2) < ROAD_HALF ? 0 : 0.15;
+  }
+  ret -1;
+}
+
+// `z` moved out of any of the town's buildings it's in at (x, height y),
+// to the front or back it's nearest.
+fun out_of_buildings(f32 x, f32 y, f32 z) f32 {
+  if y > 19 || !along_blocks(x) {
+    ret z;
+  }
+  f32 s = 0;
+  f32 across = nearest_street(z, &s);
+  f32 inside = FRONT - 0.4;
+  if across <= inside || across >= BACK {
+    ret z;
+  }
+  f32 to = across < (inside + BACK) / 2 ? inside : BACK;
+  ret z > s ? s + to : s - to;
+}
 
 // A point written "x,y,z", missing parts 0.
 pub fun parse_vec3(str text) Vec3 {
@@ -244,6 +316,10 @@ compound Shot {
   f32 fov;
   f32 f_number;
   num follow;
+  // The hour it's shot at and how much of the sky is cloud, 0 for the
+  // valley's own.
+  f32 hour;
+  f32 clouds;
 }
 
 compound CamPose {
@@ -251,6 +327,8 @@ compound CamPose {
   Vec3 at;
   f32 fov;
   f32 f_number;
+  f32 hour;
+  f32 clouds;
 }
 
 // The trailer, shot by shot: the town seen from over the valley, a dolly
@@ -260,6 +338,22 @@ compound CamPose {
 fun trailer() Vec<Shot> {
   Vec<Shot> s;
   s.init(10);
+  // Down out of the clouds at sunset, onto the town, the river and its
+  // bridge.
+  s.push(
+    Shot{
+      seconds = 16,
+      eye0 = vec3(-520, 2350, 820),
+      eye1 = vec3(175, 62, 52),
+      at0 = vec3(-140, 0, 260),
+      at1 = vec3(40, 3, 0),
+      fov = 0.62,
+      f_number = 0,
+      follow = -1,
+      hour = 19.12,
+      clouds = 0.55
+    }
+  );
   s.push(
     Shot{
       seconds = 8,
@@ -396,6 +490,11 @@ fun trailer_pose(Vec<Shot>* shots, f32 t, Vec<RouteWalker>* walkers, num* shot, 
   *through = at / sh.seconds;
   Vec3 eye = sh.eye0 + (sh.eye1 - sh.eye0).scale(k);
   Vec3 look = sh.at0 + (sh.at1 - sh.at0).scale(k);
+  if sh.eye0.y() > 4 * sh.eye1.y() && sh.eye1.y() > 0 {
+    // A long way down slows as it nears the ground: its height eases in
+    // proportion, as a falling glance at the land takes it in.
+    eye = vec3(eye.x(), sh.eye0.y() * pow_f32(sh.eye1.y() / sh.eye0.y(), k), eye.z());
+  }
   if sh.follow >= 0 && sh.follow < walkers.len() {
     RouteWalker* w = walkers.get_ptr(sh.follow);
     Vec3 forward = vec3(sin_f32(w.facing), 0, cos_f32(w.facing));
@@ -403,7 +502,14 @@ fun trailer_pose(Vec<Shot>* shots, f32 t, Vec<RouteWalker>* walkers, num* shot, 
     eye = w.at + across.scale(eye.x()) + vec3(0, eye.y(), 0) + forward.scale(eye.z());
     look = w.at + across.scale(look.x()) + vec3(0, look.y(), 0) + forward.scale(look.z());
   }
-  ret CamPose{eye = eye, at = look, fov = sh.fov, f_number = sh.f_number};
+  ret CamPose{
+    eye = eye,
+    at = look,
+    fov = sh.fov,
+    f_number = sh.f_number,
+    hour = sh.hour,
+    clouds = sh.clouds
+  };
 }
 
 // The land's height on a grid, read from its mesh, which lays its
@@ -571,6 +677,30 @@ pub fun run_valley(ValleyOptions o) ValleyStats {
       ret stats;
     }
     which.push(at);
+  }
+  // A tree's lighter models for further off, where its script made them:
+  // fewer, larger leaves, the same tree from a distance.
+  Vec<num> nearer_lod;
+  nearer_lod.init(layout.props.len());
+  defer nearer_lod.free();
+  Vec<num> far_lod;
+  far_lod.init(layout.props.len());
+  defer far_lod.free();
+  for pr : layout.props {
+    num one = -1;
+    num two = -1;
+    if contains(pr.model, "trees/") && len(pr.model) > 4 {
+      str stem = substr(pr.model, 0, len(pr.model) - 4);
+      str p1 = format("{str}_lod1.glb", stem);
+      str p2 = format("{str}_lod2.glb", stem);
+      if exists(shipped_file(p1)) && exists(shipped_file(p2)) {
+        one = load_once(&models, &paths, p1);
+        two = load_once(&models, &paths, p2);
+      }
+      free(stem);
+    }
+    nearer_lod.push(one);
+    far_lod.push(two);
   }
   GfxHost* host = malloc(sizeof(GfxHost));
   defer free(host);
@@ -840,9 +970,17 @@ pub fun run_valley(ValleyOptions o) ValleyStats {
   // the valley.
   Vec3 toward = sun_toward(o.hour, 172, 40);
   f32 bearing = atan2_f32(0 - toward.z(), toward.x()) - 0.16;
-  toward = mat4_trs(vec3(0, 0, 0), quat_axis_angle(vec3(0, 1, 0), 0 - bearing), vec3_splat(1))
-    .transform_dir(toward);
+  let sun_at = fun(f32 hour) Vec3 {
+    ret mat4_trs(vec3(0, 0, 0), quat_axis_angle(vec3(0, 1, 0), 0 - bearing), vec3_splat(1))
+      .transform_dir(sun_toward(hour, 172, 40));
+  };
+  toward = sun_at(o.hour);
   r.light(toward.scale(-1), vec3(3.6, 3.4, 3.1));
+  // The hour and cloud the sky was last set to.
+  f32* lit = malloc(2 * sizeof(f32));
+  defer free(lit);
+  lit[0] = o.hour;
+  lit[1] = 0.25;
   r.atmosphere(true, vec3(0.2, 0.19, 0.16));
   r.clouds(0.25, vec3(2, 0, 1));
   r.fog(0.0035, 0.04);
@@ -857,6 +995,10 @@ pub fun run_valley(ValleyOptions o) ValleyStats {
   defer free(flying);
   *flying = false;
   Gfx gfx = host.gfx();
+  // The scale the frame was last rendered at.
+  f32* scaled = malloc(sizeof(f32));
+  defer free(scaled);
+  *scaled = 1;
   if o.profile {
     str not_profiling = host.start_profiling();
     if len(not_profiling) > 0 {
@@ -867,22 +1009,22 @@ pub fun run_valley(ValleyOptions o) ValleyStats {
   Cam3D cam = cam3d(o.eye, atan2_f32(ahead.x(), 0 - ahead.z()), asin_f32(ahead.y()));
   f32 seconds = 0;
   // The land's heights, read from its mesh: built on a 3 m grid from
-  // (-260, -518) to (640, 520), z running the other way to Blender's y.
-  Heights land = heights_of(models.get_ptr(which.get(cast_count)), -260, -518, 3, 301, 347);
+  // (-458, -518) to (640, 520), z running the other way to Blender's y.
+  Heights land = heights_of(models.get_ptr(which.get(cast_count)), -458, -518, 3, 367, 347);
   defer land.at.free();
   // The street's levels: its pavements stand a kerb's height over the
   // road between them, along the town, the road level beyond; off the
   // road, the land.
   let flat = fun(f32 x, f32 z) f32 {
-    if x > -66 && x < 66 && abs(z) > 3.4 && abs(z) < 7.0 {
-      ret 0.15;
-    }
-    if abs(z) < 3.4 && x < 116 {
-      ret 0;
+    f32 level = street_level(x, z);
+    if level >= 0 {
+      ret level;
     }
     ret max(land.sample(x, z), 0);
   };
-  let on_step = fun(f32 dt) {
+  // The lists refilled every step are reached by reference: a copy grown
+  // in here would leave the function's own pointing at what it outgrew.
+  let on_step = fun[&avoid, &crossing](f32 dt) {
     seconds += dt;
     // A breeze that rises and falls.
     f32 gust = 0.6 + 0.5 * sin_f32(seconds * 0.7) + 0.3 * sin_f32(seconds * 2.3);
@@ -914,6 +1056,7 @@ pub fun run_valley(ValleyOptions o) ValleyStats {
           }
         }
       }
+      w.away = (w.at - *heard_at).length();
       w.step(looks.data, dt, flat, wind, &avoid);
       k += 1;
     }
@@ -994,6 +1137,13 @@ pub fun run_valley(ValleyOptions o) ValleyStats {
   };
   let on_draw = fun(f32 alpha) {
     _ = alpha;
+    // Past 1440 rows the world is rendered at 1440 and anti-aliasing builds
+    // the rest from frame to frame, as it does from its jitter anyway.
+    f32 scale = min(1, MOST_ROWS / max(gfx.height(), 1));
+    if scale != *scaled {
+      r.render_scale(scale);
+      *scaled = scale;
+    }
     if o.follow >= 0 && o.follow < walkers.len() {
       // Square on to the walker's side, the whole body in view.
       RouteWalker* w = walkers.get_ptr(o.follow);
@@ -1031,14 +1181,18 @@ pub fun run_valley(ValleyOptions o) ValleyStats {
         // fronts while it's down among them.
         Vec3 p = cam.position;
         f32 floor = max(land.sample(p.x(), p.z()), 0) + 0.4;
-        f32 z = p.z();
-        if p.x() > -67 && p.x() < 67 && p.y() < 19 {
-          z = clamp(z, -6.4, 6.4);
-        }
-        cam.position = vec3(p.x(), max(p.y(), floor), z);
+        cam.position = vec3(p.x(), max(p.y(), floor), out_of_buildings(p.x(), p.y(), p.z()));
         r.physical_camera(0, 0.01, 100, 12);
       } else {
         CamPose p = trailer_pose(&shots, *clock, &walkers, &shot, &through);
+        f32 hour = p.hour > 0 ? p.hour : o.hour;
+        f32 cover = p.clouds > 0 ? p.clouds : 0.25;
+        if hour != lit[0] || cover != lit[1] {
+          r.light(sun_at(hour).scale(-1), vec3(3.6, 3.4, 3.1));
+          r.clouds(cover, vec3(2, 0, 1));
+          lit[0] = hour;
+          lit[1] = cover;
+        }
         Vec3 look = (p.at - p.eye).normalize();
         cam = cam3d(p.eye, atan2_f32(look.x(), 0 - look.z()), asin_f32(look.y()));
         fov = p.fov;
@@ -1056,7 +1210,17 @@ pub fun run_valley(ValleyOptions o) ValleyStats {
         }
       }
     }
-    r.look(cam.view(), fov, gfx.width() / gfx.height(), 0.05, 4000, cam.position);
+    // High up, the near plane moves out with the far, keeping depth's
+    // precision for the land below.
+    f32 up = max(cam.position.y(), 0);
+    r.look(
+      cam.view(),
+      fov,
+      gfx.width() / gfx.height(),
+      clamp(up / 120, 0.05, 20),
+      4000 + 4 * up,
+      cam.position
+    );
     // Heard from where the camera is, moving as it moves.
     f32 frame = max(gfx.frame_time(), 0.001);
     Vec3 moving = (cam.position - *heard_at).scale(1 / frame);
@@ -1083,7 +1247,16 @@ pub fun run_valley(ValleyOptions o) ValleyStats {
     }
     num k = 0;
     for k < placed.len() {
-      r.draw_model(placed_ids.get(k), placed.get(k));
+      ModelId id = placed_ids.get(k);
+      if nearer_lod.get(k) >= 0 {
+        f32 away = (layout.props.get(k).at - cam.position).length();
+        if away > TREE_FAR {
+          id = ids.get(far_lod.get(k));
+        } elif away > TREE_NEAR {
+          id = ids.get(nearer_lod.get(k));
+        }
+      }
+      r.draw_model(id, placed.get(k));
       k += 1;
     }
     if has_river {

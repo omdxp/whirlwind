@@ -197,7 +197,10 @@ STREET = dict(BROADLEAF, span=[(0.5, 0.97), (0.15, 0.95), (0.1, 0.95)], angle=[3
               length=[0.6, 0.5, 0.42])
 
 
-def broadleaf(seed, height, out_path, spec=BROADLEAF, trunk=0.62):
+def broadleaf(seed, height, out_path, spec=BROADLEAF, trunk=0.62, keep=1):
+    """A broadleaf tree; with `keep` above 1, the same tree for further
+    off, one leaf card in `keep` made as much larger as keeps the canopy as
+    full, its branches with fewer sides and its finest twigs left bare."""
     common.reset()
     rng = random.Random(seed)
     bark = common.surface_material("bark_beech", "Bark012", base=(0.62, 0.58, 0.55, 1))
@@ -214,11 +217,14 @@ def broadleaf(seed, height, out_path, spec=BROADLEAF, trunk=0.62):
     leaves = 0
     for br in branches:
         sides = {0: 14, 1: 9, 2: 6}.get(br.level, 4)
+        if keep > 1:
+            sides = max(3, sides // (2 if keep < 8 else 3))
         if br.level == 0:
             # A flare where the trunk meets the ground.
             for i in range(min(4, len(br.radii))):
                 br.radii[i] *= 1.0 + 0.5 * (1 - i / 4)
-        tube(b, br, sides, bark, 1.2)
+        if keep == 1 or br.level < 3:
+            tube(b, br, sides, bark, 1.2)
         if br.level >= 2:
             n = len(br.points)
             for i in range(1, n):
@@ -230,8 +236,13 @@ def broadleaf(seed, height, out_path, spec=BROADLEAF, trunk=0.62):
                     d = (side * 0.8 + along * 0.4 + UP * 0.35 + Vector((rng.gauss(0, 0.2), rng.gauss(0, 0.2), rng.gauss(0, 0.2)))).normalized()
                     out = (UP * 0.8 + side * 0.4).normalized()
                     size = 0.13 * (0.8 + rng.random() * 0.5)
-                    leaf_card(b, p, d, out, size, rng.choice(cells), leaf, rng)
-                    leaves += 1
+                    cell = rng.choice(cells)
+                    # The same draws whatever's kept, so every model is
+                    # one tree.
+                    picked = rng.random()
+                    if keep == 1 or picked < 1.0 / keep:
+                        leaf_card(b, p, d, out, size * math.sqrt(keep), cell, leaf, rng)
+                        leaves += 1
     ob = b.build("broadleaf")
     common.export(out_path, [("leaf", "leaf")], [ob])
     print("TREE", os.path.basename(out_path), len(branches), "branches", leaves, "leaves")
@@ -292,10 +303,11 @@ def pine(seed, height, out_path):
 
 def main():
     out_dir = sys.argv[sys.argv.index("--") + 1]
-    broadleaf(3, 13.0, os.path.join(out_dir, "beech_a.glb"))
-    broadleaf(11, 10.0, os.path.join(out_dir, "beech_b.glb"))
-    broadleaf(31, 9.0, os.path.join(out_dir, "street_a.glb"), STREET, 0.8)
-    broadleaf(47, 8.0, os.path.join(out_dir, "street_b.glb"), STREET, 0.8)
+    for name, seed, height, spec, trunk in (("beech_a", 3, 13.0, BROADLEAF, 0.62), ("beech_b", 11, 10.0, BROADLEAF, 0.62),
+                                            ("street_a", 31, 9.0, STREET, 0.8), ("street_b", 47, 8.0, STREET, 0.8)):
+        # Each at full detail, then lighter for further off.
+        for suffix, keep in (("", 1), ("_lod1", 4), ("_lod2", 16)):
+            broadleaf(seed, height, os.path.join(out_dir, name + suffix + ".glb"), spec, trunk, keep)
     pine(5, 17.0, os.path.join(out_dir, "pine_a.glb"))
     pine(23, 13.0, os.path.join(out_dir, "pine_b.glb"))
 
