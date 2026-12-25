@@ -96,8 +96,16 @@ pub fun makehuman_retarget(Capture* capture, Pose* stance, Model* model) Retarge
   ret r;
 }
 
+// Past this many metres from the camera a walker is drawn without the
+// detail only seen close.
+const f32 FAR_DETAIL = 45;
+
 pub compound RouteWalker {
   num look;
+  // How far it is from the camera, set by whoever draws it: far off, what
+  // can't be seen from there (the head's turns, the feet's grounding, the
+  // hair's swing) isn't worked out.
+  f32 away;
   Animator animator;
   // Moved by motion matching, when its look has a capture: the matcher,
   // its body's pose, and how fast it's moving over the ground.
@@ -277,7 +285,9 @@ impl RouteWalker {
       self.velocity = moving + (wanted - moving).scale(0.2);
       look.retarget.apply(&self.matched.pose, &self.body);
       pose = &self.body;
-      self.glance(look.model, dt);
+      if self.away < FAR_DETAIL {
+        self.glance(look.model, dt);
+      }
       self.at = self.at + self.velocity.scale(dt);
     } else {
       self.at = self.at + forward.scale(self.speed * dt);
@@ -285,11 +295,16 @@ impl RouteWalker {
       self.animator.update(dt);
     }
     self.at = vec3(self.at.x(), ground(self.at.x(), self.at.z()), self.at.z());
-    if self.matched != nil {
+    flag close = self.away < FAR_DETAIL;
+    if self.matched != nil && close {
       self.ground_feet(look.model, dt);
     }
-    Mat4 place = self.placed();
-    self.springs.step(look.model, pose, place, dt, wind);
+    if close {
+      self.springs.step(look.model, pose, self.placed(), dt, wind);
+    } else {
+      // Picked up again where the head is when it comes near.
+      self.springs.started = false;
+    }
     pose_skin(&look.model.skeleton, pose, self.joints);
   }
 
@@ -345,17 +360,14 @@ impl RouteWalker {
 
   // The turn joint `j`'s parent has in the model's space, as posed.
   frame_of(Model* m, num j) Quat {
-    num n = m.skeleton.parents.len();
-    Mat4* w = malloc(max(n, 1) * sizeof(Mat4));
-    defer free(w);
-    pose_world(&m.skeleton, &self.body, w);
     num p = m.skeleton.parents.get(j);
     if p < 0 {
       ret quat_identity();
     }
-    Vec3 o = w[p].transform_point(vec3(0, 0, 0));
-    Vec3 x = (w[p].transform_point(vec3(1, 0, 0)) - o).normalize();
-    Vec3 y = (w[p].transform_point(vec3(0, 1, 0)) - o).normalize();
+    Mat4 w = joint_world(&m.skeleton, &self.body, p);
+    Vec3 o = w.transform_point(vec3(0, 0, 0));
+    Vec3 x = (w.transform_point(vec3(1, 0, 0)) - o).normalize();
+    Vec3 y = (w.transform_point(vec3(0, 1, 0)) - o).normalize();
     Vec3 z = x.cross(y).normalize();
     ret quat_from_axes(x, z.cross(x), z);
   }
@@ -363,16 +375,19 @@ impl RouteWalker {
   // Lowers or raises the body so the lower of its feet, at heel or ball,
   // rests on the ground, as the capture's own hips height needn't put it.
   ground_feet(Model* m, f32 dt) {
-    num n = m.skeleton.parents.len();
-    Mat4* w = malloc(max(n, 1) * sizeof(Mat4));
-    defer free(w);
-    pose_world(&m.skeleton, &self.body, w);
+    Vec3[2] feet = [vec3(0, 1000000, 0), vec3(0, 1000000, 0)];
     f32 lowest = 1000000;
+    num f = 0;
     for name : ["foot_l", "foot_r", "ball_l", "ball_r"] {
       num j = m.find_joint(name);
       if j >= 0 {
-        lowest = min(lowest, w[j].transform_point(vec3(0, 0, 0)).y());
+        Vec3 at = joint_world(&m.skeleton, &self.body, j).transform_point(vec3(0, 0, 0));
+        lowest = min(lowest, at.y());
+        if f < 2 {
+          feet[f] = at;
+        }
       }
+      f += 1;
     }
     if lowest > 100000 {
       ret;
@@ -387,7 +402,7 @@ impl RouteWalker {
     for name : ["foot_l", "foot_r"] {
       num j = m.find_joint(name);
       if j >= 0 {
-        Vec3 at = w[j].transform_point(vec3(0, 0, 0));
+        Vec3 at = feet[k];
         f32 high = at.y() + self.sole - SOLE;
         if high < 0.02 && self.feet[k] >= 0.02 {
           self.stepped = true;
