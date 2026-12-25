@@ -18,6 +18,7 @@ use ..whirlwind.walkers;
 use ..whirlwind.drivers;
 use ..whirlwind.audio;
 use ..whirlwind.soundscape;
+use ..whirlwind.birds;
 use ..whirlwind.motion;
 use ..whirlwind.retarget;
 use ..whirlwind.animation;
@@ -85,13 +86,6 @@ const str[3] CAR_BODIES = [
 ];
 const str CAR_WHEEL = "fun-out/khronos/CarConcept/car_wheel.gltf";
 const str PEOPLE_DIR = "assets/models/valley/people/";
-
-// The people, by file, and the speed each one's walk covers ground at.
-const str[9] PEOPLE = [
-  "walker_a", "walker_b", "walker_c", "walker_d", "walker_e", "walker_f", "walker_g", "walker_h", "rancher",
-];
-// How briskly each walks, within the capture's walking paces.
-const f32[9] PEOPLE_PACE = [0.95, 0.9, 0.98, 0.92, 0.85, 0.88, 0.96, 0.82, 0.94];
 
 // What the valley's ground is made of, each drawn where it was built.
 const str[5] GROUNDS = ["land", "mountains", "town", "bridge", "track"];
@@ -530,7 +524,30 @@ pub fun run_valley(ValleyOptions o) ValleyStats {
   Vec<str> wanted;
   wanted.init(32);
   defer wanted.free();
-  for name : PEOPLE {
+  // The people, as the script that made them lists them.
+  Vec<str> people;
+  people.init(24);
+  defer people.free();
+  str cast_path = shipped_file(format("{str}people.toml", PEOPLE_DIR));
+  if exists(cast_path) {
+    str cast_text = read_to_string(cast_path);
+    TomlDoc cast = parse_document(cast_text);
+    Vec<TomlTable> listed = cast.array("person");
+    for t : listed {
+      str name = t.get_str("name");
+      people.push(substr(name, 0, len(name)));
+    }
+    listed.free();
+    cast.free();
+    free(cast_text);
+  }
+  if people.len() == 0 {
+    stats.frames = NO_WINDOW;
+    stats.error = format("no people listed in {str}; run scripts/fetch-assets.sh", cast_path);
+    ret stats;
+  }
+  num cast_count = people.len();
+  for name : people {
     wanted.push(format("{str}{str}.glb", PEOPLE_DIR, name));
   }
   for name : GROUNDS {
@@ -606,7 +623,7 @@ pub fun run_valley(ValleyOptions o) ValleyStats {
   *motion = built.unwrap();
   defer free(motion);
   Vec<Retarget> retargets;
-  retargets.init(len(PEOPLE));
+  retargets.init(cast_count);
   defer retargets.free();
   // The performer standing at rest, from the idle capture, which the
   // retargeting is calibrated against.
@@ -616,23 +633,24 @@ pub fun run_valley(ValleyOptions o) ValleyStats {
   f32 at_rest = (most_at_rest(idle, 1800) as f32) * idle.frame_time;
   clip_sample(&idle.clip, &idle.skeleton, at_rest, &stance);
   i = 0;
-  for i < len(PEOPLE) {
+  for i < cast_count {
     retargets.push(
       makehuman_retarget(motion.captures.get_ptr(0), &stance, models.get_ptr(which.get(i)))
     );
     i += 1;
   }
   Vec<WalkerLook> looks;
-  looks.init(len(PEOPLE));
+  looks.init(cast_count);
   defer looks.free();
   i = 0;
-  for i < len(PEOPLE) {
+  for i < cast_count {
     num m = which.get(i);
     looks.push(
       WalkerLook{
         model = models.get_ptr(m),
         id = ids.get(m),
-        walk_speed = PEOPLE_PACE[i],
+        // How briskly each walks, within the capture's walking paces.
+        walk_speed = 0.82 + ((i * 37) % 17) as f32 * 0.01,
         motion = motion,
         retarget = retargets.get_ptr(i)
       }
@@ -651,7 +669,7 @@ pub fun run_valley(ValleyOptions o) ValleyStats {
     f32 rad = (PI as f32) / 180;
     Quat turn = quat_axis_angle(vec3(0, 1, 0), pr.turn.y() * rad);
     placed.push(mat4_trs(pr.at, turn, vec3_splat(pr.scale)));
-    placed_ids.push(ids.get(which.get(len(PEOPLE) + len(GROUNDS) + i)));
+    placed_ids.push(ids.get(which.get(cast_count + len(GROUNDS) + i)));
     i += 1;
   }
   MeshData river_data = river_mesh(course.data, course.len(), river_width);
@@ -690,7 +708,7 @@ pub fun run_valley(ValleyOptions o) ValleyStats {
   defer avoid.free();
   // Cars both ways along the street and over the bridge, keeping to the
   // right, five each way at their own speeds.
-  num car_at = len(PEOPLE) + len(GROUNDS) + layout.props.len();
+  num car_at = cast_count + len(GROUNDS) + layout.props.len();
   Vec<LaneCarLook> car_looks;
   car_looks.init(len(CAR_BODIES));
   defer car_looks.free();
@@ -786,15 +804,19 @@ pub fun run_valley(ValleyOptions o) ValleyStats {
     engines.push(au.hold(engine_sound, 0.5, 0, 0, 0, 4));
     engines.push(au.hold(tyre_sound, 0.35, 0, 0, 0, 4));
   }
-  // Where birds might sing: up in the trees.
-  Vec<Vec3> perches;
-  perches.init(64);
-  defer perches.free();
-  for pr : layout.props {
-    if contains(pr.model, "trees/") || contains(pr.model, "pine_") {
-      perches.push(pr.at + vec3(0, 6, 0));
-    }
-  }
+  // Flocks wheeling over the town and over the river and forest, the
+  // calls coming from the birds themselves.
+  Vec<Flock> flocks;
+  flocks.init(2);
+  defer flocks.free();
+  flocks.push(flock_new(vec3(-10, 0, 0), 55, 28, 22, 3));
+  flocks.push(flock_new(vec3(140, 0, -30), 80, 34, 30, 9));
+  MeshData body_data = bird_body();
+  defer body_data.free();
+  MeshData wing_data = bird_wing();
+  defer wing_data.free();
+  MeshId bird_body_id = r.upload_mesh(&body_data).unwrap();
+  MeshId bird_wing_id = r.upload_mesh(&wing_data).unwrap();
   f32* next_call = malloc(sizeof(f32));
   defer free(next_call);
   *next_call = 1.5;
@@ -846,7 +868,7 @@ pub fun run_valley(ValleyOptions o) ValleyStats {
   f32 seconds = 0;
   // The land's heights, read from its mesh: built on a 3 m grid from
   // (-260, -518) to (640, 520), z running the other way to Blender's y.
-  Heights land = heights_of(models.get_ptr(which.get(len(PEOPLE))), -260, -518, 3, 301, 347);
+  Heights land = heights_of(models.get_ptr(which.get(cast_count)), -260, -518, 3, 301, 347);
   defer land.at.free();
   // The street's levels: its pavements stand a kerb's height over the
   // road between them, along the town, the road level beyond; off the
@@ -941,18 +963,21 @@ pub fun run_valley(ValleyOptions o) ValleyStats {
         au.play_at(s, 0.55, pitch, w.step_at.x(), w.step_at.y(), w.step_at.z(), 1.5);
       }
     }
-    // Now and then a bird in a tree near the listener.
+    num fl = 0;
+    for fl < flocks.len() {
+      flocks.get_ptr(fl).step(dt);
+      fl += 1;
+    }
+    // Now and then a call from a bird of the nearer flock.
     *next_call -= dt;
-    if *next_call <= 0 && perches.len() > 0 {
+    if *next_call <= 0 {
       *chance = (*chance * 1103515245 + 12345) % 2147483648;
-      Vec3 best = perches.get(*chance % perches.len());
-      num tries = 0;
-      for tries < 12 && (best - *heard_at).length() > 90 {
-        *chance = (*chance * 1103515245 + 12345) % 2147483648;
-        best = perches.get(*chance % perches.len());
-        tries += 1;
+      Flock nearer = flocks.get(0);
+      if (flocks.get(1).home - *heard_at).length() < (nearer.home - *heard_at).length() {
+        nearer = flocks.get(1);
       }
-      if (best - *heard_at).length() <= 90 {
+      Vec3 best = nearer.bird_at(*chance);
+      if (best - *heard_at).length() <= 140 {
         Sound call = calls.get((*chance / 3) % calls.len());
         au.play_at(
           call,
@@ -1053,7 +1078,7 @@ pub fun run_valley(ValleyOptions o) ValleyStats {
     *heard_at = cam.position;
     num g = 0;
     for g < len(GROUNDS) {
-      r.draw_model(ids.get(which.get(len(PEOPLE) + g)), mat4_identity());
+      r.draw_model(ids.get(which.get(cast_count + g)), mat4_identity());
       g += 1;
     }
     num k = 0;
@@ -1069,6 +1094,9 @@ pub fun run_valley(ValleyOptions o) ValleyStats {
     }
     for w : walkers {
       w.draw(looks.data, r);
+    }
+    for f : flocks {
+      f.draw(r, bird_body_id, bird_wing_id, vec3(0.05, 0.05, 0.055));
     }
     num painted = 0;
     for car : cars {
@@ -1135,6 +1163,11 @@ pub fun run_valley(ValleyOptions o) ValleyStats {
     plan.route.free();
   }
   au.close();
+  for f : flocks {
+    f.free();
+  }
+  r.unload_mesh(bird_body_id);
+  r.unload_mesh(bird_wing_id);
   for rt : retargets {
     rt.free();
   }

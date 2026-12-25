@@ -45,3 +45,25 @@ def patch(path, rules, default="opaque"):
     out = struct.pack("<III", 0x46546C67, 2, total)
     out += struct.pack("<II", len(text), 0x4E4F534A) + text + rest
     open(path, "wb").write(out)
+
+
+def tint(path, tints):
+    """Multiplies the base colour of each material of the glb at `path`
+    whose lower-cased name holds a word of `tints` by that word's colour,
+    in place: one outfit worn in many colours."""
+    data = open(path, "rb").read()
+    length = struct.unpack("<I", data[12:16])[0]
+    doc = json.loads(data[20:20 + length])
+    rest = data[20 + length:]
+    for m in doc.get("materials", []):
+        name = m.get("name", "").lower()
+        for word, colour in tints.items():
+            if word in name:
+                m.setdefault("pbrMetallicRoughness", {})["baseColorFactor"] = list(colour)
+                break
+    text = json.dumps(doc, separators=(",", ":")).encode()
+    text += b" " * ((4 - len(text) % 4) % 4)
+    total = 12 + 8 + len(text) + len(rest)
+    out = struct.pack("<III", 0x46546C67, 2, total)
+    out += struct.pack("<II", len(text), 0x4E4F534A) + text + rest
+    open(path, "wb").write(out)

@@ -423,12 +423,20 @@ def main():
     # People walk the town's pavements, up one side and back down the
     # other, crossing at the street's ends.
     half, x0, x1 = 3.4, -62.0, 62.0
-    for k in range(8):
+    walk = random.Random(5)
+    for k in range(16):
         side = 1 if k % 2 == 0 else -1
-        lane = half + 0.9 + (k % 3) * 0.6
-        start = x0 + 6 + k * 14
-        route = [(start, side * lane, 0), (x1 - 4, side * lane, 0), (x1 - 4, -side * lane, 0),
-                 (x0 + 4, -side * lane, 0), (x0 + 4, side * lane, 0)]
+        lane = half + 0.8 + walk.uniform(0, 1.6)
+        start = x0 + 4 + walk.uniform(0, x1 - x0 - 8)
+        # Some walk the whole street and back, crossing at its ends; others
+        # stroll a stretch of it and turn.
+        if k % 3 == 0:
+            a = walk.uniform(x0 + 6, 0)
+            b = a + walk.uniform(25, 55)
+            route = [(a, side * lane, 0), (b, side * lane, 0), (b, side * (lane + 0.4), 0), (a, side * (lane + 0.4), 0)]
+        else:
+            route = [(start, side * lane, 0), (x1 - 4, side * lane, 0), (x1 - 4, -side * lane, 0),
+                     (x0 + 4, -side * lane, 0), (x0 + 4, side * lane, 0)]
         layout["walkers"].append((k, [engine(p) for p in route]))
     write_layout(out_dir, layout)
     print("VALLEY", len(layout["props"]), "props", len(layout["walkers"]), "walkers", len(track), "track points")

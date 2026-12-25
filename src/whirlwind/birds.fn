@@ -1,0 +1,204 @@
+// Birds flocking over a place: each keeps clear of the birds nearest it,
+// flies the way they fly and holds to the flock, while the flock wheels
+// round where it roosts, wandering as it goes; wings beat in bursts with
+// glides between, each bird to its own time.
+
+use vmath;
+use mesh;
+use scene3d;
+use scene3d_host;
+use std.vec;
+use std.math;
+
+// How close a bird lets another come, how far it sees its flock, and how
+// fast it flies, in metres and metres a second.
+const f32 CROWDED = 1.6;
+const f32 SEES = 9.0;
+const f32 SLOWEST = 8.5;
+const f32 FASTEST = 13.0;
+
+pub compound Bird {
+  Vec3 at;
+  Vec3 going;
+  // How far through a wingbeat it is, and seconds left of its glide.
+  f32 beat;
+  f32 glide;
+}
+
+pub compound Flock {
+  Vec<Bird> birds;
+  // Where it roosts, how far round it wheels and how high.
+  Vec3 home;
+  f32 reach;
+  f32 height;
+  f32 time;
+  u32 noise;
+}
+
+fun next_unit(u32* state) f32 {
+  u32 x = *state;
+  x = x ^ (x << 13);
+  x = x ^ (x >> 17);
+  x = x ^ (x << 5);
+  *state = x;
+  ret ((x & 0xFFFF) as f32) / 65535.0;
+}
+
+// A flock of `count` birds over `home`, wheeling `reach` metres round it
+// `height` metres up, varied by `seed`.
+pub fun flock_new(Vec3 home, f32 reach, f32 height, num count, u32 seed) Flock {
+  Flock f = Flock{
+    home = home,
+    reach = reach,
+    height = height,
+    time = 0,
+    noise = seed * 747796405 + 1
+  };
+  f.birds.init(count);
+  num i = 0;
+  for i < count {
+    Vec3 at = home +
+      vec3(
+      next_unit(&f.noise) * 8 - 4,
+      height + next_unit(&f.noise) * 4,
+      next_unit(&f.noise) * 8 - 4
+    );
+    f.birds.push(
+      Bird{at = at, going = vec3(SLOWEST, 0, 0), beat = next_unit(&f.noise), glide = 0}
+    );
+    i += 1;
+  }
+  ret f;
+}
+
+impl Flock {
+  // Flies the flock `dt` seconds on.
+  pub step(f32 dt) {
+    self.time += dt;
+    // Where the flock is drawn toward: round its roost, wandering.
+    f32 a = self.time * 0.11;
+    Vec3 aim = self.home + vec3(
+      cos_f32(a) * self.reach,
+      self.height + 6 * sin_f32(self.time * 0.23),
+      sin_f32(a * 1.3) * self.reach * 0.7
+    );
+    num n = self.birds.len();
+    num i = 0;
+    for i < n {
+      Bird b = self.birds.get(i);
+      Vec3 apart = vec3(0, 0, 0);
+      Vec3 heading = vec3(0, 0, 0);
+      Vec3 middle = vec3(0, 0, 0);
+      num seen = 0;
+      num k = 0;
+      for k < n {
+        if k != i {
+          Bird o = self.birds.get(k);
+          Vec3 off = b.at - o.at;
+          f32 d = off.length();
+          if d < SEES {
+            heading = heading + o.going;
+            middle = middle + o.at;
+            seen += 1;
+            if d < CROWDED && d > 0.001 {
+              apart = apart + off.scale((CROWDED - d) / d);
+            }
+          }
+        }
+        k += 1;
+      }
+      Vec3 steer = apart.scale(3.0) + (aim - b.at).normalize().scale(1.4);
+      if seen > 0 {
+        steer = steer + (heading.scale(1 / (seen as f32)) - b.going).scale(0.6) +
+          (middle.scale(1 / (seen as f32)) - b.at).scale(0.25);
+      }
+      b.going = b.going + steer.scale(dt * 2.0);
+      f32 speed = clamp(b.going.length(), SLOWEST, FASTEST);
+      b.going = b.going.normalize().scale(speed);
+      b.at = b.at + b.going.scale(dt);
+      // Beating in bursts, gliding between.
+      if b.glide > 0 {
+        b.glide -= dt;
+      } else {
+        b.beat += dt * 7.5;
+        if b.beat > 1 {
+          b.beat -= 1;
+          if next_unit(&self.noise) < 0.18 {
+            b.glide = 0.4 + next_unit(&self.noise) * 1.2;
+          }
+        }
+      }
+      self.birds.set(i, b);
+      i += 1;
+    }
+  }
+
+  // Queues every bird through `r`: its body, and its wings at their beat.
+  pub draw(SceneRenderer* r, MeshId body, MeshId wing, Vec3 colour) {
+    for b : self.birds {
+      Vec3 ahead = b.going.normalize();
+      Quat facing = quat_from_to(vec3(0, 0, 1), ahead);
+      Mat4 place = mat4_trs(b.at, facing, vec3_splat(1));
+      r.draw_surface(body, place, colour, 0, 0.8);
+      f32 lift = b.glide > 0 ? 0.08 : sin_f32(b.beat * 6.2832) * 0.85;
+      for side : [1.0, -1.0] {
+        Quat flap = quat_axis_angle(vec3(0, 0, 1), lift * side);
+        Mat4 w = place * mat4_trs(vec3(side * 0.04, 0.02, 0), flap, vec3(side, 1, 1));
+        r.draw_surface(wing, w, colour, 0, 0.8);
+      }
+    }
+  }
+
+  // Where one of its birds is, picked by `pick`, for its call.
+  pub bird_at(num pick) Vec3 {
+    if self.birds.len() == 0 {
+      ret self.home;
+    }
+    ret self.birds.get(pick % self.birds.len()).at;
+  }
+
+  pub free() {
+    self.birds.free();
+  }
+}
+
+// A bird's body, a small streamlined shape along +z.
+pub fun bird_body() MeshData {
+  MeshData round = mesh_sphere(1, 6, 8);
+  defer round.free();
+  MeshData m = mesh_new();
+  m.append(&round, mat4_trs(vec3(0, 0, 0), quat_identity(), vec3(0.06, 0.05, 0.16)));
+  ret m;
+}
+
+// One wing, out along +x from the body, swept back to its tip.
+pub fun bird_wing() MeshData {
+  MeshData m = mesh_new();
+  m.box(vec3(0, -0.004, -0.06), vec3(0.32, 0.004, 0.08), 1);
+  ret m;
+}
+
+test "a flock stays together, keeps its birds apart and flies at a bird's speed" {
+  Flock f = flock_new(vec3(0, 0, 0), 40, 25, 24, 7);
+  defer f.free();
+  num t = 0;
+  for t < 600 {
+    f.step(1.0 / 60);
+    t += 1;
+  }
+  Vec3 middle = vec3(0, 0, 0);
+  for b : f.birds {
+    middle = middle + b.at;
+    f32 speed = b.going.length();
+    assert speed >= SLOWEST - 0.01 && speed <= FASTEST + 0.01, "expected each bird at a bird's speed";
+  }
+  middle = middle.scale(1.0 / 24);
+  num close = 0;
+  for b : f.birds {
+    if (b.at - middle).length() < 25 {
+      close += 1;
+    }
+  }
+  assert close > 18, "expected the flock to hold together";
+  assert middle.y() > 10, "expected it up in the air";
+}

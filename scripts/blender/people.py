@@ -11,6 +11,7 @@
 import bpy
 import math
 import os
+import random
 import sys
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
@@ -21,29 +22,54 @@ from bl_ext.user_default.mpfb.services.humanservice import HumanService
 
 MOCAP = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "..", "assets", "mocap", "100style")
 
-# Who walks the valley: a file name, then their build and what they wear.
-# Age runs 0 to 1, where 0.5 is 25 and 1 is 90.
-CAST = [
-    ("walker_a", dict(gender=1.0, age=0.5, race="caucasian", skin="young_caucasian_male",
-                      hair="short02", clothes=["male_casualsuit01", "shoes01"])),
-    ("walker_b", dict(gender=0.0, age=0.5, race="caucasian", skin="young_caucasian_female",
-                      hair="ponytail01", clothes=["female_casualsuit01", "shoes02"])),
-    ("walker_c", dict(gender=1.0, age=0.7, race="african", skin="middleage_african_male",
-                      hair="short04", clothes=["male_casualsuit04", "shoes03"])),
-    ("walker_d", dict(gender=0.0, age=0.55, race="african", skin="young_african_female",
-                      hair="bob02", clothes=["female_elegantsuit01", "shoes06"])),
-    ("walker_e", dict(gender=1.0, age=0.88, race="caucasian", skin="old_caucasian_male",
-                      hair="short03", clothes=["male_elegantsuit01", "fedora01", "shoes04"])),
-    ("walker_f", dict(gender=0.0, age=0.68, race="asian", skin="middleage_asian_female",
-                      hair="long01", clothes=["female_casualsuit02", "shoes02"])),
-    ("walker_g", dict(gender=1.0, age=0.48, race="asian", skin="young_asian_male",
-                      hair="short01", clothes=["male_casualsuit03", "shoes05"])),
-    ("walker_h", dict(gender=0.0, age=0.85, race="african", skin="old_african_female",
-                      hair="bob01", clothes=["female_sportsuit01", "shoes01"])),
-    ("rancher", dict(gender=1.0, age=0.72, race="caucasian", skin="middleage_caucasian_male",
-                     hair="short02", clothes=["male_worksuit01", "fedora_cocked", "shoes05"],
-                     muscle=0.7, weight=0.6)),
-]
+# Who walks the valley, made at random from a seed, the same every run:
+# men and women of every age and build, each skin, hair style and outfit
+# the MakeHuman assets have, outfits and hair in many colours.
+SKINS = {
+    "african": ["young_african_male", "young_african_female", "middleage_african_male", "middleage_african_female",
+                "old_african_male", "old_african_female"],
+    "asian": ["young_asian_male", "young_asian_female", "middleage_asian_male", "middleage_asian_female",
+              "old_asian_male", "old_asian_female"],
+    "caucasian": ["young_caucasian_male", "young_caucasian_female", "middleage_caucasian_male",
+                  "middleage_caucasian_female", "old_caucasian_male", "old_caucasian_female",
+                  "young_caucasian_male2", "young_caucasian_female2"],
+}
+MEN_CLOTHES = ["male_casualsuit01", "male_casualsuit02", "male_casualsuit03", "male_casualsuit04",
+               "male_casualsuit05", "male_casualsuit06", "male_elegantsuit01", "male_worksuit01"]
+WOMEN_CLOTHES = ["female_casualsuit01", "female_casualsuit02", "female_elegantsuit01", "female_sportsuit01"]
+MEN_HAIR = ["short01", "short02", "short03", "short04", "afro01"]
+WOMEN_HAIR = ["bob01", "bob02", "braid01", "long01", "ponytail01", "afro01", "short04"]
+HAIR_COLOURS = [(0.18, 0.13, 0.1, 1), (0.35, 0.22, 0.13, 1), (0.55, 0.36, 0.2, 1), (0.95, 0.8, 0.55, 1),
+                (0.55, 0.22, 0.12, 1), (0.75, 0.75, 0.75, 1), (0.06, 0.05, 0.05, 1)]
+CLOTH_COLOURS = [(1, 1, 1, 1), (0.35, 0.45, 0.75, 1), (0.75, 0.3, 0.28, 1), (0.4, 0.55, 0.38, 1),
+                 (0.85, 0.75, 0.55, 1), (0.3, 0.3, 0.33, 1), (0.6, 0.45, 0.65, 1), (0.9, 0.6, 0.35, 1)]
+SHOES = ["shoes01", "shoes02", "shoes03", "shoes04", "shoes05", "shoes06"]
+PEOPLE = 18
+
+
+def cast(seed=29):
+    rng = random.Random(seed)
+    people = []
+    for k in range(PEOPLE):
+        man = k % 2 == 0
+        race = rng.choice(list(SKINS))
+        age = rng.choice([0.45, 0.5, 0.55, 0.62, 0.7, 0.8, 0.9])
+        pool = [s for s in SKINS[race] if ("_male" in s) == man and ("female" in s) != man]
+        old = [s for s in pool if s.startswith("old")]
+        young = [s for s in pool if s.startswith("young")]
+        mid = [s for s in pool if s.startswith("middleage")]
+        skin = rng.choice(old if age > 0.78 and old else (mid if age > 0.6 and mid else young or pool))
+        clothes = [rng.choice(MEN_CLOTHES if man else WOMEN_CLOTHES), rng.choice(SHOES)]
+        if man and age > 0.65 and rng.random() < 0.35:
+            clothes.append(rng.choice(["fedora01", "fedora_cocked"]))
+        hair = rng.choice(MEN_HAIR if man else WOMEN_HAIR)
+        hair_colour = HAIR_COLOURS[5] if age > 0.78 else rng.choice(HAIR_COLOURS)
+        people.append(("person_%02d" % k, dict(
+            gender=1.0 if man else 0.0, age=age, race=race, skin=skin, hair=hair, clothes=clothes,
+            muscle=rng.uniform(0.3, 0.75), weight=rng.uniform(0.3, 0.8), height=rng.uniform(0.3, 0.75),
+            tints={clothes[0]: rng.choice(CLOTH_COLOURS), hair: hair_colour})))
+    return people
+
 
 # Which materials alpha cuts, and which are skin, by a word in their name.
 RULES = [("eyebrow", "mask"), ("eyelash", "mask"), ("fedora", "two"), ("body", "skin")]
@@ -65,6 +91,7 @@ def make_person(spec):
     ph["age"] = spec["age"]
     ph["muscle"] = spec.get("muscle", 0.5)
     ph["weight"] = spec.get("weight", 0.5)
+    ph["height"] = spec.get("height", 0.5)
     ph["race"] = {r: (1.0 if r == spec["race"] else 0.0) for r in ("asian", "caucasian", "african")}
     info["skin_mhmat"] = spec["skin"] + ".mhmat"
     info["skin_material_type"] = "MAKESKIN"
@@ -194,7 +221,9 @@ def build(name, spec, out_dir):
     bpy.ops.export_scene.gltf(filepath=path, export_format="GLB", export_animation_mode="NLA_TRACKS",
                               export_apply=True, export_yup=True, export_image_format="AUTO")
     glb.patch(path, RULES + [(h, "hair") for h in HAIRS])
+    glb.tint(path, spec.get("tints", {}))
     print("PERSON", name, "walks at %.3f m/s," % speed, chains, "hair chains")
+    return speed
 
 
 def main():
@@ -202,9 +231,13 @@ def main():
     out_dir = args[0]
     only = args[1:]
     os.makedirs(out_dir, exist_ok=True)
-    for name, spec in CAST:
+    people = cast()
+    lines = ["# The people scripts/blender/people.py made for `ww valley`.", ""]
+    for name, spec in people:
         if not only or name in only:
             build(name, spec, out_dir)
+        lines += ["[[person]]", 'name = "%s"' % name, ""]
+    open(os.path.join(out_dir, "people.toml"), "w", newline="\n").write("\n".join(lines))
 
 
 main()
