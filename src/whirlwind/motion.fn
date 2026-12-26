@@ -93,21 +93,21 @@ fun in_footing(Footing f, Vec3 p) Vec3 {
   ret f.turn.conjugate().rotate(p - f.at);
 }
 
-// Builds the features of every frame of `captures`, which it takes, their
-// joints named as 100STYLE names them; why it couldn't, as an error.
-// How high an upper arm rises toward level, as the sine of its angle up
-// from straight down: arms held out level read above this.
-const f32 ARMS_OUT = -0.6;
+// How far an arm may swing from hanging, as how far up its hand is from
+// the shoulder over how far off, -1 straight down: past this both arms
+// at once are held out, as nobody walking or standing holds them.
+const f32 ARMS_OUT = -0.8;
 
 // How upright, as the cosine of the lean from the hips to the head, a
 // frame must stand for a walker to land on it.
 const f32 UPRIGHT = 0.88;
 
-// Whether both of capture `c`'s upper arms are raised near level in a
-// frame whose joints are placed at `places`.
+// Whether both of capture `c`'s arms, shoulder to wrist, are held out from
+// the body in a frame whose joints are placed at `places`: level, as a
+// performer stands to be measured, or on the way up to that or down.
 pub fun arms_out(Capture* c, Vec<Mat4>* places) flag {
   num raised = 0;
-  for pair : [["LeftShoulder", "LeftElbow"], ["RightShoulder", "RightElbow"]] {
+  for pair : [["LeftShoulder", "LeftWrist"], ["RightShoulder", "RightWrist"]] {
     num a = c.joint(pair[0]);
     num b = c.joint(pair[1]);
     if a < 0 || b < 0 {
@@ -163,6 +163,8 @@ pub fun most_at_rest(Capture* c, num within) num {
   ret best;
 }
 
+// Builds the features of every frame of `captures`, which it takes, their
+// joints named as 100STYLE names them; why it couldn't, as an error.
 pub fun motion_database(Vec<Capture> captures) Result<MotionDatabase, str> {
   MotionDatabase db;
   db.captures = captures;
@@ -741,4 +743,54 @@ test "matched motion stands still when asked to, and walks ahead, backward and s
     step.z()
   );
   assert m.jumps > 2 && m.searches > 60, "expected searches and jumps between them";
+}
+
+test "a character never holds both arms out, wherever in the captures it's playing" {
+  Vec<str> styles;
+  styles.init(3);
+  defer styles.free();
+  styles.push("FW");
+  styles.push("ID");
+  styles.push("TR1");
+  let loaded = load_captures_of("assets/mocap/100style", &styles);
+  if loaded.is_err() {
+    ret;
+  }
+  MotionDatabase db = motion_database(loaded.unwrap()).unwrap();
+  defer db.free();
+  Capture* c = db.captures.get_ptr(0);
+  num[4] joints = [c.joint("LeftShoulder"), c.joint("LeftWrist"), c.joint("RightShoulder"), c.joint(
+    "RightWrist"
+    )];
+  MotionMatcher m = motion_matcher(&db);
+  defer m.free();
+  // Half a second played from places all through the captures, by turns
+  // asked to walk and to stand.
+  num from = 0;
+  for from < db.rows() {
+    if db.landable.get(from) {
+      m.jump(from);
+      Vec3 way = vec3(0, 0, from % 2 == 0 ? 1.3 : 0.0);
+      num i = 0;
+      for i < 30 {
+        m.step(
+          1.0 / 60.0,
+          Steering{velocity = way, wanted = way, facing = 0, wanted_facing = 0}
+        );
+        i += 1;
+      }
+      num out = 0;
+      num k = 0;
+      for k < 4 {
+        Vec3 arm = joint_world(&c.skeleton, &m.pose, joints[k + 1])
+          .transform_point(vec3_splat(0)) -
+          joint_world(&c.skeleton, &m.pose, joints[k])
+          .transform_point(vec3_splat(0));
+        out += arm.normalize().y() > -0.75 ? 1 : 0;
+        k += 2;
+      }
+      assert out < 2, format("expected an arm hanging, playing on from row {num}", from);
+    }
+    from += 37;
+  }
 }
