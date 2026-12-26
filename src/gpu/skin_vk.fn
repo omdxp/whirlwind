@@ -18,11 +18,13 @@ use std.vec;
 use std.result;
 use std.c.mem;
 
-// Vertices the shared buffers hold, across every skinned mesh, and that a
-// frame may bend.
+// Vertices the shared buffers hold, across every skinned mesh.
 pub const num MAX_SKIN_VERTICES = 524288;
+// Vertices a frame may bend, across every skinned draw: a crowd bends the
+// same few meshes over and over.
+pub const num MAX_BENT_VERTICES = 2097152;
 // Joint matrices a frame may use, across every skinned draw.
-pub const num MAX_SKIN_JOINTS = 8192;
+pub const num MAX_SKIN_JOINTS = 32768;
 // Shape offsets the shared buffer holds, a vertex's for one shape each,
 // across every shaped mesh; and the shape weights a frame may use.
 pub const num MAX_SHAPE_OFFSETS = 1048576;
@@ -189,7 +191,7 @@ pub fun gpu_skinning_new(VkContext* c) Result<GpuSkinning*, str> {
     );
     // Read too by the bottom levels rays meet skinned copies through.
     let bent = c.device_buffer(
-      (MAX_SKIN_VERTICES* SKIN_VERTEX_BYTES) as u64,
+      (MAX_BENT_VERTICES* SKIN_VERTEX_BYTES) as u64,
       c.build_input_usage(VK_BUFFER_USAGE_STORAGE_BUFFER_BIT | VK_BUFFER_USAGE_VERTEX_BUFFER_BIT)
     );
     if joints.is_err() || weights.is_err() || bent.is_err() {
@@ -357,7 +359,7 @@ impl GpuSkinning {
     num weight_first,
     num weight_count
   ) num {
-    if self.bent_used + count > MAX_SKIN_VERTICES {
+    if self.bent_used + count > MAX_BENT_VERTICES {
       ret -1;
     }
     num dst = self.bent_used;
