@@ -1161,8 +1161,18 @@ fun split_glb(Vec<u8>* bytes, str* json, Vec<u8>* bin) str {
   ret "";
 }
 
-// Loads the glTF or glb file at `path`.
-pub fun gltf_load(str path) Result<Model, Error> {
+// Loads the glTF or glb file at `path`. A kit of parts laid out side by side
+// keeps only the parts it names after a `#`, as `kit.gltf#seat,legs`.
+pub fun gltf_load(str named) Result<Model, Error> {
+  num hash = index_of_char(named, '#');
+  str path = hash < 0 ? named : substr(named, 0, hash);
+  Vec<str> keep;
+  keep.init(0);
+  if hash >= 0 {
+    keep.free();
+    keep = split(substr(named, hash + 1, len(named) - hash - 1), ',');
+  }
+  defer keep.free();
   Model m = model_new();
   str json = nil;
   Vec<u8> bin;
@@ -1206,13 +1216,13 @@ pub fun gltf_load(str path) Result<Model, Error> {
     JsonValue scene = item(scenes, num_of(g.doc, "scene", 0) as num);
     JsonValue roots = list_of(scene, "nodes");
     num r = 0;
+    JsonValue nodes = list_of(g.doc, "nodes");
     for r < roots.len() {
-      g.place(
-        item(roots, r).as_num().unwrap_or(-1) as num,
-        mat4_identity(),
-        0,
-        &m
-      );
+      num root = item(roots, r).as_num().unwrap_or(-1) as num;
+      str root_name = list_of(item(nodes, root), "name").as_str().unwrap_or("");
+      if keep.len() == 0 || keep.contains(root_name) {
+        g.place(root, mat4_identity(), 0, &m);
+      }
       r += 1;
     }
   }
@@ -1228,6 +1238,16 @@ pub fun gltf_load(str path) Result<Model, Error> {
     ret err_kind(.Parse, g.error, model_new());
   }
   ret .Ok(m);
+}
+
+test "a kit keeps only the parts named after its hash" {
+  str path = "assets/models/texture-coordinate-test/TextureCoordinateTest.gltf";
+  Model whole = gltf_load(path).unwrap();
+  defer whole.free();
+  Model some = gltf_load(format("{str}#BackPlane,TopLeftObj", path)).unwrap();
+  defer some.free();
+  assert whole.parts.len() == 5, "expected all five parts without a hash";
+  assert some.parts.len() == 2, "expected just the two parts named";
 }
 
 test "a binary glb loads its box with vertex positions and indices" {

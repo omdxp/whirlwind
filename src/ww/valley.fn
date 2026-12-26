@@ -371,7 +371,11 @@ fun load_once(Vec<Model>* models, Vec<str>* paths, str path, flag still) num {
     }
     i += 1;
   }
-  str file = shipped_file(path);
+  // The parts a kit keeps, after a `#`, go to the loader; the file is the rest.
+  num hash = index_of_char(path, '#');
+  str file = shipped_file(hash < 0 ? path : substr(path, 0, hash));
+  str parts = hash < 0 ? "" : substr(path, hash, len(path) - hash);
+  str named = format("{str}{str}", file, parts);
   if ends_with(path, ".wwm") {
     let cooked = model_load(file);
     if cooked.is_err() {
@@ -388,7 +392,7 @@ fun load_once(Vec<Model>* models, Vec<str>* paths, str path, flag still) num {
     // kept cooked beside the build, read from there while it's newer than
     // what it came from.
     if !still {
-      let plain = gltf_load(file);
+      let plain = gltf_load(named);
       if plain.is_err() {
         ret -1;
       }
@@ -411,7 +415,7 @@ fun load_once(Vec<Model>* models, Vec<str>* paths, str path, flag still) num {
         ret models.len() - 1;
       }
     }
-    let loaded = gltf_load(file);
+    let loaded = gltf_load(named);
     if loaded.is_err() {
       free(cooked);
       ret -1;

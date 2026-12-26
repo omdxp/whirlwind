@@ -182,6 +182,7 @@ def building(kit, place, body, rng, x0, columns, side, front=FRONT):
                 g = kit.ground[0]
                 w = MODULE
             doors.append((x, x + w))
+            DOORS.append((x, x + w, side))
         else:
             g = pieces[0]
             w = MODULE
@@ -308,10 +309,27 @@ def row(kits, rng, index, out_dir):
     return units
 
 
+def clear_of_doors(x, side, half):
+    """`x` along the main street, moved clear of the doorways on `side` (and
+    their steps) by a prop `half` metres wide each way."""
+    for a, b, s in MAIN_DOORS:
+        if s == side and a - half - 0.4 < x < b + half + 0.4:
+            # Out past whichever end of the doorway is nearer.
+            x = a - half - 0.4 if x - a < b - x else b + half + 0.4
+    return x
+
+
 def furnish(rng, layout):
     """The street's props, placed in valley.toml rather than built in."""
-    def prop(name, p, yaw, scale=1.0):
-        layout["props"].append(("fun-out/polyhaven/%s/%s_1k.gltf" % (name, name), engine(p), yaw, scale))
+    def prop(name, p, yaw, scale=1.0, half=0.5, model=None, centre=0.0):
+        # What stands along the fronts keeps out of the doorways; `centre`
+        # is how far along x from its origin a model's middle is, unturned.
+        x, y, z = p
+        side = 1 if y > 0 else -1
+        mid = x + centre * math.cos(math.radians(yaw))
+        p = (x + clear_of_doors(mid, side, half) - mid, y, z)
+        model = model or "fun-out/polyhaven/%s/%s_1k.gltf" % (name, name)
+        layout["props"].append((model, engine(p), yaw, scale))
     x0, x1 = STREET
     for side in (1, -1):
         yaw = 0.0 if side > 0 else 180.0
@@ -338,8 +356,18 @@ def furnish(rng, layout):
             prop("metal_trash_can", (x0 + 20 + k * 31 + side * 5, side * (FRONT - 0.5), 0.15), rng.uniform(0, 360))
         for k in range(3):
             prop("utility_box_01", (x0 + 14 + k * 40 + side * 9, side * (FRONT - 0.35), 0.15), yaw)
-        prop("modular_street_seating", (x0 + 52 if side > 0 else x0 + 96, side * (FRONT - 1.0), 0.15), yaw)
+        # The seating kit lays out spare pieces beside its bench: only the
+        # bench is kept.
+        prop("modular_street_seating", (x0 + 52 if side > 0 else x0 + 96, side * (FRONT - 1.0), 0.15), yaw,
+             half=1.4, centre=-1.16, model="fun-out/polyhaven/modular_street_seating/modular_street_seating_1k.gltf#" + BENCH)
 
+
+
+# Every doorway built, from one end to the other along x and the side it
+# faces; and those of the main street, which the street's props keep out of.
+DOORS = []
+MAIN_DOORS = []
+BENCH = "legs_single,legs_double,crossbar,seat,seat_back,back_support_r,back_support_l,arm_rest_01,arm_rest_02"
 
 
 def main():
@@ -366,6 +394,7 @@ def main():
             columns = rng.randint(3, 6)
             w, floors = building(kit, place, body, rng, x, columns, side)
             x += w
+    MAIN_DOORS.extend(DOORS)
     main_units = ROOF["units"]
     ROOF["units"] = []
     units = [row(kits, random.Random(31 + k), k, out_dir) for k in range(ROWS)]
