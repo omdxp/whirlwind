@@ -154,6 +154,8 @@ srv="$PWD/hop/hop_server"
 [ -f "$exe.exe" ] && exe="$exe.exe" && srv="$srv.exe"
 "$srv" -port 4071 -seconds 600 > server.log 2>&1 &
 server=$!
+# Stopped however the check ends, or it would hold its folder and port.
+trap 'kill "$server" 2> /dev/null || true' EXIT
 for i in $(seq 1 60); do grep -q "serving" server.log && break; sleep 1; done
 grep -q "serving" server.log
 if [ "${RUNNER_OS:-}" != "macOS" ]; then
