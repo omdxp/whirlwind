@@ -251,5 +251,9 @@ float cloud_shadow_at(vec2 xz, vec3 sun, float coverage) {
   for (int i = 0; i < 12; i++) {
     depth += cloud_density(start + sun * ((float(i) + 0.5) * dt), coverage, false) * dt;
   }
-  return exp(-depth);
+  // Light scattered on through the cloud many times falls off far slower
+  // than what goes straight through, so even a thick cloud's shadow keeps
+  // some of the sun, and its edge fades rather than cuts.
+  float through = max(exp(-depth), 0.55 * exp(-0.12 * depth));
+  return mix(0.28, 1.0, through);
 }

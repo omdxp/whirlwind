@@ -130,8 +130,14 @@ float sunlight(vec3 world, vec3 n, float nl) {
   // over the frame's height in pixels.
   float pixel_size = length(world - frame.eye.xyz) * 2.0 * frame.inv_proj[1][1] / frame.screen.y;
   vec3 facing = dot(n, toward) >= 0.0 ? n : -n;
-  vec3 origin = off_surface(world + facing * pixel_size, facing);
-  return sky_visible_cut(origin, toward, pixel_size) * cloud_shadow(world);
+  // The detail drawn may lie that far either side of what's traced; a ray
+  // leaving at a grazing angle, as the low sun's does, runs that close to
+  // the surface for a long way, so what it meets near its start is the
+  // surface's own detail, not something in the way.
+  float error = pixel_size * 2.0;
+  vec3 origin = off_surface(world + facing * error, facing);
+  float grazing = max(dot(facing, toward), 0.08);
+  return sky_visible_cut(origin, toward, error / grazing) * cloud_shadow(world);
 }
 
 #endif

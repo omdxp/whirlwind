@@ -23,6 +23,11 @@ vec3 probes_light(vec3 p, vec3 n, vec3 sky) {
   vec3 e = c0.rgb * 0.282095 + (c1.rgb * n.y + c2 * n.z + c3 * n.x) * (0.488603 * 2.0 / 3.0);
   float lit = clamp(c0.a, 0.0, 1.0);
   float captured = clamp(c1.a, 0.0, 1.0);
+  // Past the grid's edge the nearest probes hold the light where they are,
+  // not here: the sky takes over, fading in across the last cells.
+  vec3 cell = 1.0 / vec3(frame.gi_grid.xyz);
+  vec3 out_by = max(max(cell * 0.5 - uvw, uvw - (1.0 - cell * 0.5)), vec3(0.0)) / cell;
+  captured *= 1.0 - smoothstep(0.0, 1.5, max(out_by.x, max(out_by.y, out_by.z)));
   vec3 held = lit > 1e-3 ? max(e, vec3(0.0)) / lit : sky;
   return held * captured + sky * (1.0 - captured);
 }
