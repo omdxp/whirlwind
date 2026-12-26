@@ -1,0 +1,511 @@
+// A recording as an animated GIF, which plays anywhere a picture shows.
+// Each picture gets the 255 colours that suit it best, dithered in a fixed
+// pattern so still parts stay still, and only what changed is stored.
+
+use movie;
+use std.bytes;
+use std.c.mem;
+use std.io;
+use std.math;
+use std.vec;
+
+// Colours are sorted by their top five bits of red, green and blue.
+const num CELLS = 32768;
+// The palette entry that leaves a pixel as the picture before had it.
+const num UNCHANGED = 255;
+// How far a channel may drift before a pixel counts as changed.
+const num STILL_ENOUGH = 5;
+// Codes GIF's compression can hold before it starts over.
+const num MOST_CODES = 4096;
+
+// A 4 by 4 threshold pattern, from 0 to 15.
+const num[16] PATTERN = [0, 8, 2, 10, 12, 4, 14, 6, 3, 11, 1, 9, 15, 7, 13, 5];
+
+pub compound GifFile {
+  MovieSpec spec;
+  File file;
+  num pictures;
+  // What the pictures so far leave showing, three bytes a pixel.
+  u8* shown;
+  // Each pixel's palette entry in the picture being written.
+  u8* entries;
+  num* counts;
+  // What the pixels in each cell come to in red, green and blue.
+  num* sums;
+  u8* nearest;
+  // The code for each code followed by each entry, 0 for none yet.
+  u16* follow;
+  flag failed;
+}
+
+// A box of colour cells: its corners, both inside it, and how many pixels
+// fall in it.
+compound ColorBox {
+  num[3] lo;
+  num[3] hi;
+  num pixels;
+}
+
+pub fun gif_open(str path, MovieSpec spec, GifFile* out) str {
+  let opened = try_open_write(path);
+  if opened.is_err() {
+    ret format("could not write {str}", path);
+  }
+  num pixels = spec.width * spec.height;
+  out.spec = spec;
+  out.file = opened.unwrap();
+  out.pictures = 0;
+  out.shown = calloc(pixels, 3);
+  out.entries = malloc(pixels);
+  out.counts = malloc(CELLS * 8);
+  out.sums = malloc(CELLS * 24);
+  out.nearest = malloc(CELLS);
+  out.follow = malloc(MOST_CODES * 256 * 2);
+  ByteWriter w = byte_writer(64);
+  defer w.free();
+  w.put_bytes("GIF89a" as raw*, 6);
+  w.put_u16(spec.width);
+  w.put_u16(spec.height);
+  // No palette for the whole file: each picture has its own.
+  w.put_u8(0x70);
+  w.put_u8(0);
+  w.put_u8(0);
+  // Playing over and over.
+  w.put_bytes("\x21\xFF\x0BNETSCAPE2.0\x03\x01" as raw*, 16);
+  w.put_u16(0);
+  w.put_u8(0);
+  out.failed = !out.file.write_bytes(w.ptr() as raw*, w.len());
+  ret "";
+}
+
+fun cell_of(num r, num g, num b) num {
+  ret ((r >> 3) << 10) | ((g >> 3) << 5) | (b >> 3);
+}
+
+// The box's pixels, and its corners drawn in to where they are.
+fun tighten(ColorBox* box, num* counts) {
+  num[3] lo = [31, 31, 31];
+  num[3] hi = [0, 0, 0];
+  num pixels = 0;
+  num r = box.lo[0];
+  for r <= box.hi[0] {
+    num g = box.lo[1];
+    for g <= box.hi[1] {
+      num b = box.lo[2];
+      for b <= box.hi[2] {
+        num n = counts[(r << 10) | (g << 5) | b];
+        if n > 0 {
+          pixels += n;
+          lo[0] = min(lo[0], r);
+          lo[1] = min(lo[1], g);
+          lo[2] = min(lo[2], b);
+          hi[0] = max(hi[0], r);
+          hi[1] = max(hi[1], g);
+          hi[2] = max(hi[2], b);
+        }
+        b += 1;
+      }
+      g += 1;
+    }
+    r += 1;
+  }
+  box.pixels = pixels;
+  if pixels > 0 {
+    box.lo = lo;
+    box.hi = hi;
+  }
+}
+
+// The box's longest side: 0 for red, 1 for green, 2 for blue.
+fun longest(ColorBox* box) num {
+  num best = 0;
+  num side = 1;
+  for side < 3 {
+    if box.hi[side] - box.lo[side] > box.hi[best] - box.lo[best] {
+      best = side;
+    }
+    side += 1;
+  }
+  ret best;
+}
+
+// Cuts `box` across its longest side so half its pixels fall each way,
+// leaving the lower half in it and returning the upper.
+fun cut_box(ColorBox* box, num* counts) ColorBox {
+  num side = longest(box);
+  num at = box.lo[side];
+  num below = 0;
+  num[3] c = [0, 0, 0];
+  for at < box.hi[side] - 1 {
+    // The pixels in this slice of the box.
+    num u = side == 0 ? 1 : 0;
+    num v = side == 2 ? 1 : 2;
+    c[side] = at;
+    c[u] = box.lo[u];
+    for c[u] <= box.hi[u] {
+      c[v] = box.lo[v];
+      for c[v] <= box.hi[v] {
+        below += counts[(c[0] << 10) | (c[1] << 5) | c[2]];
+        c[v] += 1;
+      }
+      c[u] += 1;
+    }
+    if below * 2 >= box.pixels {
+      break;
+    }
+    at += 1;
+  }
+  ColorBox upper = *box;
+  upper.lo[side] = at + 1;
+  box.hi[side] = at;
+  tighten(box, counts);
+  tighten(&upper, counts);
+  ret upper;
+}
+
+// Up to 255 colours for the pixels counted, which come to `sums`, three bytes each in `palette`,
+// with each colour cell's nearest in `nearest`.
+fun pick_colors(num* counts, num* sums, u8* nearest, u8* palette) {
+  Vec<ColorBox> boxes;
+  boxes.init(UNCHANGED);
+  defer boxes.free();
+  ColorBox all = ColorBox{lo = [0, 0, 0], hi = [31, 31, 31], pixels = 0};
+  tighten(&all, counts);
+  boxes.push(all);
+  for boxes.len() < UNCHANGED {
+    // The box that's fullest for how far its colours spread is cut next.
+    num best = -1;
+    num most = 0;
+    num i = 0;
+    for i < boxes.len() {
+      ColorBox* b = boxes.get_ptr(i);
+      num side = longest(b);
+      num spread = b.hi[side] - b.lo[side];
+      if spread * b.pixels > most {
+        most = spread * b.pixels;
+        best = i;
+      }
+      i += 1;
+    }
+    if best < 0 {
+      break;
+    }
+    ColorBox upper = cut_box(boxes.get_ptr(best), counts);
+    boxes.push(upper);
+  }
+  num k = 0;
+  for k < boxes.len() {
+    ColorBox* b = boxes.get_ptr(k);
+    num[3] sum = [0, 0, 0];
+    num r = b.lo[0];
+    for r <= b.hi[0] {
+      num g = b.lo[1];
+      for g <= b.hi[1] {
+        num u = b.lo[2];
+        for u <= b.hi[2] {
+          num cell = (r << 10) | (g << 5) | u;
+          nearest[cell] = k as u8;
+          sum[0] += sums[cell * 3 + 0];
+          sum[1] += sums[cell * 3 + 1];
+          sum[2] += sums[cell * 3 + 2];
+          u += 1;
+        }
+        g += 1;
+      }
+      r += 1;
+    }
+    num n = max(b.pixels, 1);
+    num c = 0;
+    for c < 3 {
+      palette[k * 3 + c] = clamp(sum[c] / n, 0, 255) as u8;
+      c += 1;
+    }
+    k += 1;
+  }
+}
+
+// Codes of any width packed low bits first into blocks of up to 255 bytes,
+// each led by its length.
+compound CodePacker {
+  ByteWriter* out;
+  u8[255] block;
+  num filled;
+  num held;
+  num bits;
+}
+
+impl CodePacker {
+  put(num code, num width) {
+    self.held = self.held | (code << self.bits);
+    self.bits += width;
+    for self.bits >= 8 {
+      self.whole_byte();
+    }
+  }
+
+  whole_byte() {
+    self.block[self.filled] = (self.held & 255) as u8;
+    self.filled += 1;
+    self.held = self.held >> 8;
+    self.bits = max(self.bits - 8, 0);
+    if self.filled == 255 {
+      self.send();
+    }
+  }
+
+  send() {
+    if self.filled > 0 {
+      self.out.put_u8(self.filled);
+      self.out.put_bytes(&self.block[0] as raw*, self.filled);
+      self.filled = 0;
+    }
+  }
+
+  // Sends what's left, and the empty block that ends them.
+  finish() {
+    if self.bits > 0 {
+      self.whole_byte();
+    }
+    self.send();
+    self.out.put_u8(0);
+  }
+}
+
+// `count` palette entries compressed into `out` as GIF has them: runs seen
+// before go out as one code, in a table built up along the way. `follow`
+// is room for that table.
+fun pack_entries(u8* entries, num count, u16* follow, ByteWriter* out) {
+  num start_over = 256;
+  num done = 257;
+  out.put_u8(8);
+  CodePacker codes = CodePacker{out = out, filled = 0, held = 0, bits = 0};
+  memset(follow, 0, MOST_CODES * 512);
+  num next = 258;
+  num width = 9;
+  codes.put(start_over, width);
+  num run = entries[0] as num;
+  num i = 1;
+  for i < count {
+    num e = entries[i] as num;
+    i += 1;
+    num longer = follow[run * 256 + e] as num;
+    if longer != 0 {
+      run = longer;
+      continue;
+    }
+    codes.put(run, width);
+    if next < MOST_CODES {
+      follow[run * 256 + e] = next as u16;
+      if next == (1 << width) {
+        width += 1;
+      }
+      next += 1;
+    } else {
+      codes.put(start_over, width);
+      memset(follow, 0, MOST_CODES * 512);
+      next = 258;
+      width = 9;
+    }
+    run = e;
+  }
+  codes.put(run, width);
+  codes.put(done, width);
+  codes.finish();
+}
+
+fun near_enough(u8* a, num r, num g, num b) flag {
+  num x = (a[0] as num) - r;
+  num y = (a[1] as num) - g;
+  num z = (a[2] as num) - b;
+  ret x >= 0 - STILL_ENOUGH && x <= STILL_ENOUGH && y >= 0 - STILL_ENOUGH && y <= STILL_ENOUGH &&
+    z >= 0 - STILL_ENOUGH && z <= STILL_ENOUGH;
+}
+
+impl GifFile as MovieWriter {
+  pub picture(u8* rgba) flag {
+    num pixels = self.spec.width * self.spec.height;
+    memset(self.counts, 0, CELLS * 8);
+    memset(self.sums, 0, CELLS * 24);
+    memset(self.nearest, 0, CELLS);
+    // Every pixel dithered: nudged by its place in the pattern before its
+    // cell is taken, so a gradient turns into a mix of its neighbours.
+    num i = 0;
+    for i < pixels {
+      num nudge = PATTERN[(i / self.spec.width % 4) * 4 + i % self.spec.width % 4] / 2 - 4;
+      num r = clamp((rgba[i * 4] as num) + nudge, 0, 255);
+      num g = clamp((rgba[i * 4 + 1] as num) + nudge, 0, 255);
+      num b = clamp((rgba[i * 4 + 2] as num) + nudge, 0, 255);
+      num cell = cell_of(r, g, b);
+      self.counts[cell] += 1;
+      self.sums[cell * 3] += r;
+      self.sums[cell * 3 + 1] += g;
+      self.sums[cell * 3 + 2] += b;
+      i += 1;
+    }
+    u8[768] palette;
+    memset(&palette[0], 0, 768);
+    pick_colors(self.counts, self.sums, self.nearest, &palette[0]);
+    i = 0;
+    for i < pixels {
+      num nudge = PATTERN[(i / self.spec.width % 4) * 4 + i % self.spec.width % 4] / 2 - 4;
+      num r = clamp((rgba[i * 4] as num) + nudge, 0, 255);
+      num g = clamp((rgba[i * 4 + 1] as num) + nudge, 0, 255);
+      num b = clamp((rgba[i * 4 + 2] as num) + nudge, 0, 255);
+      num e = self.nearest[cell_of(r, g, b)] as num;
+      u8* was = &self.shown[i * 3];
+      u8* now = &palette[e * 3];
+      if self.pictures > 0 && near_enough(was, now[0] as num, now[1] as num, now[2] as num) {
+        self.entries[i] = UNCHANGED as u8;
+      } else {
+        self.entries[i] = e as u8;
+        memcpy(was, now, 3);
+      }
+      i += 1;
+    }
+    // Hundredths of a second, rounded so the whole keeps time.
+    num due = (self.pictures + 1) * 100 / self.spec.fps - self.pictures * 100 / self.spec.fps;
+    self.pictures += 1;
+    ByteWriter w = byte_writer(pixels / 2 + 1024);
+    defer w.free();
+    // Left showing for the next to draw over, `UNCHANGED` see-through.
+    w.put_bytes("\x21\xF9\x04\x05" as raw*, 4);
+    w.put_u16(due);
+    w.put_u8(UNCHANGED);
+    w.put_u8(0);
+    w.put_u8(0x2C);
+    w.put_u16(0);
+    w.put_u16(0);
+    w.put_u16(self.spec.width);
+    w.put_u16(self.spec.height);
+    w.put_u8(0x87);
+    w.put_bytes(&palette[0] as raw*, 768);
+    pack_entries(self.entries, pixels, self.follow, &w);
+    if !self.file.write_bytes(w.ptr() as raw*, w.len()) {
+      self.failed = true;
+    }
+    ret !self.failed;
+  }
+
+  // GIFs have no sound.
+  pub sound(i16* samples, num count) flag {
+    _ = samples;
+    _ = count;
+    ret true;
+  }
+
+  pub finish() str {
+    u8[1] end = [0x3B];
+    if !self.file.write_bytes(&end[0] as raw*, 1) {
+      self.failed = true;
+    }
+    self.file.close();
+    free(self.shown);
+    free(self.entries);
+    free(self.counts);
+    free(self.sums);
+    free(self.nearest);
+    free(self.follow);
+    str why = self.failed ? "could not write the GIF" : "";
+    free(self);
+    ret why;
+  }
+}
+
+test "entries packed for a GIF unpack to what they were" {
+  // Enough of them, varied enough, to fill the table and start it over.
+  num count = 60000;
+  Vec<u8> entries;
+  entries.init(count);
+  defer entries.free();
+  num seed = 7;
+  num i = 0;
+  for i < count {
+    seed = (seed * 1103515245 + 12345) % 2147483648;
+    entries.push((i % 7 < 4 ? i / 50 % 251 : (seed >> 12) % 255) as u8);
+    i += 1;
+  }
+  u16* follow = malloc(MOST_CODES * 512);
+  defer free(follow);
+  ByteWriter w = byte_writer(count);
+  defer w.free();
+  pack_entries(entries.data, count, follow, &w);
+  // The codes read back, building the same table a step behind.
+  Vec<u8> bytes;
+  bytes.init(count);
+  defer bytes.free();
+  num at = 1;
+  u8* from = w.ptr();
+  for from[at] != 0 {
+    bytes.push_many(&from[at + 1], from[at] as num);
+    at += 1 + (from[at] as num);
+  }
+  assert at == w.len() - 1, "expected the blocks to end the data";
+  num* before = malloc(MOST_CODES * 8);
+  u8* last = malloc(MOST_CODES);
+  u8* run = malloc(MOST_CODES);
+  defer free(before);
+  defer free(last);
+  defer free(run);
+  Vec<u8> got;
+  got.init(count);
+  defer got.free();
+  num bit = 0;
+  num width = 9;
+  num next = 258;
+  num previous = -1;
+  for true {
+    num code = 0;
+    num b = 0;
+    for b < width {
+      code = code | ((((bytes.get((bit + b) / 8) as num) >>((bit + b) % 8)) & 1) << b);
+      b += 1;
+    }
+    bit += width;
+    if code == 257 {
+      break;
+    }
+    if code == 256 {
+      width = 9;
+      next = 258;
+      previous = -1;
+      continue;
+    }
+    // A code not made yet is the run before with its own start again.
+    num walk = code == next ? previous : code;
+    num n = 0;
+    for walk >= 258 {
+      run[n] = last[walk];
+      n += 1;
+      walk = before[walk];
+    }
+    run[n] = walk as u8;
+    n += 1;
+    u8 first = walk as u8;
+    for n > 0 {
+      n -= 1;
+      got.push(run[n]);
+    }
+    if code == next {
+      got.push(first);
+    }
+    if previous >= 0 && next < MOST_CODES {
+      before[next] = previous;
+      last[next] = first;
+      next += 1;
+      if next == (1 << width) && width < 12 {
+        width += 1;
+      }
+    }
+    previous = code;
+  }
+  assert got.len() == count, "expected as many entries back";
+  flag same = true;
+  i = 0;
+  for i < count {
+    if got.get(i) != entries.get(i) {
+      same = false;
+    }
+    i += 1;
+  }
+  assert same, "expected the same entries back";
+}

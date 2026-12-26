@@ -48,6 +48,7 @@ use replication;
 use transport_sim;
 use matchmaking;
 use profiler;
+use recorder;
 use profile_overlay;
 use mods;
 use mods_host;
@@ -1362,13 +1363,13 @@ pub fun game_play(GameDesc* d, Gameplay play, NetPlay net, RunOptions run) GameS
   if run.frames > 0 && g.online() {
     _ = loop_gfx(g.gfx, rgba(150, 185, 220, 255), 1, "", 60, on_step, on_draw);
   }
-  f64 asked = g.gfx.time();
+  f64 asked = monotonic_seconds();
   for run.frames > 0 && g.client != nil && !g.client.connected() && !g.gfx.should_close() &&
-    g.gfx.time() - asked < 10 {
+    monotonic_seconds() - asked < 10 {
     g.client.update();
     sleep_ms(5);
   }
-  f64 started = g.gfx.time();
+  f64 started = monotonic_seconds();
   stats.frames = loop_gfx(
     g.gfx,
     rgba(150, 185, 220, 255),
@@ -1378,7 +1379,7 @@ pub fun game_play(GameDesc* d, Gameplay play, NetPlay net, RunOptions run) GameS
     on_step,
     on_draw
   );
-  stats.seconds = g.gfx.time() - started;
+  stats.seconds = monotonic_seconds() - started;
   stats.at = g.online() ? g.drawn : g.player_position();
   stats.driven = g.driven;
   stats.broken = g.debris.breaks.broken;
@@ -1490,14 +1491,16 @@ pub fun game_serve_main(GameDesc* d, str[] args) num {
 }
 
 // A game's `main`: plays `d` by `play` with the options in `args`
-// (`-frames N`, `-uncapped`, `-shot FILE`, `-size WxH`; `-trace FILE` to
+// (`-frames N`, `-uncapped`, `-shot FILE`, `-size WxH`, `-record FILE` with
+// what `record_flags` lists; `-trace FILE` to
 // write a profile a trace viewer opens, `-profile` to show where the time
 // goes as it plays and say so once it ends, F3 showing or hiding it; `-host` with
 // `-port N` and `-seats N` to host it, `-join HOST:PORT` to join a host,
 // and `-directory HOST:PORT` with `-name NAME` to list a hosted game or
 // find one to join), says how it went, and returns the exit code: 0 when
 // it ran, 3 when it couldn't start, as on a machine with no display or no
-// usable GPU, and 2 for options it can't read.
+// usable GPU, 2 for options it can't read, and 1 when what it was asked to
+// record couldn't be.
 pub fun game_main(GameDesc* d, Gameplay play, str[] args) num {
   Vec<str> value_flags;
   value_flags.init(9);
@@ -1511,24 +1514,26 @@ pub fun game_main(GameDesc* d, Gameplay play, str[] args) num {
   value_flags.push("directory");
   value_flags.push("name");
   value_flags.push("mods");
+  value_flags.push("seconds");
+  record_flags(&value_flags);
   let cli = cli_parse_flags(args, &value_flags);
   value_flags.free();
   if cli.has("size") {
     str size = cli.get_or("size", "");
-    num x = index_of_str(size, "x");
-    if x <= 0 {
+    if !gfx_force_window_size_named(size) {
       log_now(
-        logs_for(d.title).error_r("-size takes WIDTHxHEIGHT, as 1920x1080").str_field(
+        logs_for(d.title).error_r("-size takes WIDTHxHEIGHT, as 1920x1080, or a name, as 4k").str_field(
           "given",
           size
         )
       );
       ret 2;
     }
-    gfx_force_window_size(
-      parse_int(substr(size, 0, x)) as i32,
-      parse_int(substr(size, x + 1, len(size) - x - 1)) as i32
-    );
+  }
+  str unrecorded = record_as_asked(&cli);
+  if len(unrecorded) > 0 {
+    log_now(logs_for(d.title).error_r("can't record").str_field("why", unrecorded));
+    ret 2;
   }
   NetPlay net = solo();
   net.port = parse_int(cli.get_or("port", "4040"));
@@ -1570,5 +1575,5 @@ pub fun game_main(GameDesc* d, Gameplay play, str[] args) num {
   if len(run.trace) > 0 {
     log_now(logs_for(d.title).info_r("wrote the trace").str_field("file", run.trace));
   }
-  ret 0;
+  ret recorder().went_wrong() ? 1 : 0;
 }

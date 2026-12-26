@@ -1,0 +1,156 @@
+// A recording as numbered PNG files with its sound in a WAV beside them,
+// for editors and encoders that take frames, losing nothing.
+
+use movie;
+use png;
+use jobs;
+use wav;
+use std.c.mem;
+use std.fs;
+use std.io;
+use std.math;
+use std.path;
+use std.string;
+use std.sys;
+use std.vec;
+
+// Threads writing pictures at most.
+const num FRAME_WRITERS = 15;
+
+pub compound FrameFiles {
+  MovieSpec spec;
+  // Files are named `stem`, a number and `.png`.
+  str stem;
+  str sound_path;
+  num pictures;
+  Vec<i16> samples;
+  JobSystem* workers;
+  JobCounter writing;
+  // Set by a worker whose file couldn't be written.
+  flag failed;
+}
+
+// Writes frames to `path`: a directory, or a file name whose number goes
+// before `.png`.
+pub fun frame_files_open(str path, MovieSpec spec, FrameFiles* out) str {
+  str end = extname(path);
+  defer free(end);
+  flag named = equals(end, ".png");
+  str folder = named ? dirname(path) : substr(path, 0, len(path));
+  defer free(folder);
+  if len(folder) > 0 && make_dir_all(folder).is_err() {
+    ret format("could not make the directory {str}", folder);
+  }
+  out.spec = spec;
+  if named {
+    str bare = strip_ext(path);
+    defer free(bare);
+    out.stem = format("{str}-", bare);
+    out.sound_path = format("{str}.wav", bare);
+  } else {
+    out.stem = path_join(path, "");
+    out.sound_path = path_join(path, "sound.wav");
+  }
+  out.pictures = 0;
+  out.samples.init(spec.rate);
+  out.workers = job_system_new(clamp(cpu_count() - 1, 1, FRAME_WRITERS));
+  out.writing = job_counter();
+  out.failed = false;
+  ret "";
+}
+
+impl FrameFiles as MovieWriter {
+  pub picture(u8* rgba) flag {
+    num size = self.spec.width * self.spec.height * 4;
+    u8* copy = malloc(size);
+    memcpy(copy, rgba, size);
+    self.pictures += 1;
+    str number = format("{num}", self.pictures);
+    str zeros = substr("00000", 0, max(5 - len(number), 0));
+    str path = format("{str}{str}{str}.png", self.stem, zeros, number);
+    free(number);
+    free(zeros);
+    FrameFiles* files = self;
+    self.workers.submit(fun() {
+      if !png_write(path, copy, files.spec.width, files.spec.height, 1) {
+        files.failed = true;
+      }
+      free(copy);
+      free(path);
+    }, &self.writing);
+    // No more pictures are held at once than there are threads for.
+    if self.pictures % self.workers.threads_count() == 0 {
+      self.workers.wait(&self.writing);
+    }
+    ret !self.failed;
+  }
+
+  pub sound(i16* samples, num count) flag {
+    self.samples.push_many(samples, count * 2);
+    ret true;
+  }
+
+  pub finish() str {
+    self.workers.wait(&self.writing);
+    self.workers.free();
+    str why = self.failed ? "could not write a frame" : "";
+    if self.spec.sound &&
+      !wav_write(
+      self.sound_path,
+      self.samples.data,
+      self.samples.len() / 2,
+      2,
+      self.spec.rate
+    ) {
+      why = "could not write the sound";
+    }
+    self.samples.free();
+    free(self.stem);
+    free(self.sound_path);
+    free(self);
+    ret why;
+  }
+}
+
+test "frames are numbered in order and hold what they were given, beside their sound" {
+  str folder = "whirlwind-frames-test";
+  MovieSpec spec = MovieSpec{
+    width = 3,
+    height = 2,
+    fps = 60,
+    codec = "",
+    sound = true,
+    rate = 48000
+  };
+  FrameFiles* f = malloc(sizeof(FrameFiles));
+  assert len(frame_files_open("whirlwind-frames-test/a.png", spec, f)) == 0, "expected the folder made";
+  u8[24] px;
+  num shown = 0;
+  for shown < 2 {
+    num i = 0;
+    for i < 24 {
+      px[i] = i % 4 == 3 ? 255 : ((shown * 90 + i * 5) as u8);
+      i += 1;
+    }
+    assert f.picture(&px[0]), "expected the picture taken";
+    shown += 1;
+  }
+  i16[4] samples = [1, 3, 5, 7];
+  assert f.sound(&samples[0], 2), "expected the sound taken";
+  assert len(f.finish()) == 0, "expected the files written";
+  let second = png_read("whirlwind-frames-test/a-00002.png");
+  assert second.is_ok(), "expected a second picture";
+  Image img = second.unwrap();
+  defer img.free();
+  assert img.width == 3 && img.height == 2, "expected the picture's size";
+  assert img.rgba.get(0) == 90 && img.rgba.get(20) == 190, "expected the second picture's pixels";
+  let heard = wav_read("whirlwind-frames-test/a.wav");
+  assert heard.is_ok(), "expected the sound";
+  Wav wav = heard.unwrap();
+  defer wav.free();
+  assert wav.samples.len() == 2 && wav.samples.get(1) == 6, "expected both samples";
+  _ = remove_file("whirlwind-frames-test/a-00001.png");
+  _ = remove_file("whirlwind-frames-test/a-00002.png");
+  _ = remove_file("whirlwind-frames-test/a.wav");
+  _ = remove_dir(folder);
+}

@@ -16,6 +16,7 @@ use openworld;
 use gi;
 use physicsdemo;
 use walk;
+use ..whirlwind.recorder;
 use ..whirlwind.game;
 use ..whirlwind.profiler;
 use ..whirlwind.editor;
@@ -93,9 +94,9 @@ fun print_usage() {
     `      and foaming where they break, rocks standing out of it; the sun at
     `      HOUR (17), C of the sky clouded (0.3); -still and -reference as for
     `      world
-    `  valley [-time HOUR] [-eye X,Y,Z -at X,Y,Z] [-profile] [-frames N] [-uncapped]
-    `      [-shot FILE]
-    `      a town and a ranch in a valley, the sun at HOUR (18.6), walked by people
+    `  valley [-time HOUR] [-eye X,Y,Z -at X,Y,Z] [-moment SECONDS] [-profile]
+    `      [-frames N] [-uncapped] [-shot FILE]
+    `      a trailer, from SECONDS in, of a town and a ranch in a valley, the sun at HOUR (18.6), walked by people
     `      whose hair swings as they go; WASD flies, or -eye and -at hold the camera
     `      there. Needs scripts/fetch-assets.sh
     `  characters [-time HOUR] [-strands N] [-moment SECONDS] [-reference] [-profile]
@@ -221,12 +222,29 @@ fun print_usage() {
     `
     `every command takes -paths FEATURE=PATH,... to force a feature's path,
     `fast, fallback or auto, for draw-count, visibility-buffer, compute-raster,
-    `ray-query or mesh-shaders, -size WIDTHxHEIGHT to open its window at that
-    `size, and -no-hud to leave the panel in the corner out of its frames`
+    `ray-query or mesh-shaders, -size to open its window at a size, WIDTHxHEIGHT
+    `or 8k, 4k, 1440p, 1080p, 720p or 480p, and -no-hud to leave the panel in
+    `the corner out of its frames
+    `
+    `every scene and game records itself, sound and all, with
+    `  -record FILE [-size SIZE] [-fps N] [-seconds S] [-codec h264|h265|av1]
+    `      [-megabits M] [-show]
+    `  into an .mp4, a .gif, numbered PNGs with a .wav beside them (a name
+    `  ending .png, or a folder), or with ffmpeg installed a .webm, .mkv or
+    `  .mov. It takes as long as each picture needs, so the movie is smooth at
+    `  any size: 60 pictures a second (25 in a GIF) for 10 seconds, or the
+    `  scene's own length, unless told otherwise. -show opens the window, to
+    `  play while it records, until it's closed`
   );
 }
 
 fun main(str[] args) num {
+  num code = run_command(args);
+  ret code == 0 && recorder().went_wrong() ? 1 : code;
+}
+
+// Runs the command `args` name, and what it exits with.
+fun run_command(str[] args) num {
   // The engine's own files, such as its font, when ww runs in a game's
   // directory.
   look_in_engine(engine_root());
@@ -299,6 +317,7 @@ fun main(str[] args) num {
   value_flags.push("eye");
   value_flags.push("at");
   value_flags.push("follow");
+  record_flags(&value_flags);
   let cli = cli_parse_flags(args, &value_flags);
   value_flags.free();
   str command = cli.at_positional(0).unwrap_or("help");
@@ -311,22 +330,15 @@ fun main(str[] args) num {
   }
   if cli.has("size") {
     str size = cli.get_or("size", "");
-    num x = index_of_char(size, 'x');
-    num width = 0;
-    num height = 0;
-    if x > 0 {
-      str w = substr(size, 0, x);
-      str h = substr(size, x + 1, len(size) - x - 1);
-      width = parse_int(w);
-      height = parse_int(h);
-      free(w);
-      free(h);
-    }
-    if width <= 0 || height <= 0 {
-      println_fmt("ww: -size takes a size like 2560x1440, not '{str}'", size);
+    if !gfx_force_window_size_named(size) {
+      println_fmt("ww: -size takes a size like 2560x1440 or 4k, not '{str}'", size);
       ret 2;
     }
-    gfx_force_window_size(width as i32, height as i32);
+  }
+  str unrecorded = record_as_asked(&cli);
+  if len(unrecorded) > 0 {
+    println_fmt("ww: {str}", unrecorded);
+    ret 2;
   }
   if cli.has("no-hud") {
     hud_hide();
@@ -409,6 +421,7 @@ fun main(str[] args) num {
     }
     vo.follow = parse_int(cli.get_or("follow", "-1"));
     vo.clouds = parse_dec(cli.get_or("clouds", "0.25")) as f32;
+    vo.moment = parse_dec(cli.get_or("moment", "0")) as f32;
     let stats = run_valley(vo);
     if stats.frames == NO_WINDOW {
       println_fmt("ww: could not start ({str})", stats.error);

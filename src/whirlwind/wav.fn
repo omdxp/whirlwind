@@ -136,6 +136,43 @@ pub fun wav_parse(u8* data, num len) Result<Wav, Error> {
   ret no_wav("a WAV without its samples");
 }
 
+// Writes `count` samples of 16-bit sound at `rate` a second, each one value
+// for each of `channels`, to `path` as a WAV. Returns false when the file
+// can't be written.
+pub fun wav_write(str path, i16* samples, num count, num channels, num rate) flag {
+  num size = count * channels * 2;
+  ByteWriter w = byte_writer(size + 44);
+  defer w.free();
+  w.put_u32_be(RIFF_ID);
+  w.put_u32(36 + size);
+  w.put_u32_be(WAVE_ID);
+  w.put_u32_be(FMT_ID);
+  w.put_u32(16);
+  w.put_u16(WAV_PCM);
+  w.put_u16(channels);
+  w.put_u32(rate);
+  w.put_u32(rate * channels * 2);
+  w.put_u16(channels * 2);
+  w.put_u16(16);
+  w.put_u32_be(DATA_ID);
+  w.put_u32(size);
+  w.put_bytes(samples as raw*, size);
+  ret write_binary(path, w.ptr(), w.len()).is_ok();
+}
+
+test "sound written as a WAV reads back" {
+  str path = "whirlwind-sound-test.wav";
+  i16[6] samples = [100, 300, -20, -40, 7, 9];
+  assert wav_write(path, &samples[0], 3, 2, 48000), "expected the WAV written";
+  defer remove_file(path);
+  let read = wav_read(path);
+  assert read.is_ok(), "expected the WAV read";
+  Wav wav = read.unwrap();
+  defer wav.free();
+  assert wav.rate == 48000 && wav.samples.len() == 3, "expected three samples at 48000 Hz";
+  assert wav.samples.get(0) == 200 && wav.samples.get(1) == -30, "expected each sample's channels averaged";
+}
+
 test "a stereo 16-bit WAV reads as one channel at its rate" {
   ByteWriter w = byte_writer(64);
   defer w.free();

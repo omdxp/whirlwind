@@ -1,0 +1,160 @@
+// A recording through ffmpeg, where it's installed: every codec and kind of
+// file it knows. Pictures go to it down a pipe as they're drawn; the sound
+// is kept in a file beside and joined on once the pictures end.
+
+use movie;
+use wav;
+use std.c.mem;
+use std.dynlib;
+use std.fs;
+use std.io;
+use std.path;
+use std.process;
+use std.result;
+use std.runtime_backend;
+use std.string;
+use std.vec;
+
+pub compound FfmpegFile {
+  MovieSpec spec;
+  str path;
+  // The pictures alone, until the sound is joined on.
+  str silent;
+  Vec<i16> samples;
+  Library c;
+  raw* pipe;
+  fun(raw*, u64, u64, raw*) u64 write;
+  fun(raw*) i32 close;
+}
+
+// `path` as one argument of a shell's command, whatever is in it; Windows's
+// shell quotes with `"`, which no file's name has there.
+fun quoted(str path) str {
+  if runtime_backend_is_windows() {
+    ret format("\"{str}\"", path);
+  }
+  str safe = replace_str(path, "'", "'\\''");
+  defer free(safe);
+  ret format("'{str}'", safe);
+}
+
+// ffmpeg's name for the encoder of `codec`, with how to run it.
+fun encoder_of(str codec) str {
+  if equals(codec, "h265") {
+    ret "libx265 -tag:v hvc1 -preset medium";
+  }
+  if equals(codec, "av1") {
+    ret "libsvtav1 -preset 6";
+  }
+  if equals(codec, "vp9") {
+    ret "libvpx-vp9 -row-mt 1 -deadline good -cpu-used 4";
+  }
+  ret "libx264 -preset medium";
+}
+
+// Starts ffmpeg writing to `path`. Why it can't, or "".
+pub fun ffmpeg_open(str path, MovieSpec spec, FfmpegFile* out) str {
+  str found = find_on_path("ffmpeg");
+  flag missing = len(found) == 0;
+  free(found);
+  if missing {
+    ret "ffmpeg isn't installed";
+  }
+  str[3] libraries = ["libc.so.6", "/usr/lib/libSystem.B.dylib", "ucrtbase.dll"];
+  let lib = library_open_any(libraries, 3);
+  if lib.is_err() {
+    ret lib.unwrap_err();
+  }
+  out.c = lib.unwrap();
+  flag windows = runtime_backend_is_windows();
+  let popen = out.c.symbol(windows ? "_popen" : "popen");
+  let pclose = out.c.symbol(windows ? "_pclose" : "pclose");
+  let fwrite = out.c.symbol("fwrite");
+  if popen.is_none() || pclose.is_none() || fwrite.is_none() {
+    out.c.close();
+    ret "could not start ffmpeg";
+  }
+  out.write = fwrite.unwrap() as fun(raw*, u64, u64, raw*) u64;
+  out.close = pclose.unwrap() as fun(raw*) i32;
+  str end = extname(path);
+  defer free(end);
+  flag web = equals(end, ".webm");
+  str codec = web && spec.codec[0] == 0 ? "vp9" : movie_codec(&spec);
+  out.spec = spec;
+  out.path = substr(path, 0, len(path));
+  out.silent = format("{str}.silent{str}", path, end);
+  str into = quoted(out.silent);
+  defer free(into);
+  str command = format(
+    "ffmpeg -y -loglevel error -f rawvideo -pix_fmt rgba -s {num}x{num} -r {num} -i - -vf \"crop=trunc(iw/2)*2:trunc(ih/2)*2,scale=out_color_matrix=bt709:out_range=tv,format=yuv420p\" -colorspace bt709 -color_primaries bt709 -color_trc bt709 -c:v {str} -b:v {num} {str}",
+    spec.width,
+    spec.height,
+    spec.fps,
+    encoder_of(codec),
+    movie_bits(&spec, codec),
+    into
+  );
+  defer free(command);
+  let start = popen.unwrap() as fun(str, str) raw*;
+  out.pipe = start(command, windows ? "wb" : "w");
+  if out.pipe == nil {
+    out.c.close();
+    ret "could not start ffmpeg";
+  }
+  out.samples.init(spec.rate);
+  ret "";
+}
+
+impl FfmpegFile as MovieWriter {
+  pub picture(u8* rgba) flag {
+    u64 size = (self.spec.width * self.spec.height * 4) as u64;
+    ret self.write(rgba as raw*, 1, size, self.pipe) == size;
+  }
+
+  pub sound(i16* samples, num count) flag {
+    self.samples.push_many(samples, count * 2);
+    ret true;
+  }
+
+  pub finish() str {
+    flag bad = self.close(self.pipe) != 0;
+    str why = bad ? "ffmpeg could not write the movie" : "";
+    if !bad && self.spec.sound && self.samples.len() > 0 {
+      str heard = format("{str}.wav", self.silent);
+      str end = extname(self.path);
+      str from = quoted(self.silent);
+      str with = quoted(heard);
+      str into = quoted(self.path);
+      str join = format(
+        "ffmpeg -y -loglevel error -i {str} -i {str} -c:v copy -c:a {str} -b:a 192k -shortest {str}",
+        from,
+        with,
+        equals(end, ".webm") ? "libopus" : "aac",
+        into
+      );
+      if !wav_write(heard, self.samples.data, self.samples.len() / 2, 2, self.spec.rate) ||
+        system(join) != 0 {
+        why = "ffmpeg could not add the sound";
+      }
+      _ = remove_file(heard);
+      _ = remove_file(self.silent);
+      free(heard);
+      free(end);
+      free(from);
+      free(with);
+      free(into);
+      free(join);
+    } elif !bad {
+      _ = remove_file(self.path);
+      if rename_file(self.silent, self.path).is_err() {
+        why = "could not name the finished movie";
+      }
+    }
+    self.samples.free();
+    self.c.close();
+    free(self.path);
+    free(self.silent);
+    free(self);
+    ret why;
+  }
+}

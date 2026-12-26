@@ -34,6 +34,9 @@ behind it as an adapter.
 - `Matchmaker` is how players find a game: a directory server.
 - `Mods` (`mods`) is what [mods](mods.md) run through, on WAMR
   (`mods_wamr`), and `ModApi` what they may ask of the game.
+- `MovieWriter` (`movie`) is what a [recording](recording.md) is written
+  through: PNG files (`movie_frames`), a GIF (`movie_gif`), Windows's own
+  encoders (`movie_windows`) or ffmpeg (`movie_ffmpeg`).
 
 Where a port sits on a hot path, a type alias picks the adapter when the
 game is built: `scene3d_host` makes `SceneRenderer` the Vulkan renderer,
@@ -66,7 +69,8 @@ short:
 - **Running**: `app` (the fixed-timestep frame loop, blending drawing
   between steps), `clock`, `jobs` (a job system with work stealing),
   `files` (where a program's shipped files are), `logs`, `hotlib` (hot
-  reloading), `watch` (files changing on disk).
+  reloading), `watch` (files changing on disk), `recorder` (recording what
+  runs).
 - **2D**: `gfx`, `sprite`, `tilemap`, `camera`, `font` and `ttf` (TrueType
   text), `ui` (immediate-mode widgets), `hud`, `input`, `keys`, `audio`.
 - **Math and data**: `vmath` (vectors, matrices, quaternions on

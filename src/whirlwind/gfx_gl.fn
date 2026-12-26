@@ -4,6 +4,7 @@
 use types;
 use camera;
 use gfx;
+use recorder;
 use keys;
 use platform;
 use png;
@@ -35,7 +36,14 @@ pub compound GlGfx {
 // Opens a window and sets up the batcher. `vsync` waits for the display
 // between frames. Returns an error message when anything fails, or "".
 pub fun gl_gfx_open(i32 width, i32 height, str title, flag vsync, GlGfx* out) str {
-  let opened = window_open(width, height, title, vsync);
+  let opened = window_open(
+    width,
+    height,
+    title,
+    vsync,
+    !recorder().on || recorder().asked.show,
+    recorder().on
+  );
   if opened.is_err() {
     ret "no window";
   }
@@ -81,6 +89,17 @@ fun save_gl_frame(Window* w, str path) flag {
   ret png_write(path, flipped, width, height);
 }
 
+// Hands the recorder the frame being drawn.
+fun record_gl_frame(Window* w) {
+  num width = w.pixel_width() as num;
+  num height = w.pixel_height() as num;
+  u8* px = malloc(width * height * 4);
+  defer free(px);
+  w.gl.PixelStorei(GL_PACK_ALIGNMENT, 1);
+  w.gl.ReadPixels(0, 0, width as i32, height as i32, GL_RGBA, GL_UNSIGNED_BYTE, px);
+  recorder().take(px, width, height, false, true);
+}
+
 fun as_gpu_texture(Tex2D t) GpuTexture {
   ret GpuTexture{id = t.id, width = t.width, height = t.height};
 }
@@ -110,6 +129,9 @@ impl GlGfx as Gfx {
     if len(self.pending_shot) > 0 {
       _ = save_gl_frame(&self.window, self.pending_shot);
       self.pending_shot = "";
+    }
+    if recorder().on {
+      record_gl_frame(&self.window);
     }
     self.window.present();
     self.window_frames += 1;
@@ -240,11 +262,18 @@ impl GlGfx as Gfx {
     ret self.window.pad_axis(pad, axis as i32);
   }
 
+  // A recording's time goes by its pictures, however long each takes.
   pub time() f64 {
+    if recorder().on {
+      ret recorder().now();
+    }
     ret elapsed() - self.started;
   }
 
   pub frame_time() f32 {
+    if recorder().on {
+      ret recorder().step();
+    }
     ret self.last_frame;
   }
 

@@ -12,6 +12,7 @@ use std.math;
 use std.option;
 use std.result;
 use std.vec;
+use recorder;
 
 // The shape of a generated tone.
 pub enum Waveform {
@@ -43,6 +44,11 @@ const i32 AL_REFERENCE_DISTANCE = 0x1020;
 const i32 AL_ROLLOFF_FACTOR = 0x1021;
 const i32 AL_MAX_DISTANCE = 0x1023;
 const i32 AL_INVERSE_DISTANCE_CLAMPED = 0xD002;
+const i32 ALC_FREQUENCY = 0x1007;
+const i32 ALC_FORMAT_CHANNELS_SOFT = 0x1990;
+const i32 ALC_FORMAT_TYPE_SOFT = 0x1991;
+const i32 ALC_STEREO_SOFT = 0x1501;
+const i32 ALC_SHORT_SOFT = 0x1402;
 
 // A loaded sound, ready to play. A buffer of 0 plays as silence.
 pub compound Sound {
@@ -106,10 +112,44 @@ fun al_proc(Library* lib, str name, num* missing) raw* {
   ret p.unwrap();
 }
 
-// Opens the default audio device. Without OpenAL or a device, `ready` is
+// Opens a device that plays nothing aloud and mixes for the recorder as
+// it asks, which OpenAL Soft has. The context on it, or nil without.
+fun open_recorded(Audio* a) raw* {
+  num missing = 0;
+  let open = al_proc(&a.lib, "alcLoopbackOpenDeviceSOFT", &missing) as fun(str) raw*;
+  let mix = al_proc(&a.lib, "alcRenderSamplesSOFT", &missing) as fun(raw*, raw*, i32) void;
+  if missing > 0 {
+    ret nil;
+  }
+  raw* device = open(nil);
+  if device == nil {
+    ret nil;
+  }
+  i32[7] form = [
+    ALC_FORMAT_CHANNELS_SOFT,
+    ALC_STEREO_SOFT,
+    ALC_FORMAT_TYPE_SOFT,
+    ALC_SHORT_SOFT,
+    ALC_FREQUENCY,
+    RECORD_RATE as i32,
+    0,
+  ];
+  raw* context = a.alcCreateContext(device, &form[0] as raw*);
+  if context == nil {
+    _ = a.alcCloseDevice(device);
+    ret nil;
+  }
+  a.device = device;
+  recorder().hear(device, mix);
+  ret context;
+}
+
+// Opens the default audio device, or while recording one that's only heard
+// in the recording. Without OpenAL or a device, `ready` is
 // false and every sound plays as silence.
 pub fun audio_open(Audio* a) {
   a.ready = false;
+  a.context = nil;
   Vec<str> paths = openal_paths();
   defer paths.free();
   Option<Library> found = .None;
@@ -150,12 +190,17 @@ pub fun audio_open(Audio* a) {
     a.lib.close();
     ret;
   }
-  a.device = a.alcOpenDevice(nil);
-  if a.device == nil {
-    a.lib.close();
-    ret;
+  if recorder().on {
+    a.context = open_recorded(a);
   }
-  a.context = a.alcCreateContext(a.device, nil);
+  if a.context == nil {
+    a.device = a.alcOpenDevice(nil);
+    if a.device == nil {
+      a.lib.close();
+      ret;
+    }
+    a.context = a.alcCreateContext(a.device, nil);
+  }
   if a.context == nil {
     _ = a.alcCloseDevice(a.device);
     a.lib.close();
@@ -302,6 +347,13 @@ impl Audio {
     self.alListenerfv(AL_ORIENTATION, &facing[0]);
   }
 
+  // How loud everything is heard, 1 as it was recorded.
+  pub loudness(f32 gain) {
+    if self.ready {
+      self.alListenerfv(AL_GAIN, &gain);
+    }
+  }
+
   // A voice for a sound played once that isn't busy, or -1.
   free_shot() num {
     if !self.ready {
@@ -354,6 +406,7 @@ impl Audio {
       v += 1;
     }
     self.alDeleteSources(VOICES as i32, &self.voices[0]);
+    recorder().stop_hearing();
     _ = self.alcMakeContextCurrent(nil);
     self.alcDestroyContext(self.context);
     _ = self.alcCloseDevice(self.device);

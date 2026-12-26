@@ -1,0 +1,312 @@
+// Recording a scene or a game as it plays, for as long as each picture
+// takes to draw: while it's on, time goes by one picture at a time rather
+// than by the clock, so the movie is smooth at any size however slow it is
+// to draw, and the sound is mixed to match rather than played.
+//
+// There is one recorder a program, `recorder()`, started before the window
+// opens. The backends hand it each finished frame and take their time from
+// it, the frame loop stops once it has what it was asked for, and it
+// finishes the file when the window closes.
+
+use jobs;
+use movie;
+use movie_host;
+use std.atomic;
+use std.cli;
+use std.vec;
+use std.c.mem;
+use std.io;
+use std.math;
+use std.string;
+use std.sys;
+use std.time;
+
+// Samples of sound a second.
+pub const num RECORD_RATE = 48000;
+// How long a recording lasts with nothing else to end it, in seconds.
+const f64 UNLESS_SAID = 10;
+// Rows one job copies.
+const num ROWS = 64;
+
+// What a recording is asked to be: where it goes, pictures a second (0 for
+// 60, or 25 in a GIF), how long it lasts in seconds or in pictures (0 for
+// as long as the scene does), the codec and megabits a second (see `MovieSpec`), and
+// whether its window is shown as it's made.
+pub compound RecordOptions {
+  str path;
+  num fps;
+  f64 seconds;
+  num frames;
+  str codec;
+  f64 megabits;
+  flag show;
+}
+
+pub compound Recorder {
+  flag on;
+  RecordOptions asked;
+  // Pictures to stop after, 0 for never, and whether nobody asked for
+  // that many.
+  num wanted;
+  flag by_default;
+  // Pictures written, and whether this frame's has been handed over.
+  num pictures;
+  flag taken;
+  MovieWriter writer;
+  flag writing;
+  u8* rgba;
+  num width;
+  num height;
+  // Mixes the next samples of sound on `device`, nil without any.
+  fun(raw*, raw*, i32) void mix;
+  raw* device;
+  num heard;
+  i16* samples;
+  JobSystem* workers;
+  f64 began;
+  str failed;
+}
+
+Once recorder_made;
+Recorder recorder_one;
+
+// The options a program takes to be recorded, each with a value but `-show`:
+// `-record FILE`, `-fps N`, `-seconds S` or `-frames N`, `-codec NAME` and
+// `-megabits M`.
+pub fun record_flags(Vec<str>* with_values) {
+  with_values.push("record");
+  with_values.push("fps");
+  with_values.push("codec");
+  with_values.push("megabits");
+}
+
+// Starts recording when `cli` asks for it. What's wrong with how it's
+// asked, or "".
+pub fun record_as_asked(CliArgs* cli) str {
+  if !cli.has("record") {
+    ret "";
+  }
+  str codec = cli.get_or("codec", "");
+  if len(codec) > 0 && !equals(codec, "h264") && !equals(codec, "h265") && !equals(codec, "av1") {
+    ret format("-codec takes h264, h265 or av1, not '{str}'", codec);
+  }
+  num fps = parse_int(cli.get_or("fps", "0"));
+  if cli.has("fps") && (fps < 1 || fps > 240) {
+    ret "-fps takes from 1 to 240 pictures a second";
+  }
+  recorder()
+    .start(
+    RecordOptions{
+      path = cli.get_or("record", ""),
+      fps = fps,
+      seconds = parse_dec(cli.get_or("seconds", "0")) as f64,
+      frames = parse_int(cli.get_or("frames", "0")),
+      codec = codec,
+      megabits = parse_dec(cli.get_or("megabits", "0")) as f64,
+      show = cli.has("show")
+    }
+  );
+  ret "";
+}
+
+// The program's recorder, off until `start`.
+pub fun recorder() Recorder* {
+  if recorder_made.begin() {
+    recorder_one.on = false;
+    recorder_one.failed = "";
+    recorder_made.finish();
+  }
+  ret &recorder_one;
+}
+
+impl Recorder {
+  // Records from here on. The window opened next is what's recorded.
+  pub start(RecordOptions asked) {
+    self.on = true;
+    self.asked = asked;
+    if self.asked.fps <= 0 {
+      self.asked.fps = is_gif(asked.path) ? 25 : 60;
+    }
+    self.by_default = asked.seconds <= 0 && asked.frames <= 0 && !asked.show;
+    f64 seconds = self.by_default ? UNLESS_SAID : asked.seconds;
+    self.wanted = asked.frames > 0 ? asked.frames : (seconds * (self.asked.fps as f64) + 0.5) as num;
+    self.pictures = 0;
+    self.taken = false;
+    self.writing = false;
+    self.rgba = nil;
+    self.device = nil;
+    self.heard = 0;
+    self.samples = malloc(RECORD_RATE * 4);
+    self.workers = job_system_new(clamp(cpu_count() - 1, 0, 15));
+    self.began = monotonic_seconds();
+    self.failed = "";
+  }
+
+  // Has the recording last `seconds`, a scene's own length, unless it was
+  // asked to last some other time.
+  pub lasting(f64 seconds) {
+    if self.on && self.by_default {
+      self.wanted = (seconds * (self.asked.fps as f64) + 0.5) as num;
+    }
+  }
+
+  // The sound recorded is what `mix(device, out, count)` gives: `count`
+  // more samples, each a left and a right one.
+  pub hear(raw* device, fun(raw*, raw*, i32) void mix) {
+    self.device = device;
+    self.mix = mix;
+  }
+
+  // Hears nothing from here on, as before what it hears is closed.
+  pub stop_hearing() {
+    self.device = nil;
+  }
+
+  // Seconds each picture stands for.
+  pub step() f32 {
+    ret 1 / (self.asked.fps as f32);
+  }
+
+  // Seconds recorded so far.
+  pub now() f64 {
+    ret (self.pictures as f64) / (self.asked.fps as f64);
+  }
+
+  // Whether it has all it was asked for, or can't go on.
+  pub done() flag {
+    ret self.on && (len(self.failed) > 0 || (self.wanted > 0 && self.pictures >= self.wanted));
+  }
+
+  // Whether a recording was asked for and couldn't be made.
+  pub went_wrong() flag {
+    ret len(self.failed) > 0;
+  }
+
+  // Takes a finished frame: `width` by `height` pixels of four bytes, top
+  // row first unless `upward`, blue first when `bgra`.
+  pub take(u8* px, num width, num height, flag bgra, flag upward) {
+    if !self.on || self.taken || len(self.failed) > 0 {
+      ret;
+    }
+    if !self.writing {
+      self.width = width;
+      self.height = height;
+      self.rgba = malloc(width * height * 4);
+      let opened = movie_open(
+        self.asked.path,
+        MovieSpec{
+          width = width,
+          height = height,
+          fps = self.asked.fps,
+          codec = self.asked.codec,
+          megabits = self.asked.megabits,
+          sound = self.device != nil,
+          rate = RECORD_RATE
+        }
+      );
+      fit opened {
+        .Writer(w) -> {
+          self.writer = w;
+          self.writing = true;
+        }
+        .Failed(why) -> {
+          self.failed = why;
+          ret;
+        }
+      }
+    }
+    if width != self.width || height != self.height {
+      // A window that changed size keeps the picture it had.
+      ret;
+    }
+    u8* out = self.rgba;
+    num red = bgra ? 2 : 0;
+    let copy = fun(num start, num end) {
+      num y = start;
+      for y < end {
+        u8* from = &px[(upward ? height - 1 - y : y) * width * 4];
+        u8* to = &out[y * width * 4];
+        num x = 0;
+        for x < width {
+          to[x * 4] = from[x * 4 + red];
+          to[x * 4 + 1] = from[x * 4 + 1];
+          to[x * 4 + 2] = from[x * 4 + 2 - red];
+          to[x * 4 + 3] = 255;
+          x += 1;
+        }
+        y += 1;
+      }
+    };
+    self.workers.parallel_for(height, ROWS, copy);
+    copy.free();
+    self.taken = true;
+  }
+
+  // Ends a frame: its picture is written, or the one before again if none
+  // came, with the sound that goes with it.
+  pub frame_done() {
+    if !self.on || !self.writing || self.done() {
+      ret;
+    }
+    self.taken = false;
+    self.pictures += 1;
+    flag ok = self.writer.picture(self.rgba);
+    // Samples up to this picture's end, so rounding never adds up.
+    num until = self.pictures * RECORD_RATE / self.asked.fps;
+    if self.device != nil && until > self.heard {
+      num count = min(until - self.heard, RECORD_RATE);
+      self.mix(self.device, self.samples as raw*, count as i32);
+      ok = self.writer.sound(self.samples, count) && ok;
+    }
+    self.heard = until;
+    if !ok {
+      self.failed = "the movie could not be written";
+    }
+    if self.pictures % self.asked.fps == 0 {
+      self.tell();
+    }
+  }
+
+  // Says how far along it is, over the line that said so last.
+  tell() {
+    str of = self.wanted > 0 ? format(" of {num}", self.wanted / self.asked.fps) : "";
+    print_fmt("\rrecorded {num}{str} s", self.pictures / self.asked.fps, of);
+    if self.wanted > 0 {
+      free(of);
+    }
+    Sink out = .Stdout;
+    _ = out.flush();
+  }
+
+  // Finishes the file and says what was recorded.
+  pub finish() {
+    if !self.on {
+      ret;
+    }
+    self.on = false;
+    if self.writing {
+      str why = self.writer.finish();
+      if len(self.failed) == 0 {
+        self.failed = why;
+      }
+    } elif len(self.failed) == 0 {
+      self.failed = "no frame was drawn";
+    }
+    free(self.rgba);
+    free(self.samples);
+    self.workers.free();
+    if len(self.failed) > 0 {
+      println_fmt("\rcould not record {str}: {str}", self.asked.path, self.failed);
+      ret;
+    }
+    println_fmt(
+      "\rrecorded {str}: {num}x{num}, {num} pictures at {num} a second, in {num} s",
+      self.asked.path,
+      self.width,
+      self.height,
+      self.pictures,
+      self.asked.fps,
+      (monotonic_seconds() - self.began) as num
+    );
+  }
+}

@@ -12,6 +12,7 @@
 use types;
 use camera;
 use gfx;
+use recorder;
 use keys;
 use platform;
 use vmath;
@@ -82,6 +83,11 @@ pub compound VkGfx {
   str pending_shot;
 }
 
+// Hands the recorder a finished frame.
+fun record_frame(u8* px, num width, num height, flag bgra) {
+  recorder().take(px, width, height, bgra, false);
+}
+
 // Opens a window and sets up Vulkan and the batcher. `vsync` waits for the
 // display between frames. Returns why it failed, or "".
 pub fun vk_gfx_open(i32 width, i32 height, str title, flag vsync, VkGfx* out) str {
@@ -95,7 +101,8 @@ pub fun vk_gfx_open(i32 width, i32 height, str title, flag vsync, VkGfx* out) st
     height,
     title,
     out.ctx.vk.GetInstanceProcAddr as raw*,
-    true
+    !recorder().on || recorder().asked.show,
+    recorder().on
   );
   if opened.is_err() {
     out.ctx.vk.lib.close();
@@ -167,6 +174,9 @@ pub fun vk_gfx_open(i32 width, i32 height, str title, flag vsync, VkGfx* out) st
   out.shown_fps = 0;
   out.frame_wheel = 0;
   out.pending_shot = "";
+  if recorder().on {
+    out.ctx.taker = record_frame;
+  }
   str paths = out.ctx.caps.summary();
   log_now(logs_for("whirlwind").info_r("gpu").str_field("paths", paths));
   free(paths);
@@ -1172,11 +1182,18 @@ impl VkGfx as Gfx {
     ret self.window.pad_axis(pad, axis as i32);
   }
 
+  // A recording's time goes by its pictures, however long each takes.
   pub time() f64 {
+    if recorder().on {
+      ret recorder().now();
+    }
     ret elapsed() - self.started;
   }
 
   pub frame_time() f32 {
+    if recorder().on {
+      ret recorder().step();
+    }
     ret self.last_frame;
   }
 

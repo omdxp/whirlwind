@@ -4,6 +4,7 @@ use types;
 use clock;
 use gfx;
 use profiler;
+use recorder;
 use std.string;
 
 // Returned by a scene when no window could be opened, as on a machine with
@@ -18,8 +19,8 @@ pub const num NO_FEATURE = -2;
 // closes or `max_frames` have drawn, and `screenshot`, when not empty,
 // saves the last of them. `fixed_update` runs zero or more times a frame
 // with steps of `1 / hz` seconds, then `draw` runs with how far the frame
-// falls between the last step and the next, from 0 to 1. Returns how many
-// frames ran. Each frame is profiled, when the profiler is on, in zones
+// falls between the last step and the next, from 0 to 1. A recording stops
+// it once it has what it was asked for. Returns how many frames ran. Each frame is profiled, when the profiler is on, in zones
 // for starting it, the steps, drawing and showing it.
 pub fun loop_gfx(
   Gfx g,
@@ -32,8 +33,9 @@ pub fun loop_gfx(
 ) num {
   FixedStep clock = fixed_step(hz);
   Profiler* prof = profiler();
+  Recorder* rec = recorder();
   num frames = 0;
-  for !g.should_close() {
+  for !g.should_close() && !rec.done() {
     if max_frames > 0 && frames >= max_frames {
       break;
     }
@@ -59,6 +61,7 @@ pub fun loop_gfx(
     ProfZone showing = prof_zone("end frame");
     g.end_frame();
     showing.end();
+    rec.frame_done();
     prof.frame_end();
   }
   ret frames;

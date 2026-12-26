@@ -105,4 +105,5 @@ GPU when they end. `ww characters`, `ww city` and the scan need
 - `ww edit`: the [scene editor](scenes.md#the-editor).
 - `ww cook IN OUT`: cooks a model, as [Models and scans](models.md)
   describes.
+- `-record FILE` on any scene or game: a [recording](recording.md) of it.
 - `ww check`: what CI asks of the frames scenes save, and of the tutorial.

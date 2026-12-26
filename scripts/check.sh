@@ -77,6 +77,19 @@ scene characters -strands 6000 -moment 11 -reference -frames 16 -shot characters
 scene openworld -walk -cooked fun-out/boulder.wwv -speed 60 -frames 60 -shot openworld.png
 fi
 
+# The world recorded: numbered pictures, the last of them what a frame
+# saved at the same moment is; then a GIF, which starts by saying it is one.
+rm -rf fun-out/recorded
+scene world -still -frames 16 -shot fun-out/recorded-shot.png
+scene world -still -frames 16 -record fun-out/recorded/world.png
+if [ -f fun-out/recorded-shot.png ]; then
+  "$ww" check same fun-out/recorded-shot.png fun-out/recorded/world-00016.png -within 0.01
+fi
+bash scripts/run-scene.sh demo -frames 10 -record fun-out/recorded/demo.gif
+if [ -d fun-out/recorded ] && [ -f demo.png ]; then
+  head -c 6 fun-out/recorded/demo.gif | grep -q GIF89a
+fi
+
 "$ww" check picture *.png
 # Fast paths against fallbacks: shadow maps for traced shadows, the index
 # expansion for the visibility buffer and mesh shaders, probes drawn as

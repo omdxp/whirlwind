@@ -27,6 +27,8 @@ every public item of every module, from its doc comments.
 - [Packaging](packaging.md): a game zipped with all it needs to run.
 - [Profiling](profiling.md): where a frame's time goes, on the CPU, the
   GPU and the network.
+- [Recording](recording.md): a scene or a game as a movie, a GIF or
+  frames, at any size.
 
 ## The engine
 

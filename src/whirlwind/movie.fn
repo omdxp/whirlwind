@@ -1,0 +1,58 @@
+// What a recording is written through: pictures and sound go to a
+// `MovieWriter`, one for each kind of file. `movie_open` in `movie_host`
+// picks it by the file's name.
+
+// How a movie is made: its size in pixels, pictures a second, the codec
+// asked for ("h264", "h265" or "av1", or "" for whichever suits the size),
+// how many megabits a second it may take (0 picks one), whether it has
+// sound, and how many samples of that play a second.
+pub compound MovieSpec {
+  num width;
+  num height;
+  num fps;
+  str codec;
+  f64 megabits;
+  flag sound;
+  num rate;
+}
+
+pub shape MovieWriter {
+  // Adds a picture: `width` by `height` RGBA pixels, top row first.
+  picture(u8* rgba) flag;
+  // Adds `count` samples of sound, each a left and a right one.
+  sound(i16* samples, num count) flag;
+  // Finishes the file and frees the writer. Why it's no good, or "".
+  finish() str;
+}
+
+// The codec a movie of `spec` is written in: the one asked for, or H.264,
+// which plays everywhere, up to the largest picture it's encoded at, and
+// H.265 past that.
+pub fun movie_codec(MovieSpec* spec) str {
+  if spec.codec[0] != 0 {
+    ret spec.codec;
+  }
+  ret spec.width > 4096 || spec.height > 4096 ? "h265" : "h264";
+}
+
+// Bits a second for a movie of `spec`: what was asked for, or enough that
+// foliage and grain hold up, less for the codecs that need less.
+pub fun movie_bits(MovieSpec* spec, str codec) num {
+  if spec.megabits > 0 {
+    ret (spec.megabits * 1000000) as num;
+  }
+  f64 pixels = (spec.width * spec.height * spec.fps) as f64;
+  f64 each = codec[1] == '2' ? 0.16 : 0.11;
+  num bits = (pixels * each) as num;
+  ret bits < 4000000 ? 4000000 : bits;
+}
+
+test "a movie past what H.264 is encoded at is H.265, unless asked otherwise" {
+  MovieSpec s = MovieSpec{width = 3840, height = 2160, fps = 60, codec = "", rate = 48000};
+  assert movie_codec(&s)[3] == '4', "expected H.264 at 4K";
+  s.width = 7680;
+  s.height = 4320;
+  assert movie_codec(&s)[3] == '5', "expected H.265 at 8K";
+  s.codec = "av1";
+  assert movie_codec(&s)[0] == 'a', "expected the codec asked for";
+}
