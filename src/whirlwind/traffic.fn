@@ -33,9 +33,10 @@ const f32 NEAR = 160;
 const f32 MIDDLE = 420;
 
 // A road network: the crossings where a city's streets meet, the lanes
-// between them, and a signal at each. Crossing `i`, `j` stands where the
-// street across at `xs[i]` meets the street along at `zs[j]`; a lane
-// leaves it in direction 0 (+x), 1 (+z), 2 (-x) or 3 (-z), numbered
+// between them, and a signal at each, or a stop where cars take turns
+// through. Crossing `i`, `j` stands where the street across at `xs[i]`
+// meets the street along at `zs[j]`, where both reach; a lane leaves it
+// in direction 0 (+x), 1 (+z), 2 (-x) or 3 (-z), numbered
 // `(i * nz + j) * 4 + direction`.
 pub compound RoadNet {
   Vec<f32> xs;
@@ -45,30 +46,80 @@ pub compound RoadNet {
   Vec<f32> z_half;
   Vec<f32> x_pave;
   Vec<f32> z_pave;
+  // How far each street runs: one across from z `x_from` to `x_to`, one
+  // along from x `z_from` to `z_to`.
+  Vec<f32> x_from;
+  Vec<f32> x_to;
+  Vec<f32> z_from;
+  Vec<f32> z_to;
   num nx;
   num nz;
+  // Whether crossings have signals; without, cars take turns through
+  // each, one at a time, as at a stop.
+  flag lights;
   // Where each crossing's signal starts its cycle, in seconds.
   Vec<f32> offsets;
 }
 
-// The road network of `plan`'s streets, its signals set apart by `seed`.
+// A street of a road network: where its middle runs, half the width of
+// its carriageway, the width of the pavement each side, and how far it
+// runs, from `from` to `to` along its length; across the whole network
+// where those are equal.
+pub compound RoadStreet {
+  f32 at;
+  f32 half;
+  f32 pavement;
+  f32 from;
+  f32 to;
+}
+
+// The road network of `plan`'s streets, each running its whole width,
+// its signals set apart by `seed`.
 pub fun road_net(CityPlan* plan, num seed) RoadNet {
-  RoadNet n;
-  n.xs.init(plan.across.len());
-  n.x_half.init(plan.across.len());
-  n.x_pave.init(plan.across.len());
+  Vec<RoadStreet> across;
+  across.init(plan.across.len());
+  defer across.free();
   for s : plan.across {
+    across.push(RoadStreet{at = s.at, half = s.half, pavement = s.pavement, from = 0, to = 0});
+  }
+  Vec<RoadStreet> along;
+  along.init(plan.along.len());
+  defer along.free();
+  for s : plan.along {
+    along.push(RoadStreet{at = s.at, half = s.half, pavement = s.pavement, from = 0, to = 0});
+  }
+  ret road_net_of(&across, &along, true, seed);
+}
+
+// The road network of streets `across` (along z, at x) and `along` (along
+// x, at z), with signals at its crossings set apart by `seed` when
+// `lights`, else stops.
+pub fun road_net_of(Vec<RoadStreet>* across, Vec<RoadStreet>* along, flag lights, num seed) RoadNet {
+  RoadNet n;
+  n.lights = lights;
+  n.xs.init(across.len());
+  n.x_half.init(across.len());
+  n.x_pave.init(across.len());
+  n.x_from.init(across.len());
+  n.x_to.init(across.len());
+  for s : *across {
     n.xs.push(s.at);
     n.x_half.push(s.half);
     n.x_pave.push(s.pavement);
+    n.x_from.push(s.from == s.to ? -1000000 : min(s.from, s.to));
+    n.x_to.push(s.from == s.to ? 1000000 : max(s.from, s.to));
   }
-  n.zs.init(plan.along.len());
-  n.z_half.init(plan.along.len());
-  n.z_pave.init(plan.along.len());
-  for s : plan.along {
+  n.zs.init(along.len());
+  n.z_half.init(along.len());
+  n.z_pave.init(along.len());
+  n.z_from.init(along.len());
+  n.z_to.init(along.len());
+  for s : *along {
     n.zs.push(s.at);
     n.z_half.push(s.half);
     n.z_pave.push(s.pavement);
+    n.z_from.push(s.from == s.to ? -1000000 : min(s.from, s.to));
+    n.z_to.push(s.from == s.to ? 1000000 : max(s.from, s.to));
   }
   n.nx = n.xs.len();
   n.nz = n.zs.len();
@@ -117,24 +168,62 @@ impl RoadNet {
     ret vec3(self.xs.get(node / self.nz), 0, self.zs.get(node % self.nz));
   }
 
-  // The crossing next to `node` in direction `d`, or -1 at the city's
-  // edge.
+  // Whether streets `i` across and `j` along both reach where they'd
+  // cross, so there's a crossing there.
+  pub crosses(num i, num j) flag {
+    f32 x = self.xs.get(i);
+    f32 z = self.zs.get(j);
+    ret x >= self.z_from.get(j) - 0.01 && x <= self.z_to.get(j) + 0.01 &&
+      z >= self.x_from.get(i) - 0.01 &&
+      z <= self.x_to.get(i) + 0.01;
+  }
+
+  // The crossing next to `node` in direction `d` along the street it
+  // follows there, past any street that doesn't reach it; -1 where the
+  // street ends first, or the city does.
   pub next(num node, num d) num {
     num i = node / self.nz;
     num j = node % self.nz;
-    if d == 0 {
-      i += 1;
-    } elif d == 1 {
-      j += 1;
-    } elif d == 2 {
-      i -= 1;
-    } else {
-      j -= 1;
-    }
-    if i < 0 || j < 0 || i >= self.nx || j >= self.nz {
+    if !self.crosses(i, j) {
       ret -1;
     }
-    ret self.node(i, j);
+    for true {
+      if d == 0 {
+        i += 1;
+      } elif d == 1 {
+        j += 1;
+      } elif d == 2 {
+        i -= 1;
+      } else {
+        j -= 1;
+      }
+      if i < 0 || j < 0 || i >= self.nx || j >= self.nz {
+        ret -1;
+      }
+      // Off the end of the street it follows.
+      if (d == 0 || d == 2) &&
+        (self.xs.get(i) < self.z_from.get(j) - 0.01 ||
+        self.xs.get(i) > self.z_to.get(j) + 0.01) {
+        ret -1;
+      }
+      if (d == 1 || d == 3) &&
+        (self.zs.get(j) < self.x_from.get(i) - 0.01 ||
+        self.zs.get(j) > self.x_to.get(i) + 0.01) {
+        ret -1;
+      }
+      if self.crosses(i, j) {
+        ret self.node(i, j);
+      }
+    }
+    ret -1;
+  }
+
+  // Whether traffic both along x and along z passes crossing `node`, so
+  // the two have to take turns through it.
+  pub meeting(num node) flag {
+    flag by_x = self.next(node, 0) >= 0 || self.next(node, 2) >= 0;
+    flag by_z = self.next(node, 1) >= 0 || self.next(node, 3) >= 0;
+    ret by_x && by_z;
   }
 
   // How far a lane's ends stand from the middle of crossing `node` along
@@ -176,6 +265,10 @@ impl RoadNet {
   // or along z at `seconds`: 2 green, 1 amber, 0 red. Walkers crossing
   // with that traffic go on its green.
   pub light(num node, flag along_x, f32 seconds) num {
+    // Nothing to wait for where there's no signal, or only one way through.
+    if !self.lights || !self.meeting(node) {
+      ret 2;
+    }
     f32 cycle = 2 * (GREEN + AMBER);
     f32 t = seconds + self.offsets.get(node);
     t = t - floor_f32(t / cycle) * cycle;
@@ -201,6 +294,10 @@ impl RoadNet {
     self.z_half.free();
     self.x_pave.free();
     self.z_pave.free();
+    self.x_from.free();
+    self.x_to.free();
+    self.z_from.free();
+    self.z_to.free();
     self.offsets.free();
   }
 }
@@ -269,8 +366,14 @@ fun paint(num k) Vec3 {
 // `count` cars on `plan`'s streets, placed apart along its lanes, the
 // same ones for the same `seed`.
 pub fun traffic_new(CityPlan* plan, num count, num seed) Traffic {
+  ret traffic_of(road_net(plan, seed), count, seed);
+}
+
+// `count` cars on the roads of `net`, which they keep, placed apart along
+// its lanes, the same ones for the same `seed`.
+pub fun traffic_of(RoadNet net, num count, num seed) Traffic {
   Traffic t;
-  t.net = road_net(plan, seed);
+  t.net = net;
   t.rng = rand_init(seed * 977 + 3);
   t.seconds = 0;
   t.steps = 0;
@@ -353,6 +456,12 @@ impl Traffic {
     num dout = to % 4;
     if din == dout {
       *c = (*a + *b).scale(0.5);
+    } elif dout == (din + 2) % 4 {
+      // Back the way it came, at a street's end: swung out round the end
+      // of the road rather than turned on the spot.
+      num node = self.net.next(from / 4, din);
+      f32 reach = (self.net.at(node) - *a).dot(heading(din));
+      *c = (*a + *b).scale(0.5) + heading(din).scale(2 * reach);
     } elif din == 0 || din == 2 {
       *c = vec3(b.x(), 0, a.z());
     } else {
@@ -492,6 +601,10 @@ impl Traffic {
       f32 to_line = len - c.s - 0.5;
       // Amber is a red the car can still stop for.
       flag stops = light == 0 || light == 1 && to_line > c.v * c.v / (2 * IDM_BRAKE);
+      // At a stop, it waits while another car turns through.
+      if self.held_at_stop(id) {
+        stops = true;
+      }
       if stops && to_line < *gap {
         *gap = to_line;
         *closing = c.v;
@@ -518,6 +631,26 @@ impl Traffic {
         }
       }
     }
+  }
+
+  // Whether car `id`, at the end of its lane, has to wait there: it's at a
+  // stop where traffic both ways meets and another car is turning through.
+  held_at_stop(num id) flag {
+    if self.net.lights {
+      ret false;
+    }
+    Car* c = self.cars.get_ptr(id);
+    num node = self.net.next(c.lane / 4, c.lane % 4);
+    if !self.net.meeting(node) {
+      ret false;
+    }
+    for other : self.turning {
+      Car* o = self.cars.get_ptr(other);
+      if other != id && self.net.next(o.lane / 4, o.lane % 4) == node {
+        ret true;
+      }
+    }
+    ret false;
   }
 
   // Moves the cars on by `dt` seconds, stopping for `obstacles`, a car's
@@ -573,9 +706,16 @@ impl Traffic {
         Vec3 b = vec3_splat(0);
         f32 len = self.net.lane_ends(c.lane, &a, &b);
         c.s += moved;
-        if c.s >= len {
+        if c.s >= len && self.held_at_stop(id) {
+          // Another car's turning through the stop: it waits at the line.
+          c.s = len;
+          c.v = 0;
+        } elif c.s >= len {
           c.turning = true;
           c.ts = c.s - len;
+          // Seen at once by the cars yet to move this step, which take
+          // their turn through after it.
+          self.turning.push(id);
         }
       } else {
         c.ts += moved;
@@ -721,4 +861,84 @@ test "a car stops for what stands in its lane" {
   f32 left = (ahead.get(0).at - now).length();
   assert left > CAR_LENGTH / 2 && left < 12, "expected the car stopped short of the obstacle";
   assert t.cars.get(0).v < 0.5, "expected it standing";
+}
+
+test "on a town's streets, cars take turns through each stop, turn back at a street's end, and never meet" {
+  // Three streets each way, the middle one along x running on past the
+  // town both ways to where it ends.
+  Vec<RoadStreet> across;
+  across.init(5);
+  defer across.free();
+  across.push(RoadStreet{at = -260, half = 3.4, pavement = 0, from = 0, to = 0.001});
+  for x : [-200.0, -60.0, 80.0] {
+    across.push(
+      RoadStreet{at = x as f32, half = 3.4, pavement = 3.4, from = -54, to = 54}
+    );
+  }
+  across.push(RoadStreet{at = 200, half = 3.4, pavement = 0, from = 0, to = 0.001});
+  Vec<RoadStreet> along;
+  along.init(3);
+  defer along.free();
+  along.push(RoadStreet{at = -54, half = 3.4, pavement = 3.4, from = -200, to = 80});
+  along.push(RoadStreet{at = 0, half = 3.4, pavement = 3.4, from = -260, to = 200});
+  along.push(RoadStreet{at = 54, half = 3.4, pavement = 3.4, from = -200, to = 80});
+  RoadNet net = road_net_of(&across, &along, false, 5);
+  assert !net.crosses(0, 0) && net.crosses(0, 1), "expected the main street alone to reach its ends";
+  Traffic t = traffic_of(net, 14, 11);
+  defer t.free();
+  Vec<Vec3> viewers;
+  viewers.init(1);
+  defer viewers.free();
+  viewers.push(vec3(0, 0, 0));
+  Vec<Obstacle> none;
+  none.init(0);
+  defer none.free();
+  Vec<f32> driven;
+  driven.init(t.cars.len());
+  defer driven.free();
+  driven.resize(t.cars.len(), 0);
+  num back = 0;
+  f32 closest = 1000;
+  num step = 0;
+  for step < 60 * 240 {
+    Vec<num> was;
+    was.init(t.cars.len());
+    for c : t.cars {
+      was.push(c.lane % 4);
+    }
+    t.step(1.0 / 60, &viewers, &none);
+    num a = 0;
+    for a < t.cars.len() {
+      Car* ca = t.cars.get_ptr(a);
+      driven.set(a, driven.get(a) + ca.v / 60);
+      if ca.lane % 4 == (was.get(a) + 2) % 4 {
+        back += 1;
+      }
+      Vec3 pa = vec3_splat(0);
+      Vec3 fa = vec3_splat(0);
+      t.pose(ca, &pa, &fa);
+      num b = a + 1;
+      for b < t.cars.len() {
+        Car* cb = t.cars.get_ptr(b);
+        Vec3 pb = vec3_splat(0);
+        Vec3 fb = vec3_splat(0);
+        t.pose(cb, &pb, &fb);
+        closest = min(closest, (pa - pb).length());
+        if ca.turning && cb.turning {
+          num na = t.net.next(ca.lane / 4, ca.lane % 4);
+          num nb = t.net.next(cb.lane / 4, cb.lane % 4);
+          assert na != nb || !t.net.meeting(na), "expected one car through a stop at a time";
+        }
+        b += 1;
+      }
+      a += 1;
+    }
+    was.free();
+    step += 1;
+  }
+  assert back > 0, "expected cars to turn back at the street's ends";
+  assert closest > 2.5, "expected cars never to meet";
+  for d : driven {
+    assert d > 300, "expected every car to keep driving";
+  }
 }
