@@ -29,6 +29,7 @@ use ..gpu.render3d_vk;
 use ..gpu.taa_vk;
 use ..gpu.lens_vk;
 use shadow;
+use profiler;
 use ..gpu.shaders;
 use std.result;
 use std.string;
@@ -391,7 +392,9 @@ impl VkGfx {
         // this frame, skinned ones as bent.
         num scene_structure = -1;
         if traced {
+          ProfZone gathering = prof_zone("instances for rays");
           u64 top = self.world.prepare_tracing();
+          gathering.end();
           if top != 0 {
             scene_structure = self.graph.buffer("scene structure", top);
             let build_structures = fun() {
@@ -707,6 +710,16 @@ impl VkGfx {
             self.graph.draws_from(fog_pass, froxels);
             self.graph.reads(fog_pass, depth);
             self.graph.writes(fog_pass, hdr, false, 0, 0, 0, 0);
+          }
+          if self.world.over_clouds() {
+            let draw_clouds = fun() {
+              me.world.record_clouds_over();
+            };
+            num over_pass = self.graph.pass("clouds over", draw_clouds);
+            if self.cloud_view >= 0 {
+              self.graph.draws_from(over_pass, self.cloud_view);
+            }
+            self.graph.writes(over_pass, hdr, false, 0, 0, 0, 0);
           }
           // Blended into the frames before it, when anti-aliasing is on,
           // then tone mapped into the scene for the sprites to go over.
@@ -1027,7 +1040,9 @@ impl VkGfx as Gfx {
     self.batch.end();
     if self.live {
       self.run_graph();
+      ProfZone presenting = prof_zone("submit and present");
       _ = self.ctx.end_frame(self.pending_shot);
+      presenting.end();
       self.pending_shot = "";
     }
     self.window_frames += 1;

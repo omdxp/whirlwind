@@ -227,17 +227,28 @@ compound MotionEntry {
 // A mesh's copies as drawn last frame and so far this frame, in the order
 // they were drawn: a copy is taken to be the one drawn in the same place
 // in that order last frame. Scenes draw their objects in a steady order,
-// so it holds; a copy added or taken out mid-order moves the rest one
-// place for a frame, which anti-aliasing's colour clamp contains.
+// so it holds; where copies between were left out or added, as trees are
+// coming into view and going out of it, one that stands still is found
+// again by standing exactly where it did.
 compound MotionHistory {
   num frame;
   Vec<MotionEntry> last;
   Vec<MotionEntry> now;
+  // Where in `last` the next copy noted is looked for first.
+  num next;
 }
+
+// How many places on in last frame's copies one standing still is looked
+// for, past others no longer drawn.
+const num MOTION_SEARCH = 24;
+// How far a copy may go in a frame, in metres, and still be taken for the
+// one drawn then.
+const f32 MOTION_REACH = 4.0;
 
 fun motion_history_new() MotionHistory* {
   MotionHistory* h = malloc(sizeof(MotionHistory));
   h.frame = -1;
+  h.next = 0;
   h.last.init(4);
   h.now.init(4);
   ret h;
@@ -264,14 +275,32 @@ impl MotionHistory {
         self.last.clear();
       }
       self.frame = frame;
+      self.next = 0;
     }
     MotionEntry e;
     memcpy(&e.model[0], model, 64);
     e.bent = bent;
-    num at = self.now.len();
     self.now.push(e);
+    num at = self.next;
+    if bent < 0 {
+      num k = at;
+      for k < self.last.len() && k < at + MOTION_SEARCH {
+        if memcmp(&self.last.get_ptr(k).model[0], model, 64) == 0 {
+          self.next = k + 1;
+          ret self.last.get(k);
+        }
+        k += 1;
+      }
+    }
+    // It moved, or wasn't drawn last frame: the next in order is it when
+    // that stood no farther off than anything goes in a frame.
     if at < self.last.len() {
-      ret self.last.get(at);
+      f32* was = &self.last.get_ptr(at).model[0];
+      Vec3 went = vec3(model[12] - was[12], model[13] - was[13], model[14] - was[14]);
+      if bent >= 0 || went.dot(went) < MOTION_REACH * MOTION_REACH {
+        self.next = at + 1;
+        ret self.last.get(at);
+      }
     }
     MotionEntry same = e;
     same.bent = -1;
@@ -335,6 +364,9 @@ pub compound GpuModel {
   Vec<GpuMaterial> materials;
   Vec<ModelPart> parts;
   Vec<GpuVirtualPart> virtuals;
+  // A sphere round all its plain parts.
+  Vec3 middle;
+  f32 radius;
 }
 
 // A queued copy of a virtual mesh, with its material's textures as rays
@@ -410,6 +442,13 @@ pub compound Render3D {
   // where alpha falls below the cutoff. Light probes draw them through it
   // too.
   GpuPipeline masked_pipe;
+  // The camera's view draws every copy's depth first, through these, and
+  // then shades only what's nearest at each pixel, through the two after:
+  // a tree's leaves lie many deep, each shaded with rays of its own.
+  GpuPipeline depth_pipe;
+  GpuPipeline depth_masked_pipe;
+  GpuPipeline seen_pipe;
+  GpuPipeline seen_masked_pipe;
   u64 frame_layout;
   u64 frame_pool;
   // One uniform buffer and descriptor set per frame slot.
@@ -507,6 +546,8 @@ pub compound Render3D {
   f32 render_scale;
   num taa_frame;
   Mat4 prev_view_proj;
+  // What the camera sees, from `view_proj`.
+  Frustum view;
   flag has_prev;
   Mat4 reproject;
   Vector2 jitter;
@@ -1488,6 +1529,30 @@ pub fun render3d_new(VkContext* c) Result<Render3D*, str> {
     ret .Err(masked_pipe.unwrap_err());
   }
   r.masked_pipe = masked_pipe.unwrap();
+  PipelineDesc first = d;
+  first.frag = nil;
+  first.frag_words = 0;
+  first.no_color_writes = true;
+  PipelineDesc first_cut = cut;
+  first_cut.frag = &DEPTH_CUT_FRAG_SPV[0];
+  first_cut.frag_words = DEPTH_CUT_FRAG_SPV_WORDS;
+  first_cut.no_color_writes = true;
+  PipelineDesc seen = d;
+  seen.depth_behind = true;
+  PipelineDesc seen_cut = cut;
+  seen_cut.depth_behind = true;
+  PipelineDesc * [4] camera_descs = [&first, &first_cut, &seen, &seen_cut];
+  GpuPipeline * [4] camera_pipes = [&r.depth_pipe, &r.depth_masked_pipe, &r.seen_pipe, &r.seen_masked_pipe];
+  num cp = 0;
+  for cp < 4 {
+    let made = gpu_pipeline_build(c, camera_descs[cp]);
+    if made.is_err() {
+      r.free();
+      ret .Err(made.unwrap_err());
+    }
+    *camera_pipes[cp] = made.unwrap();
+    cp += 1;
+  }
   PipelineDesc sd = PipelineDesc{
     vert = &SHADOW_VERT_SPV[0],
     vert_words = SHADOW_VERT_SPV_WORDS,
@@ -1570,8 +1635,6 @@ pub fun render3d_new(VkContext* c) Result<Render3D*, str> {
     frag_words = CLOUDS_OVER_FRAG_SPV_WORDS,
     set_layout = r.frame_layout,
     transmit = true,
-    depth = true,
-    depth_behind = true,
     color_format = HDR_FORMAT,
   };
   let clouds_over_pipe = gpu_pipeline_build(c, &overd);
@@ -2052,6 +2115,26 @@ impl Render3D {
     for part : m.parts {
       g.parts.push(part);
     }
+    // Round the box holding every part's own sphere.
+    Vec3 lo = vec3_splat(1e30);
+    Vec3 hi = vec3_splat(-1e30);
+    for part : g.parts {
+      f32[4] b = g.meshes.get(part.mesh).bounds;
+      Vec3 at = part.world.transform_point(vec3(b[0], b[1], b[2]));
+      f32 reach = b[3] * part.world.max_scale();
+      lo = vec3(
+        min(lo.x(), at.x() - reach),
+        min(lo.y(), at.y() - reach),
+        min(lo.z(), at.z() - reach)
+      );
+      hi = vec3(
+        max(hi.x(), at.x() + reach),
+        max(hi.y(), at.y() + reach),
+        max(hi.z(), at.z() + reach)
+      );
+    }
+    g.middle = g.parts.len() > 0 ? (lo + hi).scale(0.5) : vec3_splat(0);
+    g.radius = g.parts.len() > 0 ? (hi - lo).length() * 0.5 : 0;
     // The model can go once it's uploaded, so each virtual part streams
     // from pages of its own.
     for v : m.virtuals {
@@ -2171,6 +2254,7 @@ impl Render3D {
   // frame's clip space was in the last's. Culling uses it unnudged.
   use_view_proj(Mat4 view_proj) {
     self.view_proj = view_proj;
+    self.view = frustum_of(view_proj);
     Mat4 drawn = view_proj;
     self.jitter = Vector2{x = 0, y = 0};
     if self.temporal() {
@@ -2337,7 +2421,7 @@ impl Render3D {
         u64 set = self.probe_sets[slot * PROBE_FACES + k];
         c.set_viewport_area((k * PROBE_FACE) as u32, 0, PROBE_FACE as u32, PROBE_FACE as u32);
         Vec<DrawRun> runs = self.runs(frustum_of(vp), true);
-        _ = self.draw_runs(&self.probe_pipe, set, &runs);
+        _ = self.draw_runs(&self.probe_pipe, &self.masked_pipe, set, &runs);
         runs.free();
         self.sky_pipe.bind(c);
         self.sky_pipe.bind_set_at(c, 0, set);
@@ -3130,7 +3214,7 @@ impl Render3D {
         REFLECTION_FACE as u32
       );
       Vec<DrawRun> runs = self.runs(frustum_of(vp), true);
-      _ = self.draw_runs(&self.probe_pipe, set, &runs);
+      _ = self.draw_runs(&self.probe_pipe, &self.masked_pipe, set, &runs);
       runs.free();
       self.sky_pipe.bind(c);
       self.sky_pipe.bind_set_at(c, 0, set);
@@ -3212,28 +3296,33 @@ impl Render3D {
     c.vk.CmdDispatch(c.cmd(), ((CLUSTER_COUNT + 63) / 64) as u32, 1, 1);
   }
 
+  // Whether a copy held by the sphere at `middle` of `radius`, its
+  // material cutting by alpha when `masked`, isn't worth drawing: too far
+  // off to cover more than a pixel or two, which costs a pass's every
+  // stage for nothing seen; or, where rays are traced, far off and out of
+  // view, casting no shadow seen here and lighting little.
+  left_out(Vec3 middle, f32 radius, flag masked) flag {
+    f32 away = (middle - vec3(self.block.eye[0], self.block.eye[1], self.block.eye[2])).length();
+    f32 across = radius / max(away, 0.001) * self.focal * self.block.screen[1] * 0.5;
+    // Foliage, alpha-cut, goes sooner: a clump a few pixels across is
+    // shimmer, and costs as much as one up close.
+    if across < (masked ? SMALLEST_MASKED : SMALLEST_DRAWN) {
+      ret true;
+    }
+    ret self.accel != nil && away > FAR_UNSEEN && radius < 15 &&
+      !self.view.sees_sphere(middle, radius);
+  }
+
   // Queues `d`, `mesh` placed by `model`, with the sphere holding it in
   // the world.
   queue(MeshDraw d, GpuMesh* mesh, Mat4 model) {
     // A bent copy's vertices change with its pose, whatever its matrix.
     flag bent = mesh.skin_first >= 0 && mesh.vertices.buffer == self.skinning.bent_buffer().buffer;
-    // Too far off to cover more than a pixel or two, it's left out: such
-    // draws cost a pass's every stage for nothing seen. Bent copies are
-    // always queued, their order being their slot in what rays trace.
     Vec3 middle = model.transform_point(vec3(mesh.bounds[0], mesh.bounds[1], mesh.bounds[2]));
-    f32 away = (middle - vec3(self.block.eye[0], self.block.eye[1], self.block.eye[2])).length();
-    f32 across = mesh.bounds[3] * model.max_scale() / max(away, 0.001) * self.focal * self.block.screen[1] * 0.5;
-    // Foliage, alpha-cut, goes sooner: a clump a few pixels across is
-    // shimmer, and costs as much as one up close.
-    if !bent && across < (d.masked ? SMALLEST_MASKED : SMALLEST_DRAWN) {
-      ret;
-    }
-    // Far off and out of view, where rays are traced it casts no shadow
-    // seen here and lights little: left out, as thousands of distant trees
-    // behind the camera would otherwise each cost a full draw.
     f32 radius = mesh.bounds[3] * model.max_scale();
-    if !bent && self.accel != nil && away > FAR_UNSEEN && radius < 15 &&
-      !frustum_of(self.view_proj).sees_sphere(middle, radius) {
+    // Bent copies are always queued, their order being their slot in what
+    // rays trace.
+    if !bent && self.left_out(middle, radius, d.masked) {
       ret;
     }
     MeshDraw q = d;
@@ -3247,10 +3336,8 @@ impl Render3D {
     if q.moved {
       q.data.params[3] += MOVED_FLAG;
     }
-    q.center = model.transform_point(
-      vec3(mesh.bounds[0], mesh.bounds[1], mesh.bounds[2])
-    );
-    q.radius = mesh.bounds[3] * model.max_scale();
+    q.center = middle;
+    q.radius = radius;
     self.draws.push(q);
   }
 
@@ -3431,7 +3518,7 @@ impl Render3D {
   part_draw(GpuModel* g, ModelPart part) MeshDraw {
     MeshDraw d = MeshDraw{set = self.plain_set};
     if part.material >= 0 {
-      GpuMaterial mat = g.materials.get(part.material);
+      GpuMaterial* mat = g.materials.get_ptr(part.material);
       d.set = mat.set;
       d.textures = [mat.traced as f32, mat.params[2], mat.params[3], mat.emissive[3]];
       d.data.base = mat.base;
@@ -3455,9 +3542,26 @@ impl Render3D {
 
   // Queues every part of model `g`, the model placed by `world`.
   draw_gpu_model(GpuModel* g, Mat4 world) {
+    // One wholly out of view and far off goes at once, as `queue` would
+    // leave each of its parts out: a forest is thousands of them.
+    if g.virtuals.len() == 0 && self.accel != nil {
+      Vec3 middle = world.transform_point(g.middle);
+      f32 radius = g.radius * world.max_scale();
+      f32 away = (middle - vec3(self.block.eye[0], self.block.eye[1], self.block.eye[2])).length();
+      if radius < 15 && away - radius > FAR_UNSEEN && !self.view.sees_sphere(middle, radius) {
+        ret;
+      }
+    }
     for part : g.parts {
       GpuMesh* mesh = g.meshes.get_ptr(part.mesh);
-      self.queue(self.part_draw(g, part), mesh, world * part.world);
+      Mat4 placed = world * part.world;
+      GpuMaterial* mat = part.material >= 0 ? g.materials.get_ptr(part.material) : nil;
+      // Looked at before its material is gathered up, most being left out.
+      Vec3 middle = placed.transform_point(vec3(mesh.bounds[0], mesh.bounds[1], mesh.bounds[2]));
+      flag masked = mat != nil && (mat.cutoff > 0 || mat.double_sided);
+      if !self.left_out(middle, mesh.bounds[3] * placed.max_scale(), masked) {
+        self.queue(self.part_draw(g, part), mesh, placed);
+      }
     }
     // Virtual parts are already placed in the model, and read their
     // material's layer of virtual meshes' textures.
@@ -3889,7 +3993,13 @@ impl Render3D {
     Vec<DrawRun> runs = self.runs(frustum_of(self.view_proj), true);
     defer runs.free();
     self.calls = runs.len();
-    self.drawn = self.draw_runs(&self.pipe, self.frame_sets[slot], &runs);
+    _ = self.draw_runs(&self.depth_pipe, &self.depth_masked_pipe, self.frame_sets[slot], &runs);
+    self.drawn = self.draw_runs(
+      &self.seen_pipe,
+      &self.seen_masked_pipe,
+      self.frame_sets[slot],
+      &runs
+    );
     self.virtual_geometry.record_draw(self.frame_sets[slot], self.virtual_set, 0);
     if self.ocean_drawn {
       self.ocean.record_draw(self.frame_sets[slot], self.plain_set);
@@ -3897,16 +4007,16 @@ impl Render3D {
   }
 
   // Records `runs` through mesh pipeline `pipe`, those masked through
-  // `masked_pipe`, with frame set `frame` and each run's material set
+  // `masked`, with frame set `frame` and each run's material set
   // bound as they change; returns how many copies they draw.
-  draw_runs(GpuPipeline* pipe, u64 frame, Vec<DrawRun>* runs) num {
+  draw_runs(GpuPipeline* pipe, GpuPipeline* masked, u64 frame, Vec<DrawRun>* runs) num {
     VkContext* c = self.ctx;
     raw* cmd = c.cmd();
     u64 bound = 0;
     num drawn = 0;
     GpuPipeline* current = nil;
     for run : *runs {
-      GpuPipeline* wanted = run.masked ? &self.masked_pipe : pipe;
+      GpuPipeline* wanted = run.masked ? masked : pipe;
       if wanted != current {
         wanted.bind(c);
         wanted.bind_set_at(c, 0, frame);
@@ -4011,18 +4121,26 @@ impl Render3D {
     self.record_rain();
   }
 
-  // The sky, where nothing in front of it was drawn; and the clouds over
-  // everything when the eye is above them.
+  // The sky, where nothing in front of it was drawn.
   record_sky() {
     VkContext* c = self.ctx;
     self.sky_pipe.bind(c);
     self.sky_pipe.bind_set_at(c, 0, self.frame_sets[c.slot()]);
     c.vk.CmdDraw(c.cmd(), 3, 1, 0, 0);
-    if self.block.eye[1] > 1400 && self.cloud_cover > 0 {
-      self.clouds_over_pipe.bind(c);
-      self.clouds_over_pipe.bind_set_at(c, 0, self.frame_sets[c.slot()]);
-      c.vk.CmdDraw(c.cmd(), 3, 1, 0, 0);
-    }
+  }
+
+  // Whether the eye is up among the clouds or over them, so they lie over
+  // the world rather than behind it.
+  pub over_clouds() flag {
+    ret self.block.eye[1] > 1400 && self.cloud_cover > 0;
+  }
+
+  // The clouds over the world and the fog lying on it, seen from up there.
+  pub record_clouds_over() {
+    VkContext* c = self.ctx;
+    self.clouds_over_pipe.bind(c);
+    self.clouds_over_pipe.bind_set_at(c, 0, self.frame_sets[c.slot()]);
+    c.vk.CmdDraw(c.cmd(), 3, 1, 0, 0);
   }
 
   // Frees everything, once the GPU is done with it.
@@ -4072,6 +4190,11 @@ impl Render3D {
     }
     if self.masked_pipe.pipeline != 0 {
       self.masked_pipe.free(c);
+    }
+    for p : [&self.depth_pipe, &self.depth_masked_pipe, &self.seen_pipe, &self.seen_masked_pipe] {
+      if p.pipeline != 0 {
+        p.free(c);
+      }
     }
     num f = 0;
     for f < FRAMES_IN_FLIGHT {

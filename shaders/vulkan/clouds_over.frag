@@ -35,6 +35,4 @@ void main() {
   uint i11 = b.y * size.x + b.x;
   vec4 seen = mix(mix(cloud_view[i00], cloud_view[i10], f.x), mix(cloud_view[i01], cloud_view[i11], f.x), f.y);
   frag = vec4(seen.rgb, seen.a);
-  // In front of everything, for the depth test the sky's pipeline makes.
-  gl_FragDepth = 0.0;
 }
