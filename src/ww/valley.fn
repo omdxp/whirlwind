@@ -16,6 +16,7 @@ use ..whirlwind.files;
 use ..whirlwind.scene;
 use ..whirlwind.walkers;
 use ..whirlwind.drivers;
+use ..whirlwind.traffic;
 use ..whirlwind.audio;
 use ..whirlwind.wav;
 use ..whirlwind.soundscape;
@@ -90,8 +91,8 @@ const str[3] CAR_BODIES = [
 ];
 const str CAR_WHEEL = "fun-out/khronos/CarConcept/car_wheel.gltf";
 const str CARS_DIR = "assets/models/valley/cars/";
-// How many cars drive the valley's road, both ways.
-const num CARS_ON_ROAD = 14;
+// How many cars drive the town's streets and the road out over the bridge.
+const num CARS_ON_ROAD = 28;
 
 // A kind of car on the road: its body, its wheel and where the four go,
 // and the wheels' radius.
@@ -180,6 +181,13 @@ const f32 TOWN_WEST = -216;
 const f32 TOWN_EAST = 68;
 const f32 ROAD_HALF = 3.4;
 const f32 FRONT = 6.8;
+// The streets across them, at these x: at the town's two ends and between
+// its blocks; and how far short of a junction a lane stops, where its
+// kerbs start turning the corner.
+const f32[3] TOWN_CROSSES = [-216, -72, 72];
+// Where the main street ends out of town, west and east past the bridge,
+// cars turning back there out of sight.
+const f32[2] MAIN_ENDS = [-276, 210];
 const f32 BACK = 23.4;
 const f32 CROSS_WEST = -78;
 const f32 CROSS_EAST = -66;
@@ -366,6 +374,54 @@ fun river_course(str text, Vec<Vec3>* course) f32 {
 
 // Loads the glTF model at `path` beside the others in `models`, unless
 // it's there already; returns its place there, or -1 when it won't load.
+// The town's streets for cars to drive: three along x and three across,
+// as scripts/blender/town.py lays them, cars taking turns through each
+// junction as at a stop; and the main street on out of town both ways,
+// east over the bridge, to where cars turn back.
+fun town_traffic(num count) Traffic {
+  Vec<RoadStreet> across;
+  across.init(5);
+  defer across.free();
+  across.push(
+    RoadStreet{at = MAIN_ENDS[0], half = ROAD_HALF, pavement = 0, from = 0, to = 0.001}
+  );
+  for x : TOWN_CROSSES {
+    across.push(
+      RoadStreet{
+        at = x,
+        half = ROAD_HALF,
+        pavement = FRONT - ROAD_HALF,
+        from = TOWN_STREETS[0],
+        to = TOWN_STREETS[2]
+      }
+    );
+  }
+  across.push(
+    RoadStreet{at = MAIN_ENDS[1], half = ROAD_HALF, pavement = 0, from = 0, to = 0.001}
+  );
+  Vec<RoadStreet> along;
+  along.init(3);
+  defer along.free();
+  for z : TOWN_STREETS {
+    f32 from = z == 0 ? MAIN_ENDS[0] : TOWN_CROSSES[0];
+    f32 to = z == 0 ? MAIN_ENDS[1] : TOWN_CROSSES[2];
+    along.push(
+      RoadStreet{at = z, half = ROAD_HALF, pavement = FRONT - ROAD_HALF, from = from, to = to}
+    );
+  }
+  ret traffic_of(road_net_of(&across, &along, false, 3), count, 17);
+}
+
+// Where car `i` of `t` is and which way it faces, pitched by `pitch` on
+// its springs; bodies face +z as built.
+fun car_place_of(Traffic* t, num i, f32 pitch) Mat4 {
+  Vec3 at = vec3_splat(0);
+  Vec3 facing = vec3_splat(0);
+  t.pose(t.cars.get_ptr(i), &at, &facing);
+  Quat yaw = quat_axis_angle(vec3(0, 1, 0), atan2_f32(facing.x(), facing.z()));
+  ret mat4_trs(at, yaw * quat_axis_angle(vec3(1, 0, 0), pitch), vec3_splat(1));
+}
+
 // Loads the recording `name` scripts/blender/sounds.py made into `au`, as
 // `out`; false where it hasn't been made, or doesn't read.
 fun recording(Audio* au, str name, Sound* out) flag {
@@ -1038,8 +1094,8 @@ pub fun run_valley(ValleyOptions o) ValleyStats {
   Vec<Vec3> avoid;
   avoid.init(96);
   defer avoid.free();
-  // Cars both ways along the street and over the bridge, keeping to the
-  // right, five each way at their own speeds.
+  // Cars round the town's streets and out over the bridge, keeping to the
+  // right, each at its own speed, choosing its way at every junction.
   num car_at = cast_count + len(GROUNDS) + layout.props.len();
   Vec<LaneCarLook> car_looks;
   car_looks.init(kinds.len());
@@ -1057,21 +1113,34 @@ pub fun run_valley(ValleyOptions o) ValleyStats {
     );
     kind += 1;
   }
-  Vec<Lane> lanes;
-  lanes.init(2);
-  defer lanes.free();
-  lanes.push(Lane{from = vec3(-190, 0, 1.7), to = vec3(210, 0, 1.7)});
-  lanes.push(Lane{from = vec3(210, 0, -1.7), to = vec3(-190, 0, -1.7)});
-  Vec<LaneCar> cars;
-  cars.init(CARS_ON_ROAD);
-  defer cars.free();
-  num c = 0;
-  for c < CARS_ON_ROAD {
-    cars.push(
-      lane_car(c % 2, 20 + (c / 2) * 55 + (c % 2) * 27, 9 + ((c * 7) % 5) as f32 * 0.9)
-    );
-    c += 1;
+  Traffic traffic = town_traffic(CARS_ON_ROAD);
+  defer traffic.free();
+  // Each car's ground covered, which turns its wheels, and its body's
+  // pitch on its springs and how fast that's changing.
+  Vec<f32> covered;
+  Vec<f32> body_pitch;
+  Vec<f32> body_pitch_rate;
+  Vec<f32> was_speed;
+  covered.init(traffic.cars.len());
+  body_pitch.init(traffic.cars.len());
+  body_pitch_rate.init(traffic.cars.len());
+  was_speed.init(traffic.cars.len());
+  defer covered.free();
+  defer body_pitch.free();
+  defer body_pitch_rate.free();
+  defer was_speed.free();
+  for car : traffic.cars {
+    covered.push(0);
+    body_pitch.push(0);
+    body_pitch_rate.push(0);
+    was_speed.push(car.v);
   }
+  Vec<Obstacle> in_road;
+  in_road.init(16);
+  defer in_road.free();
+  Vec<Vec3> viewers;
+  viewers.init(1);
+  defer viewers.free();
   Vec<Vec3> crossing;
   crossing.init(16);
   defer crossing.free();
@@ -1149,9 +1218,9 @@ pub fun run_valley(ValleyOptions o) ValleyStats {
     }
   }
   Vec<num> engines;
-  engines.init(cars.len() * 2);
+  engines.init(traffic.cars.len() * 2);
   defer engines.free();
-  for car : cars {
+  for car : traffic.cars {
     engines.push(au.hold(engine_sound, 0.5, 0, 0, 0, 4));
     engines.push(au.hold(tyre_sound, 0.35, 0, 0, 0, 4));
   }
@@ -1259,8 +1328,10 @@ pub fun run_valley(ValleyOptions o) ValleyStats {
       avoid.push(vec3(w.at.x(), 0.3, w.at.z()));
     }
     // Cars are solid to walk round, along their length.
-    for car : cars {
-      Mat4 at = car_place(car, &lanes);
+    num ci = 0;
+    for ci < traffic.cars.len() {
+      Mat4 at = car_place_of(&traffic, ci, 0);
+      ci += 1;
       for along : [-1.6, 0, 1.6] {
         Vec3 p = at.transform_point(vec3(0, 0, along));
         avoid.push(vec3(p.x(), 1.1, p.z()));
@@ -1275,11 +1346,15 @@ pub fun run_valley(ValleyOptions o) ValleyStats {
       if abs(w.at.z()) > 3.9 && abs(w.at.z()) < 5.2 && w.waiting <= 0 {
         Vec3 heading = vec3(sin_f32(w.facing), 0, cos_f32(w.facing));
         flag stepping = heading.z() * w.at.z() < -0.3;
-        for car : cars {
-          Vec3 p = car_place(car, &lanes).transform_point(vec3(0, 0, 0));
-          if stepping && abs(p.x() - w.at.x()) < 22 && car.speed > 0.5 {
+        num cj = 0;
+        for cj < traffic.cars.len() {
+          Vec3 p = car_place_of(&traffic, cj, 0).transform_point(vec3(0, 0, 0));
+          // A car on the street being crossed, coming close.
+          if stepping && abs(p.z()) < ROAD_HALF && abs(p.x() - w.at.x()) < 22 &&
+            traffic.cars.get(cj).v > 0.5 {
             w.waiting = 0.6;
           }
+          cj += 1;
         }
       }
       w.away = (w.at - *heard_at).length();
@@ -1291,15 +1366,36 @@ pub fun run_valley(ValleyOptions o) ValleyStats {
     for w : walkers {
       crossing.push(w.at);
     }
-    drive(&cars, &lanes, &crossing, dt);
+    in_road.clear();
+    for p : crossing {
+      in_road.push(Obstacle{at = p, radius = 0.4});
+    }
+    viewers.clear();
+    viewers.push(*heard_at);
+    traffic.step(dt, &viewers, &in_road);
+    num cs = 0;
+    for cs < traffic.cars.len() {
+      f32 going_at = traffic.cars.get(cs).v;
+      covered.set(cs, covered.get(cs) + going_at * dt);
+      f32 tilt = body_pitch.get(cs);
+      f32 tilting = body_pitch_rate.get(cs);
+      spring_pitch(&tilt, &tilting, (going_at - was_speed.get(cs)) / max(dt, 0.0001), dt);
+      body_pitch.set(cs, tilt);
+      body_pitch_rate.set(cs, tilting);
+      was_speed.set(cs, going_at);
+      cs += 1;
+    }
     // Each car's engine and tyres where it is, the engine revving with
     // its speed, both carried by it so they pass with a fall in pitch.
     num e = 0;
-    for car : cars {
-      Mat4 at = car_place(car, &lanes);
+    num ce = 0;
+    for ce < traffic.cars.len() {
+      f32 speed = traffic.cars.get(ce).v;
+      Mat4 at = car_place_of(&traffic, ce, body_pitch.get(ce));
+      ce += 1;
       Vec3 p = at.transform_point(vec3(0, 0.5, 0));
-      Vec3 going = at.transform_dir(vec3(0, 0, car.speed));
-      f32 revs = 0.75 + car.speed / 14 * 1.1;
+      Vec3 going = at.transform_dir(vec3(0, 0, speed));
+      f32 revs = 0.75 + speed / 14 * 1.1;
       au.move(
         engines.get(e),
         p.x(),
@@ -1319,8 +1415,8 @@ pub fun run_valley(ValleyOptions o) ValleyStats {
         going.x(),
         going.y(),
         going.z(),
-        min(car.speed / 12, 1) * 0.4,
-        0.8 + car.speed / 30
+        min(speed / 12, 1) * 0.4,
+        0.8 + speed / 30
       );
       e += 2;
     }
@@ -1501,12 +1597,12 @@ pub fun run_valley(ValleyOptions o) ValleyStats {
       f.draw(r, bird_body_id, bird_wing_id, vec3(0.05, 0.05, 0.055));
     }
     num painted = 0;
-    for car : cars {
-      draw_car(r, car_looks.get_ptr(painted % car_looks.len()), car, &lanes);
+    for painted < traffic.cars.len() {
+      Mat4 at = car_place_of(&traffic, painted, body_pitch.get(painted));
+      draw_car_at(r, car_looks.get_ptr(painted % car_looks.len()), at, covered.get(painted));
       painted += 1;
       // After dusk its headlamps light the road ahead.
       if o.hour > 18.8 {
-        Mat4 at = car_place(car, &lanes);
         r.point_light(
           at.transform_point(vec3(0, 0.6, 5.5)),
           vec3(9, 8.4, 7.2),

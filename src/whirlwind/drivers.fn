@@ -114,12 +114,18 @@ pub fun drive(Vec<LaneCar>* cars, Vec<Lane>* lanes, Vec<Vec3>* people, f32 dt) {
     if car.along > length {
       car.along -= length;
     }
-    // The springs: braking dips the nose, pulling away lifts it.
-    f32 settle = 0 - pull * PITCH_PER_PULL;
-    car.pitch_rate += ((settle - car.pitch) * SPRING - car.pitch_rate * DAMPING) * dt;
-    car.pitch += car.pitch_rate * dt;
+    spring_pitch(&car.pitch, &car.pitch_rate, pull, dt);
     i += 1;
   }
+}
+
+// Moves a car body's `pitch` and how fast it's changing, `rate`, `dt`
+// seconds on its springs while it speeds up by `pull` metres a second
+// each second: braking dips the nose, pulling away lifts it.
+pub fun spring_pitch(f32* pitch, f32* rate, f32 pull, f32 dt) {
+  f32 settle = 0 - pull * PITCH_PER_PULL;
+  *rate += ((settle - *pitch) * SPRING - *rate * DAMPING) * dt;
+  *pitch += *rate * dt;
 }
 
 // Where car `car` is and which way it faces, on lane `lanes[car.lane]`:
@@ -138,9 +144,14 @@ pub fun car_place(LaneCar car, Vec<Lane>* lanes) Mat4 {
 // Queues car `car` through `r`: its body, and its wheels turned by the
 // ground covered, the right-hand pair turned round to face out.
 pub fun draw_car(SceneRenderer* r, LaneCarLook* look, LaneCar car, Vec<Lane>* lanes) {
-  Mat4 place = car_place(car, lanes);
+  draw_car_at(r, look, car_place(car, lanes), car.along);
+}
+
+// Queues a car drawn as `look` through `r`, placed by `place`, its wheels
+// turned by the `covered` metres it's driven.
+pub fun draw_car_at(SceneRenderer* r, LaneCarLook* look, Mat4 place, f32 covered) {
   r.draw_model(look.body, place);
-  f32 turned = car.along / max(look.radius, 0.01);
+  f32 turned = covered / max(look.radius, 0.01);
   num k = 0;
   for k < 4 {
     Vec3 c = look.corners[k];
