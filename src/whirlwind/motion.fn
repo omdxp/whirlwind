@@ -490,6 +490,33 @@ pub fun motion_matcher(MotionDatabase* db) MotionMatcher {
 }
 
 impl MotionMatcher {
+  // Starts it standing at another moment, `pick` (0 to 1) of the way
+  // through all those the captures stand still in, so people standing
+  // together don't move as one.
+  pub stand_from(f32 pick) {
+    num still = 0;
+    num wanted = -1;
+    for pass : [0, 1] {
+      if pass == 1 {
+        wanted = clamp((pick * (still as f32)) as num, 0, still - 1);
+        still = 0;
+      }
+      num r = 0;
+      for r < self.db.rows() {
+        if self.db.landable.get(r) &&
+          vec3(self.db.feature(r, 12), 0, self.db.feature(r, 14)).length() < 0.06 {
+          if still == wanted {
+            self.row = r;
+            self.sample_into(&self.pose);
+            ret;
+          }
+          still += 1;
+        }
+        r += 1;
+      }
+    }
+  }
+
   // The pose of the frame playing into `out`, in the character's own
   // frame: the hips over the ground below them, facing +z.
   sample_into(Pose* out) {

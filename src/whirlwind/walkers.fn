@@ -1,6 +1,7 @@
-// People walking routes: each a skinned model following its points round,
-// standing a while at some, turning as a person turns rather than on the
-// spot, its feet kept on the ground as it rises and falls, blending from
+// People walking routes: each a skinned model following a line round,
+// never straying further from it than there's pavement, waiting at the
+// kerb where it crosses a road, turning as a person turns rather than on
+// the spot, its feet kept on the ground as it rises and falls, blending from
 // standing into walking as it gets going so its feet don't slide, and
 // its hair, where the model hangs it on chains, swung by springs as it
 // moves and as the wind blows.
@@ -23,9 +24,10 @@ use std.c.mem;
 // each second.
 const f32 TURN_RATE = 2.4;
 const f32 SPEED_RATE = 1.2;
-// How far from a corner a walker starts swinging round it, and how much
-// room it leaves round people and things, in metres.
-const f32 CORNER = 3.5;
+// How far ahead along its line a walker looks to where it's going, which
+// swings it round corners rather than turning at them, and how much room
+// it leaves round people and things, in metres.
+const f32 LOOKS_AHEAD = 1.5;
 const f32 PERSONAL_SPACE = 0.45;
 // How high a foot's lowest joint stands over the sole of its shoe.
 const f32 SOLE = 0.045;
@@ -136,13 +138,15 @@ pub compound RouteWalker {
   Vec3 velocity;
   Springs springs;
   Vec<Vec3> route;
-  // The point it's heading for, and seconds left standing where it is.
+  // The point it's heading for, how far it's got toward it from the one
+  // before, and seconds left standing where it is.
   num next;
+  f32 gone;
   f32 waiting;
-  // How likely it is to stand a while at a point, and for how long at
-  // most, in seconds.
-  f32 lingers;
-  f32 linger_most;
+  // How far to either side of its line it may stray, in metres.
+  f32 strays;
+  // The points a road is crossed from, by their place in the route.
+  Vec<num> crosses;
   Vec3 at;
   f32 facing;
   f32 speed;
@@ -166,7 +170,9 @@ pub compound RouteWalker {
 }
 
 // A walker drawn as `looks[look]`, starting at its route's first point
-// heading for the second, its moves varied by `seed`.
+// heading for the second, its moves varied by `seed`. Its route is a
+// closed line, its last point leading back to its first, points a metre
+// or so apart; one of a single point stands there.
 pub fun route_walker_new(WalkerLook* looks, num look, Vec<Vec3>* route, num seed) RouteWalker {
   Model* m = looks[look].model;
   RouteWalker w;
@@ -205,10 +211,11 @@ pub fun route_walker_new(WalkerLook* looks, num look, Vec<Vec3>* route, num seed
   w.springs.collide(m, "clavicle_r", vec3(0, 0.12, 0), 0.07);
   w.route.init(route.len());
   w.route.push_many(route.data, route.len());
+  w.crosses.init(0);
+  w.gone = 0;
+  w.strays = 0.45;
   w.next = route.len() > 1 ? 1 : 0;
   w.waiting = 0;
-  w.lingers = 0.25;
-  w.linger_most = 6;
   w.at = route.len() > 0 ? route.get(0) : vec3(0, 0, 0);
   w.facing = 0;
   if route.len() > 1 {
@@ -243,39 +250,167 @@ fun turn_between(f32 a, f32 b) f32 {
 }
 
 impl RouteWalker {
-  // Moves `dt` seconds on over ground as high as `ground` says, in a wind
-  // pushing `wind` metres a second squared, keeping clear of `avoid`:
-  // each a spot to walk round, its radius in y, people as well as things.
-  pub step(WalkerLook* looks, f32 dt, closure(f32, f32) f32 ground, Vec3 wind, Vec<Vec3>* avoid) {
+  // Sets it off `metres` along its route from its first point, facing on
+  // along it.
+  pub begin(f32 metres) {
+    if self.route.len() < 2 {
+      ret;
+    }
+    f32 left = metres;
+    num tries = 0;
+    for left > self.leg() && tries < self.route.len() * 8 {
+      left -= self.leg();
+      self.next = (self.next + 1) % self.route.len();
+      tries += 1;
+    }
+    self.gone = clamp(left, 0, self.leg());
+    self.at = self.further(0);
+    Vec3 on = self.further(0.5) - self.at;
+    self.facing = atan2_f32(on.x(), on.z());
+  }
+
+  // The point it last passed, and how far that is from the next.
+  passed() Vec3 {
+    num n = self.route.len();
+    ret self.route.get((self.next + n - 1) % n);
+  }
+
+  leg() f32 {
+    Vec3 d = self.route.get(self.next) - self.passed();
+    ret sqrt_f32(d.x() * d.x() + d.z() * d.z());
+  }
+
+  // The point of its line `ahead` metres on from where it's got to.
+  further(f32 ahead) Vec3 {
+    num n = self.route.len();
+    num i = self.next;
+    f32 left = self.gone + ahead;
+    num tries = 0;
+    for tries < n {
+      Vec3 a = self.route.get((i + n - 1) % n);
+      Vec3 b = self.route.get(i);
+      f32 span = sqrt_f32((b.x() - a.x()) * (b.x() - a.x()) + (b.z() - a.z()) * (b.z() - a.z()));
+      if left <= span {
+        ret a + (b - a).scale(left / max(span, 0.0001));
+      }
+      left -= span;
+      i = (i + 1) % n;
+      tries += 1;
+    }
+    ret self.route.get(self.next);
+  }
+
+  // Whether the point `ahead` metres on or sooner is where it steps off
+  // the kerb.
+  crossing_within(f32 ahead) flag {
+    num n = self.route.len();
+    f32 far = self.leg() - self.gone;
+    num i = self.next;
+    num tries = 0;
+    for far < ahead && tries < 8 {
+      for c : self.crosses {
+        if c == i {
+          ret true;
+        }
+      }
+      Vec3 a = self.route.get(i);
+      i = (i + 1) % n;
+      far += (self.route.get(i) - a).length();
+      tries += 1;
+    }
+    ret false;
+  }
+
+  // Moves on to where along its line, up to as far ahead as it looks,
+  // it's nearest now, and never back the way it came: so there's no point
+  // it must reach that it could circle, and where the line turns back
+  // on itself it goes over to the way back once that's nearer.
+  progress() {
+    num n = self.route.len();
+    num i = self.next;
+    f32 from = self.gone;
+    f32 looked = 0;
+    f32 best = 1000000;
+    num best_next = self.next;
+    f32 best_gone = self.gone;
+    num tries = 0;
+    for tries < 16 && looked < LOOKS_AHEAD {
+      Vec3 a = self.route.get((i + n - 1) % n);
+      Vec3 b = self.route.get(i);
+      Vec3 way = vec3(b.x() - a.x(), 0, b.z() - a.z());
+      f32 span = way.length();
+      f32 along = span;
+      if span > 0.0001 {
+        way = way.scale(1 / span);
+        along = clamp(
+          (self.at.x() - a.x()) * way.x() + (self.at.z() - a.z()) * way.z(),
+          from,
+          span
+        );
+      }
+      Vec3 off = vec3(
+        a.x() + way.x() * along - self.at.x(),
+        0,
+        a.z() + way.z() * along - self.at.z()
+      );
+      if off.length() < best - 0.001 {
+        best = off.length();
+        best_next = i;
+        best_gone = along;
+      }
+      looked += span - from;
+      from = 0;
+      i = (i + 1) % n;
+      tries += 1;
+    }
+    self.next = best_next;
+    self.gone = best_gone;
+    if best_gone >= self.leg() - 0.01 {
+      self.next = (self.next + 1) % n;
+      self.gone = 0;
+    }
+  }
+
+  // Keeps it within `strays` of its line, and at the line's own height.
+  keep_to_line(f32 dt) {
+    Vec3 on = self.further(0);
+    Vec3 off = vec3(self.at.x() - on.x(), 0, self.at.z() - on.z());
+    f32 d = off.length();
+    if d > self.strays {
+      // Eased back, a step at a time rather than all at once.
+      f32 back = min(d - self.strays, max(0.6 * dt, (d - self.strays) * 0.1));
+      off = off.scale((d - back) / d);
+    }
+    f32 up = self.at.y() + (on.y() - self.at.y()) * min(dt * 12, 1);
+    self.at = vec3(on.x() + off.x(), up, on.z() + off.z());
+  }
+
+  // Moves `dt` seconds on in a wind pushing `wind` metres a second
+  // squared, keeping clear of `avoid`: each a spot to walk round, its
+  // radius in y, people as well as things. It waits at a kerb while
+  // `busy` says of where it would step off that a car's coming.
+  pub step(WalkerLook* looks, f32 dt, closure(Vec3) flag busy, Vec3 wind, Vec<Vec3>* avoid) {
     WalkerLook look = looks[self.look];
     f32 pace = look.walk_speed;
     f32 want = 0;
     f32 heading = self.facing;
     if self.route.len() > 1 {
+      self.progress();
+      // Asked soon enough that it comes to rest short of the kerb.
+      if self.crosses.len() > 0 && self.waiting <= 0 && self.crossing_within(0.9) &&
+        busy(self.further(2.5)) {
+        self.waiting = 0.5;
+      }
       if self.waiting > 0 {
         self.waiting -= dt;
       } else {
-        Vec3 target = self.route.get(self.next);
-        Vec3 flat = vec3(target.x() - self.at.x(), 0, target.z() - self.at.z());
-        f32 left = flat.length();
-        if left < 0.6 {
-          self.next = (self.next + 1) % self.route.len();
-          if self.rng.chance(self.lingers as dec) {
-            self.waiting = 1 + (self.rng.next_dec() as f32) * (self.linger_most - 1);
-          }
-        } else {
-          // Aim at the corner, swinging toward the leg after it from a few
-          // metres out, so the corner's taken on a curve.
-          Vec3 after = self.route.get((self.next + 1) % self.route.len());
-          f32 swing = clamp(1 - left / CORNER, 0, 1);
-          Vec3 aim = target + (after - target).scale(swing * 0.5);
-          Vec3 toward = vec3(aim.x() - self.at.x(), 0, aim.z() - self.at.z()).normalize();
-          toward = (toward + self.keep_clear(avoid, toward)).normalize();
-          heading = atan2_f32(toward.x(), toward.z());
-          f32 turn = turn_between(self.facing, heading);
-          // Slower through a sharp turn, as people are.
-          want = pace * clamp(1 - abs(turn) / 2.4, 0.35, 1);
-        }
+        Vec3 aim = self.further(LOOKS_AHEAD);
+        Vec3 toward = vec3(aim.x() - self.at.x(), 0, aim.z() - self.at.z()).normalize();
+        toward = (toward + self.keep_clear(avoid, toward)).normalize();
+        heading = atan2_f32(toward.x(), toward.z());
+        f32 turn = turn_between(self.facing, heading);
+        // Slower through a sharp turn, as people are.
+        want = pace * clamp(1 - abs(turn) / 2.4, 0.35, 1);
       }
     }
     f32 change = SPEED_RATE * dt;
@@ -318,7 +453,13 @@ impl RouteWalker {
       self.animator.set("speed", self.speed);
       self.animator.update(dt);
     }
-    self.at = vec3(self.at.x(), ground(self.at.x(), self.at.z()), self.at.z());
+    if self.route.len() > 1 {
+      self.keep_to_line(dt);
+    } elif self.route.len() == 1 {
+      // Standing, it shifts its weight about its spot and never off it.
+      Vec3 spot = self.route.get(0);
+      self.at = spot + (self.at - spot).scale(max(1 - dt * 2, 0));
+    }
     flag close = self.away < FAR_DETAIL;
     if self.matched != nil && close {
       self.ground_feet(look.model, dt);
@@ -460,6 +601,58 @@ impl RouteWalker {
     self.body.free();
     self.springs.free();
     self.route.free();
+    self.crosses.free();
     free(self.joints);
   }
+}
+
+test "a walker goes round its line for good, however sharp its corners and whatever stands by it, and never strays off it" {
+  // Up a pavement and back beside where it came, turning short at either
+  // end, a lamp standing on the line.
+  Vec<Vec3> avoid;
+  avoid.init(1);
+  defer avoid.free();
+  avoid.push(vec3(10, 0.3, 0.05));
+  RouteWalker w;
+  w.route.init(64);
+  num i = 0;
+  for i < 20 {
+    w.route.push(vec3(i as f32, 0.1, 0));
+    i += 1;
+  }
+  for i > 0 {
+    i -= 1;
+    w.route.push(vec3(i as f32, 0.1, 0.4));
+  }
+  w.crosses.init(0);
+  w.next = 1;
+  w.gone = 0;
+  w.strays = 0.45;
+  w.facing = 0;
+  w.at = w.route.get(0);
+  num laps = 0;
+  num step = 0;
+  for step < 60 * 180 {
+    f32 dt = 1.0 / 60;
+    num was = w.next;
+    w.progress();
+    if w.next < was {
+      laps += 1;
+    }
+    Vec3 aim = w.further(LOOKS_AHEAD);
+    Vec3 toward = vec3(aim.x() - w.at.x(), 0, aim.z() - w.at.z()).normalize();
+    toward = (toward + w.keep_clear(&avoid, toward)).normalize();
+    f32 turn = turn_between(w.facing, atan2_f32(toward.x(), toward.z()));
+    w.facing += clamp(turn, 0 - TURN_RATE * dt, TURN_RATE* dt);
+    f32 pace = 0.9 * clamp(1 - abs(turn) / 2.4, 0.35, 1);
+    w.at = w.at + vec3(sin_f32(w.facing), 0, cos_f32(w.facing)).scale(pace * dt);
+    w.keep_to_line(dt);
+    Vec3 on = w.further(0);
+    f32 off = vec3(w.at.x() - on.x(), 0, w.at.z() - on.z()).length();
+    assert off < w.strays + 0.4, "expected it on its line";
+    step += 1;
+  }
+  assert laps >= 3, "expected it round and round its line";
+  w.route.free();
+  w.crosses.free();
 }
