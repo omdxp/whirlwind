@@ -47,7 +47,8 @@ layout(set = 0, binding = 0) uniform Frame {
   // wind's drift added; and 1 in w when they're on.
   vec4 clouds;
   // Rain: how hard it falls, 0 to 1, how wet what it falls on is, 0 to 1,
-  // and the seconds it has fallen, for drops and ripples.
+  // the seconds it has fallen, for drops and ripples, and the level of the
+  // river nothing under gathers puddles.
   vec4 weather;
   // Flowing water: the seconds it has flowed.
   vec4 water;

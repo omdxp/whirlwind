@@ -91,6 +91,18 @@ paths and again with every fallback, and checks the frames agree.
   GPU every frame after Tessendorf, foaming where they break.
 - `draw_water(mesh, world, width, speed, seconds)`: a river along a ribbon
   `river_mesh` lays, rippling downstream with foam along its banks.
+- `river(&bed)`, then `draw_river(beyond, seconds)` a frame: a river that's
+  simulated. A `RiverBed` (river.fn) is the ground under it on a grid, with
+  whatever stands in the water raised out of it: piers (`stand_by`), stones
+  (`stone`), and the way it runs (`run_along`). The current heaps up before
+  them, parts, eddies and foams behind, throws spray where the bed says it
+  does (`sprays`), carries ripples along, takes rain's rings and whatever
+  `splash` drops in, and is clear where it's shallow. With the camera under
+  its surface, the world is seen through the water: light in shafts and
+  moving lines, bubbles, and the sky in a round window overhead. `beyond` is
+  the ribbon drawn past the simulated stretch.
+- `Shoal` (shoal.fn): fish holding their places against the current, bent as
+  they swim.
 - `fog(density, falloff)`: height fog coloured by the sky; with the sun,
   it's lit through a grid of froxels, so light through a gap shows as
   shafts.

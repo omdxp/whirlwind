@@ -57,6 +57,8 @@ void wet_surface(vec3 world, vec3 geometric, inout vec3 n, inout vec3 base, inou
   float up = smoothstep(0.85, 0.97, geometric.y);
   float dip = weather_noise(world.xz * 0.35) * 0.65 + weather_noise(world.xz * 1.3) * 0.35;
   float puddle = up * smoothstep(1.0 - wet * 0.45, 1.05 - wet * 0.45, 1.0 - dip);
+  // None in a river, whose water stands over them.
+  puddle *= smoothstep(-0.05, 0.05, world.y - frame.weather.w);
   if (puddle > 0.0) {
     base = mix(base, base * 0.35, puddle * porous);
     rough = mix(rough, 0.02, puddle);

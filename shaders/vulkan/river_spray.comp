@@ -1,0 +1,71 @@
+#version 450
+#extension GL_GOOGLE_include_directive : require
+// Drops of spray thrown up where a river strikes what stands in it: each
+// flies till it falls back into the water, then rises again from one of
+// the places the water breaks, as hard as it runs there.
+layout(local_size_x = 256) in;
+
+#define RIVER_SET 0
+#include "river.glsl"
+
+struct Drop {
+  // Where it is and the seconds it has left; how it moves and how wide.
+  vec4 at;
+  vec4 moves;
+};
+layout(std430, set = 0, binding = 9) buffer Drops {
+  Drop drops[];
+};
+layout(set = 0, binding = 10) uniform sampler2D show_a;
+layout(set = 0, binding = 11) uniform sampler2D show_b;
+
+void main() {
+  uint i = gl_GlobalInvocationID.x;
+  if (i >= uint(river.time.w)) {
+    return;
+  }
+  Drop q = drops[i];
+  float dt = river.time.y;
+  q.at.w -= dt;
+  if (q.at.w > 0.0) {
+    // The finest hang in the air, the rest fall as thrown.
+    float drag = 1.0 - exp(-dt * mix(3.5, 0.35, smoothstep(0.004, 0.02, q.moves.w)));
+    q.moves.xyz *= 1.0 - drag;
+    q.moves.y -= 9.81 * dt * mix(0.35, 1.0, smoothstep(0.004, 0.02, q.moves.w));
+    q.at.xyz += q.moves.xyz * dt;
+    float level = river.region.w + textureLod(show_b, river_uv(q.at.xz), 0.0).x;
+    if (q.at.y < level - 0.03) {
+      q.at.w = 0.0;
+    }
+    drops[i] = q;
+    return;
+  }
+  q.at.w = 0.0;
+  uint count = uint(river.shift.z);
+  uint now = uint(river.time.x * 240.0);
+  if (count > 0u) {
+    vec4 e = river.emitters[min(uint(river_hash(uvec3(i, now, 3u)) * float(count)), count - 1u)];
+    float way = river_hash(uvec3(i, now, 5u)) * 6.2831853;
+    float off = sqrt(river_hash(uvec3(i, now, 9u))) * e.z;
+    vec2 p = e.xy + vec2(cos(way), sin(way)) * off;
+    vec2 uv = river_uv(p);
+    vec4 flow = textureLod(show_a, uv, 0.0);
+    vec4 water = textureLod(show_b, uv, 0.0);
+    // Water strikes harder in gusts, a few times a second here and there.
+    float gust = 0.35 + 0.65 * sin(river.time.x * (2.1 + 1.3 * river_hash(uvec3(uint(e.x * 7.0), uint(e.y * 7.0 + 4000.0), 1u))) + e.x * 3.0);
+    float hard = e.w * clamp(length(flow.zw) * 0.6 + abs(water.z) * 0.6, 0.0, 1.8) * (0.25 + gust * gust);
+    if (water.w > 0.6 && river_hash(uvec3(i, now, 13u)) < hard * dt * 3.0) {
+      float up = river_hash(uvec3(i, now, 17u));
+      float fine = river_hash(uvec3(i, now, 19u));
+      q.at = vec4(p.x, river.region.w + water.x + 0.02, p.y, 0.5 + 1.1 * river_hash(uvec3(i, now, 23u)));
+      vec2 side = vec2(cos(way), sin(way)) * (0.3 + 0.7 * river_hash(uvec3(i, now, 29u)));
+      q.moves = vec4(
+        flow.z * 0.35 + side.x * hard,
+        (0.7 + 3.0 * up * up * up) * sqrt(hard),
+        flow.w * 0.35 + side.y * hard,
+        mix(0.004, 0.026, fine * fine)
+      );
+    }
+  }
+  drops[i] = q;
+}

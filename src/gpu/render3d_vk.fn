@@ -23,6 +23,8 @@ use sky_vk;
 use accel_vk;
 use reference_vk;
 use ocean_vk;
+use river_vk;
+use ..whirlwind.river;
 use lens_vk;
 use ..vulkan.vk;
 use ..whirlwind.vmath;
@@ -553,6 +555,11 @@ pub compound Render3D {
   // The first of the sea's slots in the textures path tracing reads.
   num sea_textures;
   flag ocean_drawn;
+  // Running water, once there's a bed for it; whether it's drawn this
+  // frame, and the ribbon it goes on as past where it's simulated.
+  River* river;
+  flag river_drawn;
+  GpuMesh* river_beyond;
   f32[4] sea;
   GpuBuffer cloud_view;
   u32 cloud_view_w;
@@ -2972,6 +2979,7 @@ impl Render3D {
     self.instance_count = 0;
     self.lights.clear();
     self.ocean_drawn = false;
+    self.river_drawn = false;
   }
 
   // Adds a point light this frame at `pos`, its linear `color` times its
@@ -3135,6 +3143,60 @@ impl Render3D {
   // sea's surface round the camera.
   pub record_ocean() {
     self.ocean.record_simulate(self.block.eye[0], self.block.eye[2]);
+  }
+
+  // Whether running water is drawn this frame, and the camera's under it;
+  // and the buffer its passes are ordered by.
+  pub river_on() flag {
+    ret self.river_drawn;
+  }
+
+  pub river_over() flag {
+    ret self.river_drawn &&
+      self.river.over(
+      vec3(self.block.eye[0], self.block.eye[1], self.block.eye[2])
+    );
+  }
+
+  pub river_buffer() u64 {
+    ret self.river.drops_buffer();
+  }
+
+  // Records, in the compute pass being recorded, the river moved on to this
+  // frame.
+  pub record_river() {
+    self.river.record_simulate(
+      vec3(self.block.eye[0], self.block.eye[1], self.block.eye[2]),
+      vec3(self.block.view_dir[0], self.block.view_dir[1], self.block.view_dir[2])
+    );
+  }
+
+  // The images the river's drawn over this frame (see `River.drawn_over`).
+  pub river_drawn_over(u64 world, u64 depth, u64 behind, u64 behind_again) {
+    self.river.drawn_over(world, depth, behind, behind_again);
+  }
+
+  pub record_river_behind() {
+    self.river.record_behind(self.frame_sets[self.ctx.slot()]);
+  }
+
+  pub record_river_surface() {
+    GpuMesh* m = self.river_beyond;
+    self.river.record_draw(
+      self.frame_sets[self.ctx.slot()],
+      self.plain_set,
+      m.vertices.buffer,
+      m.vertex_offset,
+      m.indices.buffer,
+      m.index_count
+    );
+    if !self.river_over() {
+      self.record_rain(true);
+    }
+  }
+
+  pub record_river_under() {
+    self.river.record_under(self.frame_sets[self.ctx.slot()]);
   }
 
   // Whether clouds are marched for the camera this frame, and the buffer
@@ -4218,12 +4280,16 @@ impl Render3D {
     self.virtual_geometry.record_draw(self.frame_sets[slot], self.virtual_set, 1);
     if !self.visibility() {
       self.record_sky();
-      self.record_rain();
+      self.record_rain(false);
     }
   }
 
   // Streaks of falling rain over what's drawn, when it rains.
-  record_rain() {
+  // A river drawn over it afterward would cover it, so that draws it then.
+  record_rain(flag after_river) {
+    if self.river_drawn != after_river {
+      ret;
+    }
     num drops = (self.block.weather[0] * (MAX_RAIN_DROPS as f32)) as num;
     if drops <= 0 {
       ret;
@@ -4290,7 +4356,7 @@ impl Render3D {
     VkContext* c = self.ctx;
     self.virtual_geometry.record_shade(self.frame_sets[c.slot()], self.virtual_set);
     self.record_sky();
-    self.record_rain();
+    self.record_rain(false);
   }
 
   // The sky, where nothing in front of it was drawn.
@@ -4411,6 +4477,9 @@ impl Render3D {
     }
     if self.clouds_pipe.pipeline != 0 {
       self.clouds_pipe.free(c);
+    }
+    if self.river != nil {
+      self.river.free();
     }
     if self.ocean != nil {
       self.ocean.free();
@@ -4586,7 +4655,7 @@ impl Render3D as Scene3D {
   }
 
   pub rain(f32 falling, f32 wet, f32 seconds) {
-    self.block.weather = [clamp(falling, 0, 1), clamp(wet, 0, 1), seconds, 0];
+    self.block.weather = [clamp(falling, 0, 1), clamp(wet, 0, 1), seconds, self.river != nil ? self.river.block.region[3] : -1000000];
   }
 
   pub reflection_box(Vec3 lo, Vec3 hi, Vec3 at) {
@@ -4598,6 +4667,40 @@ impl Render3D as Scene3D {
     self.shutter = max(shutter, 1e-5);
     self.iso = max(iso, 1);
     self.focus = max(focus, 0.05);
+  }
+
+  pub river(RiverBed* bed) flag {
+    if self.river != nil {
+      self.river.free();
+      self.river = nil;
+    }
+    let made = river_new(
+      self.ctx,
+      bed,
+      self.frame_layout,
+      self.material_layout,
+      self.accel != nil
+    );
+    if made.is_err() {
+      ret false;
+    }
+    self.river = made.unwrap();
+    ret true;
+  }
+
+  pub draw_river(MeshId beyond, f32 seconds) {
+    if self.river == nil {
+      ret;
+    }
+    self.river_beyond = self.meshes.get(beyond.id as num);
+    self.river.set(seconds, self.block.weather[0]);
+    self.river_drawn = true;
+  }
+
+  pub splash(Vec3 at, f32 radius, f32 push) {
+    if self.river != nil {
+      self.river.splash(at, radius, push);
+    }
   }
 
   pub draw_ocean(f32 level, Vec3 wind, f32 seconds) {

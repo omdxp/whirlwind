@@ -1,0 +1,109 @@
+#version 460
+#extension GL_GOOGLE_include_directive : require
+#ifdef RAY_QUERY
+#extension GL_EXT_ray_query : require
+#extension GL_EXT_nonuniform_qualifier : require
+#extension GL_EXT_buffer_reference : require
+#extension GL_EXT_buffer_reference_uvec2 : require
+#endif
+// variant: RAY_QUERY
+// The world seen from under a river: what's near coloured by the water
+// between, what's far lost in it; the bed lit in moving lines; the sun
+// coming down in shafts where the waves gather it; and specks and bubbles
+// drifting by with the flow.
+#include "frame.glsl"
+#include "sky.glsl"
+#define SUN_SHADOW_SURFACES
+#include "sun_shadow.glsl"
+#define RIVER_SET 1
+#include "river.glsl"
+#include "river_look.glsl"
+
+layout(location = 0) out vec4 frag;
+
+// Specks in the water along `d` from the eye, `v` carrying them: each in a
+// cell of its own, over a few shells round the eye.
+vec2 specks(vec3 d, vec2 v) {
+  vec2 sum = vec2(0.0);
+  vec3 last = vec3(1e9);
+  for (int k = 1; k <= 7; k++) {
+    float r = 0.28 * float(k) * (1.0 + 0.12 * float(k));
+    float cell = 0.16;
+    vec3 p = frame.eye.xyz + d * r - vec3(v.x, -0.02, v.y) * river.time.x;
+    vec3 c = floor(p / cell);
+    // A cell two shells pass through is seen once.
+    if (c == last) {
+      continue;
+    }
+    last = c;
+    // Nothing's cut off where a cell ends.
+    vec3 in_cell = min(p / cell - c, 1.0 - (p / cell - c));
+    float whole = smoothstep(0.0, 0.18, min(in_cell.x, min(in_cell.y, in_cell.z)));
+    uvec3 key = uvec3(ivec3(c) + 100000);
+    vec3 at = (c + 0.15 + 0.7 * vec3(river_hash(key), river_hash(key + 5u), river_hash(key + 11u))) * cell;
+    vec3 to = at + vec3(v.x, -0.02, v.y) * river.time.x - frame.eye.xyz;
+    float along = dot(to, d);
+    float off = length(to - d * along);
+    float wide = mix(0.0006, 0.0022, river_hash(key + 23u));
+    float soft = max(wide, along * 0.0011);
+    float keep = step(0.45, river_hash(key + 41u));
+    sum.x += whole * keep * smoothstep(soft, soft * 0.3, off) * (wide / soft) * step(0.12, along);
+    // Now and then a bubble, a bright ring.
+    float bubble = step(0.93, river_hash(key + 53u));
+    float big = 0.002 + 0.005 * pow(river_hash(key + 61u), 2.0);
+    vec2 round_it = vec2(dot(to, normalize(cross(d, vec3(0.0, 1.0, 0.0)))), to.y - d.y * along) / big;
+    float glint = smoothstep(0.35, 0.1, length(round_it - vec2(-0.35, 0.42)));
+    sum.y += whole * bubble * (smoothstep(1.0, 0.85, off / big) * (0.12 + 0.88 * smoothstep(0.55, 0.95, off / big)) + glint) * step(0.25, along);
+  }
+  return sum;
+}
+
+void main() {
+  vec2 size = vec2(textureSize(river_behind, 0));
+  vec2 uv = gl_FragCoord.xy / size;
+  vec4 seen = texelFetch(river_behind, ivec2(gl_FragCoord.xy), 0);
+  vec3 p = river_point(uv, seen.a);
+  vec3 d = normalize(p - frame.eye.xyz);
+  float dist = min(length(p - frame.eye.xyz), 60.0);
+  vec2 flow = textureLod(river_flow, river_uv(frame.eye.xz), 0.0).zw;
+  vec3 down = river_sun_down();
+  vec3 sun = frame.light_color.rgb;
+  vec3 around = sky_irradiance(vec3(0.0, 1.0, 0.0));
+  vec3 c = seen.rgb;
+  if (p.y < river.region.w - 0.03 && dist < 40.0) {
+    float below = river.region.w - p.y;
+    c *= mix(1.0, river_caustics(p, flow, 0.0), 0.8) * exp(-RIVER_ABSORB * below);
+  }
+  // What's lost along the way: the water's own colour, and a little of
+  // every colour to what drifts in it.
+  vec3 dim = RIVER_ABSORB * 0.8 + 0.06;
+  // Light scattered in along the way, brightest looking up at the sun.
+  float cosine = dot(d, -down);
+  float forward = 0.35 + 2.6 * pow(max(cosine, 0.0), 6.0) + 0.5 * max(cosine, 0.0);
+  const int STEPS = 28;
+  float reach = min(dist, 14.0);
+  float start = fract(52.9829189 * fract(dot(gl_FragCoord.xy + 5.588238 * mod(frame.trace.y, 64.0), vec2(0.06711056, 0.00583715))));
+  vec3 gathered = vec3(0.0);
+  float open = sunlight(vec3(frame.eye.x, river.region.w + 0.05, frame.eye.z), vec3(0.0, 1.0, 0.0), 1.0);
+  for (int i = 0; i < STEPS; i++) {
+    float t = reach * (float(i) + start) / float(STEPS);
+    vec3 q = frame.eye.xyz + d * t;
+    float below = river.region.w - q.y;
+    if (below < 0.0) {
+      break;
+    }
+    // Shafts: the same gathering the bed shows, broader, all the way down
+    // the light's own path.
+    vec2 top = q.xz - down.xz * below / max(-down.y, 0.3);
+    float bend = river_ripples(top, flow, 1.7, 3.0).w;
+    float shaft = clamp(1.0 - bend * 3.4, 0.05, 5.0);
+    shaft *= shaft;
+    vec3 lit = sun * open * shaft * forward * exp(-dim * below / max(-down.y, 0.4)) * 0.6 + around * exp(-dim * below * 0.6);
+    gathered += lit * exp(-dim * t) * reach / float(STEPS);
+  }
+  vec3 murk = gathered * vec3(0.0052, 0.0118, 0.0112);
+  c = c * exp(-dim * dist) + murk;
+  vec2 s = specks(d, flow);
+  c += (sun * open * 0.14 * forward + around * 0.35) * (s.x * 0.5 + s.y * 0.8);
+  frag = vec4(c, 1.0);
+}

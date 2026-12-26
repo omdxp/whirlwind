@@ -702,9 +702,25 @@ impl VkGfx {
             self.graph.writes(shade_pass, hdr, false, 0, 0, 0, 0);
             self.graph.writes_depth(shade_pass, depth, false);
           }
+          if self.world.river_on() {
+            self.record_river(
+              hdr,
+              depth,
+              shadow,
+              kept,
+              scene_structure,
+              counts,
+              lists,
+              probe_store,
+              render_w,
+              render_h
+            );
+          }
           // Fog drawn through a volume: lit through the shadow maps, then
           // laid over the world at its depth.
-          if self.world.fog_volume_on() {
+          // Under a river it's the water that's seen through, not the air.
+          flag in_water = self.world.river_on() && self.world.river_over();
+          if self.world.fog_volume_on() && !in_water {
             num froxels = self.graph.buffer("fog froxels", self.world.fog_buffer());
             self.world.prepare_fog(depth_view);
             let light_fog = fun() {
@@ -721,7 +737,7 @@ impl VkGfx {
             self.graph.reads(fog_pass, depth);
             self.graph.writes(fog_pass, hdr, false, 0, 0, 0, 0);
           }
-          if self.world.over_clouds() {
+          if self.world.over_clouds() && !in_water {
             let draw_clouds = fun() {
               me.world.record_clouds_over();
             };
@@ -854,6 +870,84 @@ impl VkGfx {
     self.graph.reads(pass, depth);
     self.graph.writes(pass, out, false, 0, 0, 0, 0);
     ret out;
+  }
+
+  // Adds the passes of the river over the world drawn in `hdr` and `depth`,
+  // `width` by `height`: its water moved on, the world so far kept for it
+  // to show, its surface and spray drawn, and, from under it, the world
+  // laid over with the water between.
+  record_river(
+    num hdr,
+    num depth,
+    num shadow,
+    num kept,
+    num structure,
+    num counts,
+    num lists,
+    num probes,
+    u32 width,
+    u32 height
+  ) {
+    let behind_made = self.graph.color_target_sized("behind water", HDR_FORMAT, width, height);
+    flag under = self.world.river_over();
+    let again_made = under
+    ? self.graph.color_target_sized("behind water again", HDR_FORMAT, width, height)
+    : behind_made;
+    if behind_made.is_err() || again_made.is_err() {
+      ret;
+    }
+    num behind = behind_made.unwrap();
+    num again = again_made.unwrap();
+    VkGfx* me = self;
+    num water = self.graph.buffer("river", self.world.river_buffer());
+    let move_water = fun() {
+      me.world.record_river();
+    };
+    num move_pass = self.graph.pass("river", move_water);
+    self.graph.computes(move_pass, water);
+    self.world.river_drawn_over(
+      self.graph.vk_view(hdr),
+      self.graph.vk_view(depth),
+      self.graph.vk_view(behind),
+      self.graph.vk_view(again)
+    );
+    let keep = fun() {
+      me.world.record_river_behind();
+    };
+    num keep_pass = self.graph.pass("behind the river", keep);
+    self.graph.reads(keep_pass, hdr);
+    self.graph.reads(keep_pass, depth);
+    self.graph.writes(keep_pass, behind, false, 0, 0, 0, 0);
+    let draw_water = fun() {
+      me.world.record_river_surface();
+    };
+    num water_pass = self.graph.pass("river surface", draw_water);
+    self.graph.reads(water_pass, behind);
+    self.graph.draws_from(water_pass, water);
+    self.lit_by_sun(water_pass, shadow, kept, structure, false);
+    self.graph.draws_from(water_pass, counts);
+    self.graph.draws_from(water_pass, lists);
+    self.graph.draws_from(water_pass, probes);
+    self.graph.writes(water_pass, hdr, false, 0, 0, 0, 0);
+    self.graph.writes_depth(water_pass, depth, false);
+    if !under {
+      ret;
+    }
+    // Each pass frees its own closure once it's recorded.
+    let keep_again = fun() {
+      me.world.record_river_behind();
+    };
+    num again_pass = self.graph.pass("behind the river again", keep_again);
+    self.graph.reads(again_pass, hdr);
+    self.graph.reads(again_pass, depth);
+    self.graph.writes(again_pass, again, false, 0, 0, 0, 0);
+    let lay_over = fun() {
+      me.world.record_river_under();
+    };
+    num under_pass = self.graph.pass("under the river", lay_over);
+    self.graph.reads(under_pass, again);
+    self.lit_by_sun(under_pass, shadow, kept, structure, false);
+    self.graph.writes(under_pass, hdr, false, 0, 0, 0, 0);
   }
 
   // Adds the passes from the world's linear light in `shown`, `width` by
