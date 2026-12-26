@@ -291,6 +291,19 @@ def ragged(size, cells, seed, octaves=5):
     return out
 
 
+def on_walls(tex, x, h, metres):
+    """Noise `tex` read as hung on a wall: across by `x`, up by `h`, a
+    texel every `metres`, straight between them. Painted from above, a
+    cliff's detail would run down it in streaks."""
+    size = tex.shape[0]
+    u, v = x / metres, (h + 200.0) / metres
+    i, j = np.floor(u).astype(int), np.floor(v).astype(int)
+    fu, fv = (u - i).astype(np.float32), (v - j).astype(np.float32)
+    i, j = i % (size - 1), j % (size - 1)
+    return ((tex[j, i] * (1 - fu) + tex[j, i + 1] * fu) * (1 - fv) +
+            (tex[j + 1, i] * (1 - fu) + tex[j + 1, i + 1] * fu) * fv)
+
+
 def mean_colour(asset, tint=(1, 1, 1, 1)):
     """What surface `asset`, tinted, looks from too far to see its grain:
     its mean colour, linear."""
@@ -325,6 +338,8 @@ def mountain_maps(heights):
     gy, gx = np.gradient(heights, step)
     h = spread(heights, size)
     slope = spread(np.hypot(gx, gy), size)
+    # How much each wall faces east or west rather than north or south.
+    east = spread(np.abs(gx) / (np.abs(gx) + np.abs(gy) + 1e-6), size)
     n = heights.shape[0]
     x0, y0 = RANGE_MIDDLE[0] - RANGE / 2, RANGE_MIDDLE[1] - RANGE / 2
     dry = np.zeros((n, n), np.float32)
@@ -343,6 +358,14 @@ def mountain_maps(heights):
     broad = ragged(size, 40, 1)
     fine = ragged(size, 500, 2, 3)
     grain = ragged(size, 1500, 3, 2)
+    # On the cliffs, the crags' own: across by whichever way the wall runs,
+    # and up by its height, its lumps some tens of metres.
+    across = np.broadcast_to(((np.arange(size) + 0.5) / size * RANGE).astype(np.float32), (size, size))
+    crags = on_walls(ragged(1024, 48, 4, 6), across.T, h, 1.9) * east + on_walls(
+        ragged(1024, 48, 5, 6), across, h, 1.9) * (1 - east)
+    cliff = smooth(0.35, 0.8, slope)
+    fine = fine + (crags - fine) * cliff
+    grain = grain * (1 - 0.8 * cliff)
     shades = [mean_colour("Grass004", grass_tint(k / 4)) for k in range(5)]
     d = np.clip(dry * 4, 0, 3.999)
     k = d.astype(int)
@@ -362,7 +385,7 @@ def mountain_maps(heights):
     colour = colour + (under - colour) * trees[..., None]
     # Rock where it's steep, banded and weathered, scree at its foot.
     steep = smooth(0.52, 0.95, slope + 0.16 * broad + 0.12 * fine)
-    bands = 1 + 0.16 * np.sin((h + 26 * broad) / 9.0) + 0.2 * np.clip(fine, -2, 2) + 0.1 * grain
+    bands = 1 + 0.12 * np.sin((h + 26 * broad + 7 * fine) / 11.0) + 0.24 * np.clip(fine, -2.2, 2.2) + 0.1 * grain
     stone = rock * np.clip(bands, 0.35, 1.7)[..., None]
     scree = rock * np.array([1.15, 1.1, 1.0], np.float32) * np.clip(1 + 0.18 * grain, 0.5, 1.5)[..., None]
     high = smooth(300, 480, h + 60 * broad)
@@ -378,7 +401,7 @@ def mountain_maps(heights):
     encoded = np.where(colour <= 0.0031308, colour * 12.92, 1.055 * colour ** (1 / 2.4) - 0.055)
     # Relief finer than the grid: rock's in crags, snow's in soft drifts,
     # woods' by the crown.
-    rough = (1.1 * fine + 0.35 * grain) * (0.3 + 2.6 * steep) * (1 - 0.7 * snow) + 1.6 * grain * trees
+    rough = (1.1 * fine + 0.35 * grain) * (0.3 + 4.2 * steep) / (1 + slope * slope) * (1 - 0.7 * snow) + 1.6 * grain * trees
     ry, rx = np.gradient(rough.astype(np.float32), RANGE / size)
     up = 1 / np.sqrt(rx * rx + ry * ry + 1)
     relief = np.dstack([-rx * up, -ry * up, up]) * 0.5 + 0.5

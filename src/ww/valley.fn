@@ -5,6 +5,7 @@
 use ..whirlwind.gfx;
 use ..whirlwind.gfx_host;
 use ..whirlwind.app;
+use ..whirlwind.profiler;
 use ..whirlwind.color;
 use ..whirlwind.types;
 use ..whirlwind.hud;
@@ -549,6 +550,13 @@ compound Shot {
   // valley's own.
   f32 hour;
   f32 clouds;
+  // What the clouds have thinned to, or gathered to, by its end; 0 for no
+  // change.
+  f32 clouds_end;
+  // Flown on a curve, bent toward these on the way, when `curved`.
+  flag curved;
+  Vec3 eye_by;
+  Vec3 at_by;
 }
 
 compound CamPose {
@@ -567,20 +575,24 @@ compound CamPose {
 fun trailer() Vec<Shot> {
   Vec<Shot> s;
   s.init(10);
-  // Down out of the clouds at sunset, onto the town, the river and its
-  // bridge.
+  // Over a sea of cloud late in the day, down through it, and out under it
+  // across the valley to the town, the river and its bridge.
   s.push(
     Shot{
-      seconds = 16,
-      eye0 = vec3(-520, 2350, 820),
-      eye1 = vec3(187, 62, 52),
-      at0 = vec3(-140, 0, 260),
-      at1 = vec3(40, 3, 0),
-      fov = 0.62,
+      seconds = 22,
+      eye0 = vec3(-3000, 3300, 1500),
+      eye_by = vec3(-1300, 1450, 900),
+      eye1 = vec3(-150, 60, 130),
+      at0 = vec3(0, 2300, 0),
+      at_by = vec3(150, 900, -100),
+      at1 = vec3(60, 6, -10),
+      curved = true,
+      fov = 0.75,
       f_number = 0,
       follow = -1,
-      hour = 18.25,
-      clouds = 0.72
+      hour = 16.6,
+      clouds = 0.54,
+      clouds_end = 0.2
     }
   );
   s.push(
@@ -700,6 +712,11 @@ fun ease(f32 t) f32 {
   ret x * x * x * (x * (x * 6 - 15) + 10);
 }
 
+// From 0 to 1 as `t` goes, starting and ending slowly.
+fun smooth_step(f32 t) f32 {
+  ret t * t * (3 - 2 * t);
+}
+
 // The trailer's camera `t` seconds in, the shot it's in and how far
 // through, looping; walkers' places for the shots following them.
 fun trailer_pose(Vec<Shot>* shots, f32 t, Vec<RouteWalker>* walkers, num* shot, f32* through) CamPose {
@@ -719,10 +736,10 @@ fun trailer_pose(Vec<Shot>* shots, f32 t, Vec<RouteWalker>* walkers, num* shot, 
   *through = at / sh.seconds;
   Vec3 eye = sh.eye0 + (sh.eye1 - sh.eye0).scale(k);
   Vec3 look = sh.at0 + (sh.at1 - sh.at0).scale(k);
-  if sh.eye0.y() > 4 * sh.eye1.y() && sh.eye1.y() > 0 {
-    // A long way down slows as it nears the ground: its height eases in
-    // proportion, as a falling glance at the land takes it in.
-    eye = vec3(eye.x(), sh.eye0.y() * pow_f32(sh.eye1.y() / sh.eye0.y(), k), eye.z());
+  if sh.curved {
+    f32 u = 1 - k;
+    eye = sh.eye0.scale(u * u) + sh.eye_by.scale(2 * u * k) + sh.eye1.scale(k * k);
+    look = sh.at0.scale(u * u) + sh.at_by.scale(2 * u * k) + sh.at1.scale(k * k);
   }
   if sh.follow >= 0 && sh.follow < walkers.len() {
     RouteWalker* w = walkers.get_ptr(sh.follow);
@@ -737,7 +754,7 @@ fun trailer_pose(Vec<Shot>* shots, f32 t, Vec<RouteWalker>* walkers, num* shot, 
     fov = sh.fov,
     f_number = sh.f_number,
     hour = sh.hour,
-    clouds = sh.clouds
+    clouds = sh.clouds_end > 0 ? sh.clouds + (sh.clouds_end - sh.clouds) * smooth_step(k) : sh.clouds
   };
 }
 
@@ -1313,6 +1330,7 @@ pub fun run_valley(ValleyOptions o) ValleyStats {
     if len(not_profiling) > 0 {
       println_fmt("ww: {str}", not_profiling);
     }
+    _ = profiler().start("");
   }
   Vec3 ahead = (o.at - o.eye).normalize();
   Cam3D cam = cam3d(o.eye, atan2_f32(ahead.x(), 0 - ahead.z()), asin_f32(ahead.y()));
@@ -1526,10 +1544,12 @@ pub fun run_valley(ValleyOptions o) ValleyStats {
         CamPose p = trailer_pose(&shots, *clock, &walkers, &shot, &through);
         f32 hour = p.hour > 0 ? p.hour : o.hour;
         f32 cover = p.clouds > 0 ? p.clouds : o.clouds;
-        if hour != lit[0] || cover != lit[1] {
+        if hour != lit[0] {
           r.light(sun_at(hour).scale(-1), vec3(3.6, 3.4, 3.1));
-          r.clouds(cover, vec3(2, 0, 1));
           lit[0] = hour;
+        }
+        if cover != lit[1] {
+          r.clouds(cover, vec3(2, 0, 1));
           lit[1] = cover;
         }
         Vec3 look = (p.at - p.eye).normalize();
@@ -1588,7 +1608,7 @@ pub fun run_valley(ValleyOptions o) ValleyStats {
     for k < placed.len() {
       ModelId id = placed_ids.get(k);
       if nearer_lod.get(k) >= 0 {
-        f32 away = (layout.props.get(k).at - cam.position).length();
+        f32 away = (layout.props.get_ptr(k).at - cam.position).length();
         if away > TREE_SOLID && solid_lod.get(k) >= 0 {
           id = ids.get(solid_lod.get(k));
         } elif away > TREE_FARTHEST && farthest_lod.get(k) >= 0 {
@@ -1671,6 +1691,7 @@ pub fun run_valley(ValleyOptions o) ValleyStats {
     str passes = host.profile();
     print(passes);
     free(passes);
+    print(profiler().summary());
   }
   for w : walkers {
     w.free();
