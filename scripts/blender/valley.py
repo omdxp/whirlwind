@@ -109,6 +109,14 @@ def build_land(m, out_dir):
     tile = 1.0 / 3.0
     town = streets.Town(QUAY_REACH)
 
+    def gravelled(px, py):
+        # Gravel over the bed and up out of the water a stride or two, in
+        # and out along the shore, and right to the quay's wall.
+        off = px - river_middle(py)
+        if off < 0 and abs(py) < QUAY_REACH + 3:
+            return 1.0
+        return BED + 4.8 + 2.4 * noise.noise(Vector((px / 5.0, py / 5.0, 3.0))) - abs(off)
+
     def unpaved(px, py):
         return town.paved((px, py)) if town.near(px, py) else 1.0
     for j in range(ny):
@@ -132,7 +140,7 @@ def build_land(m, out_dir):
                     continue
                 rest = [left]
             whole = rest[0] is square
-            for kind, field in (("bed", lambda px, py: BED + 1.0 - abs(px - river_middle(py))),
+            for kind, field in (("bed", gravelled),
                                 ("bank", lambda px, py: BANK - 3.0 + 2.5 * noise.noise(
                                     Vector((px / 9.0, py / 9.0, 7.0))) - abs(px - river_middle(py))),
                                 ("forest", forest_in)):
@@ -160,13 +168,32 @@ def build_land(m, out_dir):
                 k0 = b.add([(px, py, on(px, py)) for px, py in poly])
                 b.face([k0 + k for k in range(len(poly))], [(px * tile, py * tile) for px, py in poly], m[kind])
     ob = b.build("land")
+    # What borders cut is lit as the whole ground is: each point by the
+    # slope round it, not by its own piece's.
+    normals = []
+    for v in ob.data.vertices:
+        x, y = v.co.x, v.co.y
+        i, j = min(max(int((x - x0) / step), 0), nx - 1), min(max(int((y - y0) / step), 0), ny - 1)
+        fx, fy = (x - x0) / step - i, (y - y0) / step - j
+        n = Vector((0, 0, 0))
+        for di, dj, k in ((0, 0, (1 - fx) * (1 - fy)), (1, 0, fx * (1 - fy)), (0, 1, (1 - fx) * fy), (1, 1, fx * fy)):
+            gi, gj = i + di, j + dj
+            west, east = b.verts[rows[gj] + max(gi - 1, 0)][2], b.verts[rows[gj] + min(gi + 1, nx)][2]
+            south, north = b.verts[rows[max(gj - 1, 0)] + gi][2], b.verts[rows[min(gj + 1, ny)] + gi][2]
+            n += k * Vector((west - east, south - north, 2 * step)).normalized()
+        normals.append(n.normalized())
+    ob.data.normals_split_custom_set_from_vertices(normals)
     common.export(os.path.join(out_dir, "land.glb"), [], [ob])
 
 
-# The bridge's three openings, from one bank to the other, and the two
-# piers standing in the river between them.
-ARCHES = ((BRIDGE[0] + 3.0, RIVER_X - 8.0, -4.6), (RIVER_X - 5.5, RIVER_X + 5.5, -4.6), (RIVER_X + 8.0, BRIDGE[1] - 3.0, -4.6))
+# The bridge's three openings between its end walls and the two piers
+# standing in the river, where their arches spring from, and how high each
+# rises over that.
+ARCHES = ((BRIDGE[0] + 3.06, RIVER_X - 8.0, 1.85), (RIVER_X - 5.5, RIVER_X + 5.5, 2.3), (RIVER_X + 8.0, BRIDGE[1] - 3.0, 1.85))
 PIERS = ((RIVER_X - 8.0, RIVER_X - 5.5), (RIVER_X + 5.5, RIVER_X + 8.0))
+SPRING = -3.6
+# Up to here the river keeps its stone dark and wet.
+WET = -3.92
 
 
 # The mountains' square: how wide, and the grid it's built on.
@@ -394,16 +421,24 @@ def build_mountains(out_dir):
     common.export(os.path.join(out_dir, "mountains.glb"), [], [ob])
 
 
-def arch_under(x):
-    """The arches' underside at x, or None where no opening is."""
-    for a0, a1, spring in ARCHES:
-        if a0 < x < a1:
-            half = (a1 - a0) / 2
-            t = (x - (a0 + a1) / 2) / half
-            rise = 1.0 + 0.32 * (a1 - a0) / 2
-            # Round-headed, its haunches steep, springing above the water.
-            return spring + rise * math.sqrt(max(0.0, 1 - t * t)) ** 0.8
-    return None
+def arch_ring(arch, out=0.0):
+    """The points of `arch`'s underside, or of a line `out` metres over it,
+    from one foot over to the other, closer together at its haunches."""
+    a0, a1, rise = arch
+    half, mid = (a1 - a0) / 2, (a0 + a1) / 2
+    points = []
+    for k in range(ARCH_STONES * 2 + 1):
+        t = math.pi * k / (ARCH_STONES * 2)
+        x, z = -math.cos(t) * half, math.sin(t) * rise
+        # Out along the curve's own normal.
+        nx, nz = x / (half * half), z / (rise * rise)
+        n = math.hypot(nx, nz)
+        points.append((mid + x + nx / n * out, SPRING + z + nz / n * out))
+    return points
+
+
+# Wedge stones round each arch, an odd number so one's its keystone.
+ARCH_STONES = 27
 
 
 def build_bridge(m, out_dir):
@@ -411,54 +446,109 @@ def build_bridge(m, out_dir):
     deck = 0.15
     width = ROAD_HALF + 1.6
     top = deck + 0.95
-    step = 0.5
-    xs = []
-    x = BRIDGE[0]
-    while x <= BRIDGE[1] + 1e-6:
-        xs.append(x)
-        x += step
-    # Each face of the bridge, its stone from the parapet's top down to the
-    # arch or, past it, into the banks.
+    foot = -7.5
+
+    def quad(points, uv, mat, facing):
+        """A face over `points`, turned so it's seen from the way `facing`
+        points."""
+        p = [Vector(q) for q in points]
+        if (p[1] - p[0]).cross(p[2] - p[0]).dot(Vector(facing)) < 0:
+            points, uv = points[::-1], uv[::-1]
+        s = b.add(points)
+        b.face([s + k for k in range(len(points))], uv, m[mat])
+
+    def wall(p, q, z0, z1, facing, mat="stone", u0=0.0):
+        """An upright wall from `p` to `q`, its foot wet where it's low."""
+        long = math.dist(p, q)
+        for lo, hi, what in ((z0, min(z1, WET), "wet_stone"), (max(z0, WET), z1, mat)):
+            if hi - lo > 1e-4:
+                quad([(*p, lo), (*q, lo), (*q, hi), (*p, hi)],
+                     [(u0, lo * 0.33), (u0 + long * 0.33, lo * 0.33), (u0 + long * 0.33, hi * 0.33), (u0, hi * 0.33)],
+                     what, facing)
+
+    solid = ((BRIDGE[0], ARCHES[0][0]), PIERS[0], PIERS[1], (ARCHES[2][1], BRIDGE[1]))
     for side in (1, -1):
         y = side * width
-        for x, nx in zip(xs, xs[1:]):
-            u0 = arch_under(x)
-            u1 = arch_under(nx)
-            b0 = u0 if u0 is not None else -7.5
-            b1 = u1 if u1 is not None else -7.5
-            s = b.add([(x, y, b0), (nx, y, b1), (nx, y, top), (x, y, top)])
-            idx = [s, s + 1, s + 2, s + 3] if side < 0 else [s + 1, s, s + 3, s + 2]
-            uv = [(x * 0.33, b0 * 0.33), (nx * 0.33, b1 * 0.33), (nx * 0.33, top * 0.33), (x * 0.33, top * 0.33)]
-            if side > 0:
-                uv = [uv[1], uv[0], uv[3], uv[2]]
-            b.face(idx, uv, m["stone"])
-    # The arch's underside, and a ring of larger stones round each face.
-    for x, nx in zip(xs, xs[1:]):
-        u0 = arch_under(x)
-        u1 = arch_under(nx)
-        if u0 is None or u1 is None:
-            continue
-        s = b.add([(x, -width, u0), (x, width, u0), (nx, width, u1), (nx, -width, u1)])
-        b.face([s, s + 1, s + 2, s + 3], [(x * 0.33, -width * 0.33), (x * 0.33, width * 0.33),
-                                          (nx * 0.33, width * 0.33), (nx * 0.33, -width * 0.33)], m["stone"])
-        for side in (1, -1):
-            y = side * (width + 0.06)
-            s = b.add([(x, y, u0), (nx, y, u1), (nx, y, u1 + 0.75), (x, y, u0 + 0.75)])
-            idx = [s, s + 1, s + 2, s + 3] if side < 0 else [s + 1, s, s + 3, s + 2]
-            b.face(idx, [(0, 0), (0.5, 0), (0.5, 0.5), (0, 0.5)], m["voussoir"])
-    # Each pier carried down into the river bed, a pointed cutwater either
-    # side breaking the current, capped where it meets the arches.
+        out = (0, side, 0)
+        # The stone over each arch, up to the string course under the
+        # parapet, and what's solid between them down to the bed.
+        for arch in ARCHES:
+            ring = arch_ring(arch)
+            for (x, z), (nx, nz) in zip(ring, ring[1:]):
+                quad([(x, y, z), (nx, y, nz), (nx, y, top), (x, y, top)],
+                     [(x * 0.33, z * 0.33), (nx * 0.33, nz * 0.33), (nx * 0.33, top * 0.33), (x * 0.33, top * 0.33)],
+                     "stone", out)
+        for x0, x1 in solid:
+            wall((x0, y), (x1, y), foot, top, out, u0=x0 * 0.33)
+    for arch in ARCHES:
+        ring = arch_ring(arch)
+        # The vault, its stones laid in courses round the curve.
+        along = 0.0
+        for (x, z), (nx, nz) in zip(ring, ring[1:]):
+            on = along + math.hypot(nx - x, nz - z)
+            quad([(x, -width, z), (x, width, z), (nx, width, nz), (nx, -width, nz)],
+                 [(-width * 0.4, along * 0.4), (width * 0.4, along * 0.4), (width * 0.4, on * 0.4), (-width * 0.4, on * 0.4)],
+                 "stone", ((arch[0] + arch[1]) / 2 - (x + nx) / 2, 0, SPRING - 1 - (z + nz) / 2))
+            along = on
+        # What it stands on, down each side of the opening, a ledge of
+        # dressed stone running along where it springs.
+        for x, way in ((arch[0], 1), (arch[1], -1)):
+            wall((x, -width), (x, width), foot, SPRING, (way, 0, 0))
+            x0, x1 = sorted((x - way * 0.02, x + way * 0.09))
+            box(b, (x0, -width - 0.09, SPRING - 0.2), (x1, width + 0.09, SPRING), m["dressed"], 0.5)
+        # Wedge stones round each face, standing a little proud of it and
+        # none quite like the next, the middle one taller.
+        inner = arch_ring(arch, -0.015)
+        for k in range(ARCH_STONES):
+            r = random.Random(int(arch[0] * 7) * 100 + k)
+            key = k == ARCH_STONES // 2
+            outer = arch_ring(arch, 0.78 if key else 0.56 + 0.05 * r.random())
+            proud = width + (0.13 if key else 0.06 + 0.025 * r.random())
+            i = k * 2
+            gap = 0.035
+            lo = [tuple(p + (q - p) * t for p, q in zip(inner[i], inner[i + 2])) for t in (gap, 0.5, 1 - gap)]
+            hi = [tuple(p + (q - p) * t for p, q in zip(outer[i], outer[i + 2])) for t in (gap, 0.5, 1 - gap)]
+            lo[1], hi[1] = inner[i + 1], outer[i + 1]
+            u, v = r.random(), r.random()
+            for side in (1, -1):
+                back, front = side * (width - 0.02), side * proud
+                for j in (0, 1):
+                    quad([(lo[j][0], front, lo[j][1]), (lo[j + 1][0], front, lo[j + 1][1]),
+                          (hi[j + 1][0], front, hi[j + 1][1]), (hi[j][0], front, hi[j][1])],
+                         [(u + 0.1 * j, v), (u + 0.1 + 0.1 * j, v), (u + 0.1 + 0.1 * j, v + 0.35), (u + 0.1 * j, v + 0.35)],
+                         "dressed", (0, side, 0))
+                    for row, sign in ((lo, -1), (hi, 1)):
+                        p, q = row[j], row[j + 1]
+                        mx, mz = (p[0] + q[0]) / 2 - (arch[0] + arch[1]) / 2, (p[1] + q[1]) / 2 - SPRING + 0.5
+                        quad([(p[0], back, p[1]), (q[0], back, q[1]), (q[0], front, q[1]), (p[0], front, p[1])],
+                             [(u, v), (u + 0.1, v), (u + 0.1, v + 0.05), (u, v + 0.05)], "dressed", (sign * mx, 0, sign * mz))
+                for p, q, way in ((lo[0], hi[0], -1), (lo[2], hi[2], 1)):
+                    across = Vector((q[1] - p[1], 0, -(q[0] - p[0]))) * way
+                    quad([(p[0], back, p[1]), (q[0], back, q[1]), (q[0], front, q[1]), (p[0], front, p[1])],
+                         [(u, v), (u + 0.35, v), (u + 0.35, v + 0.05), (u, v + 0.05)], "dressed", across)
+    # A pointed cutwater either side of each pier, breaking the current,
+    # under a cap of stone sloping back to the face.
     for p0, p1 in PIERS:
-        box(b, (p0, -width, -7.5), (p1, width, -4.4), m["stone"], 0.33)
         mid = (p0 + p1) / 2
         for side in (1, -1):
-            y0 = side * width
-            tip = side * (width + 2.2)
-            s = b.add([(p0, y0, -7.5), (p1, y0, -7.5), (mid, tip, -7.5), (p0, y0, -3.6), (p1, y0, -3.6), (mid, tip, -3.6)])
-            faces = [(0, 2, 5, 3), (2, 1, 4, 5), (3, 5, 4, 3)] if side > 0 else [(2, 0, 3, 5), (1, 2, 5, 4), (5, 3, 4, 5)]
-            for f in faces[:2]:
-                b.face([s + i for i in f], [(0, 0), (1, 0), (1, 1.3), (0, 1.3)], m["stone"])
-            b.face([s + 3, s + 5, s + 4] if side > 0 else [s + 3, s + 4, s + 5], [(0, 0), (0.5, 1), (1, 0)], m["coping"])
+            y, tip = side * width, side * (width + 2.2)
+            shoulder, peak = -3.05, -2.0
+            for x, way in ((p0, -1), (p1, 1)):
+                wall((x, y), (mid, tip), foot, shoulder, (way * 2.2, side * 1.25, 0))
+            # The cap overhangs what it covers by a hand's breadth.
+            e = 0.1
+            corners = [(p0 - e, y, shoulder), (mid, tip + side * e * 1.6, shoulder), (p1 + e, y, shoulder)]
+            low = [(x, yy, z - 0.16) for x, yy, z in corners]
+            apex = (mid, y, peak)
+            for i, way in ((0, -1), (1, 1)):
+                p, q = corners[i], corners[i + 1]
+                quad([low[i], low[i + 1], q, p], [(0, 0), (1.2, 0), (1.2, 0.08), (0, 0.08)], "dressed", (way * 2.2, side * 1.25, 0))
+                quad([p, q, apex], [(0, 0), (1.2, 0), (0.6, 0.9)], "dressed", (way * 2.2, side * 1.25, 2.5))
+            quad([low[0], low[1], low[2]], [(0, 0), (0.6, 1), (1.2, 0)], "dressed", (0, 0, -1))
+    # A string course along each face under the parapet.
+    for side in (1, -1):
+        ya, yb = sorted((side * (width - 0.02), side * (width + 0.1)))
+        box(b, (BRIDGE[0], ya, -0.2), (BRIDGE[1], yb, 0.0), m["dressed"], 0.4)
     # The deck's road, kerbs, and parapets with coping stones along the top.
     box(b, (BRIDGE[0] - 0.5, -ROAD_HALF, -0.4), (BRIDGE[1] + 0.5, ROAD_HALF, 0.0), m["asphalt"], 0.25)
     for side in (1, -1):
@@ -588,7 +678,13 @@ def scatter(layout, rng):
         if on_the_quay(x, y):
             continue
         put(ph("boulder_01"), x, y, scale=rng.uniform(0.4, 0.9), sink=0.3)
-    for _ in range(260):
+    # And in the stream, in twos and threes, for it to break over.
+    for group in (-104, -78, -50, -31, 24, 47, 72, 101):
+        for _ in range(rng.randint(2, 4)):
+            y = group + rng.uniform(-4, 4)
+            x = river_middle(y) + rng.uniform(1.0, BED + 1.5)
+            put(ph("boulder_01"), x, y, scale=rng.uniform(0.8, 1.6), sink=-0.4)
+    for _ in range(420):
         y = rng.uniform(-260, 260)
         if abs(y) < 6:
             continue
@@ -667,7 +763,8 @@ def main():
     common.reset()
     build_bridge({
         "stone": sm("stone", "Bricks100"),
-        "voussoir": sm("voussoir", "Bricks089"),
+        "wet_stone": sm("wet_stone", "Bricks100", base=(0.36, 0.4, 0.31, 1), roughness=0.45),
+        "dressed": sm("dressed_stone", "Concrete034", base=(0.8, 0.71, 0.55, 1)),
         "coping": sm("coping", "Concrete034", base=(0.8, 0.78, 0.74, 1)),
         "asphalt": sm("asphalt", "Asphalt026C"),
         "kerb": sm("kerb", "Concrete034"),
