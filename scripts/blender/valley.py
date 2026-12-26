@@ -149,13 +149,16 @@ def mountain_height(x, y):
     rise = max(0.0, min(1.0, out / 900.0))
     rise = rise * rise * (3 - 2 * rise)
     ridges = noise.ridged_multi_fractal(Vector((x / 900.0, y / 900.0, 0.7)), 0.9, 2.1, 6, 1.0, 2.0)
-    return valley_height(max(LAND[0], min(LAND[1], x)), max(LAND[2], min(LAND[3], y))) * (1 - rise) + rise * (120 + 520 * ridges)
+    # Gullies and spurs down the slopes, finer than the ridges.
+    gullies = noise.ridged_multi_fractal(Vector((x / 180.0, y / 180.0, 4.1)), 1.0, 2.2, 3, 1.0, 2.0)
+    return (valley_height(max(LAND[0], min(LAND[1], x)), max(LAND[2], min(LAND[3], y))) * (1 - rise) +
+            rise * (120 + 520 * ridges + 45 * gullies * min(1.0, out / 400.0)))
 
 
 def build_mountains(m, out_dir):
     b = MeshBuilder()
     size = 7000.0
-    step = 28.0
+    step = 12.0
     cx, cy = 190.0, 0.0
     n = int(size / step)
     heights = []
@@ -345,9 +348,8 @@ def scatter(layout, rng):
         cells.setdefault((int(x // 6), int(y // 6)), []).append((x, y, 2.6))
         kind = rng.random()
         if kind < 0.9:
-            # Scanned pines, their needles real geometry, drawn through
-            # virtualized geometry, whose detail falls away with distance.
-            put("fun-out/polyhaven/pine_%s.wwm" % rng.choice("abc"), x, y, scale=rng.uniform(0.8, 1.2))
+            # Pines, each drawn lighter with distance from its own models.
+            put(trees % rng.choice(["pine_a", "pine_b"]), x, y, scale=rng.uniform(0.85, 1.3))
         else:
             put(trees % rng.choice(["beech_a", "beech_b"]), x, y, scale=rng.uniform(0.9, 1.2))
     for _ in range(420):
@@ -390,7 +392,7 @@ def scatter(layout, rng):
         y = rng.uniform(LAND[2] + 20, LAND[3] - 20)
         if TOWN[0] - 6 < x < TOWN[1] + 6 and TOWN[2] - 6 < y < TOWN[3] + 6:
             continue
-        put("fun-out/polyhaven/pine_%s.wwm" % rng.choice("abc"), x, y, scale=rng.uniform(0.85, 1.2))
+        put(trees % rng.choice(["pine_a", "pine_b"]), x, y, scale=rng.uniform(0.9, 1.3))
 
 
 def write_layout(out_dir, layout):

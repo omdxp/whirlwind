@@ -223,7 +223,8 @@ def broadleaf(seed, height, out_path, spec=BROADLEAF, trunk=0.62, keep=1):
             # A flare where the trunk meets the ground.
             for i in range(min(4, len(br.radii))):
                 br.radii[i] *= 1.0 + 0.5 * (1 - i / 4)
-        if keep == 1 or br.level < 3:
+        # Far off, only the trunk and the limbs off it show through.
+        if keep == 1 or br.level < (2 if keep >= 24 else 3):
             tube(b, br, sides, bark, 1.2)
         if br.level >= 2:
             n = len(br.points)
@@ -241,14 +242,18 @@ def broadleaf(seed, height, out_path, spec=BROADLEAF, trunk=0.62, keep=1):
                     # one tree.
                     picked = rng.random()
                     if keep == 1 or picked < 1.0 / keep:
-                        leaf_card(b, p, d, out, size * math.sqrt(keep), cell, leaf, rng)
+                        # A little larger than the area kept, so a canopy seen
+                        # from far off stays as full as it looks up close.
+                        leaf_card(b, p, d, out, size * math.sqrt(keep) * (1.0 if keep == 1 else 1.12), cell, leaf, rng)
                         leaves += 1
     ob = b.build("broadleaf")
     common.export(out_path, [("leaf", "leaf")], [ob])
     print("TREE", os.path.basename(out_path), len(branches), "branches", leaves, "leaves")
 
 
-def pine(seed, height, out_path):
+def pine(seed, height, out_path, keep=1):
+    """A pine; with `keep` above 1, the same tree for further off, as
+    `broadleaf` makes it."""
     common.reset()
     rng = random.Random(seed)
     bark = common.surface_material("bark_pine", "Bark014")
@@ -268,7 +273,7 @@ def pine(seed, height, out_path):
         t = i / n
         trunk_pts.append(Vector((0, 0, -0.2)) + lean * height * t)
         trunk_r.append(max(r0 * (1 - t) ** 0.9, 0.01) * (1.4 if i == 0 else 1.0))
-    tube(b, Branch(trunk_pts, trunk_r, 0), 12, bark, 1.0)
+    tube(b, Branch(trunk_pts, trunk_r, 0), 12 if keep == 1 else 6, bark, 1.0)
     branches = []
     z = height * 0.25
     whorl = 0
@@ -285,7 +290,9 @@ def pine(seed, height, out_path):
         whorl += 1
     sprigs = 0
     for br in branches:
-        tube(b, br, 6 if br.level == 0 else 4, bark, 1.0)
+        # Far off, only the trunk's bark is seen through the needles.
+        if keep == 1 or (br.level == 0 and keep < 24):
+            tube(b, br, (6 if br.level == 0 else 4) if keep == 1 else 3, bark, 1.0)
         for i in range(1, len(br.points)):
             p = br.points[i]
             along = (br.points[i] - br.points[i - 1]).normalized()
@@ -294,8 +301,11 @@ def pine(seed, height, out_path):
                 side = Quaternion(along, rng.random() * math.tau) @ side
                 d = (along * 0.7 + side * 0.6 + Vector((0, 0, -0.15))).normalized()
                 out = (UP * 0.7 + side * 0.3).normalized()
-                sprig_card(b, p, d, out, 0.32 * (0.8 + rng.random() * 0.4), rng.choice(bands), sprig)
-                sprigs += 1
+                size = 0.32 * (0.8 + rng.random() * 0.4)
+                band = rng.choice(bands)
+                if keep == 1 or rng.random() < 1.0 / keep:
+                    sprig_card(b, p, d, out, size * (1.0 if keep == 1 else math.sqrt(keep) * 1.12), band, sprig)
+                    sprigs += 1
     ob = b.build("pine")
     common.export(out_path, [("sprig", "leaf")], [ob])
     print("TREE", os.path.basename(out_path), len(branches), "branches", sprigs, "sprigs")
@@ -306,10 +316,11 @@ def main():
     for name, seed, height, spec, trunk in (("beech_a", 3, 13.0, BROADLEAF, 0.62), ("beech_b", 11, 10.0, BROADLEAF, 0.62),
                                             ("street_a", 31, 9.0, STREET, 0.8), ("street_b", 47, 8.0, STREET, 0.8)):
         # Each at full detail, then lighter for further off.
-        for suffix, keep in (("", 1), ("_lod1", 4), ("_lod2", 16)):
+        for suffix, keep in (("", 1), ("_lod1", 3), ("_lod2", 8), ("_lod3", 24)):
             broadleaf(seed, height, os.path.join(out_dir, name + suffix + ".glb"), spec, trunk, keep)
-    pine(5, 17.0, os.path.join(out_dir, "pine_a.glb"))
-    pine(23, 13.0, os.path.join(out_dir, "pine_b.glb"))
+    for name, seed, height in (("pine_a", 5, 17.0), ("pine_b", 23, 13.0)):
+        for suffix, keep in (("", 1), ("_lod1", 3), ("_lod2", 8), ("_lod3", 24)):
+            pine(seed, height, os.path.join(out_dir, name + suffix + ".glb"), keep)
 
 
 main()

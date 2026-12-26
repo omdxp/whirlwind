@@ -163,8 +163,9 @@ const str[5] GROUNDS = ["land", "mountains", "town", "bridge", "track"];
 // The most rows the world is rendered at; a taller frame is upsampled.
 const f32 MOST_ROWS = 1080;
 // Past these distances a tree is drawn with its lighter models.
-const f32 TREE_NEAR = 28;
-const f32 TREE_FAR = 80;
+const f32 TREE_NEAR = 20;
+const f32 TREE_FAR = 50;
+const f32 TREE_FARTHEST = 120;
 
 // The town as scripts/blender/town.py lays it out: streets along x at
 // these z, built up on both sides from `TOWN_WEST` to `TOWN_EAST`, the
@@ -376,7 +377,12 @@ fun load_once(Vec<Model>* models, Vec<str>* paths, str path, flag still) num {
     if cooked.is_err() {
       ret -1;
     }
-    models.push(cooked.unwrap());
+    // What a cooked model kept plain, a pine's needles clump by clump, is
+    // drawn a material at a time: thousands of clumps each too small to be
+    // worth drawing would otherwise all be left out.
+    Model m = cooked.unwrap();
+    _ = m.merge_parts();
+    models.push(m);
   } else {
     // A large model that never moves is cut into virtual parts once and
     // kept cooked beside the build, read from there while it's newer than
@@ -828,21 +834,28 @@ pub fun run_valley(ValleyOptions o) ValleyStats {
   Vec<num> far_lod;
   far_lod.init(layout.props.len());
   defer far_lod.free();
+  Vec<num> farthest_lod;
+  farthest_lod.init(layout.props.len());
+  defer farthest_lod.free();
   for pr : layout.props {
     num one = -1;
     num two = -1;
+    num three = -1;
     if contains(pr.model, "trees/") && len(pr.model) > 4 {
       str stem = substr(pr.model, 0, len(pr.model) - 4);
       str p1 = format("{str}_lod1.glb", stem);
       str p2 = format("{str}_lod2.glb", stem);
+      str p3 = format("{str}_lod3.glb", stem);
       if exists(shipped_file(p1)) && exists(shipped_file(p2)) {
         one = load_once(&models, &paths, p1, false);
         two = load_once(&models, &paths, p2, false);
       }
+      three = exists(shipped_file(p3)) ? load_once(&models, &paths, p3, false) : two;
       free(stem);
     }
     nearer_lod.push(one);
     far_lod.push(two);
+    farthest_lod.push(three);
   }
   GfxHost* host = malloc(sizeof(GfxHost));
   defer free(host);
@@ -1404,7 +1417,9 @@ pub fun run_valley(ValleyOptions o) ValleyStats {
       ModelId id = placed_ids.get(k);
       if nearer_lod.get(k) >= 0 {
         f32 away = (layout.props.get(k).at - cam.position).length();
-        if away > TREE_FAR {
+        if away > TREE_FARTHEST && farthest_lod.get(k) >= 0 {
+          id = ids.get(farthest_lod.get(k));
+        } elif away > TREE_FAR {
           id = ids.get(far_lod.get(k));
         } elif away > TREE_NEAR {
           id = ids.get(nearer_lod.get(k));
