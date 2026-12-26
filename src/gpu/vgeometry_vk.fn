@@ -381,6 +381,9 @@ pub compound GpuVirtualGeometry {
   // overlap.
   // Whether it's said a frame picked more clusters than there's room for.
   flag told_full;
+  // Whether the expansion's state has been cleared once, so the counts
+  // copied out of it are a frame's, never what its memory held before.
+  flag expansion_cleared;
   JobSystem* loader;
   LoaderShared* shared;
   // Reads back but not placed yet, for want of room this frame; and how
@@ -1445,6 +1448,18 @@ impl GpuVirtualGeometry {
     // The last frame's counts kept for this slot, read once it's done;
     // then every count starts at zero, and the shader adds each cluster
     // it picks.
+    if !self.expansion_cleared {
+      c.vk.CmdFillBuffer(cmd, self.expansion.buffer, 0, VK_WHOLE_SIZE, 0);
+      c.buffer_barrier(
+        cmd,
+        self.expansion.buffer,
+        VK_ACCESS_TRANSFER_WRITE_BIT,
+        VK_ACCESS_TRANSFER_READ_BIT,
+        VK_PIPELINE_STAGE_TRANSFER_BIT,
+        VK_PIPELINE_STAGE_TRANSFER_BIT
+      );
+      self.expansion_cleared = true;
+    }
     VkBufferCopy keep = VkBufferCopy{srcOffset = 0, dstOffset = 0, size = EXPANSION_BYTES as u64};
     c.vk.CmdCopyBuffer(cmd, self.expansion.buffer, self.counts[slot].buffer, 1, &keep);
     c.buffer_barrier(
