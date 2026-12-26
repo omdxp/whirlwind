@@ -43,6 +43,8 @@ pub compound VkContext {
   str device_name;
   u32 api_version;
   f32 timestamp_ns;
+  // The most bytes one storage buffer binding may span.
+  num storage_range;
   // What the GPU offers beyond the baseline, and so which paths it takes.
   GpuCaps caps;
   // How many invocations the GPU prefers a mesh shader's workgroup to
@@ -217,6 +219,8 @@ fun pick_device(VkContext* c) Result<flag, str> {
         u8* prop_bytes = &props as u8*;
         f32* period = &prop_bytes[VK_TIMESTAMP_PERIOD_OFFSET] as f32*;
         c.timestamp_ns = *period;
+        u32* range = &prop_bytes[VK_MAX_STORAGE_BUFFER_RANGE_OFFSET] as u32*;
+        c.storage_range = *range as num;
       }
     }
     i += 1;
@@ -1115,6 +1119,12 @@ impl VkContext {
       ret cached;
     }
     ret self.host_buffer(size, usage);
+  }
+
+  // How many of `count` items, `stride` bytes each, one storage buffer
+  // binding can hold on this device: all of them, or as many as fit.
+  pub storage_fits(num count, num stride) num {
+    ret min(count, self.storage_range / stride);
   }
 
   // A buffer only the GPU reads and writes, in its own memory.

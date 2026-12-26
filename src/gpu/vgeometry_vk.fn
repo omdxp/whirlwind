@@ -289,6 +289,12 @@ pub compound GpuVirtualGeometry {
   Ranges cluster_slots;
   Ranges corner_slots;
   Ranges vertex_slots;
+  // How many clusters, corners and vertices the pool holds: as many as
+  // it's meant to, or as one storage buffer binding can on a device
+  // allowing fewer.
+  num cluster_room;
+  num corner_room;
+  num vertex_room;
   // The clusters picked this frame, each phase's in its own part, and
   // the draws drawing them, written by the culling passes; the draws are
   // host-visible so the counts can be read.
@@ -476,11 +482,11 @@ fun geometry_descriptors(VkContext* c, GpuVirtualGeometry* g) flag {
 fun geometry_buffers(VkContext* c, GpuVirtualGeometry* g) flag {
   u32 pooled = VK_BUFFER_USAGE_STORAGE_BUFFER_BIT | VK_BUFFER_USAGE_TRANSFER_DST_BIT;
   let clusters = c.device_buffer(
-    (MAX_VIRTUAL_CLUSTERS * sizeof(GpuCluster)) as u64,
+    (g.cluster_room * sizeof(GpuCluster)) as u64,
     pooled
   );
-  let corners = c.device_buffer((MAX_VIRTUAL_CORNERS * 4) as u64, pooled);
-  let vertices = c.device_buffer((MAX_VIRTUAL_VERTICES* VERTEX_BYTES) as u64, pooled);
+  let corners = c.device_buffer((g.corner_room * 4) as u64, pooled);
+  let vertices = c.device_buffer((g.vertex_room * VERTEX_BYTES) as u64, pooled);
   let picked = c.device_buffer(
     // Each phase's picked clusters, each's left-over ones, and the
     // camera's two phases' lists for the compute rasterizer.
@@ -612,9 +618,12 @@ pub fun gpu_virtual_geometry_new(
   GpuVirtualGeometry* g = malloc(sizeof(GpuVirtualGeometry));
   memset(g, 0, sizeof(GpuVirtualGeometry));
   g.ctx = c;
-  g.cluster_slots = ranges(MAX_VIRTUAL_CLUSTERS);
-  g.corner_slots = ranges(MAX_VIRTUAL_CORNERS);
-  g.vertex_slots = ranges(MAX_VIRTUAL_VERTICES);
+  g.cluster_room = c.storage_fits(MAX_VIRTUAL_CLUSTERS, sizeof(GpuCluster));
+  g.cluster_slots = ranges(g.cluster_room);
+  g.corner_room = c.storage_fits(MAX_VIRTUAL_CORNERS, 4);
+  g.vertex_room = c.storage_fits(MAX_VIRTUAL_VERTICES, VERTEX_BYTES);
+  g.corner_slots = ranges(g.corner_room);
+  g.vertex_slots = ranges(g.vertex_room);
   g.page_slots = ranges(MAX_VIRTUAL_PAGES);
   g.pages.init(64);
   g.waiting.init(16);
@@ -623,7 +632,7 @@ pub fun gpu_virtual_geometry_new(
   g.shared.lock = mutex_new();
   g.shared.done.init(16);
   g.shared.pending = job_counter();
-  g.residency = residency_new(MAX_VIRTUAL_CORNERS * 4 + MAX_VIRTUAL_VERTICES * VERTEX_BYTES);
+  g.residency = residency_new(g.corner_room * 4 + g.vertex_room * VERTEX_BYTES);
   g.to_corners.init(64);
   g.to_vertices.init(64);
   g.to_table.init(64);
