@@ -17,6 +17,7 @@ use ..whirlwind.scene;
 use ..whirlwind.walkers;
 use ..whirlwind.drivers;
 use ..whirlwind.audio;
+use ..whirlwind.wav;
 use ..whirlwind.soundscape;
 use ..whirlwind.birds;
 use ..whirlwind.motion;
@@ -78,6 +79,8 @@ pub compound ValleyStats {
 }
 
 const str VALLEY_DIR = "assets/models/valley/";
+// The recordings scripts/blender/sounds.py makes.
+const str SOUNDS_DIR = "assets/sounds/valley/";
 // The car that drives the street, its body and one wheel, and where its
 // wheels sit and how big they are.
 const str[3] CAR_BODIES = [
@@ -363,6 +366,37 @@ fun river_course(str text, Vec<Vec3>* course) f32 {
 
 // Loads the glTF model at `path` beside the others in `models`, unless
 // it's there already; returns its place there, or -1 when it won't load.
+// Loads the recording `name` scripts/blender/sounds.py made into `au`, as
+// `out`; false where it hasn't been made, or doesn't read.
+fun recording(Audio* au, str name, Sound* out) flag {
+  str path = shipped_file(format("{str}{str}.wav", SOUNDS_DIR, name));
+  if !exists(path) {
+    ret false;
+  }
+  let read = wav_read(path);
+  if read.is_err() {
+    ret false;
+  }
+  Wav wav = read.unwrap();
+  *out = au.load_samples(wav.samples.data, wav.samples.len(), wav.rate);
+  wav.free();
+  ret true;
+}
+
+// The recording `name` loaded into `au`, or, where there's none, the sound
+// `made` builds in code instead. Frees `made`.
+fun recorded_or(Audio* au, str name, closure() Vec<i16> made) Sound {
+  defer made.free();
+  Sound s;
+  if recording(au, name, &s) {
+    ret s;
+  }
+  Vec<i16> samples = made();
+  s = au.load_samples(samples.data, samples.len(), TONE_RATE);
+  samples.free();
+  ret s;
+}
+
 fun load_once(Vec<Model>* models, Vec<str>* paths, str path, flag still) num {
   num i = 0;
   for i < paths.len() {
@@ -1041,9 +1075,10 @@ pub fun run_valley(ValleyOptions o) ValleyStats {
   Vec<Vec3> crossing;
   crossing.init(16);
   defer crossing.free();
-  // The valley's sound, all of it made as it plays: wind and the town's
-  // hum all round, the river along its banks, each car's engine and
-  // tyres, footsteps where feet land, birds in the trees.
+  // The valley's sound: wind, birds and the forest all round, the river
+  // along its banks, each car's engine and tyres, footsteps where feet
+  // land. Recorded where scripts/blender/sounds.py has made them, else
+  // made in code as it plays, with a town's hum and birds calling.
   Audio* au = malloc(sizeof(Audio));
   defer free(au);
   audio_open(au);
@@ -1053,37 +1088,58 @@ pub fun run_valley(ValleyOptions o) ValleyStats {
   Vec<Sound> calls;
   calls.init(6);
   defer calls.free();
-  Vec<i16> made = wind_loop(12);
-  Sound wind_sound = au.load_samples(made.data, made.len(), TONE_RATE);
-  made.free();
-  made = hum_loop(8);
-  Sound hum_sound = au.load_samples(made.data, made.len(), TONE_RATE);
-  made.free();
-  made = river_loop(6);
-  Sound river_sound = au.load_samples(made.data, made.len(), TONE_RATE);
-  made.free();
-  made = engine_loop(36, 1);
-  Sound engine_sound = au.load_samples(made.data, made.len(), TONE_RATE);
-  made.free();
-  made = tyre_loop(3);
-  Sound tyre_sound = au.load_samples(made.data, made.len(), TONE_RATE);
-  made.free();
+  Sound wind_sound = recorded_or(au, "wind", fun() Vec<i16> {
+    ret wind_loop(12);
+  });
+  Sound river_sound = recorded_or(au, "stream", fun() Vec<i16> {
+    ret river_loop(6);
+  });
+  Sound engine_sound = recorded_or(au, "engine", fun() Vec<i16> {
+    ret engine_loop(36, 1);
+  });
+  Sound tyre_sound = recorded_or(au, "road", fun() Vec<i16> {
+    ret tyre_loop(3);
+  });
+  Sound bed;
+  // Recorded, birds and the forest are heard all round; made, the town
+  // hums and birds of the flocks call now and then.
+  flag recorded = recording(au, "birds", &bed);
+  if recorded {
+    _ = au.hold(bed, 0.3, 0, 0, 0, 0);
+    if recording(au, "forest", &bed) {
+      _ = au.hold(bed, 0.18, 0, 0, 0, 0);
+    }
+  } else {
+    Vec<i16> made = hum_loop(8);
+    bed = au.load_samples(made.data, made.len(), TONE_RATE);
+    made.free();
+    _ = au.hold(bed, 0.12, 0, 0, 0, 0);
+    num v = 0;
+    for v < 6 {
+      made = birdsong(v as u32);
+      calls.push(au.load_samples(made.data, made.len(), TONE_RATE));
+      made.free();
+      v += 1;
+    }
+  }
   num v = 0;
-  for v < 4 {
-    made = footstep(v as u32);
-    steps.push(au.load_samples(made.data, made.len(), TONE_RATE));
-    made.free();
-    v += 1;
-  }
-  v = 0;
   for v < 6 {
-    made = birdsong(v as u32);
-    calls.push(au.load_samples(made.data, made.len(), TONE_RATE));
-    made.free();
+    Sound step;
+    if recording(au, format("step_{num}", v), &step) {
+      steps.push(step);
+    }
     v += 1;
   }
-  _ = au.hold(wind_sound, 0.32, 0, 0, 0, 0);
-  _ = au.hold(hum_sound, 0.12, 0, 0, 0, 0);
+  if steps.len() == 0 {
+    v = 0;
+    for v < 4 {
+      Vec<i16> made = footstep(v as u32);
+      steps.push(au.load_samples(made.data, made.len(), TONE_RATE));
+      made.free();
+      v += 1;
+    }
+  }
+  _ = au.hold(wind_sound, recorded ? 0.4 : 0.32, 0, 0, 0, 0);
   // The river heard from a few places along its banks near the bridge.
   for p : course {
     if abs(p.z()) < 60 && ((p.z() as num) % 24 == 0 || abs(p.z()) < 5) {
@@ -1284,7 +1340,7 @@ pub fun run_valley(ValleyOptions o) ValleyStats {
     }
     // Now and then a call from a bird of the nearer flock.
     *next_call -= dt;
-    if *next_call <= 0 {
+    if *next_call <= 0 && calls.len() > 0 {
       *chance = (*chance * 1103515245 + 12345) % 2147483648;
       Flock nearer = flocks.get(0);
       if (flocks.get(1).home - *heard_at).length() < (nearer.home - *heard_at).length() {

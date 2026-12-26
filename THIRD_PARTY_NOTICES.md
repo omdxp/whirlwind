@@ -121,3 +121,30 @@ copy each one's license next to it under `vendor/`.
   2.0 with LLVM Exceptions. A mod's module carries the parts of
   wasi-sdk's C library, wasi-libc, that the mod uses, under wasi-libc's
   own licenses.
+
+## Downloaded by the valley's Blender scripts
+
+The scripts under `scripts/blender` download these into `fun-out` as they
+build the valley's models and sounds; none is kept in the repository.
+
+- Street lamps, benches, bins, utility boxes, hydrants and air
+  conditioners from [Poly Haven](https://polyhaven.com), CC0.
+- The people's bodies, skin, clothes and hair from the MakeHuman system
+  assets, CC0, through the MPFB extension.
+- Bark, leaves and the town's surfaces from
+  [ambientCG](https://ambientcg.com), CC0.
+- The sounds `scripts/blender/sounds.py` makes, each checked against its
+  SHA-256, all CC0:
+  - wind: [wind1](https://opengameart.org/content/wind1) by Luke.RUSTLTD;
+  - birds: [Ambient Bird Sounds](https://opengameart.org/content/ambient-bird-sounds)
+    by isaiah658;
+  - the forest: [Forest Ambience](https://opengameart.org/content/forest-ambience)
+    by TinyWorlds;
+  - the river: [stream-river-water-up-close](https://commons.wikimedia.org/wiki/File:433589_jackthemurray_stream-river-water-up-close.wav)
+    by jackthemurray, from Wikimedia Commons;
+  - road noise: [Car 1](https://opengameart.org/content/car-1-1) by
+    Yaroslav Novikov;
+  - the engine, horn and door: [Car Sound Effects Pack](https://opengameart.org/content/car-sound-effects-pack-low-quality)
+    by GGBotNet;
+  - footsteps: [Fantozzi's Footsteps](https://opengameart.org/content/fantozzis-footsteps-grasssand-stone)
+    by Fantozzi.
