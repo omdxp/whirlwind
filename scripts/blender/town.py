@@ -40,6 +40,9 @@ MODULE = 3.0
 # How high the fronts stand off the ground on their plinths: two steps up
 # from the pavement.
 LIFT = 0.45
+# How far behind a building's front its yard runs, to where it meets the
+# yards of the row behind across the block.
+YARD = 20.2
 LAMP_SCALE = 1.4
 # What roofs are made of, made once materials can be; and where rooftop
 # air conditioners go.
@@ -242,6 +245,7 @@ def building(kit, place, body, rng, x0, columns, side, front=FRONT):
     ROOF["units"].append(((x0 + width * rng.uniform(0.3, 0.7), (ya + yb) / 2 + side * rng.uniform(-2, 2), top),
                           rng.uniform(0, 360)))
     back(body, own, x0, columns, floors, yb if side > 0 else ya, side)
+    yard(body, own, x0, width, yb if side > 0 else ya, y + side * YARD, side)
     # Fire escapes down the back of anything three floors or more, and
     # down the front of some apartment houses, as the law has them.
     if floors >= 3 and columns >= 2:
@@ -273,6 +277,43 @@ def back(body, own, x0, columns, floors, face, out):
             box(body, (cx - half - 0.08, sa, z0 - 0.09), (cx + half + 0.08, sb, z0), ROOF["coping"], 1.0)
             la, lb = sorted((face, face + out * 0.05))
             box(body, (cx - half - 0.06, la, z1), (cx + half + 0.06, lb, z1 + 0.14), ROOF["coping"], 1.0)
+
+
+def yard(body, own, x0, width, face, end, out):
+    """The yard behind a building, from its back wall at y = `face` to the
+    fence at `end` where it meets the yards of the row behind: a paved
+    patio by the back door, timber fences round it, and in many a shed
+    and the bins."""
+    wood, paving = ROOF["fence"], ROOF["patio"]
+
+    def span(a, b):
+        return min(a, b), max(a, b)
+    pa, pb = span(face, face + out * 2.6)
+    box(body, (x0 + 0.1, pa, 0.0), (x0 + width - 0.1, pb, 0.06), paving, 0.5)
+    # Fences: along the back, and down the side it shares with the next
+    # yard along, posts every 2.4 m and boards between.
+    fa, fb = span(end - out * 0.05, end)
+    box(body, (x0, fa, 0.0), (x0 + width, fb, 1.8), wood, 0.5)
+    post = x0
+    while post <= x0 + width + 0.01:
+        ta, tb = span(end - out * 0.12, end + out * 0.04)
+        box(body, (post - 0.05, ta, 0.0), (post + 0.05, tb, 1.95), wood, 0.5)
+        post += 2.4
+    sa, sb = span(face, end)
+    box(body, (x0 - 0.025, sa, 0.0), (x0 + 0.025, sb, 1.8), wood, 0.5)
+    # A shed at the back of most.
+    if own.random() < 0.6 and width > 6:
+        sx = own.uniform(x0 + 0.6, x0 + width - 3.0)
+        ha, hb = span(end - out * 0.4, end - out * 2.4)
+        box(body, (sx, ha, 0.0), (sx + 2.4, hb, 2.0), wood, 0.5)
+        common.obox(body, (sx + 1.2, (ha + hb) / 2, 2.15), (2.7, abs(hb - ha) + 0.3, 0.08), ROOF["shed_roof"],
+                    Matrix.Rotation(0.12 * out, 3, "X"))
+    # The bins by the back wall.
+    bx = own.uniform(x0 + 0.5, x0 + width - 2.0)
+    for k, colour in enumerate((ROOF["bin_green"], ROOF["bin_grey"])):
+        if own.random() < 0.8:
+            ba, bb = span(face + out * 0.3, face + out * 0.9)
+            box(body, (bx + k * 0.75, ba, 0.06), (bx + k * 0.75 + 0.6, bb, 1.1), colour, 1.0)
 
 
 def fire_escape(body, own, mid, face, out, floors):
@@ -748,6 +789,11 @@ def main():
     ROOF["glass"] = common.material("rear_glass", base=(0.08, 0.09, 0.1, 1), roughness=0.05)
     ROOF["skylight"] = common.material("skylight", base=(0.12, 0.14, 0.16, 1), roughness=0.08, metallic=0.3)
     ROOF["metal"] = common.material("roof_metal", base=(0.42, 0.42, 0.4, 1), roughness=0.5, metallic=0.8)
+    ROOF["fence"] = common.surface_material("fence_wood", "Wood049", base=(0.72, 0.62, 0.52, 1))
+    ROOF["patio"] = common.surface_material("patio", "PavingStones138", base=(0.85, 0.82, 0.78, 1))
+    ROOF["shed_roof"] = common.material("shed_roof", base=(0.12, 0.13, 0.12, 1), roughness=0.7)
+    ROOF["bin_green"] = common.material("bin_green", base=(0.05, 0.16, 0.08, 1), roughness=0.5)
+    ROOF["bin_grey"] = common.material("bin_grey", base=(0.18, 0.18, 0.19, 1), roughness=0.5)
     ROOF["iron"] = common.material("fire_escape_iron", base=(0.05, 0.05, 0.05, 1), roughness=0.55, metallic=0.7)
     ROOF["timber"] = common.surface_material("tank_timber", "WoodSiding008", base=(0.75, 0.68, 0.6, 1))
     ROOF["coping"] = common.surface_material("roof_coping", "Concrete034")
