@@ -306,6 +306,11 @@ def end_walls(body):
         for (x0, width, y, back_y, floors, top, kit, own), at, out in (
                 (BODIES[0], BODIES[0][0], -1), (BODIES[-1], BODIES[-1][0] + BODIES[-1][1], 1)):
             side_wall(body, own, at, out, y, back_y, floors, top)
+            # The front stands off the body by half a metre: closed at the
+            # row's end, so the slot between them doesn't show.
+            ya, yb = sorted((y, y + (0.6 if back_y > y else -0.6)))
+            xa, xb = sorted((at, at - out * 0.3))
+            box(body, (xa, ya, 0.0), (xb, yb, top + 0.95), kit.plaster, 0.33)
     BODIES.clear()
 
 
