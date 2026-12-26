@@ -381,12 +381,17 @@ vec4 shade_surface(Surface s) {
   float typical = max(max(around.r, max(around.g, around.b)), 0.002);
   // What moved gets too little history to settle a glossy ray: unless
   // it's near a mirror, the sky and probes give its reflection.
+  // What's drawn of a virtual mesh may lie a pixel or so either side of the
+  // full detail traced: rays leave from that far out, as the sun's do, or
+  // those from a wall drawn just behind itself would all meet its back.
+  float pixel_size = length(s.world - frame.eye.xyz) * 2.0 * frame.inv_proj[1][1] / frame.screen.y;
+  vec3 leaves = s.world + face * pixel_size * 2.0;
   vec3 env;
   traced_moved = false;
   if (surface_moved(s.params) && rough > 0.2) {
     env = probed_reflection(s.world, reflected, rough, nv);
   } else {
-    env = ray_clamped(traced_reflection(s.world, face, n, v, rough, s.pixel, surface_moved(s.params)),
+    env = ray_clamped(traced_reflection(leaves, face, n, v, rough, s.pixel, surface_moved(s.params)),
       typical * mix(40.0, 5.0, sqrt(rough)));
   }
   // A still surface reflecting something that moved: its history, found
@@ -395,7 +400,7 @@ vec4 shade_surface(Surface s) {
   if (frame.gi_grid.w != 0) {
     // What's really close round this pixel: a ray a frame, the probes
     // lighting what it meets; beyond a few metres, the probes alone.
-    around = ray_clamped(traced_diffuse_near(s.world, face, n, s.pixel), typical * 4.0);
+    around = ray_clamped(traced_diffuse_near(leaves, face, n, s.pixel), typical * 4.0);
   }
 #else
   vec3 env = probed_reflection(s.world, reflected, rough, nv);
