@@ -40,6 +40,6 @@ The fixed-step loop on any `Gfx` backend: frames run until the window
 closes or `max_frames` have drawn, and `screenshot`, when not empty,
 saves the last of them. `fixed_update` runs zero or more times a frame
 with steps of `1 / hz` seconds, then `draw` runs with how far the frame
-falls between the last step and the next, from 0 to 1. Returns how many
-frames ran. Each frame is profiled, when the profiler is on, in zones
+falls between the last step and the next, from 0 to 1. A recording stops
+it once it has what it was asked for. Returns how many frames ran. Each frame is profiled, when the profiler is on, in zones
 for starting it, the steps, drawing and showing it.

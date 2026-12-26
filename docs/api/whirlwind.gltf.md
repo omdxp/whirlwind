@@ -15,7 +15,8 @@ down the hierarchy. Skins and animation are not read.
 ## gltf_load
 
 ```fun
-pub fun gltf_load(str path) Result<Model, Error>
+pub fun gltf_load(str named) Result<Model, Error>
 ```
 
-Loads the glTF or glb file at `path`.
+Loads the glTF or glb file at `path`. A kit of parts laid out side by side
+keeps only the parts it names after a `#`, as `kit.gltf#seat,legs`.

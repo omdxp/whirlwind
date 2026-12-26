@@ -43,7 +43,8 @@ pub record(
   Mat4 reproject,
   flag has_history,
   Vector2 jitter,
-  flag upscaled
+  flag upscaled,
+  Vector2 planes
 )
 ```
 

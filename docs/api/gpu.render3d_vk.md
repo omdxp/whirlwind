@@ -129,6 +129,12 @@ pub compound GpuMaterial {
   // The emission texture's mean linear colour, for the same rays; 1 for
   // none.
   f32[4] glow_mean;
+  // Where alpha below this leaves no surface, or 0; and whether both sides
+  // are drawn.
+  f32 cutoff;
+  flag double_sided;
+  // How many times finer virtual geometry keeps it.
+  f32 detail;
 }
 ```
 
@@ -143,9 +149,14 @@ textures (-1 for none); and its factors.
 pub compound GpuModel {
   Vec<GpuMesh> meshes;
   Vec<GpuImage> images;
+  // Where each of `images` is among those shared.
+  Vec<num> shared;
   Vec<GpuMaterial> materials;
   Vec<ModelPart> parts;
   Vec<GpuVirtualPart> virtuals;
+  // A sphere round all its plain parts.
+  Vec3 middle;
+  f32 radius;
 }
 ```
 
@@ -169,6 +180,17 @@ pub compound Render3D {
   // `pipe` drawing both sides, for light probes to tell when they're
   // inside something.
   GpuPipeline probe_pipe;
+  // `pipe` for copies whose material alpha cuts: both sides, and nothing
+  // where alpha falls below the cutoff. Light probes draw them through it
+  // too.
+  GpuPipeline masked_pipe;
+  // The camera's view draws every copy's depth first, through these, and
+  // then shades only what's nearest at each pixel, through the two after:
+  // a tree's leaves lie many deep, each shaded with rays of its own.
+  GpuPipeline depth_pipe;
+  GpuPipeline depth_masked_pipe;
+  GpuPipeline seen_pipe;
+  GpuPipeline seen_masked_pipe;
   u64 frame_layout;
   u64 frame_pool;
   // One uniform buffer and descriptor set per frame slot.
@@ -210,6 +232,11 @@ pub compound Render3D {
   // The first of the sea's slots in the textures path tracing reads.
   num sea_textures;
   flag ocean_drawn;
+  // Running water, once there's a bed for it; whether it's drawn this
+  // frame, and the ribbon it goes on as past where it's simulated.
+  River* river;
+  flag river_drawn;
+  GpuMesh* river_beyond;
   f32[4] sea;
   GpuBuffer cloud_view;
   u32 cloud_view_w;
@@ -266,6 +293,8 @@ pub compound Render3D {
   f32 render_scale;
   num taa_frame;
   Mat4 prev_view_proj;
+  // What the camera sees, from `view_proj`.
+  Frustum view;
   flag has_prev;
   Mat4 reproject;
   Vector2 jitter;
@@ -298,12 +327,24 @@ pub compound Render3D {
   u64 reflection_view;
   u64[2] reflection_written;
   u64 plain_set;
-  // Draws depth alone, from the light, into the shadow map.
+  // Draws depth alone, from the light, into the shadow map; and the same
+  // for copies whose material alpha cuts, cut as they're drawn.
   GpuPipeline shadow_pipe;
+  GpuPipeline shadow_masked_pipe;
   // Draws the sky behind everything else.
   GpuPipeline sky_pipe;
   // Streaks of falling rain, added over the frame.
   GpuPipeline rain_pipe;
+  // Whether it's said a skinned part was drawn unposed for want of room.
+  flag told_unbent;
+  // Whether it's said a virtual mesh's material found no texture layer.
+  flag told_unlayered;
+  // The clouds over what's drawn, from above their base.
+  GpuPipeline clouds_over_pipe;
+  // Decodes models' images, once one with any is uploaded.
+  JobSystem* decoders;
+  // The images models hold, whichever of them read each.
+  Vec<SharedImage> shared;
   u64 shadow_sampler;
   // The shadow maps each frame slot's descriptor set samples: the one
   // drawn every frame, and the one kept.
@@ -333,7 +374,7 @@ pub compound Render3D {
   Vec<GpuModel*> models;
   GpuSkinning* skinning;
   // This frame's bent copies of skinned meshes, drawn like any other.
-  GpuMesh[128] bent_meshes;
+  GpuMesh[MAX_BENT_DRAWS] bent_meshes;
   num bent_count;
   // Virtual meshes, in the pool they share, the copies queued of them
   // this frame, and what `VirtualId` handles index, nil once unloaded.
@@ -524,6 +565,62 @@ pub record_ocean()
 
 Records, in the compute pass being recorded, this frame's waves and the
 sea's surface round the camera.
+
+### Render3D.river_on
+
+```fun
+pub river_on() flag
+```
+
+Whether running water is drawn this frame, and the camera's under it;
+and the buffer its passes are ordered by.
+
+### Render3D.river_over
+
+```fun
+pub river_over() flag
+```
+
+### Render3D.river_buffer
+
+```fun
+pub river_buffer() u64
+```
+
+### Render3D.record_river
+
+```fun
+pub record_river()
+```
+
+Records, in the compute pass being recorded, the river moved on to this
+frame.
+
+### Render3D.river_drawn_over
+
+```fun
+pub river_drawn_over(u64 world, u64 depth, u64 behind, u64 behind_again)
+```
+
+The images the river's drawn over this frame (see `River.drawn_over`).
+
+### Render3D.record_river_behind
+
+```fun
+pub record_river_behind()
+```
+
+### Render3D.record_river_surface
+
+```fun
+pub record_river_surface()
+```
+
+### Render3D.record_river_under
+
+```fun
+pub record_river_under()
+```
 
 ### Render3D.clouds_drawn
 
@@ -868,6 +965,23 @@ pub record_shading()
 Records into the pass being recorded, after `record_late`, the
 shading of what the visibility buffer holds, then the sky.
 
+### Render3D.over_clouds
+
+```fun
+pub over_clouds() flag
+```
+
+Whether the eye is up among the clouds or over them, so they lie over
+the world rather than behind it.
+
+### Render3D.record_clouds_over
+
+```fun
+pub record_clouds_over()
+```
+
+The clouds over the world and the fog lying on it, seen from up there.
+
 ### Render3D.free
 
 ```fun
@@ -946,6 +1060,24 @@ pub reflection_box(Vec3 lo, Vec3 hi, Vec3 at)
 
 ```fun
 pub physical_camera(f32 f_number, f32 shutter, f32 iso, f32 focus)
+```
+
+### Render3D.river
+
+```fun
+pub river(RiverBed* bed) flag
+```
+
+### Render3D.draw_river
+
+```fun
+pub draw_river(MeshId beyond, f32 seconds)
+```
+
+### Render3D.splash
+
+```fun
+pub splash(Vec3 at, f32 radius, f32 push)
 ```
 
 ### Render3D.draw_ocean

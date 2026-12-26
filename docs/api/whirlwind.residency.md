@@ -30,6 +30,8 @@ pub compound PageState {
   num loaded_children;
   // What it costs loaded, in whatever unit the budget is in.
   num cost;
+  // How much is missing without it: those missing most load first.
+  f32 missing;
   flag loaded;
   // Started loading, its data not here yet.
   flag loading;
@@ -48,6 +50,10 @@ pub compound Residency {
   Vec<PageState> pages;
   num budget;
   num used;
+  // Whether pages nobody wants yet are loaded too, those missing most
+  // first, while more than a quarter of the budget would stay free: so
+  // what comes into view is mostly there already.
+  flag fills;
 }
 ```
 
@@ -60,6 +66,15 @@ pub add(num id, Vec<num>* parents, num cost, flag pinned)
 Adds a page costing `cost`, needing `parents` loaded first, at
 number `id` (pages may be added in any order); `pinned` keeps it
 loaded from the next plan on.
+
+### Residency.weigh
+
+```fun
+pub weigh(num id, f32 missing)
+```
+
+Says how much is missing while page `id` isn't loaded, such as how far
+off what's drawn in its place is.
 
 ### Residency.remove
 
@@ -109,7 +124,8 @@ pub plan(num frame, num max_loads, Vec<num>* loads, Vec<num>* evictions)
 ```
 
 Decides this frame's changes: pinned pages and those wanted lately
-are loaded, at most `max_loads` of them, parents before children,
+are loaded, at most `max_loads` of them, parents before children and
+those missing most before the rest,
 pages unused the longest evicted to keep within the budget. Appends
 what to load to `loads` and what to drop to `evictions`.
 

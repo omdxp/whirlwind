@@ -23,17 +23,30 @@ pub compound RoadNet {
   Vec<f32> z_half;
   Vec<f32> x_pave;
   Vec<f32> z_pave;
+  // How far each street runs: one across from z `x_from` to `x_to`, one
+  // along from x `z_from` to `z_to`.
+  Vec<f32> x_from;
+  Vec<f32> x_to;
+  Vec<f32> z_from;
+  Vec<f32> z_to;
   num nx;
   num nz;
+  // Whether crossings have signals; without, cars take turns through
+  // each, one at a time, as at a stop.
+  flag lights;
   // Where each crossing's signal starts its cycle, in seconds.
   Vec<f32> offsets;
+  // A network that isn't a grid has its lanes laid out here instead, each
+  // along a curve of its own, and nothing above; empty for a grid.
+  Vec<RoadLane> laid;
 }
 ```
 
 A road network: the crossings where a city's streets meet, the lanes
-between them, and a signal at each. Crossing `i`, `j` stands where the
-street across at `xs[i]` meets the street along at `zs[j]`; a lane
-leaves it in direction 0 (+x), 1 (+z), 2 (-x) or 3 (-z), numbered
+between them, and a signal at each, or a stop where cars take turns
+through. Crossing `i`, `j` stands where the street across at `xs[i]`
+meets the street along at `zs[j]`, where both reach; a lane leaves it
+in direction 0 (+x), 1 (+z), 2 (-x) or 3 (-z), numbered
 `(i * nz + j) * 4 + direction`.
 
 ### RoadNet.node
@@ -50,14 +63,81 @@ Crossing `i`, `j` as one number, and where it stands.
 pub at(num node) Vec3
 ```
 
+### RoadNet.crosses
+
+```fun
+pub crosses(num i, num j) flag
+```
+
+Whether streets `i` across and `j` along both reach where they'd
+cross, so there's a crossing there.
+
 ### RoadNet.next
 
 ```fun
 pub next(num node, num d) num
 ```
 
-The crossing next to `node` in direction `d`, or -1 at the city's
-edge.
+The crossing next to `node` in direction `d` along the street it
+follows there, past any street that doesn't reach it; -1 where the
+street ends first, or the city does.
+
+### RoadNet.lanes
+
+```fun
+pub lanes() num
+```
+
+How many lanes there are numbers for, some of which a grid may lack.
+
+### RoadNet.leaves
+
+```fun
+pub leaves(num lane) num
+```
+
+The crossing lane `lane` leaves, and the one it reaches.
+
+### RoadNet.reaches
+
+```fun
+pub reaches(num lane) num
+```
+
+### RoadNet.lane_length
+
+```fun
+pub lane_length(num lane) f32
+```
+
+How long lane `lane` is.
+
+### RoadNet.lane_at
+
+```fun
+pub lane_at(num lane, f32 s, Vec3* at, Vec3* facing)
+```
+
+The point `s` metres along lane `lane`, and the way it heads there.
+
+### RoadNet.green
+
+```fun
+pub green(num lane, f32 seconds) num
+```
+
+How green the signal at the end of lane `lane` is at `seconds`, as
+`light` has it.
+
+### RoadNet.meeting
+
+```fun
+pub meeting(num node) flag
+```
+
+Whether traffic both along x and along z passes crossing `node`, so
+the two have to take turns through it; for lanes laid along curves,
+whether three or more come into it.
 
 ### RoadNet.has_lane
 
@@ -91,13 +171,94 @@ with that traffic go on its green.
 pub free()
 ```
 
+## RoadLane
+
+```fun
+pub compound RoadLane {
+  num from;
+  num to;
+  Vec<Vec3> points;
+  Vec<f32> along;
+}
+```
+
+A lane laid along a curve: the crossings it runs from and to, numbered
+as whoever laid it likes, its points in order, and how far along each is.
+
+### RoadLane.length
+
+```fun
+pub length() f32
+```
+
+### RoadLane.at
+
+```fun
+pub at(f32 s, Vec3* at, Vec3* facing)
+```
+
+The point `s` metres along, and the way the lane heads there.
+
+### RoadLane.free
+
+```fun
+pub free()
+```
+
+## road_lane
+
+```fun
+pub fun road_lane(num from, num to, Vec<Vec3>* points) RoadLane
+```
+
+A lane from crossing `from` to crossing `to` through `points`, two or
+more, which it copies.
+
+## road_net_laid
+
+```fun
+pub fun road_net_laid(Vec<RoadLane> lanes) RoadNet
+```
+
+The road network of `lanes`, which it keeps: cars drive each to its end
+and on along one that leaves the crossing there, taking turns through
+those three or more ways meet at.
+
+## RoadStreet
+
+```fun
+pub compound RoadStreet {
+  f32 at;
+  f32 half;
+  f32 pavement;
+  f32 from;
+  f32 to;
+}
+```
+
+A street of a road network: where its middle runs, half the width of
+its carriageway, the width of the pavement each side, and how far it
+runs, from `from` to `to` along its length; across the whole network
+where those are equal.
+
 ## road_net
 
 ```fun
 pub fun road_net(CityPlan* plan, num seed) RoadNet
 ```
 
-The road network of `plan`'s streets, its signals set apart by `seed`.
+The road network of `plan`'s streets, each running its whole width,
+its signals set apart by `seed`.
+
+## road_net_of
+
+```fun
+pub fun road_net_of(Vec<RoadStreet>* across, Vec<RoadStreet>* along, flag lights, num seed) RoadNet
+```
+
+The road network of streets `across` (along z, at x) and `along` (along
+x, at z), with signals at its crossings set apart by `seed` when
+`lights`, else stops.
 
 ## heading
 
@@ -208,3 +369,12 @@ pub fun traffic_new(CityPlan* plan, num count, num seed) Traffic
 
 `count` cars on `plan`'s streets, placed apart along its lanes, the
 same ones for the same `seed`.
+
+## traffic_of
+
+```fun
+pub fun traffic_of(RoadNet net, num count, num seed) Traffic
+```
+
+`count` cars on the roads of `net`, which they keep, placed apart along
+its lanes, the same ones for the same `seed`.

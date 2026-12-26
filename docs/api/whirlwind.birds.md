@@ -1,0 +1,89 @@
+<!-- Written by `fun doc` from the source; edits here are overwritten. -->
+
+# whirlwind.birds
+
+Birds flocking over a place: each keeps clear of the birds nearest it,
+flies the way they fly and holds to the flock, while the flock wheels
+round where it roosts, wandering as it goes; wings beat in bursts with
+glides between, each bird to its own time.
+
+## Bird
+
+```fun
+pub compound Bird {
+  Vec3 at;
+  Vec3 going;
+  // How far through a wingbeat it is, and seconds left of its glide.
+  f32 beat;
+  f32 glide;
+}
+```
+
+## Flock
+
+```fun
+pub compound Flock {
+  Vec<Bird> birds;
+  // Where it roosts, how far round it wheels and how high.
+  Vec3 home;
+  f32 reach;
+  f32 height;
+  f32 time;
+  u32 noise;
+}
+```
+
+### Flock.step
+
+```fun
+pub step(f32 dt)
+```
+
+Flies the flock `dt` seconds on.
+
+### Flock.draw
+
+```fun
+pub draw(SceneRenderer* r, MeshId body, MeshId wing, Vec3 colour)
+```
+
+Queues every bird through `r`: its body, and its wings at their beat.
+
+### Flock.bird_at
+
+```fun
+pub bird_at(num pick) Vec3
+```
+
+Where one of its birds is, picked by `pick`, for its call.
+
+### Flock.free
+
+```fun
+pub free()
+```
+
+## flock_new
+
+```fun
+pub fun flock_new(Vec3 home, f32 reach, f32 height, num count, u32 seed) Flock
+```
+
+A flock of `count` birds over `home`, wheeling `reach` metres round it
+`height` metres up, varied by `seed`.
+
+## bird_body
+
+```fun
+pub fun bird_body() MeshData
+```
+
+A bird's body, a small streamlined shape along +z.
+
+## bird_wing
+
+```fun
+pub fun bird_wing() MeshData
+```
+
+One wing, out along +x from the body, swept back to its tip.

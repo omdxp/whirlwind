@@ -48,7 +48,7 @@ it are drawn.
 ## MAX_VIRTUAL_CLUSTERS
 
 ```fun
-pub const num MAX_VIRTUAL_CLUSTERS = 1 << 17;
+pub const num MAX_VIRTUAL_CLUSTERS = 1 << 21;
 ```
 
 What the pool holds at most, in clusters, triangle corners and
@@ -57,13 +57,13 @@ vertices, across every virtual mesh uploaded.
 ## MAX_VIRTUAL_CORNERS
 
 ```fun
-pub const num MAX_VIRTUAL_CORNERS = 1 << 23;
+pub const num MAX_VIRTUAL_CORNERS = 1 << 24;
 ```
 
 ## MAX_VIRTUAL_VERTICES
 
 ```fun
-pub const num MAX_VIRTUAL_VERTICES = 1 << 21;
+pub const num MAX_VIRTUAL_VERTICES = 1 << 22;
 ```
 
 ## MAX_PICKED
@@ -101,7 +101,7 @@ copies past it are tested afresh every frame.
 ## MAX_VIRTUAL_PAGES
 
 ```fun
-pub const num MAX_VIRTUAL_PAGES = 1 << 16;
+pub const num MAX_VIRTUAL_PAGES = 1 << 18;
 ```
 
 Pages of clusters there can be, across every virtual mesh, and what
@@ -140,12 +140,14 @@ pub compound VirtualCopy {
   Vec3 center;
   f32 radius;
   f32 scale;
+  // How many times finer than plain its clusters are kept.
+  f32 detail;
 }
 ```
 
 A copy queued this frame: its mesh, where it is in the frame's
-instance buffer, and the sphere holding it in the world and how much
-it's scaled.
+instance buffer, the sphere holding it in the world, how much it's
+scaled, and how many times finer than plain its clusters are kept.
 
 ## GpuVirtualGeometry
 
@@ -158,6 +160,12 @@ pub compound GpuVirtualGeometry {
   Ranges cluster_slots;
   Ranges corner_slots;
   Ranges vertex_slots;
+  // How many clusters, corners and vertices the pool holds: as many as
+  // it's meant to, or as one storage buffer binding can on a device
+  // allowing fewer.
+  num cluster_room;
+  num corner_room;
+  num vertex_room;
   // The clusters picked this frame, each phase's in its own part, and
   // the draws drawing them, written by the culling passes; the draws are
   // host-visible so the counts can be read.
@@ -242,6 +250,11 @@ pub compound GpuVirtualGeometry {
   Vec<VkBufferCopy> to_table;
   // Reads one page at a time: on Windows, reads of one file mustn't
   // overlap.
+  // Whether it's said a frame picked more clusters than there's room for.
+  flag told_full;
+  // Whether the expansion's state has been cleared once, so the counts
+  // copied out of it are a frame's, never what its memory held before.
+  flag expansion_cleared;
   JobSystem* loader;
   LoaderShared* shared;
   // Reads back but not placed yet, for want of room this frame; and how
@@ -303,7 +316,7 @@ read to decide the pages loaded this frame.
 ### GpuVirtualGeometry.queue
 
 ```fun
-pub queue(GpuVirtualMesh* mesh, u32 instance, Vec3 center, f32 radius, f32 scale)
+pub queue(GpuVirtualMesh* mesh, u32 instance, Vec3 center, f32 radius, f32 scale, f32 detail)
 ```
 
 Queues a copy of `mesh`, its instance already written at `instance`

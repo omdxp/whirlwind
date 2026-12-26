@@ -4,27 +4,27 @@
 
 PNG files: reading them into RGBA pixels, and writing RGBA pixels as one.
 Reading takes every color type at every bit depth the format allows,
-with all five row filters; interlaced files are refused. Writing puts
-the image data in uncompressed deflate blocks, so the file is larger
-than an optimized PNG but needs no compressor, and any PNG reader opens
-it.
+with all five row filters, interlaced or not. Writing leaves
+the image data uncompressed unless asked, which is quickest and any PNG
+reader opens.
 
 ## png_encode
 
 ```fun
-pub fun png_encode(u8* rgba, num width, num height) Vec<u8>
+pub fun png_encode(u8* rgba, num width, num height, num level = 0) Vec<u8>
 ```
 
-The PNG file for `width` by `height` RGBA pixels, top row first.
+The PNG file for `width` by `height` RGBA pixels, top row first, at
+compression `level` from 0, none and quickest, to 9.
 
 ## png_write
 
 ```fun
-pub fun png_write(str path, u8* rgba, num width, num height) flag
+pub fun png_write(str path, u8* rgba, num width, num height, num level = 0) flag
 ```
 
-Writes `width` by `height` RGBA pixels, top row first, to `path` as a PNG.
-Returns false when the file can't be written.
+Writes `width` by `height` RGBA pixels, top row first, to `path` as a PNG
+at compression `level`. Returns false when the file can't be written.
 
 ## png_decode
 

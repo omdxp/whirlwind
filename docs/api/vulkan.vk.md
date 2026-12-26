@@ -247,6 +247,15 @@ pub const num VK_TIMESTAMP_PERIOD_OFFSET = 720;
 Where `timestampPeriod`, the nanoseconds a timestamp counts, sits in
 `VkPhysicalDeviceProperties`, inside its limits.
 
+## VK_MAX_STORAGE_BUFFER_RANGE_OFFSET
+
+```fun
+pub const num VK_MAX_STORAGE_BUFFER_RANGE_OFFSET = 324;
+```
+
+And `maxStorageBufferRange`, the most bytes one storage buffer binding
+may span.
+
 ## VK_STRUCTURE_TYPE_DESCRIPTOR_SET_ALLOCATE_INFO
 
 ```fun
@@ -1166,6 +1175,12 @@ pub const u32 VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT = 0x00000002;
 
 ```fun
 pub const u32 VK_MEMORY_PROPERTY_HOST_COHERENT_BIT = 0x00000004;
+```
+
+## VK_MEMORY_PROPERTY_HOST_CACHED_BIT
+
+```fun
+pub const u32 VK_MEMORY_PROPERTY_HOST_CACHED_BIT = 0x00000008;
 ```
 
 ## vk_version
@@ -2532,6 +2547,12 @@ pub const u32 VK_GEOMETRY_INSTANCE_TRIANGLE_FACING_CULL_DISABLE_BIT_KHR = 0x0000
 
 ```fun
 pub const u32 VK_GEOMETRY_INSTANCE_FORCE_OPAQUE_BIT_KHR = 0x00000004;
+```
+
+## VK_GEOMETRY_INSTANCE_FORCE_NO_OPAQUE_BIT_KHR
+
+```fun
+pub const u32 VK_GEOMETRY_INSTANCE_FORCE_NO_OPAQUE_BIT_KHR = 0x00000008;
 ```
 
 ## VK_BUFFER_USAGE_SHADER_DEVICE_ADDRESS_BIT

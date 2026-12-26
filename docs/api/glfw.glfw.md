@@ -221,6 +221,12 @@ pub const i32 GLFW_VISIBLE = 0x00020004;
 pub const i32 GLFW_RESIZABLE = 0x00020003;
 ```
 
+## GLFW_DECORATED
+
+```fun
+pub const i32 GLFW_DECORATED = 0x00020005;
+```
+
 ## GLFW_SAMPLES
 
 ```fun

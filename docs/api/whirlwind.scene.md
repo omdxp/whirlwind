@@ -345,6 +345,14 @@ pub fun turn_quat(Vec3 turn) Quat
 
 The rotation `turn` degrees about x, y and z make, x first.
 
+## vec3_of
+
+```fun
+pub fun vec3_of(TomlValue v, Vec3* out) flag
+```
+
+The three numbers of array `v` as a vector; false when it isn't one.
+
 ## scene_parse
 
 ```fun

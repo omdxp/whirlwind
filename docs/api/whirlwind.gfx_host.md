@@ -32,6 +32,8 @@ The open backend, to draw through.
 pub close()
 ```
 
+Closes the window, finishing the recording made of it.
+
 ### GfxHost.start_profiling
 
 ```fun
@@ -50,6 +52,15 @@ pub latest_pass_times() Vec<PassTime>*
 Each pass's time on the GPU in the latest frame timed, or nil when
 nothing is timed.
 
+### GfxHost.memory_held
+
+```fun
+pub memory_held() str
+```
+
+How much GPU memory is held and the most that has been, kind by kind,
+or "" on OpenGL.
+
 ### GfxHost.profile
 
 ```fun
@@ -58,6 +69,15 @@ pub profile() str
 
 Each pass's average time on the GPU since profiling started, a line
 each, slowest first.
+
+## gfx_force_window_size_named
+
+```fun
+pub fun gfx_force_window_size_named(str size) flag
+```
+
+Makes every window opened from now on the size `size` names: 8k, 4k,
+1440p, 1080p, 720p or 480p, or WIDTHxHEIGHT. False when it's none.
 
 ## gfx_force_window_size
 

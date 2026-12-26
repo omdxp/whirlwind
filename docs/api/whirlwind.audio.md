@@ -47,8 +47,10 @@ pub compound Audio {
   Library lib;
   raw* device;
   raw* context;
-  // Sources sounds play through, reused once they finish.
-  u32[16] voices;
+  // Sources sounds play through, reused once they finish; and which of
+  // the looping ones are held.
+  u32[48] voices;
+  flag[48] held;
   // False when no OpenAL or no audio device was found.
   flag ready;
   fun(str) raw* alcOpenDevice;
@@ -66,6 +68,11 @@ pub compound Audio {
   fun(u32, i32, i32*) void alGetSourcei;
   fun(u32) void alSourcePlay;
   fun(u32) void alSourceStop;
+  fun(u32, i32, f32, f32, f32) void alSource3f;
+  fun(i32, f32, f32, f32) void alListener3f;
+  fun(i32, f32*) void alListenerfv;
+  fun(i32) void alDistanceModel;
+  fun(f32) void alDopplerFactor;
 }
 ```
 
@@ -93,8 +100,73 @@ A sound `seconds` long of `form` at `hz`, fading out to silence.
 pub play(Sound s, f32 volume)
 ```
 
-Plays `s` at `volume`, from 0 to 1, on a voice that isn't busy. With
-every voice busy, the sound is skipped.
+Plays `s` at `volume`, from 0 to 1, on a voice that isn't busy, as
+heard wherever the listener is. With every voice busy, the sound is
+skipped.
+
+### Audio.play_at
+
+```fun
+pub play_at(Sound s, f32 volume, f32 pitch, f32 x, f32 y, f32 z, f32 near)
+```
+
+Plays `s` once from the point (`x`, `y`, `z`), at `volume` where it's
+`near` metres off, quieter further, and at `pitch` times its speed.
+
+### Audio.hold
+
+```fun
+pub hold(Sound s, f32 volume, f32 x, f32 y, f32 z, f32 near) num
+```
+
+Starts `s` looping from the point (`x`, `y`, `z`), heard at `volume`
+`near` metres off; returns the voice it holds, for `move` and
+`release`, or -1 when none is free. A loop `near` 0 is heard the same
+wherever the listener is, as wind is.
+
+### Audio.move
+
+```fun
+pub move(num v, f32 x, f32 y, f32 z, f32 vx, f32 vy, f32 vz, f32 volume, f32 pitch)
+```
+
+Moves held voice `v` to (`x`, `y`, `z`), moving at (`vx`, `vy`,
+`vz`) metres a second, and sets its volume and pitch.
+
+### Audio.falloff
+
+```fun
+pub falloff(num v, f32 rolloff)
+```
+
+How steeply held voice `v` fades with distance: 1 as sound in the
+open does, more for one that should only be heard close, as water
+past its banks.
+
+### Audio.release
+
+```fun
+pub release(num v)
+```
+
+Stops held voice `v` and frees it.
+
+### Audio.listen
+
+```fun
+pub listen(f32 x, f32 y, f32 z, f32 vx, f32 vy, f32 vz, f32 fx, f32 fy, f32 fz)
+```
+
+Hears from (`x`, `y`, `z`), moving at (`vx`, `vy`, `vz`), facing
+(`fx`, `fy`, `fz`) with y up.
+
+### Audio.loudness
+
+```fun
+pub loudness(f32 gain)
+```
+
+How loud everything is heard, 1 as it was recorded.
 
 ### Audio.unload
 
@@ -116,7 +188,8 @@ Stops every sound and closes the device.
 pub fun audio_open(Audio* a)
 ```
 
-Opens the default audio device. Without OpenAL or a device, `ready` is
+Opens the default audio device, or while recording one that's only heard
+in the recording. Without OpenAL or a device, `ready` is
 false and every sound plays as silence.
 
 ## tone_sample

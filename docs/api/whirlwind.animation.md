@@ -60,6 +60,25 @@ pub fun pose_blend(Pose* a, Pose* b, f32 w, Pose* out)
 `a` toward `b` by `w`, 0 for all `a` and 1 for all `b`, into `out`,
 which may be either of them.
 
+## joint_world
+
+```fun
+pub fun joint_world(Skeleton* s, Pose* pose, num j) Mat4
+```
+
+Joint `j`'s place in the model for `pose`, its chain up to the root
+composed alone: the same as `pose_world` gives it, for a caller wanting
+a joint or two rather than every one.
+
+## pose_world
+
+```fun
+pub fun pose_world(Skeleton* s, Pose* pose, Mat4* out)
+```
+
+Each joint's place in the model for `pose`, into `out`, one a joint,
+worked out parents first.
+
 ## pose_skin
 
 ```fun

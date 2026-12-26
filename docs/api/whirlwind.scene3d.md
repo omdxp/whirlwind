@@ -77,6 +77,19 @@ pub shape Scene3D {
   // `seconds` along, its ripples drifting downstream and foam along its
   // banks.
   draw_water(MeshId mesh, Mat4 world, f32 width, f32 speed, f32 seconds);
+  // Fills `bed` with running water, simulated on the GPU from then on:
+  // it heaps up before what stands in it, parts and eddies behind, foams
+  // and throws spray where it breaks, and is seen through to the bed where
+  // it's shallow. False when the GPU has no room for it.
+  river(RiverBed* bed) flag;
+  // Draws that river this frame, moved on to `seconds`, and `beyond`, a
+  // ribbon made by `river_mesh`, as the same water past the stretch that's
+  // simulated. Rain falling rings it all over; seen from under it, the
+  // world is dim with the water between.
+  draw_river(MeshId beyond, f32 seconds);
+  // Something strikes the river at `at` this frame, `radius` metres wide,
+  // pushing it down `push` metres: rings spread from it.
+  splash(Vec3 at, f32 radius, f32 push);
   // Sees through a physical camera: its aperture as an f-number, its
   // shutter in seconds and its film speed set the exposure, as a camera's
   // would, rather than the frame's brightness, and it focuses `focus`

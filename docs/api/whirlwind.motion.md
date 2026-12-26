@@ -78,6 +78,35 @@ Feature `k` of row `r` in its own units, unscaled.
 pub free()
 ```
 
+## arms_out
+
+```fun
+pub fun arms_out(Capture* c, Vec<Mat4>* places) flag
+```
+
+Whether both of capture `c`'s arms, shoulder to wrist, are held out from
+the body in a frame whose joints are placed at `places`: level, as a
+performer stands to be measured, or on the way up to that or down.
+
+## stooped
+
+```fun
+pub fun stooped(Capture* c, Vec<Mat4>* places) flag
+```
+
+Whether capture `c`'s performer stoops in a frame whose joints are
+placed at `places`: the head leaning well off upright over the hips, as
+in bending to look at something, which a walker must never land on.
+
+## most_at_rest
+
+```fun
+pub fun most_at_rest(Capture* c, num within) num
+```
+
+The frame of capture `c` whose arms hang lowest, the performer most at
+rest, among its first `within` frames.
+
 ## motion_database
 
 ```fun
@@ -123,6 +152,16 @@ pub compound MotionMatcher {
 A character moved by motion matching: the frame of capture playing and
 how far between it and the next, the pose drawn, in the character's own
 frame on the ground, and what's left of the last jump's difference.
+
+### MotionMatcher.stand_from
+
+```fun
+pub stand_from(f32 pick)
+```
+
+Starts it standing at another moment, `pick` (0 to 1) of the way
+through all those the captures stand still in, so people standing
+together don't move as one.
 
 ### MotionMatcher.step
 
@@ -170,3 +209,13 @@ pub fun load_captures(str dir) Result<Vec<Capture>, str>
 
 The captures under `dir` this engine matches from: 100STYLE's neutral
 style, read in metres.
+
+## load_captures_of
+
+```fun
+pub fun load_captures_of(str dir, Vec<str>* styles) Result<Vec<Capture>, str>
+```
+
+The Neutral captures of `styles` (FW walking forward, ID standing, TR1
+turning and starting, and so on) from `dir`, in that order: fewer than
+all, for one who should never be seen to walk backwards or sidestep.

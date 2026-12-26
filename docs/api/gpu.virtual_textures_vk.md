@@ -11,7 +11,7 @@ grow, copied over, as more layers are wanted.
 ## VIRTUAL_TEXTURE_SIZE
 
 ```fun
-pub const u32 VIRTUAL_TEXTURE_SIZE = 2048;
+pub const u32 VIRTUAL_TEXTURE_SIZE = 1024;
 ```
 
 ## VirtualTextures
@@ -22,8 +22,8 @@ pub compound VirtualTextures {
   // Base colour in sRGB, then metal-roughness and normal.
   GpuImage[3] arrays;
   num capacity;
-  // Whether each layer holds a material's textures.
-  Vec<flag> used;
+  // What each layer holds and how many materials read it.
+  Vec<LayerUse> used;
 }
 ```
 
@@ -44,7 +44,8 @@ pub add(GpuImage* base, GpuImage* metal_rough, GpuImage* normal, flag* grew) num
 Puts the top levels of `base`, `metal_rough` and `normal`, each in
 the layout shaders read, into a free layer, growing the arrays when
 none is, and sets `grew` when it did, their views changed. The layer,
-or -1 when there's no memory for one.
+or -1 when there's no memory for one. Materials of the same textures
+share one.
 
 ### VirtualTextures.remove
 
@@ -52,7 +53,8 @@ or -1 when there's no memory for one.
 pub remove(num layer)
 ```
 
-Gives layer `layer` back, to be used again once no frame reads it.
+Gives layer `layer` back, to be used again once no material and no
+frame reads it.
 
 ### VirtualTextures.free
 

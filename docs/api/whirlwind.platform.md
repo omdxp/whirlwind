@@ -156,12 +156,20 @@ Why a window could not open.
 ## window_open
 
 ```fun
-pub fun window_open(i32 width, i32 height, str title, flag vsync) Result<Window, OpenError>
+pub fun window_open(
+  i32 width,
+  i32 height,
+  str title,
+  flag vsync,
+  flag visible = true,
+  flag bare = false
+) Result<Window, OpenError>
 ```
 
 Opens a `width` by `height` window titled `title` with an OpenGL 3.3 core
 context current on this thread. `vsync` waits for the display between
-frames.
+frames; one not `visible` is drawn into without being shown, and one
+`bare` keeps the size it's given, however large the screen.
 
 ## window_open_vulkan
 
@@ -171,13 +179,15 @@ pub fun window_open_vulkan(
   i32 height,
   str title,
   raw* get_instance_proc_addr,
-  flag visible
+  flag visible,
+  flag bare = false
 ) Result<Window, OpenError>
 ```
 
 Opens a `width` by `height` window titled `title` with no OpenGL context,
 for Vulkan to draw into. `get_instance_proc_addr` is the Vulkan loader's
-entry point, which GLFW uses to make the window's surface.
+entry point, which GLFW uses to make the window's surface. One not
+`visible` or `bare` is as `window_open` has it.
 
 ## elapsed
 

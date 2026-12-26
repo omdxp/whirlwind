@@ -359,6 +359,15 @@ pub fun quat_from_to(Vec3 from, Vec3 to) Quat
 The shortest rotation turning direction `from` onto direction `to`,
 neither of which needs normalizing first.
 
+## quat_from_axes
+
+```fun
+pub fun quat_from_axes(Vec3 x, Vec3 y, Vec3 z) Quat
+```
+
+The rotation turning the x, y and z axes onto `x`, `y` and `z`, which
+must be at right angles and of length 1.
+
 ## mat4_load
 
 ```fun

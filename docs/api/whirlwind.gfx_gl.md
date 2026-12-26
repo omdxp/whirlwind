@@ -177,6 +177,8 @@ pub pad_axis(i32 pad, PadAxis axis) f32
 pub time() f64
 ```
 
+A recording's time goes by its pictures, however long each takes.
+
 ### GlGfx.frame_time
 
 ```fun

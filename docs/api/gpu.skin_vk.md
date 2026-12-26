@@ -14,16 +14,24 @@ freed by an unloaded mesh are used again.
 ## MAX_SKIN_VERTICES
 
 ```fun
-pub const num MAX_SKIN_VERTICES = 131072;
+pub const num MAX_SKIN_VERTICES = 524288;
 ```
 
-Vertices the shared buffers hold, across every skinned mesh, and that a
-frame may bend.
+Vertices the shared buffers hold, across every skinned mesh.
+
+## MAX_BENT_VERTICES
+
+```fun
+pub const num MAX_BENT_VERTICES = 2097152;
+```
+
+Vertices a frame may bend, across every skinned draw: a crowd bends the
+same few meshes over and over.
 
 ## MAX_SKIN_JOINTS
 
 ```fun
-pub const num MAX_SKIN_JOINTS = 4096;
+pub const num MAX_SKIN_JOINTS = 32768;
 ```
 
 Joint matrices a frame may use, across every skinned draw.

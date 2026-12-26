@@ -377,11 +377,13 @@ pub fun game_main(GameDesc* d, Gameplay play, str[] args) num
 ```
 
 A game's `main`: plays `d` by `play` with the options in `args`
-(`-frames N`, `-uncapped`, `-shot FILE`, `-size WxH`; `-trace FILE` to
+(`-frames N`, `-uncapped`, `-shot FILE`, `-size WxH`, `-record FILE` with
+what `record_flags` lists; `-trace FILE` to
 write a profile a trace viewer opens, `-profile` to show where the time
 goes as it plays and say so once it ends, F3 showing or hiding it; `-host` with
 `-port N` and `-seats N` to host it, `-join HOST:PORT` to join a host,
 and `-directory HOST:PORT` with `-name NAME` to list a hosted game or
 find one to join), says how it went, and returns the exit code: 0 when
 it ran, 3 when it couldn't start, as on a machine with no display or no
-usable GPU, and 2 for options it can't read.
+usable GPU, 2 for options it can't read, and 1 when what it was asked to
+record couldn't be.

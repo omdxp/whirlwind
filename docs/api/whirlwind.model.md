@@ -31,6 +31,7 @@ pub enum Look {
   Skin,
   Hair,
   Eye,
+  Window,
 }
 ```
 
@@ -100,6 +101,15 @@ pub compound ModelMaterial {
   // Cloth's sheen color, in red, green and blue, and roughness, in alpha,
   // multiplying its look parameters.
   num sheen_texture;
+  // Where alpha below this leaves no surface at all, as hair cut from a
+  // card is; 0 for a surface alpha doesn't cut.
+  f32 alpha_cutoff;
+  // Whether both sides are drawn, its back lit as its front.
+  flag double_sided;
+  // How many times finer than plain surfaces virtual geometry keeps it,
+  // as foliage of fine needles and leaves wants to keep its outline: 1
+  // for a plain surface.
+  f32 detail;
 }
 ```
 
@@ -243,6 +253,8 @@ pub compound Model {
   Vec<AnimClip> clips;
   // The names of the shapes its shaped meshes blend toward, in order.
   Vec<str> shapes;
+  // Each joint's name, in the skeleton's order, "" for one with none.
+  Vec<str> joint_names;
   // Its parts drawn through virtualized geometry, as `virtualize` made
   // them.
   Vec<VirtualPart> virtuals;
@@ -276,6 +288,17 @@ pub triangle_count() num
 
 Triangles its parts draw, each part's mesh counted once a part.
 
+### Model.merge_parts
+
+```fun
+pub merge_parts() flag
+```
+
+Merges its parts into one a material, each part's mesh placed as the
+part places it, so it's drawn as few times as it has materials; when
+it's neither skinned nor shaped, whose meshes must stay as they are.
+Whether it merged any.
+
 ### Model.virtualize
 
 ```fun
@@ -283,10 +306,20 @@ pub virtualize() flag
 ```
 
 Cuts the model into virtual parts, one a material, its meshes placed
-as its parts place them, when it has `VIRTUAL_TRIANGLES` or more, is
-neither skinned nor shaped, and its materials are plainly
-metallic-roughness with no emission texture, as virtual meshes'
-textures hold them; leaves it no plain parts. Whether it did.
+as its parts place them, when it has `VIRTUAL_TRIANGLES` or more and
+is neither skinned nor shaped. Parts whose material virtual meshes
+can't show stay plain, merged into one part a material so they're
+drawn as few times as there are such materials. Whether any part
+was cut.
+
+### Model.virtualize_from
+
+```fun
+pub virtualize_from(num triangles) flag
+```
+
+`virtualize` for a model with `triangles` or more: fewer is worth it
+for one placed many times, each copy culled and simplified on the GPU.
 
 ### Model.save
 
@@ -301,6 +334,14 @@ Writes the model as a cooked file at `path`.
 ```fun
 pub free()
 ```
+
+### Model.find_joint
+
+```fun
+pub find_joint(str name) num
+```
+
+Which of the skeleton's joints is named `name`, or -1.
 
 ### Model.find_shape
 

@@ -19,7 +19,7 @@ of exactly that size, the original freed once no frame in flight uses it.
 ## MAX_TRACED_BENT
 
 ```fun
-pub const num MAX_TRACED_BENT = 128;
+pub const num MAX_TRACED_BENT = 512;
 ```
 
 Skinned copies a frame may trace: one for every copy it may bend. The
@@ -71,9 +71,13 @@ pub compound SceneAccel {
   // What `add` returns indexes, nil once removed.
   Vec<StaticBlas*> statics;
   Vec<num> waiting;
-  SkinnedBlas[129] skinned;
+  SkinnedBlas[MAX_TRACED_BENT + 1] skinned;
   Vec<SkinnedJob> jobs;
   CompactQueries[2] queries;
+  // The same for what's built while loading, outside any frame; and what
+  // those waiting hold with what building them takes.
+  CompactQueries loading;
+  u64 waiting_size;
   // The top level, how many instances it has room for, and each frame
   // slot's instances, written by the CPU.
   Accel top;

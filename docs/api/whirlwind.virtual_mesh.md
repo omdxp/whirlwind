@@ -102,6 +102,27 @@ spans one unit away (the screen's height over twice the tangent of half
 the vertical field of view), and the most pixels a cluster's error may
 cover.
 
+## NEAREST
+
+```fun
+pub const f32 NEAREST = 1e-4;
+```
+
+The nearest anything's judged from: what the eye is inside of counts as
+this far off. The culling shader judges by the same.
+
+## error_enough
+
+```fun
+pub fun error_enough(f32 away, f32 scale, f32 per_unit, f32 threshold) f32
+```
+
+How large a parent's error is fine enough everywhere on a copy placed by
+`scale` whose parents' spheres all lie at least `away` from the eye, in a
+view spanning `per_unit` pixels a unit one unit away: no cluster whose
+parent's error is within it is ever drawn. A little under what's exact,
+so rounding never passes over one the culling would pick.
+
 ## projected_error
 
 ```fun
@@ -109,7 +130,7 @@ pub fun projected_error(DetailView* view, f32 error, Vec3 center, f32 radius) f3
 ```
 
 How many pixels `error` covers seen from `view` over the sphere at
-`center` of `radius`; huge from inside the sphere, 0 for no error.
+`center` of `radius`, as from `NEAREST` when inside the sphere.
 
 ## virtual_mesh
 

@@ -24,6 +24,29 @@ pub const u32 HDR_FORMAT = VK_FORMAT_R16G16B16A16_SFLOAT;
 What the 3D world is drawn into: linear light, brighter than white
 allowed, tone mapped for the window once the frame is whole.
 
+## HeldKind
+
+```fun
+pub enum HeldKind {
+  Images = 0,
+  Meshes = 1,
+  Rays = 2,
+  Data = 3,
+  Shared = 4,
+}
+```
+
+What GPU memory is held for.
+
+## GpuHeld
+
+```fun
+pub compound GpuHeld {
+  num[5] bytes;
+  num all;
+}
+```
+
 ## VkContext
 
 ```fun
@@ -44,6 +67,8 @@ pub compound VkContext {
   str device_name;
   u32 api_version;
   f32 timestamp_ns;
+  // The most bytes one storage buffer binding may span.
+  num storage_range;
   // What the GPU offers beyond the baseline, and so which paths it takes.
   GpuCaps caps;
   // How many invocations the GPU prefers a mesh shader's workgroup to
@@ -61,6 +86,14 @@ pub compound VkContext {
   // Signaled when an image's rendering is done; one per image, since an
   // image can't be presented twice before it comes back.
   u64[8] render_done;
+  // Given each frame's pixels as it's finished, while set: four bytes
+  // each, `width` by `height`, blue first when `bgra`, top row first.
+  fun(u8*, num, num, flag) void taker;
+  // Where they are copied back to, kept from frame to frame.
+  GpuBuffer taken;
+  // What it holds now and the most it has held, kind by kind, in bytes.
+  GpuHeld held;
+  GpuHeld most;
   // Whether frames can be copied back for screenshots.
   flag readable;
   u64 pool;
@@ -251,6 +284,15 @@ pub memory_type(u32 bits, u32 wanted) num
 The index of a memory type allowed by `bits` with every flag in
 `wanted`, or -1.
 
+### VkContext.memory_held
+
+```fun
+pub memory_held() str
+```
+
+How much GPU memory it holds and the most it has, a line a kind, in
+megabytes.
+
 ### VkContext.host_buffer
 
 ```fun
@@ -258,6 +300,25 @@ pub host_buffer(u64 size, u32 usage) Result<GpuBuffer, str>
 ```
 
 A buffer the CPU writes or reads directly, through `mapped`.
+
+### VkContext.readback_buffer
+
+```fun
+pub readback_buffer(u64 size, u32 usage) Result<GpuBuffer, str>
+```
+
+A buffer the GPU writes and the CPU reads back, through `mapped`: in
+memory the CPU caches where there's any, reading uncached memory word
+by word being many times slower.
+
+### VkContext.storage_fits
+
+```fun
+pub storage_fits(num count, num stride) num
+```
+
+How many of `count` items, `stride` bytes each, one storage buffer
+binding can hold on this device: all of them, or as many as fit.
 
 ### VkContext.device_buffer
 
@@ -432,8 +493,8 @@ pub free_buffer(GpuBuffer* b)
 pub readback_begin(raw* cmd, u64 image) Readback
 ```
 
-Records a copy of `image`, moved to a transfer layout, into a new
-host-visible buffer.
+Records a copy of `image`, moved to a transfer layout, into the
+buffer frames are read back through, made again when it's too small.
 
 ### VkContext.readback_finish
 
@@ -441,7 +502,7 @@ host-visible buffer.
 pub readback_finish(Readback* rb, str path) flag
 ```
 
-Writes a finished readback to `path` as a PNG and frees it.
+Writes a finished readback to `path` as a PNG.
 
 ### VkContext.close
 
@@ -497,6 +558,7 @@ pub compound GpuImage {
   u32 width;
   u32 height;
   u32 levels;
+  u64 taken;
 }
 ```
 
@@ -511,6 +573,9 @@ pub compound GpuBuffer {
   u64 memory;
   raw* mapped;
   u64 size;
+  // What it's counted as holding, and how much with its alignment.
+  HeldKind held;
+  u64 taken;
 }
 ```
 
