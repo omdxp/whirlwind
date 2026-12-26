@@ -62,6 +62,9 @@ pub const f32 SUN_ANGULAR_RADIUS = 0.004654;
 
 // Point lights a frame can have.
 pub const num MAX_LIGHTS = 1024;
+// Added to a copy's `params.w` when it moved since last frame, above its
+// cutoff and whether it has a normal texture.
+const f32 MOVED_FLAG = 1024.0;
 // The fewest pixels across a mesh's bounds may cover and still be drawn.
 const f32 SMALLEST_DRAWN = 2.0;
 // The rows a virtual mesh's clusters are chosen to a pixel's error for.
@@ -1083,6 +1086,13 @@ fun trace_probe_descriptors(VkContext* c, Render3D* r) flag {
   ret true;
 }
 
+// The alpha cutoff a copy's `params.w` holds, in 255ths, without the bits
+// beside it.
+fun cutoff_of(f32 packed) f32 {
+  f32 halved = floor_f32(packed * 0.5);
+  ret halved - floor_f32(halved / 256) * 256;
+}
+
 // What a ray meeting a copy drawn with `data` and its material's
 // `textures`, its textures' means `mean` (colour, then metalness), sees of
 // its surface: its colour and metallic factor, what it glows with and its
@@ -1113,7 +1123,7 @@ fun trace_surface(InstanceData* data, f32[4] textures, f32[4] mean, f32[4] glow_
       flowing ? 0 : data.emissive[0] * (textured ? glow_mean[0] : 1),
       flowing ? 0 : data.emissive[1] * (textured ? glow_mean[1] : 1),
       flowing ? 0 : data.emissive[2] * (textured ? glow_mean[2] : 1),
-      floor_f32(data.params[3] * 0.5) / 255
+      cutoff_of(data.params[3]) / 255
     ],
   };
 }
@@ -3167,6 +3177,9 @@ impl Render3D {
     memcpy(&q.prev_model[0], &was.model[0], 64);
     q.prev_bent = was.bent;
     q.moved = was.bent >= 0 || memcmp(&q.prev_model[0], &q.data.model[0], 64) != 0;
+    if q.moved {
+      q.data.params[3] += MOVED_FLAG;
+    }
     q.center = model.transform_point(
       vec3(mesh.bounds[0], mesh.bounds[1], mesh.bounds[2])
     );

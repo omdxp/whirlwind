@@ -22,7 +22,7 @@ void main() {
 #ifdef MASKED
   v_uv = uv;
   vec4 params = instances[gl_InstanceIndex].params;
-  v_cut = vec2(floor(params.w * 0.5) / 255.0, instances[gl_InstanceIndex].base.a);
+  v_cut = vec2(mod(floor(params.w * 0.5), 256.0) / 255.0, instances[gl_InstanceIndex].base.a);
 #endif
   gl_Position = pc.light_vp * instances[gl_InstanceIndex].model * vec4(pos, 1.0);
   // The light's projection maps depth to 0..1; halved toward the middle,

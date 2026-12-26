@@ -260,15 +260,39 @@ vec4 screen_reflection(vec3 world, vec3 dir) {
 }
 #endif
 
-// A copy's `params.w` holds whether it has a normal texture, 0 or 1, and
+// A copy's `params.w` holds whether it has a normal texture, 0 or 1,
 // twice the cutoff below which its base colour's alpha leaves no surface,
-// in 255ths: 0 where alpha cuts nothing.
+// in 255ths, 0 where alpha cuts nothing, and 1024 more when it moved
+// since last frame.
 bool surface_has_normal(vec4 params) {
   return mod(params.w, 2.0) > 0.5;
 }
 
 float surface_cutoff(vec4 params) {
-  return floor(params.w * 0.5) / 255.0;
+  return mod(floor(params.w * 0.5), 256.0) / 255.0;
+}
+
+bool surface_moved(vec4 params) {
+  return params.w >= 1023.5;
+}
+
+// What a surface at `world` reflects along `reflected` with roughness
+// `rough`, facing the eye by `nv`, untraced: the sky without the sun's
+// disk, whose light the sun's own specular already gives, as much of it
+// as the probes see along the reflection against the open sky, shaped by
+// Lagarde and de Rousiers' specular occlusion so a rough surface's broad
+// lobe is occluded more evenly than a smooth one's.
+vec3 probed_reflection(vec3 world, vec3 reflected, float rough, float nv) {
+  vec3 env = mix(sky_light_rough(reflected, rough), sky_irradiance(reflected), rough * rough);
+  if (frame.gi_grid.w != 0) {
+    vec3 open_sky = sky_irradiance(reflected);
+    vec3 seen = probes_light(world, reflected, open_sky);
+    const vec3 weight = vec3(0.2126, 0.7152, 0.0722);
+    float visible = clamp(dot(seen, weight) / max(dot(open_sky, weight), 1e-6), 0.0, 1.0);
+    float occlusion = clamp(pow(nv + visible, exp2(-16.0 * rough - 1.0)) - 1.0 + visible, 0.0, 1.0);
+    env *= occlusion;
+  }
+  return env;
 }
 
 // The light leaving `s` toward the eye, fogged, with its base color's
@@ -279,6 +303,12 @@ vec4 shade_surface(Surface s) {
   float metallic = clamp(s.params.x * mr.b, 0.0, 1.0);
   float rough = clamp(s.params.y * mr.g, 0.04, 1.0);
   vec3 geometric = normalize(s.normal);
+  // The triangle's own facing, on the smooth normal's side: rays leave
+  // from its plane, and one drawn above the smooth normal but under the
+  // triangle, as on anything curved, would meet its neighbour at once.
+  vec3 across = cross(s.world_dx, s.world_dy);
+  vec3 face = dot(across, across) > 1e-20 ? normalize(across) : geometric;
+  face = dot(face, geometric) < 0.0 ? -face : face;
   vec3 n = geometric;
   if (surface_has_normal(s.params)) {
     n = mapped_normal(s, n);
@@ -349,29 +379,25 @@ vec4 shade_surface(Surface s) {
   // give here, whatever the hour: a ray far brighter than all round it,
   // one that happened on a lamp, is noise no blend of frames can settle.
   float typical = max(max(around.r, max(around.g, around.b)), 0.002);
-  vec3 env = ray_clamped(traced_reflection(s.world, geometric, n, v, rough, s.pixel),
-    typical * mix(40.0, 5.0, sqrt(rough)));
-  if (frame.gi_grid.w != 0) {
-    // What's really round this pixel: a ray a frame, the probes lighting
-    // what it meets.
-    around = ray_clamped(traced_diffuse(s.world, geometric, n, s.pixel), typical * 4.0);
+  // What moved gets too little history to settle a glossy ray: unless
+  // it's near a mirror, the sky and probes give its reflection.
+  vec3 env;
+  if (surface_moved(s.params) && rough > 0.2) {
+    env = probed_reflection(s.world, reflected, rough, nv);
+  } else {
+    env = ray_clamped(traced_reflection(s.world, face, n, v, rough, s.pixel, surface_moved(s.params)),
+      typical * mix(40.0, 5.0, sqrt(rough)));
+  }
+  // What moved has a frame or two of history to blend a ray a frame over,
+  // too few to settle one that sees the sky or a wall by turns: the probes
+  // light it, smooth as they are.
+  if (frame.gi_grid.w != 0 && !surface_moved(s.params)) {
+    // What's really close round this pixel: a ray a frame, the probes
+    // lighting what it meets; beyond a few metres, the probes alone.
+    around = ray_clamped(traced_diffuse_near(s.world, face, n, s.pixel, around), typical * 4.0);
   }
 #else
-  // The sky without the sun's disk, whose light the sun's own specular
-  // above already gives.
-  vec3 env = mix(sky_light_rough(reflected, rough), sky_irradiance(reflected), rough * rough);
-  if (frame.gi_grid.w != 0) {
-    // What of the sky the reflection would see, as the probes have it:
-    // their light along the reflection against the open sky's, shaped by
-    // Lagarde and de Rousiers' specular occlusion so a rough surface's
-    // broad lobe is occluded more evenly than a smooth one's.
-    vec3 open_sky = sky_irradiance(reflected);
-    vec3 seen = probes_light(s.world, reflected, open_sky);
-    const vec3 weight = vec3(0.2126, 0.7152, 0.0722);
-    float visible = clamp(dot(seen, weight) / max(dot(open_sky, weight), 1e-6), 0.0, 1.0);
-    float occlusion = clamp(pow(nv + visible, exp2(-16.0 * rough - 1.0)) - 1.0 + visible, 0.0, 1.0);
-    env *= occlusion;
-  }
+  vec3 env = probed_reflection(s.world, reflected, rough, nv);
   // Over that, what the reflection probe round it saw, however rough, and
   // on a smooth surface what it reflects that was on screen last frame;
   // not on the sea, whose own waves a march from them keeps meeting.

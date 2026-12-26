@@ -180,8 +180,9 @@ vec3 ray_clamped(vec3 c, float most) {
 
 // The light reflected toward the eye along `v` from `world`, with shading
 // normal `n`, geometric normal `geometric` and roughness `rough`, seen by
-// one ray this frame at `pixel`.
-vec3 traced_reflection(vec3 world, vec3 geometric, vec3 n, vec3 v, float rough, vec2 pixel) {
+// one ray this frame at `pixel`; what it meets lit by a second ray, or by
+// the probes alone when `steady`.
+vec3 traced_reflection(vec3 world, vec3 geometric, vec3 n, vec3 v, float rough, vec2 pixel, bool steady) {
   vec2 u = vec2(pixel_noise(pixel, frame.trace.y), pixel_noise(pixel + vec2(37.0, 17.0), frame.trace.y));
   vec3 h = ggx_visible_half(n, v, rough, u);
   vec3 dir = reflect(-v, h);
@@ -194,7 +195,42 @@ vec3 traced_reflection(vec3 world, vec3 geometric, vec3 n, vec3 v, float rough, 
   }
   // A mirror keeps its bright reflections; the rougher a surface, the
   // more a bright sample is noise rather than what it shows.
-  return ray_clamped(traced_light_twice(off_surface(world, geometric), dir, pixel), mix(24.0, 2.0, sqrt(rough)));
+  // What has little history to settle a second ray in, as what moves,
+  // has what it reflects lit by the probes alone.
+  vec3 origin = off_surface(world, geometric);
+  vec3 seen = steady ? traced_light(origin, dir) : traced_light_twice(origin, dir, pixel);
+  return ray_clamped(seen, mix(24.0, 2.0, sqrt(rough)));
+}
+
+// How far a diffuse ray's own hit is taken, in metres, and from where it
+// starts handing over to the probes.
+const float NEAR_REACH = 2.5;
+const float NEAR_FADE = 1.5;
+
+// As `traced_diffuse`, but only what's close by is traced: a ray meeting
+// nothing within a few metres takes `far`, the probes' light here, rather
+// than the sky or a wall down the street, which one ray a pixel sees by
+// turns and no blend of frames settles on a bright surface in shade. The
+// ray keeps what the probes are too coarse for: a step's riser, the wall
+// beside a doorway.
+vec3 traced_diffuse_near(vec3 world, vec3 geometric, vec3 n, vec2 pixel, vec3 far) {
+  float u1 = pixel_noise(pixel + vec2(11.0, 71.0), frame.trace.y);
+  float u2 = pixel_noise(pixel + vec2(53.0, 29.0), frame.trace.y);
+  vec3 dir = cosine_dir(n, u1, u2);
+  if (dot(dir, geometric) <= 0.0) {
+    dir = geometric;
+  }
+  TracedSurface hit;
+  vec3 p;
+  vec3 nrm;
+  float dist;
+  vec2 uv;
+  float texels;
+  if (!traced_hit(off_surface(world, geometric), dir, hit, p, nrm, dist, uv, texels) || dist > NEAR_REACH) {
+    return far;
+  }
+  vec3 near = ray_clamped(hit_light(hit, p, nrm, dir, dist, uv, texels, probes_around(p, nrm)), 3.0);
+  return mix(near, far, smoothstep(NEAR_FADE, NEAR_REACH, dist));
 }
 
 // The light arriving at `world` from all round, facing `n` with geometric
