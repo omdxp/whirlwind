@@ -944,6 +944,17 @@ fun river_middle_at(Vec<Vec3>* course, f32 z) f32 {
 
 // How fast the river runs, metres a second.
 const f32 RIVER_SPEED = 2.3;
+// What grows low and thick, drawn only as near as this many times its size.
+const str[7] UNDERGROWTH = [
+  "grass_medium",
+  "fern_02",
+  "nettle_plant",
+  "shrub_0",
+  "pine_sapling",
+  "dry_branches",
+  "tree_stump"
+];
+const f32 UNDERGROWTH_REACH = 55;
 // The trout in it, how long the model is, and how fast the water runs near
 // the bed, where they keep.
 const str TROUT = "assets/models/valley/trout.glb";
@@ -1206,6 +1217,10 @@ pub fun run_valley(ValleyOptions o) ValleyStats {
   }
   // A tree's lighter models for further off, where its script made them:
   // fewer, larger leaves, the same tree from a distance.
+  // How far off each is drawn: undergrowth only near by, all of it 0.
+  Vec<f32> reach;
+  reach.init(layout.props.len());
+  defer reach.free();
   Vec<num> nearer_lod;
   nearer_lod.init(layout.props.len());
   defer nearer_lod.free();
@@ -1237,6 +1252,16 @@ pub fun run_valley(ValleyOptions o) ValleyStats {
       four = exists(shipped_file(p4)) ? load_once(&models, &paths, p4, false) : three;
       free(stem);
     }
+    f32 seen_to = 0;
+    for plant : UNDERGROWTH {
+      if contains(pr.model, plant) {
+        Vec3 lo = vec3_splat(0);
+        Vec3 hi = vec3_splat(0);
+        models.get_ptr(which.get(cast_count + len(GROUNDS) + reach.len())).bounds(&lo, &hi);
+        seen_to = clamp((hi - lo).length() * pr.scale * UNDERGROWTH_REACH, 32, 110);
+      }
+    }
+    reach.push(seen_to);
     nearer_lod.push(one);
     far_lod.push(two);
     farthest_lod.push(three);
@@ -1988,6 +2013,21 @@ pub fun run_valley(ValleyOptions o) ValleyStats {
         } elif away > TREE_NEAR {
           id = ids.get(nearer_lod.get(k));
         }
+      }
+      f32 to = reach.get(k);
+      if to > 0 {
+        // It grows up out of the ground as it comes into reach, so none
+        // pops into sight.
+        f32 left = 1 - (layout.props.get_ptr(k).at - cam.position).length() / to;
+        if left > 0 {
+          f32 grown = min(left * 5, 1);
+          r.draw_model(
+            id,
+            grown < 1 ? placed.get(k) * mat4_scaling(vec3_splat(grown)) : placed.get(k)
+          );
+        }
+        k += 1;
+        continue;
       }
       r.draw_model(id, placed.get(k));
       k += 1;
