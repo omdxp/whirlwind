@@ -362,7 +362,9 @@ impl Builder {
   // its triangles and cuts the result into clusters a level up, linking
   // both through the group's error and bounds, and returns true. A group
   // that won't simplify much is left as it is, its clusters carried to
-  // the next level.
+  // the next level; so is one that would simplify to nothing, as a few
+  // triangles of something small and apart from the rest can, whose
+  // clusters would otherwise have parents that were never made.
   simplify_group(num from, num to) flag {
     ClusterSet* set = &self.out.set;
     self.tris.clear();
@@ -397,7 +399,7 @@ impl Builder {
       NO_PARENT,
       &self.simpler
     );
-    if self.simpler.len() / 3 > count * 85 / 100 {
+    if self.simpler.len() == 0 || self.simpler.len() / 3 > count * 85 / 100 {
       at = from;
       for at < to {
         self.next.push(self.members.get(at));
@@ -716,5 +718,41 @@ test "clusters come finest first, a level never before one below it" {
   for i < vm.set.clusters.len() {
     assert vm.set.clusters.get(i).level >= vm.set.clusters.get(i - 1).level, "expected clusters ordered by level";
     i += 1;
+  }
+}
+
+test "pieces small and apart from the rest keep a root, never simplified to nothing" {
+  MeshData m = mesh_new();
+  defer m.free();
+  num i = 0;
+  for i < 2048 {
+    Vec3 at = vec3(((i % 64) * 3) as f32, 0, ((i / 64) * 3) as f32);
+    Vec3 up = vec3(0, 1, 0);
+    u32 a = m.vertex(at, up, 0, 0);
+    u32 b = m.vertex(at + vec3(1, 0, 0), up, 1, 0);
+    u32 c = m.vertex(at + vec3(0, 0, 1), up, 0, 1);
+    u32 d = m.vertex(at + vec3(0.3, 1, 0.3), up, 1, 1);
+    m.indices.push_many(&[a, c, b, a, b, d, b, c, d, c, a, d][0], 12);
+    i += 1;
+  }
+  VirtualMesh vm = virtual_mesh(&m);
+  defer vm.free();
+  Vec<num> made;
+  made.init(16);
+  defer made.free();
+  num roots = 0;
+  for c : vm.set.clusters {
+    if c.parent_error >= NO_PARENT {
+      roots += 1;
+    }
+    if c.child_page >= 0 && !made.contains(c.child_page) {
+      made.push(c.child_page);
+    }
+  }
+  assert roots > 0, "expected the coarsest clusters kept as roots";
+  for c : vm.set.clusters {
+    if c.parent_error < NO_PARENT {
+      assert made.contains(c.page), "expected every parent a cluster's group names to have been made";
+    }
   }
 }
