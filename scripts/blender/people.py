@@ -38,7 +38,7 @@ MEN_CLOTHES = ["male_casualsuit01", "male_casualsuit02", "male_casualsuit03", "m
                "male_casualsuit05", "male_casualsuit06", "male_elegantsuit01", "male_worksuit01"]
 WOMEN_CLOTHES = ["female_casualsuit01", "female_casualsuit02", "female_elegantsuit01", "female_sportsuit01"]
 MEN_HAIR = ["short01", "short02", "short03", "short04", "afro01"]
-WOMEN_HAIR = ["bob01", "bob02", "braid01", "long01", "ponytail01", "afro01", "short04"]
+WOMEN_HAIR = ["bob01", "bob02", "long01", "long01", "ponytail01", "afro01", "short04"]
 HAIR_COLOURS = [(0.18, 0.13, 0.1, 1), (0.35, 0.22, 0.13, 1), (0.55, 0.36, 0.2, 1), (0.95, 0.8, 0.55, 1),
                 (0.55, 0.22, 0.12, 1), (0.75, 0.75, 0.75, 1), (0.06, 0.05, 0.05, 1)]
 CLOTH_COLOURS = [(1, 1, 1, 1), (0.35, 0.45, 0.75, 1), (0.75, 0.3, 0.28, 1), (0.4, 0.55, 0.38, 1),
@@ -72,7 +72,8 @@ def cast(seed=29):
 
 
 # Which materials alpha cuts, and which are skin, by a word in their name.
-RULES = [("eyebrow", "mask"), ("eyelash", "mask"), ("fedora", "two"), ("body", "skin")]
+# The eyes are cut too: a clear cornea stands before each.
+RULES = [("eyebrow", "mask"), ("eyelash", "mask"), ("high-poly", "mask"), ("fedora", "two"), ("body", "skin")]
 HAIRS = ["short", "long", "bob", "ponytail", "braid", "afro"]
 
 # The hair styles that hang loose enough to swing; short cuts keep to the

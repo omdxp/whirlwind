@@ -2,6 +2,7 @@
 // hour, walked by people whose hair swings as they go. Needs
 // `scripts/fetch-assets.sh` run first.
 
+use ..whirlwind.recorder;
 use ..whirlwind.gfx;
 use ..whirlwind.gfx_host;
 use ..whirlwind.app;
@@ -59,6 +60,8 @@ pub compound ValleyOptions {
   num follow;
   // How much of the sky is cloud, 0 to 1.
   f32 clouds;
+  // Seconds into the trailer to start.
+  f32 moment;
 }
 
 pub fun valley_options() ValleyOptions {
@@ -72,7 +75,8 @@ pub fun valley_options() ValleyOptions {
     eye = vec3(0, 1.6, 4),
     at = vec3(0, 1.2, 0),
     follow = -1,
-    clouds = 0.25
+    clouds = 0.25,
+    moment = 0
   };
 }
 
@@ -170,6 +174,8 @@ const str PEOPLE_DIR = "assets/models/valley/people/";
 const str[5] GROUNDS = ["land", "mountains", "town", "bridge", "track"];
 // The most rows the world is rendered at; a taller frame is upsampled.
 const f32 MOST_ROWS = 1080;
+// How far the scene's sound is turned up: as loud as films are mixed.
+const f32 LOUDNESS = 2.4;
 // Past these distances a tree is drawn with its lighter models.
 const f32 TREE_NEAR = 20;
 const f32 TREE_FAR = 50;
@@ -546,6 +552,8 @@ compound Shot {
   f32 fov;
   f32 f_number;
   num follow;
+  // How bright a light it's exposed for, as EV at ISO 100 (0 for 11).
+  f32 ev;
   // The hour it's shot at and how much of the sky is cloud, 0 for the
   // valley's own.
   f32 hour;
@@ -564,6 +572,7 @@ compound CamPose {
   Vec3 at;
   f32 fov;
   f32 f_number;
+  f32 ev;
   f32 hour;
   f32 clouds;
 }
@@ -604,7 +613,8 @@ fun trailer() Vec<Shot> {
       at1 = vec3(-30, 3, 0),
       fov = 0.55,
       f_number = 0,
-      follow = -1
+      follow = -1,
+      hour = 17.4
     }
   );
   s.push(
@@ -616,31 +626,37 @@ fun trailer() Vec<Shot> {
       at1 = vec3(40, 2.8, 0),
       fov = 0.5,
       f_number = 2.8,
-      follow = -1
+      follow = -1,
+      ev = 13.3,
+      hour = 17.8
     }
   );
   s.push(
     Shot{
       seconds = 7,
-      eye0 = vec3(-1.9, 1.45, 0.4),
-      eye1 = vec3(-1.7, 1.55, 1.2),
-      at0 = vec3(0, 1.45, 0.3),
-      at1 = vec3(0, 1.5, 0.3),
+      eye0 = vec3(-1.9, 1.35, 0.4),
+      eye1 = vec3(-1.7, 1.42, 1.2),
+      at0 = vec3(0, 1.3, 0.3),
+      at1 = vec3(0, 1.36, 0.3),
       fov = 0.42,
       f_number = 1.8,
-      follow = 1
+      follow = 1,
+      ev = 13,
+      hour = 18
     }
   );
   s.push(
     Shot{
       seconds = 5,
-      eye0 = vec3(-0.75, 1.62, -0.55),
-      eye1 = vec3(-0.6, 1.6, 0.25),
-      at0 = vec3(0, 1.55, 0),
-      at1 = vec3(0, 1.58, 0.05),
+      eye0 = vec3(-1.15, 1.42, 0.5),
+      eye1 = vec3(-0.95, 1.42, 1.0),
+      at0 = vec3(0, 1.36, 0.05),
+      at1 = vec3(0, 1.38, 0.1),
       fov = 0.38,
       f_number = 1.4,
-      follow = 1
+      follow = 1,
+      ev = 13,
+      hour = 18
     }
   );
   s.push(
@@ -652,7 +668,9 @@ fun trailer() Vec<Shot> {
       at1 = vec3(-45, 0.9, 1.7),
       fov = 0.45,
       f_number = 2,
-      follow = -1
+      follow = -1,
+      ev = 13,
+      hour = 18.2
     }
   );
   s.push(
@@ -664,19 +682,23 @@ fun trailer() Vec<Shot> {
       at1 = vec3(-25, 10, -7),
       fov = 0.5,
       f_number = 2.8,
-      follow = -1
+      follow = -1,
+      ev = 11.6,
+      hour = 18.9
     }
   );
   s.push(
     Shot{
       seconds = 8,
-      eye0 = vec3(94, -3, -36),
-      eye1 = vec3(100, -2.6, -31),
+      eye0 = vec3(119, -3, -44),
+      eye1 = vec3(114, -2.3, -32),
       at0 = vec3(108, -1, 0),
       at1 = vec3(109, -0.5, 0),
       fov = 0.55,
       f_number = 4,
-      follow = -1
+      follow = -1,
+      ev = 14.4,
+      hour = 17.6
     }
   );
   s.push(
@@ -688,7 +710,9 @@ fun trailer() Vec<Shot> {
       at1 = vec3(240, 8, -55),
       fov = 0.6,
       f_number = 5.6,
-      follow = -1
+      follow = -1,
+      ev = 13.6,
+      hour = 17.2
     }
   );
   s.push(
@@ -700,7 +724,8 @@ fun trailer() Vec<Shot> {
       at1 = vec3(240, 9, -55),
       fov = 0.6,
       f_number = 0,
-      follow = -1
+      follow = -1,
+      hour = 17.2
     }
   );
   ret s;
@@ -753,6 +778,7 @@ fun trailer_pose(Vec<Shot>* shots, f32 t, Vec<RouteWalker>* walkers, num* shot, 
     at = look,
     fov = sh.fov,
     f_number = sh.f_number,
+    ev = sh.ev > 0 ? sh.ev : 11,
     hour = sh.hour,
     clouds = sh.clouds_end > 0 ? sh.clouds + (sh.clouds_end - sh.clouds) * smooth_step(k) : sh.clouds
   };
@@ -1184,6 +1210,7 @@ pub fun run_valley(ValleyOptions o) ValleyStats {
   Audio* au = malloc(sizeof(Audio));
   defer free(au);
   audio_open(au);
+  au.loudness(LOUDNESS);
   Vec<Sound> steps;
   steps.init(4);
   defer steps.free();
@@ -1314,9 +1341,14 @@ pub fun run_valley(ValleyOptions o) ValleyStats {
   r.global_illumination(4);
   Vec<Shot> shots = trailer();
   defer shots.free();
+  f32 runs_for = 0;
+  for s : shots {
+    runs_for += s.seconds;
+  }
+  recorder().lasting(max(runs_for - o.moment, 1) as f64);
   f32* clock = malloc(sizeof(f32));
   defer free(clock);
-  *clock = 0;
+  *clock = o.moment;
   flag* flying = malloc(sizeof(flag));
   defer free(flying);
   *flying = false;
@@ -1496,7 +1528,8 @@ pub fun run_valley(ValleyOptions o) ValleyStats {
     _ = alpha;
     // Past 1440 rows the world is rendered at 1440 and anti-aliasing builds
     // the rest from frame to frame, as it does from its jitter anyway.
-    f32 scale = min(1, MOST_ROWS / max(gfx.height(), 1));
+    // A recording has the time to draw every row.
+    f32 scale = recorder().on ? 1 : min(1, MOST_ROWS / max(gfx.height(), 1));
     if scale != *scaled {
       r.render_scale(scale);
       *scaled = scale;
@@ -1513,7 +1546,7 @@ pub fun run_valley(ValleyOptions o) ValleyStats {
     }
     // The trailer's clock runs by frames when they're counted, so a frame
     // saved is always the same moment.
-    *clock += o.frames > 0 ? 1.0 / 60 : gfx.frame_time();
+    *clock += o.frames > 0 && !recorder().on ? 1.0 / 60 : gfx.frame_time();
     num shot = -1;
     f32 through = 0;
     f32 fov = 0.7;
@@ -1555,12 +1588,12 @@ pub fun run_valley(ValleyOptions o) ValleyStats {
         Vec3 look = (p.at - p.eye).normalize();
         cam = cam3d(p.eye, atan2_f32(look.x(), 0 - look.z()), asin_f32(look.y()));
         fov = p.fov;
-        // Exposure held at a sunset's EV 11 whatever the aperture, so
-        // only depth of field changes from shot to shot.
+        // The shutter makes up for the aperture, so depth of field
+        // doesn't change how bright a shot is.
         if p.f_number > 0 {
           r.physical_camera(
             p.f_number,
-            p.f_number * p.f_number / 2048,
+            p.f_number * p.f_number / pow_f32(2, p.ev),
             100,
             (p.at - p.eye).length()
           );
@@ -1640,7 +1673,7 @@ pub fun run_valley(ValleyOptions o) ValleyStats {
       draw_car_at(r, car_looks.get_ptr(painted % car_looks.len()), at, covered.get(painted));
       painted += 1;
       // After dusk its headlamps light the road ahead.
-      if o.hour > 18.8 {
+      if lit[0] > 18.8 {
         r.point_light(
           at.transform_point(vec3(0, 0.6, 5.5)),
           vec3(9, 8.4, 7.2),
@@ -1691,6 +1724,9 @@ pub fun run_valley(ValleyOptions o) ValleyStats {
     str passes = host.profile();
     print(passes);
     free(passes);
+    str memory = host.memory_held();
+    print(memory);
+    free(memory);
     print(profiler().summary());
   }
   for w : walkers {
