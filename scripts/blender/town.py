@@ -395,10 +395,11 @@ def road(b, m, x0, x1, y=0.0, along=True, lined=True, road_end=None):
 
 # The streets running along y = x through the town: its three streets
 # along x, and three across them at its ends and between its blocks.
-# The main street runs on out of town both ways, to where the valley's
-# road takes it.
+# The main street runs on out of town both ways: west to where the
+# valley's road takes it, east to the river's bridge, which valley.py
+# builds from there.
 CROSSES = (TOWN_WEST, CROSS_X, STREET[1] + 6.0)
-MAIN_OUT = (TOWN_WEST - 60.0, STREET[1] + 60.0)
+MAIN_OUT = (TOWN_WEST - 60.0, 87.5)
 # How far round a kerb turns at a corner.
 KERB_RADIUS = 3.0
 KERB_WIDTH = 0.3
@@ -432,7 +433,7 @@ def streets(b, m):
     for sign in (1, -1):
         edge = north if sign > 0 else south
         line = [(MAIN_OUT[0] + 20, sign * ROAD_HALF), (west, sign * ROAD_HALF), (west, edge), (east, edge),
-                (east, sign * ROAD_HALF), (MAIN_OUT[1] - 20, sign * ROAD_HALF)]
+                (east, sign * ROAD_HALF), (east + KERB_RADIUS + 4, sign * ROAD_HALF)]
         if sign < 0:
             line.reverse()
         kerb_line(b, m, line, closed=False, widths=[PAVEMENT] * (len(line) - 1))
