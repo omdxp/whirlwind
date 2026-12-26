@@ -59,6 +59,87 @@ pub compound RoadNet {
   flag lights;
   // Where each crossing's signal starts its cycle, in seconds.
   Vec<f32> offsets;
+  // A network that isn't a grid has its lanes laid out here instead, each
+  // along a curve of its own, and nothing above; empty for a grid.
+  Vec<RoadLane> laid;
+}
+
+// A lane laid along a curve: the crossings it runs from and to, numbered
+// as whoever laid it likes, its points in order, and how far along each is.
+pub compound RoadLane {
+  num from;
+  num to;
+  Vec<Vec3> points;
+  Vec<f32> along;
+}
+
+// A lane from crossing `from` to crossing `to` through `points`, two or
+// more, which it copies.
+pub fun road_lane(num from, num to, Vec<Vec3>* points) RoadLane {
+  RoadLane l;
+  l.from = from;
+  l.to = to;
+  l.points.init(points.len());
+  l.points.push_many(points.data, points.len());
+  l.along.init(points.len());
+  f32 gone = 0;
+  num i = 0;
+  for i < points.len() {
+    if i > 0 {
+      gone += (points.get(i) - points.get(i - 1)).length();
+    }
+    l.along.push(gone);
+    i += 1;
+  }
+  ret l;
+}
+
+impl RoadLane {
+  pub length() f32 {
+    ret max(self.along.get(self.along.len() - 1), 0.1);
+  }
+
+  // The point `s` metres along, and the way the lane heads there.
+  pub at(f32 s, Vec3* at, Vec3* facing) {
+    num lo = 0;
+    num hi = self.points.len() - 1;
+    for hi - lo > 1 {
+      num mid = (lo + hi) / 2;
+      if self.along.get(mid) <= s {
+        lo = mid;
+      } else {
+        hi = mid;
+      }
+    }
+    Vec3 a = self.points.get(lo);
+    Vec3 b = self.points.get(hi);
+    f32 span = max(self.along.get(hi) - self.along.get(lo), 0.0001);
+    *at = a + (b - a).scale(clamp((s - self.along.get(lo)) / span, 0, 1));
+    // Turning steadily between its points rather than at them.
+    Vec3 before = lo > 0 ? self.points.get(lo - 1) : a;
+    Vec3 after = hi + 1 < self.points.len() ? self.points.get(hi + 1) : b;
+    f32 t = clamp((s - self.along.get(lo)) / span, 0, 1);
+    Vec3 way = (b - before).normalize().scale(1 - t) + (after - a).normalize().scale(t);
+    *facing = way.length() > 0.0001 ? way.normalize() : (b - a).normalize();
+  }
+
+  pub free() {
+    self.points.free();
+    self.along.free();
+  }
+}
+
+// The road network of `lanes`, which it keeps: cars drive each to its end
+// and on along one that leaves the crossing there, taking turns through
+// those three or more ways meet at.
+pub fun road_net_laid(Vec<RoadLane> lanes) RoadNet {
+  Vec<RoadStreet> none;
+  none.init(0);
+  defer none.free();
+  RoadNet n = road_net_of(&none, &none, false, 1);
+  n.laid.free();
+  n.laid = lanes;
+  ret n;
 }
 
 // A street of a road network: where its middle runs, half the width of
@@ -96,6 +177,7 @@ pub fun road_net(CityPlan* plan, num seed) RoadNet {
 // `lights`, else stops.
 pub fun road_net_of(Vec<RoadStreet>* across, Vec<RoadStreet>* along, flag lights, num seed) RoadNet {
   RoadNet n;
+  n.laid.init(0);
   n.lights = lights;
   n.xs.init(across.len());
   n.x_half.init(across.len());
@@ -218,9 +300,68 @@ impl RoadNet {
     ret -1;
   }
 
+  // How many lanes there are numbers for, some of which a grid may lack.
+  pub lanes() num {
+    ret self.laid.len() > 0 ? self.laid.len() : self.nx * self.nz * 4;
+  }
+
+  // The crossing lane `lane` leaves, and the one it reaches.
+  pub leaves(num lane) num {
+    ret self.laid.len() > 0 ? self.laid.get_ptr(lane).from : lane / 4;
+  }
+
+  pub reaches(num lane) num {
+    ret self.laid.len() > 0 ? self.laid.get_ptr(lane).to : self.next(lane / 4, lane % 4);
+  }
+
+  // How long lane `lane` is.
+  pub lane_length(num lane) f32 {
+    if self.laid.len() > 0 {
+      ret self.laid.get_ptr(lane).length();
+    }
+    Vec3 a = vec3_splat(0);
+    Vec3 b = vec3_splat(0);
+    ret self.lane_ends(lane, &a, &b);
+  }
+
+  // The point `s` metres along lane `lane`, and the way it heads there.
+  pub lane_at(num lane, f32 s, Vec3* at, Vec3* facing) {
+    if self.laid.len() > 0 {
+      self.laid.get_ptr(lane).at(s, at, facing);
+      ret;
+    }
+    Vec3 a = vec3_splat(0);
+    Vec3 b = vec3_splat(0);
+    f32 len = self.lane_ends(lane, &a, &b);
+    *at = a + (b - a).scale(clamp(s / len, 0, 1));
+    *facing = heading(lane % 4);
+  }
+
+  // How green the signal at the end of lane `lane` is at `seconds`, as
+  // `light` has it.
+  pub green(num lane, f32 seconds) num {
+    if self.laid.len() > 0 {
+      ret 2;
+    }
+    num d = lane % 4;
+    ret self.light(self.reaches(lane), d == 0 || d == 2, seconds);
+  }
+
   // Whether traffic both along x and along z passes crossing `node`, so
-  // the two have to take turns through it.
+  // the two have to take turns through it; for lanes laid along curves,
+  // whether three or more come into it.
   pub meeting(num node) flag {
+    if self.laid.len() > 0 {
+      num into = 0;
+      num i = 0;
+      for i < self.laid.len() {
+        if self.laid.get_ptr(i).to == node {
+          into += 1;
+        }
+        i += 1;
+      }
+      ret into > 2;
+    }
     flag by_x = self.next(node, 0) >= 0 || self.next(node, 2) >= 0;
     flag by_z = self.next(node, 1) >= 0 || self.next(node, 3) >= 0;
     ret by_x && by_z;
@@ -246,11 +387,20 @@ impl RoadNet {
 
   // Whether lane `lane` exists: there's a crossing at its far end.
   pub has_lane(num lane) flag {
+    if self.laid.len() > 0 {
+      ret lane >= 0 && lane < self.laid.len();
+    }
     ret self.next(lane / 4, lane % 4) >= 0;
   }
 
   // Where lane `lane` starts and ends, and its length.
   pub lane_ends(num lane, Vec3* start, Vec3* end) f32 {
+    if self.laid.len() > 0 {
+      RoadLane* l = self.laid.get_ptr(lane);
+      *start = l.points.get(0);
+      *end = l.points.get(l.points.len() - 1);
+      ret l.length();
+    }
     num from = lane / 4;
     num d = lane % 4;
     num to = self.next(from, d);
@@ -299,6 +449,10 @@ impl RoadNet {
     self.z_from.free();
     self.z_to.free();
     self.offsets.free();
+    for l : self.laid {
+      l.free();
+    }
+    self.laid.free();
   }
 }
 
@@ -378,7 +532,7 @@ pub fun traffic_of(RoadNet net, num count, num seed) Traffic {
   t.seconds = 0;
   t.steps = 0;
   t.cars.init(max(count, 1));
-  num lanes = t.net.nx * t.net.nz * 4;
+  num lanes = t.net.lanes();
   t.first.init(lanes + 1);
   t.order.init(max(count, 1));
   t.turning.init(16);
@@ -389,9 +543,7 @@ pub fun traffic_of(RoadNet net, num count, num seed) Traffic {
     if !t.net.has_lane(lane) {
       continue;
     }
-    Vec3 a = vec3_splat(0);
-    Vec3 b = vec3_splat(0);
-    f32 len = t.net.lane_ends(lane, &a, &b);
+    f32 len = t.net.lane_length(lane);
     // A slot every 12 metres, taken by one car at most.
     num slots = (len / 12) as num;
     if slots < 1 {
@@ -430,6 +582,9 @@ impl Traffic {
   // The lane to take after `lane`: straight on most often, else left or
   // right, never back the way it came.
   choose(num lane) num {
+    if self.net.laid.len() > 0 {
+      ret self.choose_laid(lane);
+    }
     num at = self.net.next(lane / 4, lane % 4);
     num d = lane % 4;
     num roll = self.rng.range(0, 99) as num;
@@ -445,6 +600,54 @@ impl Traffic {
     ret at * 4 + (d + 2) % 4;
   }
 
+  // The same among lanes laid along curves: the straightest on as often,
+  // else any other.
+  choose_laid(num lane) num {
+    num node = self.net.reaches(lane);
+    Vec3 at = vec3_splat(0);
+    Vec3 going = vec3_splat(0);
+    self.net.lane_at(lane, self.net.lane_length(lane), &at, &going);
+    num ways = 0;
+    num straight = -1;
+    num back = -1;
+    f32 best = -2;
+    num i = 0;
+    for i < self.net.laid.len() {
+      if self.net.leaves(i) == node {
+        if self.net.reaches(i) == self.net.leaves(lane) {
+          back = i;
+        } else {
+          Vec3 out = vec3_splat(0);
+          self.net.lane_at(i, 0, &at, &out);
+          ways += 1;
+          if out.dot(going) > best {
+            best = out.dot(going);
+            straight = i;
+          }
+        }
+      }
+      i += 1;
+    }
+    if ways == 0 {
+      ret back;
+    }
+    if ways == 1 || (self.rng.range(0, 99) as num) < 60 {
+      ret straight;
+    }
+    num pick = self.rng.range(0, ways - 1) as num;
+    i = 0;
+    for i < self.net.laid.len() {
+      if self.net.leaves(i) == node && self.net.reaches(i) != self.net.leaves(lane) {
+        if pick == 0 {
+          ret i;
+        }
+        pick -= 1;
+      }
+      i += 1;
+    }
+    ret straight;
+  }
+
   // The curve a car turns along from `from` into `to`: its ends, its
   // control point where the two lanes' lines meet, and its length.
   turn(num from, num to, Vec3* a, Vec3* c, Vec3* b) f32 {
@@ -452,6 +655,29 @@ impl Traffic {
     _ = self.net.lane_ends(from, &s, a);
     Vec3 e = vec3_splat(0);
     _ = self.net.lane_ends(to, b, &e);
+    if self.net.laid.len() > 0 {
+      // Out along the way it came in and into the way it goes, bent where
+      // the two lines meet; between lanes near enough in line, straight.
+      Vec3 at = vec3_splat(0);
+      Vec3 din = vec3_splat(0);
+      Vec3 dout = vec3_splat(0);
+      self.net.lane_at(from, self.net.lane_length(from), &at, &din);
+      self.net.lane_at(to, 0, &at, &dout);
+      Vec3 gap = *b - *a;
+      *c = (*a + *b).scale(0.5);
+      f32 cross = din.x() * dout.z() - din.z() * dout.x();
+      if self.net.reaches(to) == self.net.leaves(from) {
+        // Back the way it came: swung out round the road's end.
+        *c = *c + din.scale(gap.length() * 1.2);
+      } elif abs(cross) > 0.05 {
+        f32 t = (gap.x() * dout.z() - gap.z() * dout.x()) / cross;
+        f32 u = (gap.x() * din.z() - gap.z() * din.x()) / cross;
+        if t > 0 && u < 0 {
+          *c = vec3(a.x() + din.x() * t, c.y(), a.z() + din.z() * t);
+        }
+      }
+      ret max((*c - *a).length() + (*b - *c).length(), 0.1);
+    }
     num din = from % 4;
     num dout = to % 4;
     if din == dout {
@@ -480,14 +706,14 @@ impl Traffic {
       f32 t = clamp(c.ts / len, 0, 1);
       *at = curve(a, m, b, t);
       Vec3 ahead = curve(a, m, b, min(t + 0.05, 1)) - curve(a, m, b, max(t - 0.05, 0));
-      *facing = ahead.length() > 0.0001 ? ahead.normalize() : heading(c.next % 4);
+      *facing = ahead.normalize();
+      if ahead.length() < 0.0001 {
+        Vec3 spot = vec3_splat(0);
+        self.net.lane_at(c.next, 0, &spot, facing);
+      }
       ret;
     }
-    Vec3 a = vec3_splat(0);
-    Vec3 b = vec3_splat(0);
-    f32 len = self.net.lane_ends(c.lane, &a, &b);
-    *at = a + (b - a).scale(clamp(c.s / len, 0, 1));
-    *facing = heading(c.lane % 4);
+    self.net.lane_at(c.lane, c.s, at, facing);
   }
 
   // Sorts the cars by lane and distance along it, a turning car past its
@@ -512,7 +738,7 @@ impl Traffic {
       f32 sb = cb.turning ? 1000000 + cb.ts : cb.s;
       ret sa < sb ? -1 : (sa > sb ? 1 : 0);
     });
-    num lanes = self.net.nx * self.net.nz * 4;
+    num lanes = self.net.lanes();
     self.first.clear();
     num k = 0;
     for k <= lanes {
@@ -540,9 +766,7 @@ impl Traffic {
   // stop line, or an obstacle in its way.
   leader(num k, Vec<Obstacle>* obstacles, f32* gap, f32* closing) {
     Car* c = self.cars.get_ptr(self.order.get(k));
-    Vec3 a = vec3_splat(0);
-    Vec3 b = vec3_splat(0);
-    f32 len = self.net.lane_ends(c.lane, &a, &b);
+    f32 len = self.net.lane_length(c.lane);
     f32 here = c.turning ? len + c.ts : c.s;
     *gap = 1000000;
     *closing = 0;
@@ -595,9 +819,7 @@ impl Traffic {
       }
     }
     if !c.turning {
-      num node = self.net.next(c.lane / 4, c.lane % 4);
-      num d = c.lane % 4;
-      num light = self.net.light(node, d == 0 || d == 2, self.seconds);
+      num light = self.net.green(c.lane, self.seconds);
       f32 to_line = len - c.s - 0.5;
       // Amber is a red the car can still stop for.
       flag stops = light == 0 || light == 1 && to_line > c.v * c.v / (2 * IDM_BRAKE);
@@ -640,13 +862,13 @@ impl Traffic {
       ret false;
     }
     Car* c = self.cars.get_ptr(id);
-    num node = self.net.next(c.lane / 4, c.lane % 4);
+    num node = self.net.reaches(c.lane);
     if !self.net.meeting(node) {
       ret false;
     }
     for other : self.turning {
       Car* o = self.cars.get_ptr(other);
-      if other != id && self.net.next(o.lane / 4, o.lane % 4) == node {
+      if other != id && self.net.reaches(o.lane) == node {
         ret true;
       }
     }
@@ -702,9 +924,7 @@ impl Traffic {
       c.v = clamp(c.v + accel * h, 0, c.v0 * 1.1);
       f32 moved = c.v * h;
       if !c.turning {
-        Vec3 a = vec3_splat(0);
-        Vec3 b = vec3_splat(0);
-        f32 len = self.net.lane_ends(c.lane, &a, &b);
+        f32 len = self.net.lane_length(c.lane);
         c.s += moved;
         if c.s >= len && self.held_at_stop(id) {
           // Another car's turning through the stop: it waits at the line.
@@ -938,6 +1158,94 @@ test "on a town's streets, cars take turns through each stop, turn back at a str
   }
   assert back > 0, "expected cars to turn back at the street's ends";
   assert closest > 2.5, "expected cars never to meet";
+  for d : driven {
+    assert d > 300, "expected every car to keep driving";
+  }
+}
+
+test "cars drive lanes laid along curves, one through a junction at a time, and never leave them" {
+  // A ring road with a road across it: two junctions three ways each.
+  Vec<RoadLane> lanes;
+  lanes.init(6);
+  Vec<Vec3> pts;
+  pts.init(64);
+  defer pts.free();
+  // Each half of the ring both ways, then the road across, on the right.
+  num half = 0;
+  for half < 2 {
+    for way : [0, 1] {
+      pts.clear();
+      f32 r = way == 0 ? 61.7 : 58.3;
+      num i = 2;
+      for i <= 38 {
+        f32 a = ((half as f32) + (i as f32) / 40) * (PI as f32);
+        pts.push(vec3(cos_f32(a) * r, 0.1 * r * cos_f32(a) / 60, sin_f32(a) * r));
+        i += 1;
+      }
+      if way == 0 {
+        num k = 0;
+        for k < pts.len() / 2 {
+          Vec3 was = pts.get(k);
+          pts.set(k, pts.get(pts.len() - 1 - k));
+          pts.set(pts.len() - 1 - k, was);
+          k += 1;
+        }
+      }
+      num from = way == 0 ? 1 - half : half;
+      lanes.push(road_lane(from, 1 - from, &pts));
+    }
+    half += 1;
+  }
+  for way : [1.0, -1.0] {
+    pts.clear();
+    pts.push(vec3(50 * (way as f32), 0, -1.7 * (way as f32)));
+    pts.push(vec3(0, 0, -1.7 * (way as f32)));
+    pts.push(vec3(-50 * (way as f32), 0, -1.7 * (way as f32)));
+    lanes.push(road_lane(way > 0 ? 0 : 1, way > 0 ? 1 : 0, &pts));
+  }
+  Traffic t = traffic_of(road_net_laid(lanes), 8, 5);
+  defer t.free();
+  assert t.cars.len() == 8 && t.net.meeting(0) && t.net.meeting(1), "expected eight cars and two junctions";
+  Vec<Vec3> viewers;
+  viewers.init(1);
+  defer viewers.free();
+  viewers.push(vec3(0, 0, 0));
+  Vec<Obstacle> none;
+  none.init(0);
+  defer none.free();
+  Vec<Vec3> was;
+  was.init(8);
+  defer was.free();
+  was.resize(8, vec3_splat(0));
+  Vec<f32> driven;
+  driven.init(8);
+  defer driven.free();
+  driven.resize(8, 0);
+  num step = 0;
+  for step < 60 * 120 {
+    t.step(1.0 / 60, &viewers, &none);
+    num i = 0;
+    for i < 8 {
+      Vec3 p = vec3_splat(0);
+      Vec3 f = vec3_splat(0);
+      t.pose(t.cars.get_ptr(i), &p, &f);
+      f32 off_ring = abs(sqrt_f32(p.x() * p.x() + p.z() * p.z()) - 60);
+      assert off_ring < 3 || abs(p.z()) < 9, "expected it on the ring or the road across";
+      if step > 0 {
+        f32 moved = (p - was.get(i)).length();
+        assert moved < 0.6, "expected no car to jump";
+        driven.set(i, driven.get(i) + moved);
+      }
+      was.set(i, p);
+      num j = 0;
+      for j < i {
+        assert (was.get(j) - p).length() > 2.2, "expected cars never to meet";
+        j += 1;
+      }
+      i += 1;
+    }
+    step += 1;
+  }
   for d : driven {
     assert d > 300, "expected every car to keep driving";
   }
