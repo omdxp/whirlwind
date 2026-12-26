@@ -219,13 +219,11 @@ pub compound GpuVirtualMesh {
   num blas;
 }
 
-// How many of `mesh`'s clusters can be passed over when none placed by
-// `scale` is drawn unless its parent's error covers more than
-// `threshold` at `per_unit` (pixels or texels a unit): the clusters come
-// in order of their parents' errors, so those fine enough by then come
-// first, and are found by halving.
-fun clusters_to_skip(GpuVirtualMesh* mesh, f32 scale, f32 per_unit, f32 threshold) num {
-  f32 enough = threshold / max(scale * per_unit, 1e-12);
+// How many of `mesh`'s clusters can be passed over when none is drawn
+// whose parent's error is within `enough` (see `error_enough`): the
+// clusters come in order of their parents' errors, so those fine enough
+// by then come first, and are found by halving.
+fun clusters_to_skip(GpuVirtualMesh* mesh, f32 enough) num {
   num lo = 0;
   num hi = mesh.cluster_count;
   for lo < hi {
@@ -636,6 +634,7 @@ pub fun gpu_virtual_geometry_new(
   g.shared.done.init(16);
   g.shared.pending = job_counter();
   g.residency = residency_new(g.corner_room * 4 + g.vertex_room * VERTEX_BYTES);
+  g.residency.fills = true;
   g.to_corners.init(64);
   g.to_vertices.init(64);
   g.to_table.init(64);
@@ -942,6 +941,17 @@ impl GpuVirtualGeometry {
       };
       i += 1;
     }
+    // How far off what's drawn in place of each page is: its parents'
+    // error.
+    Vec<f32> missing;
+    missing.init(page_count);
+    defer missing.free();
+    missing.resize(page_count, 0);
+    for k : source.clusters {
+      if k.parent_error < NO_PARENT {
+        missing.set(k.page, max(missing.get(k.page), k.parent_error));
+      }
+    }
     Vec<num> parents;
     parents.init(4);
     defer parents.free();
@@ -965,6 +975,7 @@ impl GpuVirtualGeometry {
         parents.push(out.first_page + q);
       }
       self.residency.add(out.first_page + p, &parents, info.bytes(), p == source.root_page());
+      self.residency.weigh(out.first_page + p, missing.get(p));
       p += 1;
     }
     str up = self.ctx.upload_into(
@@ -1399,16 +1410,14 @@ impl GpuVirtualGeometry {
       }
       // Seen from as near as any of the copy's parents' spheres reach,
       // a cluster whose parent is fine enough even there is never drawn.
-      f32 nearest = max((q.center - eye).length() - q.mesh.reach * q.scale, 1e-4);
+      f32 nearest = (q.center - eye).length() - q.mesh.reach * q.scale;
       // A copy out of a view is passed over whole there.
       num[4] skip;
       skip[0] = count;
       if camera_view.sees_sphere(q.center, q.radius) {
         skip[0] = clusters_to_skip(
           q.mesh,
-          q.scale,
-          pixels_per_unit / nearest,
-          self.threshold / q.detail
+          error_enough(nearest, q.scale, pixels_per_unit, self.threshold / q.detail)
         );
       }
       k = 0;
@@ -1417,9 +1426,7 @@ impl GpuVirtualGeometry {
         if (redraw & (1 << k)) != 0 && cascade_views[k].sees_sphere(q.center, q.radius) {
           skip[k + 1] = clusters_to_skip(
             q.mesh,
-            q.scale,
-            texels[k],
-            self.shadow_threshold / q.detail
+            error_enough(1, q.scale, texels[k], self.shadow_threshold / q.detail)
           );
         }
         k += 1;

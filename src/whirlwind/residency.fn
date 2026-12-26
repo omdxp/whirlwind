@@ -21,6 +21,8 @@ pub compound PageState {
   num loaded_children;
   // What it costs loaded, in whatever unit the budget is in.
   num cost;
+  // How much is missing without it: those missing most load first.
+  f32 missing;
   flag loaded;
   // Started loading, its data not here yet.
   flag loading;
@@ -35,6 +37,10 @@ pub compound Residency {
   Vec<PageState> pages;
   num budget;
   num used;
+  // Whether pages nobody wants yet are loaded too, those missing most
+  // first, while more than a quarter of the budget would stay free: so
+  // what comes into view is mostly there already.
+  flag fills;
 }
 
 pub fun residency_new(num budget) Residency {
@@ -42,6 +48,7 @@ pub fun residency_new(num budget) Residency {
   r.pages.init(64);
   r.budget = budget;
   r.used = 0;
+  r.fills = false;
   ret r;
 }
 
@@ -63,12 +70,19 @@ impl Residency {
     }
     p.loaded_children = 0;
     p.cost = cost;
+    p.missing = 0;
     p.loaded = false;
     p.loading = false;
     p.pinned = pinned;
     p.removed = false;
     p.last_used = -1000;
     p.last_wanted = -1000;
+  }
+
+  // Says how much is missing while page `id` isn't loaded, such as how far
+  // off what's drawn in its place is.
+  pub weigh(num id, f32 missing) {
+    self.pages.get_ptr(id).missing = missing;
   }
 
   // Forgets page `id`; a loaded one is reported in `evicted` so its data
@@ -160,38 +174,69 @@ impl Residency {
     ret best;
   }
 
+  // Whether `cost` more would leave a quarter of the budget free.
+  spare(num cost) flag {
+    ret self.used + cost <= self.budget / 4 * 3;
+  }
+
   // Decides this frame's changes: pinned pages and those wanted lately
-  // are loaded, at most `max_loads` of them, parents before children,
+  // are loaded, at most `max_loads` of them, parents before children and
+  // those missing most before the rest,
   // pages unused the longest evicted to keep within the budget. Appends
   // what to load to `loads` and what to drop to `evictions`.
   pub plan(num frame, num max_loads, Vec<num>* loads, Vec<num>* evictions) {
-    // Pinned first, then by how recently wanted.
-    num pass = 0;
-    for pass < 2 {
-      num i = 0;
-      for i < self.pages.len() && loads.len() < max_loads {
-        PageState p = self.pages.get(i);
-        flag candidate = !p.removed && !p.loaded && !p.loading &&
-          (pass == 0 ? p.pinned : frame - p.last_wanted <= RECENT_FRAMES);
-        if candidate && self.parents_loaded(i) {
-          flag room = true;
-          for self.used + p.cost > self.budget {
-            num v = self.victim(frame);
-            if v < 0 {
-              room = false;
-              break;
-            }
-            self.unload(v);
-            evictions.push(v);
-          }
-          if room {
-            self.load(i);
-            loads.push(i);
-          }
-        }
-        i += 1;
+    Vec<num> due;
+    due.init(16);
+    defer due.free();
+    num i = 0;
+    for i < self.pages.len() {
+      PageState* p = self.pages.get_ptr(i);
+      if !p.removed && !p.loaded && !p.loading &&
+        (p.pinned || frame - p.last_wanted <= RECENT_FRAMES || (self.fills && self.spare(p.cost))) &&
+        self.parents_loaded(i) {
+        due.push(i);
       }
-      pass += 1;
+      i += 1;
+    }
+    // Pinned first, then those wanted, then those missing most.
+    PageState* all = self.pages.data;
+    due.sort_by(fun(num a, num b) num {
+      if all[a].pinned != all[b].pinned {
+        ret all[a].pinned ? -1 : 1;
+      }
+      flag wa = frame - all[a].last_wanted <= RECENT_FRAMES;
+      flag wb = frame - all[b].last_wanted <= RECENT_FRAMES;
+      if wa != wb {
+        ret wa ? -1 : 1;
+      }
+      f32 ma = all[a].missing;
+      f32 mb = all[b].missing;
+      ret ma > mb ? -1 : (ma < mb ? 1 : a - b);
+    });
+    for id : due {
+      if loads.len() >= max_loads {
+        break;
+      }
+      PageState* page = self.pages.get_ptr(id);
+      num cost = page.cost;
+      flag room = true;
+      if !page.pinned && frame - page.last_wanted > RECENT_FRAMES && !self.spare(cost) {
+        // Nobody wants it and nobody misses the room yet: left free.
+        break;
+      }
+      for self.used + cost > self.budget {
+        num v = self.victim(frame);
+        if v < 0 {
+          room = false;
+          break;
+        }
+        self.unload(v);
+        evictions.push(v);
+      }
+      if room {
+        self.load(id);
+        loads.push(id);
+      }
     }
   }
 
@@ -325,4 +370,59 @@ test "nothing used lately is evicted, so a full budget waits instead" {
   loads.clear();
   r.plan(5, 8, &loads, &gone);
   assert gone.len() == 0 && loads.len() == 0, "expected nothing changed while page 1 is in use";
+}
+
+test "of the pages wanted, the one missing most loads first" {
+  Residency r = residency_new(100);
+  defer r.free();
+  chain(&r);
+  Vec<num> under_root;
+  under_root.init(1);
+  defer under_root.free();
+  under_root.push(0);
+  r.add(3, &under_root, 10, false);
+  r.weigh(1, 0.5);
+  r.weigh(3, 20);
+  Vec<num> loads;
+  loads.init(4);
+  defer loads.free();
+  Vec<num> gone;
+  gone.init(4);
+  defer gone.free();
+  r.plan(1, 1, &loads, &gone);
+  arrive_all(&r, &loads);
+  loads.clear();
+  r.wanted(1, 2);
+  r.wanted(3, 2);
+  r.plan(2, 1, &loads, &gone);
+  assert loads.len() == 1 && loads.get(0) == 3, "expected the page missing most, though it's later";
+}
+
+test "with room to spare, pages nobody wants yet load after those wanted, and stop short of the budget" {
+  Residency r = residency_new(40);
+  defer r.free();
+  r.fills = true;
+  chain(&r);
+  Vec<num> under_root;
+  under_root.init(1);
+  defer under_root.free();
+  under_root.push(0);
+  r.add(3, &under_root, 10, false);
+  r.weigh(3, 5);
+  Vec<num> loads;
+  loads.init(4);
+  defer loads.free();
+  Vec<num> gone;
+  gone.init(4);
+  defer gone.free();
+  r.plan(1, 8, &loads, &gone);
+  arrive_all(&r, &loads);
+  loads.clear();
+  r.wanted(1, 2);
+  r.plan(2, 8, &loads, &gone);
+  assert loads.len() == 2 && loads.get(0) == 1 && loads.get(1) == 3, "expected the wanted page, then another";
+  arrive_all(&r, &loads);
+  loads.clear();
+  r.plan(9, 8, &loads, &gone);
+  assert loads.len() == 0 && gone.len() == 0, "expected the last quarter left free";
 }
