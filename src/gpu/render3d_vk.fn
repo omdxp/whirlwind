@@ -29,6 +29,7 @@ use ..whirlwind.vmath;
 use ..whirlwind.mesh;
 use ..whirlwind.model;
 use ..whirlwind.image;
+use ..whirlwind.jobs;
 use ..whirlwind.shadow;
 use ..whirlwind.frustum;
 use ..whirlwind.scene3d;
@@ -41,6 +42,7 @@ use std.c.mem;
 use std.c.string;
 use std.result;
 use std.vec;
+use std.sys;
 
 // Drops of rain drawn when it pours.
 const num MAX_RAIN_DROPS = 24000;
@@ -62,6 +64,8 @@ pub const f32 SUN_ANGULAR_RADIUS = 0.004654;
 
 // Point lights a frame can have.
 pub const num MAX_LIGHTS = 1024;
+// The most threads decoding a model's images beside the one uploading it.
+const num IMAGE_DECODERS = 15;
 // Added to a copy's `params.w` when it moved since last frame, above its
 // cutoff and whether it has a normal texture.
 const f32 MOVED_FLAG = 1024.0;
@@ -383,6 +387,12 @@ compound DrawRun {
   flag masked;
 }
 
+// One of a model's images as pixels, when it could be read.
+compound DecodedImage {
+  Image pixels;
+  flag ok;
+}
+
 pub compound Render3D {
   VkContext* ctx;
   // The acceleration structures shadows are traced through, nil where the
@@ -543,6 +553,8 @@ pub compound Render3D {
   flag told_unlayered;
   // The clouds over what's drawn, from above their base.
   GpuPipeline clouds_over_pipe;
+  // Decodes models' images, once one with any is uploaded.
+  JobSystem* decoders;
   u64 shadow_sampler;
   // The shadow maps each frame slot's descriptor set samples: the one
   // drawn every frame, and the one kept.
@@ -1814,6 +1826,7 @@ impl Render3D {
     GpuModel* g,
     Vec<num>* uploaded,
     Vec<f32>* means,
+    Vec<DecodedImage>* decoded,
     num index,
     u32 format,
     u64 fallback
@@ -1826,13 +1839,10 @@ impl Render3D {
     if uploaded.get(slot) >= 0 {
       ret g.images.get(uploaded.get(slot)).view;
     }
-    ModelImage img = m.images.get(index);
-    let decoded = img.decode();
-    if decoded.is_err() {
+    if !decoded.get(index).ok {
       ret fallback;
     }
-    Image pixels = decoded.unwrap();
-    defer pixels.free();
+    Image pixels = decoded.get(index).pixels;
     if pixels.width * pixels.height > 0 {
       // Every seventh pixel is plenty for a mean.
       flag srgb = format == VK_FORMAT_R8G8B8A8_SRGB;
@@ -1871,6 +1881,39 @@ impl Render3D {
     ret made.unwrap().view;
   }
 
+  // Model `m`'s images decoded, on every core at once: a model may read
+  // dozens, each a good part of the time it takes to load.
+  decode_images(Model* m) Vec<DecodedImage> {
+    Vec<DecodedImage> out;
+    out.init(m.images.len());
+    for k : m.images {
+      _ = k;
+      out.push(DecodedImage{ok = false});
+    }
+    if m.images.len() == 0 {
+      ret out;
+    }
+    if self.decoders == nil {
+      self.decoders = job_system_new(clamp(cpu_count() - 1, 0, IMAGE_DECODERS));
+    }
+    ModelImage* images = m.images.data;
+    DecodedImage* into = out.data;
+    let decode = fun(num start, num end) {
+      num i = start;
+      for i < end {
+        let read = images[i].decode();
+        if read.is_ok() {
+          into[i].pixels = read.unwrap();
+          into[i].ok = true;
+        }
+        i += 1;
+      }
+    };
+    self.decoders.parallel_for(out.len(), 1, decode);
+    decode.free();
+    ret out;
+  }
+
   // Uploads model `m`: its meshes, the images its materials read, and its
   // materials. An image that can't be decoded reads as untextured.
   upload_gpu_model(Model* m) Result<GpuModel*, str> {
@@ -1901,6 +1944,16 @@ impl Render3D {
       uploaded.push(-1);
       i += 1;
     }
+    Vec<DecodedImage> decoded = self.decode_images(m);
+    defer {
+      for d : decoded {
+        if d.ok {
+          Image pixels = d.pixels;
+          pixels.free();
+        }
+      }
+      decoded.free();
+    }
     for mat : m.materials {
       ModelMaterial mm = mat;
       u64 base = self.image_view(
@@ -1908,6 +1961,7 @@ impl Render3D {
         g,
         &uploaded,
         &means,
+        &decoded,
         mm.base_texture,
         VK_FORMAT_R8G8B8A8_SRGB,
         self.white.view
@@ -1917,6 +1971,7 @@ impl Render3D {
         g,
         &uploaded,
         &means,
+        &decoded,
         mm.metal_rough_texture,
         VK_FORMAT_R8G8B8A8_UNORM,
         self.white.view
@@ -1926,6 +1981,7 @@ impl Render3D {
         g,
         &uploaded,
         &means,
+        &decoded,
         mm.normal_texture,
         VK_FORMAT_R8G8B8A8_UNORM,
         self.flat.view
@@ -1935,6 +1991,7 @@ impl Render3D {
         g,
         &uploaded,
         &means,
+        &decoded,
         mm.emissive_texture,
         VK_FORMAT_R8G8B8A8_SRGB,
         self.white.view
@@ -1944,6 +2001,7 @@ impl Render3D {
         g,
         &uploaded,
         &means,
+        &decoded,
         mm.sheen_texture,
         VK_FORMAT_R8G8B8A8_SRGB,
         self.white.view
@@ -4029,6 +4087,10 @@ impl Render3D {
     }
     if self.shadow_masked_pipe.pipeline != 0 {
       self.shadow_masked_pipe.free(c);
+    }
+    if self.decoders != nil {
+      self.decoders.free();
+      self.decoders = nil;
     }
     if self.clouds_over_pipe.pipeline != 0 {
       self.clouds_over_pipe.free(c);
