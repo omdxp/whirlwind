@@ -190,7 +190,11 @@ vec4 clouds_along(
   // In the layer, or about to enter it, steps start a metre or so apart
   // and stretch out cubically, so the cloud right round the eye is seen in
   // the detail it's flown through in, the distant in coarse strides.
+#ifdef CLOUDS_FAR_ONLY
+  bool close = false;
+#else
   bool close = t0 < 0.4;
+#endif
   if (close) {
     t1 = min(t1, t0 + 30.0);
   }
@@ -212,7 +216,11 @@ vec4 clouds_along(
     }
     vec3 at = origin + dir * t;
     vec3 p = vec3(at.x + shift.x, length(at) - GROUND_KM, at.z + shift.y);
+#ifdef CLOUDS_FAR_ONLY
+    float density = cloud_density(p, coverage, true);
+#else
     float density = cloud_density_near(p, coverage, t);
+#endif
     if (density > 0.0) {
       float depth = cloud_sun_depth(p, sun, coverage);
       float sunlit = cloud_sunlit(depth, turn);
