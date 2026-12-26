@@ -100,6 +100,13 @@ def land_kind(x, y):
         return "bank"
     if x > FOREST_X + 20 * noise.noise(Vector((x / 40.0, y / 40.0, 5.0))):
         return "forest"
+    # Grass in patches: lusher in the hollows, drier on the rises, a
+    # meadow's mix between, so from above it isn't one wash of green.
+    n = noise.noise(Vector((x / 160.0, y / 160.0, 9.0))) + 0.5 * noise.noise(Vector((x / 45.0, y / 45.0, 3.0)))
+    if n > 0.35:
+        return "dry"
+    if n < -0.3:
+        return "lush"
     return "grass"
 
 
@@ -314,20 +321,28 @@ def scatter(layout, rng):
     trees = "assets/models/valley/trees/%s.glb"
     placed = []
 
+    # Trees placed so far by 6 m cell, so a spot's neighbours are found
+    # without looking at every tree.
+    cells = {}
+
     def free(x, y, gap):
-        for (px, py, pg) in placed:
-            if (px - x) ** 2 + (py - y) ** 2 < (gap + pg) ** 2:
-                return False
+        cx, cy = int(x // 6), int(y // 6)
+        for i in (cx - 1, cx, cx + 1):
+            for j in (cy - 1, cy, cy + 1):
+                for (px, py, pg) in cells.get((i, j), ()):
+                    if (px - x) ** 2 + (py - y) ** 2 < (gap + pg) ** 2:
+                        return False
         return True
 
     tries = 0
-    while len(placed) < 520 and tries < 20000:
+    while len(placed) < 2600 and tries < 80000:
         tries += 1
         x = rng.uniform(FOREST_X + 6, 560)
         y = rng.uniform(-420, 420)
-        if abs(y - track_middle(x)) < 6 or not free(x, y, 3.2):
+        if abs(y - track_middle(x)) < 6 or not free(x, y, 2.6):
             continue
-        placed.append((x, y, 3.2))
+        placed.append((x, y, 2.6))
+        cells.setdefault((int(x // 6), int(y // 6)), []).append((x, y, 2.6))
         kind = rng.random()
         if kind < 0.9:
             # Scanned pines, their needles real geometry, drawn through
@@ -399,7 +414,9 @@ def main():
     common.reset()
     build_land({
         "grass": sm("grass", "Grass004", roughness=0.92, matte=True),
-        "forest": sm("forest_floor", "Ground078", roughness=0.95, matte=True),
+        "forest": sm("forest_floor", "Ground078", base=(0.42, 0.44, 0.34, 1), roughness=0.95, matte=True),
+        "dry": sm("grass_dry", "Grass004", base=(0.92, 0.85, 0.6, 1), roughness=0.95, matte=True),
+        "lush": sm("grass_lush", "Grass004", base=(0.7, 0.85, 0.62, 1), roughness=0.92, matte=True),
         "bank": sm("river_bank", "Ground106", roughness=0.9, matte=True),
         "bed": sm("river_bed", "Gravel036L", roughness=0.75, matte=True),
     }, out_dir)
