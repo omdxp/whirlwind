@@ -67,6 +67,7 @@ def import_kit(name):
 
 class Kit:
     def __init__(self, name, ground, upper, floors, cornice, crown, plaster_word):
+        self.name = name
         self.pieces = import_kit(name)
         self.ground = ground
         self.upper = upper
@@ -241,6 +242,14 @@ def building(kit, place, body, rng, x0, columns, side, front=FRONT):
     ROOF["units"].append(((x0 + width * rng.uniform(0.3, 0.7), (ya + yb) / 2 + side * rng.uniform(-2, 2), top),
                           rng.uniform(0, 360)))
     back(body, own, x0, columns, floors, yb if side > 0 else ya, side)
+    # Fire escapes down the back of anything three floors or more, and
+    # down the front of some apartment houses, as the law has them.
+    if floors >= 3 and columns >= 2:
+        c = own.randrange(columns - 1)
+        fire_escape(body, own, x0 + (c + 1) * MODULE, yb if side > 0 else ya, side, floors)
+        if "apartments" in kit.name and own.random() < 0.35:
+            c = own.randrange(columns - 1)
+            fire_escape(body, own, x0 + (c + 1) * MODULE, y - side * 0.3, -side, floors)
     roof_details(body, own, x0, width, ya, yb, top)
     return width, floors
 
@@ -264,6 +273,68 @@ def back(body, own, x0, columns, floors, face, out):
             box(body, (cx - half - 0.08, sa, z0 - 0.09), (cx + half + 0.08, sb, z0), ROOF["coping"], 1.0)
             la, lb = sorted((face, face + out * 0.05))
             box(body, (cx - half - 0.06, la, z1), (cx + half + 0.06, lb, z1 + 0.14), ROOF["coping"], 1.0)
+
+
+def fire_escape(body, own, mid, face, out, floors):
+    """A fire escape on the wall at y = `face`, `out` the way it stands
+    off it, centred on x = `mid`: a grated landing at every floor above
+    the street, iron rails round it, stairs from each down to the next
+    turning back on themselves, and a drop ladder hung under the lowest,
+    out of reach from the pavement."""
+    iron = ROOF["iron"]
+    xa, xb = mid - 2.6, mid + 2.6
+    deep = 1.15
+
+    def span(a, b):
+        return min(a, b), max(a, b)
+    for f in range(1, floors):
+        z = LIFT + f * MODULE + 0.7
+        ya, yb = span(face, face + out * deep)
+        # The grating, its rim, and brackets back into the wall.
+        box(body, (xa, ya, z - 0.05), (xb, yb, z), iron, 1.0)
+        for bx in (xa + 0.2, mid, xb - 0.2):
+            ba, bb = span(face, face + out * (deep - 0.1))
+            box(body, (bx - 0.03, ba, z - 0.45), (bx + 0.03, bb, z - 0.05), iron, 1.0)
+        # Rails along the front and round both ends, a post every metre.
+        ra, rb = span(face + out * (deep - 0.04), face + out * deep)
+        for h in (0.5, 1.0):
+            box(body, (xa, ra, z + h - 0.03), (xb, rb, z + h), iron, 1.0)
+            for ex in (xa, xb - 0.04):
+                ea, eb = span(face, face + out * deep)
+                box(body, (ex, ea, z + h - 0.03), (ex + 0.04, eb, z + h), iron, 1.0)
+        px = xa
+        while px <= xb:
+            box(body, (px, ra, z), (px + 0.04, rb, z + 1.0), iron, 1.0)
+            px += 1.0
+        if f == 1:
+            # The drop ladder, its foot 2.4 m up until it's let down.
+            lx = xb - 0.9 if f % 2 else xa + 0.5
+            la, lb = span(face + out * (deep - 0.5), face + out * (deep - 0.44))
+            for rx in (lx, lx + 0.4):
+                box(body, (rx, la, 2.4), (rx + 0.04, lb, z), iron, 1.0)
+            rz = 2.55
+            while rz < z:
+                box(body, (lx, la, rz), (lx + 0.44, lb, rz + 0.03), iron, 1.0)
+                rz += 0.3
+            continue
+        # The stair down to the landing below, along the wall in its outer
+        # half, each flight the other way from the one above.
+        below = z - MODULE
+        run = (xb - xa) - 1.4
+        rise = MODULE
+        down = 1 if f % 2 == 0 else -1
+        x_hi = xa + 0.6 if down > 0 else xb - 0.6
+        x_lo = x_hi + down * run
+        angle = math.atan2(rise, run)
+        cy = face + out * (deep - 0.4)
+        length = math.hypot(run, rise)
+        tilt = Matrix.Rotation(angle * down, 3, "Y")
+        for side_y in (-0.33, 0.33):
+            common.obox(body, ((x_hi + x_lo) / 2, cy + side_y, (z + below) / 2), (length, 0.05, 0.16), iron, tilt)
+        steps = int(rise / 0.2)
+        for k in range(1, steps):
+            t = k / steps
+            common.obox(body, (x_hi + (x_lo - x_hi) * t, cy, z - rise * t), (0.22, 0.62, 0.03), iron)
 
 
 def roof_details(body, own, x0, width, ya, yb, top):
@@ -431,6 +502,10 @@ def main():
     common.reset()
     rng = random.Random(11)
     kits = [apartments(), factory()]
+    # The factory kit's brick is one part of a sheet of its pieces' faces,
+    # which tiled across a whole wall shows the rest of the sheet: bodies
+    # are built in a brick that tiles.
+    kits[1].plaster = common.surface_material("body_brick", "Bricks076C", scale=(1.5, 1.5), base=(0.92, 0.62, 0.52, 1))
     ROOF["tar"] = common.surface_material("roof_tar", "Asphalt026C", roughness=0.9, matte=True)
     # Roofs tarred at different times: one weathered grey, one darker and
     # newer, one of pale gravel.
@@ -442,6 +517,7 @@ def main():
     ROOF["glass"] = common.material("rear_glass", base=(0.08, 0.09, 0.1, 1), roughness=0.05)
     ROOF["skylight"] = common.material("skylight", base=(0.12, 0.14, 0.16, 1), roughness=0.08, metallic=0.3)
     ROOF["metal"] = common.material("roof_metal", base=(0.42, 0.42, 0.4, 1), roughness=0.5, metallic=0.8)
+    ROOF["iron"] = common.material("fire_escape_iron", base=(0.05, 0.05, 0.05, 1), roughness=0.55, metallic=0.7)
     ROOF["timber"] = common.surface_material("tank_timber", "WoodSiding008", base=(0.75, 0.68, 0.6, 1))
     ROOF["coping"] = common.surface_material("roof_coping", "Concrete034")
     ROOF["brick"] = common.surface_material("chimney_brick", "Bricks094")
