@@ -204,22 +204,27 @@ vec3 traced_reflection(vec3 world, vec3 geometric, vec3 n, vec3 v, float rough, 
 
 // How far a diffuse ray's own hit is taken, in metres, and from where it
 // starts handing over to the probes.
-const float NEAR_REACH = 2.5;
-const float NEAR_FADE = 1.5;
+const float NEAR_REACH = 4.0;
+const float NEAR_FADE = 2.5;
 
-// As `traced_diffuse`, but only what's close by is traced: a ray meeting
-// nothing within a few metres takes `far`, the probes' light here, rather
-// than the sky or a wall down the street, which one ray a pixel sees by
-// turns and no blend of frames settles on a bright surface in shade. The
-// ray keeps what the probes are too coarse for: a step's riser, the wall
-// beside a doorway.
-vec3 traced_diffuse_near(vec3 world, vec3 geometric, vec3 n, vec2 pixel, vec3 far) {
+// The light arriving at `world` from all round, facing `n` with geometric
+// normal `geometric`, as a diffuse surface takes it: one ray this frame at
+// `pixel`, drawn by the cosine about `n`, which anti-aliasing's blend of
+// frames averages, its mean the irradiance over pi. Only what's close by
+// is traced: past a few metres, or into the sky, the ray takes what the
+// probes hold along it.
+// One ray a pixel sees the sky or a wall down the street by turns, which
+// no blend of frames settles on a bright surface in shade; the probes'
+// light changes smoothly from one direction to the next. The ray keeps
+// what they're too coarse for: a step's riser, the wall beside a doorway.
+vec3 traced_diffuse_near(vec3 world, vec3 geometric, vec3 n, vec2 pixel) {
   float u1 = pixel_noise(pixel + vec2(11.0, 71.0), frame.trace.y);
   float u2 = pixel_noise(pixel + vec2(53.0, 29.0), frame.trace.y);
   vec3 dir = cosine_dir(n, u1, u2);
   if (dot(dir, geometric) <= 0.0) {
     dir = geometric;
   }
+  vec3 far = probes_light(world, dir, sky_irradiance(dir));
   TracedSurface hit;
   vec3 p;
   vec3 nrm;
@@ -231,18 +236,4 @@ vec3 traced_diffuse_near(vec3 world, vec3 geometric, vec3 n, vec2 pixel, vec3 fa
   }
   vec3 near = ray_clamped(hit_light(hit, p, nrm, dir, dist, uv, texels, probes_around(p, nrm)), 3.0);
   return mix(near, far, smoothstep(NEAR_FADE, NEAR_REACH, dist));
-}
-
-// The light arriving at `world` from all round, facing `n` with geometric
-// normal `geometric`, as a diffuse surface takes it: one ray this frame at
-// `pixel`, drawn by the cosine about `n`, which anti-aliasing's blend of
-// frames averages. Its mean is the irradiance over pi.
-vec3 traced_diffuse(vec3 world, vec3 geometric, vec3 n, vec2 pixel) {
-  float u1 = pixel_noise(pixel + vec2(11.0, 71.0), frame.trace.y);
-  float u2 = pixel_noise(pixel + vec2(53.0, 29.0), frame.trace.y);
-  vec3 dir = cosine_dir(n, u1, u2);
-  if (dot(dir, geometric) <= 0.0) {
-    dir = geometric;
-  }
-  return ray_clamped(traced_light(off_surface(world, geometric), dir), 3.0);
 }

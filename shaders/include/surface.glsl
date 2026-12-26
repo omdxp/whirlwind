@@ -388,13 +388,10 @@ vec4 shade_surface(Surface s) {
     env = ray_clamped(traced_reflection(s.world, face, n, v, rough, s.pixel, surface_moved(s.params)),
       typical * mix(40.0, 5.0, sqrt(rough)));
   }
-  // What moved has a frame or two of history to blend a ray a frame over,
-  // too few to settle one that sees the sky or a wall by turns: the probes
-  // light it, smooth as they are.
-  if (frame.gi_grid.w != 0 && !surface_moved(s.params)) {
+  if (frame.gi_grid.w != 0) {
     // What's really close round this pixel: a ray a frame, the probes
     // lighting what it meets; beyond a few metres, the probes alone.
-    around = ray_clamped(traced_diffuse_near(s.world, face, n, s.pixel, around), typical * 4.0);
+    around = ray_clamped(traced_diffuse_near(s.world, face, n, s.pixel), typical * 4.0);
   }
 #else
   vec3 env = probed_reflection(s.world, reflected, rough, nv);
