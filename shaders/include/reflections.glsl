@@ -231,7 +231,10 @@ vec3 traced_diffuse_near(vec3 world, vec3 geometric, vec3 n, vec2 pixel) {
   float dist;
   vec2 uv;
   float texels;
-  if (!traced_hit(off_surface(world, geometric), dir, hit, p, nrm, dist, uv, texels) || dist > NEAR_REACH) {
+  if (!traced_hit(off_surface(world, geometric), dir, hit, p, nrm, dist, uv, texels)) {
+    return sky_light(dir);
+  }
+  if (dist > NEAR_REACH) {
     return far;
   }
   vec3 near = ray_clamped(hit_light(hit, p, nrm, dir, dist, uv, texels, probes_around(p, nrm)), 3.0);
