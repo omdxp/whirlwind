@@ -47,7 +47,18 @@ void main() {
   vec2 f = fxy - vec2(a);
   int z0 = int(floor(fz));
   int z1 = min(z0 + 1, size.z - 1);
-  float fzf = fz - float(z0);
+  // How far through the slice: by the fog passed in it, not the distance,
+  // so what stands on the ground has all the fog above it however deep
+  // the slice it's in.
+  float s0 = fog_slice_depth(float(z0 + 1), float(size.z), pc.params.x, pc.params.y);
+  float s1 = fog_slice_depth(float(z0 + 2), float(size.z), pc.params.x, pc.params.y);
+  float along = clamp((t - s0) / max(s1 - s0, 1e-4), 0.0, 1.0);
+  float rise = (w.y / w.w - frame.eye.y) / max(t, 1e-3);
+  float y0 = frame.eye.y + rise * s0;
+  float y1 = frame.eye.y + rise * s1;
+  float whole = fog_mean(y0, y1, max(frame.fog.y, 0.0));
+  float passed = along * fog_mean(y0, mix(y0, y1, along), max(frame.fog.y, 0.0));
+  float fzf = whole > 1e-9 ? clamp(passed / whole, 0.0, 1.0) : along;
   vec4 near = mix(
     mix(froxel(a, z0), froxel(ivec2(b.x, a.y), z0), f.x),
     mix(froxel(ivec2(a.x, b.y), z0), froxel(b, z0), f.x),

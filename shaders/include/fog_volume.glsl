@@ -24,6 +24,25 @@ float fog_slice_at(float t, float slices, float start, float far) {
   return 1.0 + (slices - 1.0) * log(t / start) / log(far / start);
 }
 
+// The fog's thickness against its thickness at height zero, on average
+// from height `y0` to `y1`: thinning exponentially going up by `falloff`,
+// and no thicker below zero than at it. A slice far off may be hundreds
+// of metres deep and the fog lie in the last few of them, which its
+// thickness anywhere in the slice would miss or count for all of it.
+float fog_mean(float y0, float y1, float falloff) {
+  float lo = min(y0, y1);
+  float hi = max(y0, y1);
+  float below = max(min(hi, 0.0) - lo, 0.0);
+  float a = max(lo, 0.0);
+  float b = max(hi, 0.0);
+  float up = b - a;
+  float x = up * falloff;
+  // The exponential's integral over its height, or, near level, itself.
+  float above = x < 1e-3 ? up * exp(-a * falloff) : (exp(-a * falloff) - exp(-b * falloff)) / falloff;
+  float span = hi - lo;
+  return span < 1e-4 ? exp(-a * falloff) : (below + above) / span;
+}
+
 uint fog_index(uvec3 at, uvec3 grid) {
   return (at.z * grid.y + at.y) * grid.x + at.x;
 }
