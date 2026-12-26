@@ -173,6 +173,8 @@ const f32 MOST_ROWS = 1080;
 const f32 TREE_NEAR = 20;
 const f32 TREE_FAR = 50;
 const f32 TREE_FARTHEST = 120;
+// And past this, with its solid one, whose crown is seen however small.
+const f32 TREE_SOLID = 230;
 
 // The town as scripts/blender/town.py lays it out: streets along x at
 // these z, built up on both sides from `TOWN_WEST` to `TOWN_EAST`, the
@@ -768,7 +770,11 @@ fun heights_of(Model* land, f32 x0, f32 z0, f32 step, num nx, num nz) Heights {
       f32 z = mesh.vertices.get(v + 2);
       num gx = round_f32((x - x0) / step) as num;
       num gz = round_f32((z - z0) / step) as num;
-      if gx >= 0 && gx < nx && gz >= 0 && gz < nz {
+      // Only its grid's own points: others, where a border between two
+      // grounds crosses the grid, lie between them.
+      flag on_grid = abs(x - x0 - gx as f32* step) < 0.01 &&
+        abs(z - z0 - gz as f32* step) < 0.01;
+      if on_grid && gx >= 0 && gx < nx && gz >= 0 && gz < nz {
         h.at.set(gz * nx + gx, max(h.at.get(gz * nx + gx), y));
       }
       v += MESH_FLOATS;
@@ -934,25 +940,32 @@ pub fun run_valley(ValleyOptions o) ValleyStats {
   Vec<num> farthest_lod;
   farthest_lod.init(layout.props.len());
   defer farthest_lod.free();
+  Vec<num> solid_lod;
+  solid_lod.init(layout.props.len());
+  defer solid_lod.free();
   for pr : layout.props {
     num one = -1;
     num two = -1;
     num three = -1;
+    num four = -1;
     if contains(pr.model, "trees/") && len(pr.model) > 4 {
       str stem = substr(pr.model, 0, len(pr.model) - 4);
       str p1 = format("{str}_lod1.glb", stem);
       str p2 = format("{str}_lod2.glb", stem);
       str p3 = format("{str}_lod3.glb", stem);
+      str p4 = format("{str}_lod4.glb", stem);
       if exists(shipped_file(p1)) && exists(shipped_file(p2)) {
         one = load_once(&models, &paths, p1, false);
         two = load_once(&models, &paths, p2, false);
       }
       three = exists(shipped_file(p3)) ? load_once(&models, &paths, p3, false) : two;
+      four = exists(shipped_file(p4)) ? load_once(&models, &paths, p4, false) : three;
       free(stem);
     }
     nearer_lod.push(one);
     far_lod.push(two);
     farthest_lod.push(three);
+    solid_lod.push(four);
   }
   GfxHost* host = malloc(sizeof(GfxHost));
   defer free(host);
@@ -1576,7 +1589,9 @@ pub fun run_valley(ValleyOptions o) ValleyStats {
       ModelId id = placed_ids.get(k);
       if nearer_lod.get(k) >= 0 {
         f32 away = (layout.props.get(k).at - cam.position).length();
-        if away > TREE_FARTHEST && farthest_lod.get(k) >= 0 {
+        if away > TREE_SOLID && solid_lod.get(k) >= 0 {
+          id = ids.get(solid_lod.get(k));
+        } elif away > TREE_FARTHEST && farthest_lod.get(k) >= 0 {
           id = ids.get(farthest_lod.get(k));
         } elif away > TREE_FAR {
           id = ids.get(far_lod.get(k));

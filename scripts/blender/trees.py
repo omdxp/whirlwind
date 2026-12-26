@@ -6,7 +6,9 @@
 # Each tree is written as a glb into the folder given. Run it as
 # `blender -b --python scripts/blender/trees.py -- OUTDIR`.
 import bpy
+import bmesh
 import math
+import numpy as np
 import os
 import random
 import sys
@@ -15,6 +17,8 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import common
 from mathutils import Matrix, Quaternion, Vector
 
+# In place of how many leaf cards to keep: none, a solid crown instead.
+SOLID = 0
 GOLDEN = math.radians(137.5)
 UP = Vector((0, 0, 1))
 
@@ -197,6 +201,75 @@ STREET = dict(BROADLEAF, span=[(0.5, 0.97), (0.15, 0.95), (0.1, 0.95)], angle=[3
               length=[0.6, 0.5, 0.42])
 
 
+def solid(tree, trunk_pts, trunk_r, tufts, height, leaf_img, bark, shade, out_path):
+    """The tree as it's seen from hundreds of metres off, solid: no leaf
+    is wide enough there to be cut from a card, so its crown is a few
+    closed shapes about where its leaves are (`tufts`), in their colour
+    as it looks from there, dark between them. A pine's is skirts of
+    needles one over another, a broadleaf's lumps about its limbs."""
+    px = np.empty(leaf_img.size[0] * leaf_img.size[1] * 4, dtype=np.float32)
+    leaf_img.pixels.foreach_get(px)
+    px = px.reshape(-1, 4)
+    seen = px[px[:, 3] > 0.5][:, :3]
+    lin = np.where(seen <= 0.04045, seen / 12.92, ((seen + 0.055) / 1.055) ** 2.4).mean(axis=0) * shade
+    crown = common.material("crown", base=(float(lin[0]), float(lin[1]), float(lin[2]), 1), roughness=0.9)
+    b = common.MeshBuilder()
+    tube(b, Branch([trunk_pts[0], trunk_pts[len(trunk_pts) // 2], trunk_pts[-1]],
+                   [trunk_r[0], trunk_r[len(trunk_r) // 2], trunk_r[-1]], 0), 3, bark, 1.0)
+    rng = random.Random(int(height * 10))
+    at = np.array([tuple(p) for p in tufts])
+    if tree == "pine":
+        low, high = at[:, 2].min(), height
+        layers = 7
+        for k in range(layers):
+            z0 = low + (high - low) * k / layers
+            z1 = low + (high - low) * min(1.0, (k + 1.7) / layers)
+            near = at[(at[:, 2] > z0 - 0.3) & (at[:, 2] < z0 + (high - low) / layers)]
+            if len(near) < 3:
+                continue
+            reach = np.percentile(np.hypot(near[:, 0], near[:, 1]), 92)
+            points = 11
+            turn = rng.random() * math.tau
+            ring = []
+            for i in range(points * 2):
+                a = turn + i * math.pi / points
+                r = reach * ((1.08 if i % 2 == 0 else 0.62) + rng.uniform(-0.12, 0.12))
+                ring.append((math.cos(a) * r, math.sin(a) * r, z0 - (0.25 if i % 2 == 0 else -0.15) * (high - low) / layers))
+            s = b.add(ring)
+            top = b.add([(0.0, 0.0, z1)])
+            under = b.add([(0.0, 0.0, z0 + 0.35 * (z1 - z0))])
+            for i in range(points * 2):
+                j = (i + 1) % (points * 2)
+                b.face([s + i, s + j, top], [(0, 0), (1, 0), (0.5, 1)], crown)
+                b.face([s + j, s + i, under], [(0, 0), (1, 0), (0.5, 1)], crown)
+    else:
+        # Lumps: the leaves gathered about a few middles, each gathering's
+        # outline closed over.
+        middles = at[np.array(rng.sample(range(len(at)), 9))]
+        for _ in range(6):
+            nearest = np.argmin(((at[:, None] - middles[None]) ** 2).sum(axis=2), axis=1)
+            middles = np.array([at[nearest == k].mean(axis=0) if (nearest == k).any() else middles[k] for k in range(9)])
+        for k in range(9):
+            mine = at[nearest == k]
+            if len(mine) < 8:
+                continue
+            bm = bmesh.new()
+            for p in {tuple(np.round(q / 0.7) * 0.7) for q in mine}:
+                bm.verts.new(p)
+            hull = bmesh.ops.convex_hull(bm, input=bm.verts)
+            faces = [f for f in hull["geom"] if isinstance(f, bmesh.types.BMFace)]
+            bmesh.ops.recalc_face_normals(bm, faces=faces)
+            bm.verts.ensure_lookup_table()
+            s = b.add([tuple(v.co) for v in bm.verts])
+            bm.verts.index_update()
+            for f in faces:
+                b.face([s + v.index for v in f.verts], [(0, 0), (1, 0), (0, 1), (1, 1)][:len(f.verts)], crown)
+            bm.free()
+    ob = b.build("crown")
+    common.export(out_path, [], [ob])
+    print("TREE", os.path.basename(out_path), len(b.faces), "faces, solid")
+
+
 def broadleaf(seed, height, out_path, spec=BROADLEAF, trunk=0.62, keep=1):
     """A broadleaf tree; with `keep` above 1, the same tree for further
     off, one leaf card in `keep` made as much larger as keeps the canopy as
@@ -215,6 +288,10 @@ def broadleaf(seed, height, out_path, spec=BROADLEAF, trunk=0.62, keep=1):
     b = common.MeshBuilder()
     cells = [(c / 3, r / 3, (c + 1) / 3, (r + 1) / 3) for r in range(3) for c in range(3)]
     leaves = 0
+    if keep == SOLID:
+        solid("broadleaf", branches[0].points, branches[0].radii,
+              [p for br in branches if br.level >= 2 for p in br.points[1:]], height, leaf_img, bark, 0.62, out_path)
+        return
     for br in branches:
         sides = {0: 14, 1: 9, 2: 6}.get(br.level, 4)
         if keep > 1:
@@ -289,6 +366,10 @@ def pine(seed, height, out_path, keep=1):
         z += 0.45 + rng.random() * 0.25
         whorl += 1
     sprigs = 0
+    if keep == SOLID:
+        solid("pine", trunk_pts, trunk_r, [p for br in branches for p in br.points[1:]], height, sprig_img, bark, 0.55,
+              out_path)
+        return
     for br in branches:
         # Far off, only the trunk's bark is seen through the needles.
         if keep == 1 or (br.level == 0 and keep < 24):
@@ -313,13 +394,19 @@ def pine(seed, height, out_path, keep=1):
 
 def main():
     out_dir = sys.argv[sys.argv.index("--") + 1]
+    # Only the models whose suffixes follow the folder, or all.
+    only = sys.argv[sys.argv.index("--") + 2:]
     for name, seed, height, spec, trunk in (("beech_a", 3, 13.0, BROADLEAF, 0.62), ("beech_b", 11, 10.0, BROADLEAF, 0.62),
                                             ("street_a", 31, 9.0, STREET, 0.8), ("street_b", 47, 8.0, STREET, 0.8)):
         # Each at full detail, then lighter for further off.
-        for suffix, keep in (("", 1), ("_lod1", 3), ("_lod2", 8), ("_lod3", 24)):
+        for suffix, keep in (("", 1), ("_lod1", 3), ("_lod2", 8), ("_lod3", 24), ("_lod4", SOLID)):
+            if only and suffix not in only:
+                continue
             broadleaf(seed, height, os.path.join(out_dir, name + suffix + ".glb"), spec, trunk, keep)
     for name, seed, height in (("pine_a", 5, 17.0), ("pine_b", 23, 13.0)):
-        for suffix, keep in (("", 1), ("_lod1", 3), ("_lod2", 8), ("_lod3", 24)):
+        for suffix, keep in (("", 1), ("_lod1", 3), ("_lod2", 8), ("_lod3", 24), ("_lod4", SOLID)):
+            if only and suffix not in only:
+                continue
             pine(seed, height, os.path.join(out_dir, name + suffix + ".glb"), keep)
 
 

@@ -108,7 +108,7 @@ def material(name, colour=None, normal=None, rough=None, base=(1, 1, 1, 1), roug
         t = tex(load_image(rough, colour=False))
         nt.links.new(t.outputs["Color"], bsdf.inputs["Roughness"])
     if normal is not None:
-        t = tex(load_image(normal, colour=False))
+        t = tex(normal if isinstance(normal, bpy.types.Image) else load_image(normal, colour=False))
         nm = nt.nodes.new("ShaderNodeNormalMap")
         nt.links.new(t.outputs["Color"], nm.inputs["Color"])
         nt.links.new(nm.outputs["Normal"], bsdf.inputs["Normal"])
