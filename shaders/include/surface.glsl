@@ -392,11 +392,14 @@ vec4 shade_surface(Surface s) {
     env = probed_reflection(s.world, reflected, rough, nv);
   } else {
     env = ray_clamped(traced_reflection(leaves, face, n, v, rough, s.pixel, surface_moved(s.params)),
-      typical * mix(40.0, 5.0, sqrt(rough)));
+      typical * mix(40.0, 3.0, smoothstep(0.05, 0.4, rough)));
   }
   // A still surface reflecting something that moved: its history, found
   // by its own depth, shows that thing where it was.
-  bool reflects_moving = traced_moved && !surface_moved(s.params);
+  // A rough one shows it only as a blur, which its history, held to the
+  // colours round it, follows well enough: started afresh, it would be
+  // one ray a pixel again, a sparkle all round whatever drives by.
+  bool reflects_moving = traced_moved && !surface_moved(s.params) && rough < 0.2;
   if (frame.gi_grid.w != 0) {
     // What's really close round this pixel: a ray a frame, the probes
     // lighting what it meets; beyond a few metres, the probes alone.

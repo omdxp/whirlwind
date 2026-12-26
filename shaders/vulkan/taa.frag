@@ -122,8 +122,13 @@ void main() {
   vec3 spread = sqrt(max(sum2 / 9.0 - mean * mean, vec3(0.0))) * 1.25;
   // A lone sample far brighter than those round it, a ray that happened
   // on a highlight, is brought down to them, so it doesn't flash.
+  // They're judged without it: one bright enough would raise the mean and
+  // the spread of all nine so far that it passed.
   float bright = to_ycocg(now).x;
-  float ceiling = mean.x + spread.x * 1.6;
+  float own = to_ycocg(max(texelFetch(current, p, 0).rgb, vec3(0.0))).x;
+  float round_mean = (sum.x - own) / 8.0;
+  float round_spread = sqrt(max((sum2.x - own * own) / 8.0 - round_mean * round_mean, 0.0));
+  float ceiling = round_mean + round_spread * 2.0;
   if (bright > ceiling && bright > 0.0) {
     now *= ceiling / bright;
   }
