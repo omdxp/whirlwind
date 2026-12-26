@@ -9,8 +9,8 @@ layout(location = 0) in vec2 v_uv;
 layout(set = 0, binding = 0) uniform sampler2D current;
 layout(set = 0, binding = 1) uniform sampler2D depth;
 layout(set = 0, binding = 2) uniform sampler2D history;
-// Where what moved on its own was on screen last frame, marked by its
-// alpha; elsewhere the camera's movement alone says.
+// How far what moved on its own was on screen last frame, from here,
+// marked by its alpha; elsewhere the camera's movement alone says.
 layout(set = 0, binding = 3) uniform sampler2D motion;
 
 layout(push_constant) uniform Push {
@@ -130,7 +130,7 @@ void main() {
     uv = (vec2(p) + 0.5) / vec2(size);
   }
   vec4 moved = texelFetch(motion, p, 0);
-  vec2 was_uv = moved.xy;
+  vec2 was_uv = (vec2(p) + 0.5) / vec2(size) + moved.xy;
   float expected = -1.0;
   if (moved.a < 0.5) {
     float d = texelFetch(depth, p, 0).r;
@@ -165,7 +165,10 @@ void main() {
     }
     float moved_by = abs(distance_at(expected) - distance_at(texelFetch(depth, p, 0).r));
     if (then_far < nearest * 0.97 - 0.02 - moved_by || then_far > farthest * 1.03 + 0.02 + moved_by) {
-      frag = vec4(now, kept);
+      // Its first frame is one ray a pixel: the mean of those round it
+      // shows less of that than the pixel alone, as what a car drives off
+      // comes into view.
+      frag = vec4(from_ycocg(mean), kept);
       return;
     }
   }
@@ -173,9 +176,10 @@ void main() {
   before = from_ycocg(clamp(before, lo, hi));
   // Blended weighting each by how dark it is, so a bright pixel coming
   // and going doesn't flicker.
-  // What moved on its own leans more on this frame, its history being
-  // of a pose a frame old.
-  float share = moved.a >= 0.5 ? max(pc.params.y, 0.3) : pc.params.y;
+  // What moved on its own leans a little more on this frame, its history
+  // being of a pose a frame old; not so much that one ray a pixel shows
+  // through as speckle, the clamp above keeping old poses from trailing.
+  float share = moved.a >= 0.5 ? max(pc.params.y, 0.15) : pc.params.y;
   float w_now = share / (1.0 + luma(now));
   float w_before = (1.0 - share) / (1.0 + luma(before));
   frag = vec4((now * w_now + before * w_before) / (w_now + w_before), kept);
