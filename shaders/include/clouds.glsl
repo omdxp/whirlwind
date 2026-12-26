@@ -118,7 +118,12 @@ float cloud_sunlit(float depth, float c) {
     b *= 0.35;
     g *= 0.5;
   }
-  return lit + 3.0 / (4.0 * CLOUD_PI) * (1.0 - exp(-0.3 * depth)) / (1.0 + 0.3 * depth);
+  // And what a thick cloud gives back out of the many times it scatters
+  // the light, wherever the eye is: about four fifths of what falls on
+  // it, spread evenly, so a cloud seen from above with the sun behind is
+  // white as one is, not lit only by the little scattered back at once.
+  float diffused = 0.16 * exp(-0.12 * depth);
+  return lit + diffused + 3.0 / (4.0 * CLOUD_PI) * (1.0 - exp(-0.3 * depth)) / (1.0 + 0.3 * depth);
 }
 
 // How much cloud the sun's light passes through on its way to `p`, as
