@@ -97,6 +97,10 @@ fun in_footing(Footing f, Vec3 p) Vec3 {
 // the shoulder over how far off, -1 straight down: past this both arms
 // at once are held out, as nobody walking or standing holds them.
 const f32 ARMS_OUT = -0.8;
+// And how far to its own side of the body, as the sine of the angle: an
+// arm swings well forward and back in walking and turning, never so far
+// out to both sides at once.
+const f32 ARMS_ASIDE = 0.26;
 
 // How upright, as the cosine of the lean from the hips to the head, a
 // frame must stand for a walker to land on it.
@@ -107,6 +111,14 @@ const f32 UPRIGHT = 0.88;
 // performer stands to be measured, or on the way up to that or down.
 pub fun arms_out(Capture* c, Vec<Mat4>* places) flag {
   num raised = 0;
+  num aside = 0;
+  num ls = c.joint("LeftShoulder");
+  num rs = c.joint("RightShoulder");
+  if ls < 0 || rs < 0 {
+    ret false;
+  }
+  Vec3 across = (places.get(rs).transform_point(vec3_splat(0)) -
+    places.get(ls).transform_point(vec3_splat(0))).normalize();
   for pair : [["LeftShoulder", "LeftWrist"], ["RightShoulder", "RightWrist"]] {
     num a = c.joint(pair[0]);
     num b = c.joint(pair[1]);
@@ -118,8 +130,11 @@ pub fun arms_out(Capture* c, Vec<Mat4>* places) flag {
     if arm.normalize().y() > ARMS_OUT {
       raised += 1;
     }
+    if arm.normalize().dot(across) * (a == ls ? -1 : 1) > ARMS_ASIDE {
+      aside += 1;
+    }
   }
-  ret raised == 2;
+  ret raised == 2 || aside == 2;
 }
 
 // Whether capture `c`'s performer stoops in a frame whose joints are
@@ -761,7 +776,7 @@ test "a character never holds both arms out, wherever in the captures it's playi
   Capture* c = db.captures.get_ptr(0);
   num[4] joints = [c.joint("LeftShoulder"), c.joint("LeftWrist"), c.joint("RightShoulder"), c.joint(
     "RightWrist"
-    )];
+  )];
   MotionMatcher m = motion_matcher(&db);
   defer m.free();
   // Half a second played from places all through the captures, by turns
@@ -780,6 +795,9 @@ test "a character never holds both arms out, wherever in the captures it's playi
         i += 1;
       }
       num out = 0;
+      num wide = 0;
+      Vec3 across = (joint_world(&c.skeleton, &m.pose, joints[2]).transform_point(vec3_splat(0)) -
+        joint_world(&c.skeleton, &m.pose, joints[0]).transform_point(vec3_splat(0))).normalize();
       num k = 0;
       for k < 4 {
         Vec3 arm = joint_world(&c.skeleton, &m.pose, joints[k + 1])
@@ -787,9 +805,13 @@ test "a character never holds both arms out, wherever in the captures it's playi
           joint_world(&c.skeleton, &m.pose, joints[k])
           .transform_point(vec3_splat(0));
         out += arm.normalize().y() > -0.75 ? 1 : 0;
+        wide += arm.normalize().dot(across) * (k == 0 ? -1 : 1) > 0.35 ? 1 : 0;
         k += 2;
       }
-      assert out < 2, format("expected an arm hanging, playing on from row {num}", from);
+      assert out < 2 && wide < 2, format(
+        "expected an arm hanging, playing on from row {num}",
+        from
+      );
     }
     from += 37;
   }
