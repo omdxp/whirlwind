@@ -226,7 +226,10 @@ def building(kit, place, body, rng, x0, columns, side, front=FRONT):
     depth = rng.uniform(11.0, 16.0)
     ya, yb = sorted((y + side * 0.5, y + side * depth))
     box(body, (x0, ya, LIFT), (x0 + width, yb, top - 0.2), kit.plaster, 0.33)
-    box(body, (x0 + 0.3, ya + 0.3, top - 0.2), (x0 + width - 0.3, yb - 0.3, top), ROOF["tar"], 0.5)
+    # Details drawn from a sequence of the building's own, so the town's
+    # layout stays as the shared one draws it.
+    own = random.Random(int(x0 * 100) * 3 + side * 7 + columns)
+    box(body, (x0 + 0.3, ya + 0.3, top - 0.2), (x0 + width - 0.3, yb - 0.3, top), own.choice(ROOF["tars"]), 0.5)
     for (a0, a1, b0, b1) in ((x0, x0 + 0.3, ya, yb), (x0 + width - 0.3, x0 + width, ya, yb),
                              (x0, x0 + width, yb - 0.3, yb) if side > 0 else (x0, x0 + width, ya, ya + 0.3)):
         box(body, (a0, b0, top - 0.2), (a1, b1, top + 0.85), kit.plaster, 0.33)
@@ -237,7 +240,59 @@ def building(kit, place, body, rng, x0, columns, side, front=FRONT):
         box(body, (cx, cy, top - 0.2), (cx + 1.0, cy + 0.6, top + rng.uniform(1.6, 2.6)), ROOF["brick"], 1.0)
     ROOF["units"].append(((x0 + width * rng.uniform(0.3, 0.7), (ya + yb) / 2 + side * rng.uniform(-2, 2), top),
                           rng.uniform(0, 360)))
+    back(body, own, x0, columns, floors, yb if side > 0 else ya, side)
+    roof_details(body, own, x0, width, ya, yb, top)
     return width, floors
+
+
+def back(body, own, x0, columns, floors, face, out):
+    """The rear wall's windows on the face at y = `face`, `out` the way it
+    looks: one a bay on every floor but the odd one bricked up, a stone
+    sill under each and a lintel over it, their glass looking into rooms
+    as the front's does."""
+    for f in range(floors):
+        for c in range(columns):
+            if own.random() < 0.1:
+                continue
+            cx = x0 + (c + 0.5) * MODULE
+            z0 = LIFT + f * MODULE + (0.5 if f == 0 else 0.85)
+            z1 = z0 + (1.3 if f == 0 else 1.55)
+            half = 0.5 if own.random() < 0.7 else 0.38
+            ga, gb = sorted((face, face + out * 0.025))
+            box(body, (cx - half, ga, z0), (cx + half, gb, z1), ROOF["glass"], 1.0)
+            sa, sb = sorted((face, face + out * 0.1))
+            box(body, (cx - half - 0.08, sa, z0 - 0.09), (cx + half + 0.08, sb, z0), ROOF["coping"], 1.0)
+            la, lb = sorted((face, face + out * 0.05))
+            box(body, (cx - half - 0.06, la, z1), (cx + half + 0.06, lb, z1 + 0.14), ROOF["coping"], 1.0)
+
+
+def roof_details(body, own, x0, width, ya, yb, top):
+    """What stands on a flat roof: a hatch up from the stairs, skylights,
+    vent pipes, and on some a timber water tank up on steel legs."""
+    lo, hi = min(ya, yb) + 1.2, max(ya, yb) - 1.2
+
+    def spot(w, d):
+        return own.uniform(x0 + 0.8, x0 + width - 0.8 - w), own.uniform(lo, hi - d)
+    hx, hy = spot(1.0, 1.0)
+    box(body, (hx, hy, top), (hx + 1.0, hy + 1.0, top + 0.6), ROOF["coping"], 1.0)
+    box(body, (hx + 0.08, hy + 0.08, top + 0.6), (hx + 0.92, hy + 0.92, top + 0.66), ROOF["metal"], 1.0)
+    for _ in range(own.randint(0, 3)):
+        sx, sy = spot(1.4, 0.9)
+        box(body, (sx, sy, top), (sx + 1.4, sy + 0.9, top + 0.25), ROOF["coping"], 1.0)
+        box(body, (sx + 0.1, sy + 0.1, top + 0.25), (sx + 1.3, sy + 0.8, top + 0.32), ROOF["skylight"], 1.0)
+    for _ in range(own.randint(2, 5)):
+        vx, vy = spot(0.2, 0.2)
+        common.cylinder(body, (vx, vy, top), own.uniform(0.4, 1.1), own.uniform(0.05, 0.1), ROOF["metal"], sides=8)
+    if width > 9 and own.random() < 0.3:
+        tx, ty = spot(3.0, 3.0)
+        cx, cy = tx + 1.5, ty + 1.5
+        legs = own.uniform(2.5, 3.5)
+        for lx, ly in ((-1, -1), (1, -1), (1, 1), (-1, 1)):
+            box(body, (cx + lx * 1.0 - 0.06, cy + ly * 1.0 - 0.06, top), (cx + lx * 1.0 + 0.06, cy + ly * 1.0 + 0.06, top + legs),
+                ROOF["metal"], 1.0)
+        box(body, (cx - 1.25, cy - 1.25, top + legs), (cx + 1.25, cy + 1.25, top + legs + 0.15), ROOF["metal"], 1.0)
+        common.cylinder(body, (cx, cy, top + legs + 0.15), 3.2, 1.2, ROOF["timber"], sides=16)
+        common.cylinder(body, (cx, cy, top + legs + 3.35), 0.9, 1.25, ROOF["metal"], sides=16, top_radius=0.1)
 
 
 def road(b, m, x0, x1, y=0.0, along=True, lined=True, road_end=None):
@@ -376,7 +431,18 @@ def main():
     common.reset()
     rng = random.Random(11)
     kits = [apartments(), factory()]
-    ROOF["tar"] = common.surface_material("roof_tar", "Asphalt026C", base=(0.45, 0.45, 0.45, 1), roughness=0.9, matte=True)
+    ROOF["tar"] = common.surface_material("roof_tar", "Asphalt026C", roughness=0.9, matte=True)
+    # Roofs tarred at different times: one weathered grey, one darker and
+    # newer, one of pale gravel.
+    ROOF["tars"] = [ROOF["tar"],
+                    common.surface_material("roof_tar_new", "Asphalt026C", base=(0.65, 0.65, 0.67, 1), roughness=0.85,
+                                            matte=True),
+                    common.surface_material("roof_gravel", "Gravel023", base=(0.34, 0.33, 0.31, 1), roughness=1.0,
+                                            matte=True)]
+    ROOF["glass"] = common.material("rear_glass", base=(0.08, 0.09, 0.1, 1), roughness=0.05)
+    ROOF["skylight"] = common.material("skylight", base=(0.12, 0.14, 0.16, 1), roughness=0.08, metallic=0.3)
+    ROOF["metal"] = common.material("roof_metal", base=(0.42, 0.42, 0.4, 1), roughness=0.5, metallic=0.8)
+    ROOF["timber"] = common.surface_material("tank_timber", "WoodSiding008", base=(0.75, 0.68, 0.6, 1))
     ROOF["coping"] = common.surface_material("roof_coping", "Concrete034")
     ROOF["brick"] = common.surface_material("chimney_brick", "Bricks094")
     m = {

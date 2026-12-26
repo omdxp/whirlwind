@@ -66,7 +66,8 @@ def with_alpha(colour_path, opacity_path, name):
 def material(name, colour=None, normal=None, rough=None, base=(1, 1, 1, 1), roughness=0.8,
              metallic=0.0, scale=(1.0, 1.0), alpha=False):
     """A Principled material reading the images given, its texture
-    coordinates scaled by `scale`."""
+    coordinates scaled by `scale`; `base` tints the colour image, or is
+    the colour where there's none."""
     m = bpy.data.materials.new(name)
     m.use_nodes = True
     nt = m.node_tree
@@ -90,7 +91,17 @@ def material(name, colour=None, normal=None, rough=None, base=(1, 1, 1, 1), roug
 
     if colour is not None:
         t = tex(colour if isinstance(colour, bpy.types.Image) else load_image(colour))
-        nt.links.new(t.outputs["Color"], bsdf.inputs["Base Color"])
+        if tuple(base) != (1, 1, 1, 1):
+            # Multiplied by the tint, which glTF keeps as the colour factor.
+            mix = nt.nodes.new("ShaderNodeMix")
+            mix.data_type = "RGBA"
+            mix.blend_type = "MULTIPLY"
+            mix.inputs["Factor"].default_value = 1.0
+            nt.links.new(t.outputs["Color"], mix.inputs["A"])
+            mix.inputs["B"].default_value = base
+            nt.links.new(mix.outputs["Result"], bsdf.inputs["Base Color"])
+        else:
+            nt.links.new(t.outputs["Color"], bsdf.inputs["Base Color"])
         if alpha:
             nt.links.new(t.outputs["Alpha"], bsdf.inputs["Alpha"])
     if rough is not None:
