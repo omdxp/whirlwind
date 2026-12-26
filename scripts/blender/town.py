@@ -255,7 +255,82 @@ def building(kit, place, body, rng, x0, columns, side, front=FRONT):
             c = own.randrange(columns - 1)
             fire_escape(body, own, x0 + (c + 1) * MODULE, y - side * 0.3, -side, floors)
     roof_details(body, own, x0, width, ya, yb, top)
+    BODIES.append((x0, width, y, yb if side > 0 else ya, floors, top, kit, own))
     return width, floors
+
+
+def window(body, centre, half, z0, z1, normal):
+    """A sash window in a wall at `centre` (its across and its depth in
+    the wall's plane), facing along `normal`, (1, 0) or (-1, 0) for a
+    wall facing x, (0, 1) or (0, -1) for one facing y: glass set back in
+    the wall with its texture running 0 to 1 across, as the glass's room
+    behind it reads it, a painted frame round it, a bar where the sashes
+    meet and two up each, a stone sill under and a lintel over."""
+    nx, ny = normal
+    # Across the window, along the wall, so that it reads left to right
+    # seen from outside.
+    ax, ay = -ny, nx
+    cx, cy = centre
+
+    def at(u, v, out, z):
+        return (cx + ax * u + nx * out, cy + ay * u + ny * out, z)
+    s0 = body.add([at(-half, 0, 0.02, z0), at(half, 0, 0.02, z0), at(half, 0, 0.02, z1), at(-half, 0, 0.02, z1)])
+    body.face([s0, s0 + 1, s0 + 2, s0 + 3], [(0, 0), (1, 0), (1, 1), (0, 1)], ROOF["glass"])
+
+    def bar(u0, u1, w0, w1, out0, out1, mat):
+        pts = [at(u0, 0, out0, w0), at(u1, 0, out1, w1)]
+        xs = sorted((pts[0][0], pts[1][0]))
+        ys = sorted((pts[0][1], pts[1][1]))
+        box(body, (xs[0], ys[0], w0), (xs[1] + (0.001 if xs[0] == xs[1] else 0), ys[1] + (0.001 if ys[0] == ys[1] else 0), w1),
+            mat, 1.0)
+    frame = ROOF["frame"]
+    t = 0.06
+    bar(-half - t, -half, z0 - t, z1 + t, 0.0, 0.08, frame)
+    bar(half, half + t, z0 - t, z1 + t, 0.0, 0.08, frame)
+    bar(-half, half, z0 - t, z0, 0.0, 0.08, frame)
+    bar(-half, half, z1, z1 + t, 0.0, 0.08, frame)
+    mid = (z0 + z1) / 2
+    bar(-half, half, mid - 0.03, mid + 0.03, 0.0, 0.07, frame)
+    for u in (-half / 3, half / 3):
+        bar(u - 0.015, u + 0.015, z0, z1, 0.0, 0.05, frame)
+    bar(-half - 0.12, half + 0.12, z0 - t - 0.08, z0 - t, 0.0, 0.14, ROOF["coping"])
+    bar(-half - 0.1, half + 0.1, z1 + t, z1 + t + 0.16, 0.0, 0.07, ROOF["coping"])
+
+
+def end_walls(body):
+    """The side walls left open at each end of the row just built, given
+    windows on every floor, sills and lintels, and the cornice carried
+    round from the front, as a corner building's are; then the row is
+    forgotten."""
+    if BODIES:
+        for (x0, width, y, back_y, floors, top, kit, own), at, out in (
+                (BODIES[0], BODIES[0][0], -1), (BODIES[-1], BODIES[-1][0] + BODIES[-1][1], 1)):
+            side_wall(body, own, at, out, y, back_y, floors, top)
+    BODIES.clear()
+
+
+def side_wall(body, own, face, out, front, back_y, floors, top):
+    """Windows down the wall at x = `face` facing `out` along x, from just
+    behind the front at y = `front` to just short of the back at `back_y`."""
+    lo, hi = sorted((front, back_y))
+    n = max(1, int((hi - lo - 1.5) / MODULE))
+    span = (hi - lo) / n
+
+    def xs(a, b):
+        return min(face + out * a, face + out * b), max(face + out * a, face + out * b)
+    for f in range(floors):
+        for k in range(n):
+            cy = lo + (k + 0.5) * span
+            if own.random() < 0.12:
+                continue
+            z0 = LIFT + f * MODULE + (0.6 if f == 0 else 0.85)
+            z1 = z0 + (1.2 if f == 0 else 1.5)
+            window(body, (face, cy), 0.45, z0, z1, (out, 0))
+    # A band over the ground floor and a cornice under the parapet, as
+    # along the front.
+    for z, depth, high in ((LIFT + MODULE - 0.25, 0.06, 0.2), (top - 0.35, 0.18, 0.3)):
+        ca, cb = xs(0.0, depth)
+        box(body, (ca, lo, z), (cb, hi, z + high), ROOF["coping"], 1.0)
 
 
 def back(body, own, x0, columns, floors, face, out):
@@ -271,12 +346,7 @@ def back(body, own, x0, columns, floors, face, out):
             z0 = LIFT + f * MODULE + (0.5 if f == 0 else 0.85)
             z1 = z0 + (1.3 if f == 0 else 1.55)
             half = 0.5 if own.random() < 0.7 else 0.38
-            ga, gb = sorted((face, face + out * 0.025))
-            box(body, (cx - half, ga, z0), (cx + half, gb, z1), ROOF["glass"], 1.0)
-            sa, sb = sorted((face, face + out * 0.1))
-            box(body, (cx - half - 0.08, sa, z0 - 0.09), (cx + half + 0.08, sb, z0), ROOF["coping"], 1.0)
-            la, lb = sorted((face, face + out * 0.05))
-            box(body, (cx - half - 0.06, la, z1), (cx + half + 0.06, lb, z1 + 0.14), ROOF["coping"], 1.0)
+            window(body, (cx, face), half, z0, z1, (0, out))
 
 
 def yard(body, own, x0, width, face, end, out):
@@ -698,6 +768,7 @@ def row(kits, rng, index, out_dir):
         columns = min(rng.randint(3, 6), int((STREET[1] - x) / MODULE))
         w, floors = building(kit, place, body, rng, x, columns, 1, front=0.0)
         x += w
+    end_walls(body)
     bodies = body.build("row_bodies")
     common.export(os.path.join(out_dir, "row_%d.glb" % index), [("glass", "window")], [bodies] + place.objects)
     for o in place.objects + [bodies]:
@@ -765,6 +836,10 @@ def furnish(rng, layout):
 # faces; and those of the main street, which the street's props keep out of.
 DOORS = []
 MAIN_DOORS = []
+# The buildings of the row being built, end to end: each one's start and
+# width along x, its front, its back, floors, roof height, kit and own
+# random sequence.
+BODIES = []
 BENCH = "legs_single,legs_double,crossbar,seat,seat_back,back_support_r,back_support_l,arm_rest_01,arm_rest_02"
 
 
@@ -794,6 +869,7 @@ def main():
     ROOF["shed_roof"] = common.material("shed_roof", base=(0.12, 0.13, 0.12, 1), roughness=0.7)
     ROOF["bin_green"] = common.material("bin_green", base=(0.05, 0.16, 0.08, 1), roughness=0.5)
     ROOF["bin_grey"] = common.material("bin_grey", base=(0.18, 0.18, 0.19, 1), roughness=0.5)
+    ROOF["frame"] = common.material("window_frame", base=(0.82, 0.8, 0.75, 1), roughness=0.45)
     ROOF["iron"] = common.material("fire_escape_iron", base=(0.05, 0.05, 0.05, 1), roughness=0.55, metallic=0.7)
     ROOF["timber"] = common.surface_material("tank_timber", "WoodSiding008", base=(0.75, 0.68, 0.6, 1))
     ROOF["coping"] = common.surface_material("roof_coping", "Concrete034")
@@ -813,6 +889,7 @@ def main():
             columns = rng.randint(3, 6)
             w, floors = building(kit, place, body, rng, x, columns, side)
             x += w
+        end_walls(body)
     MAIN_DOORS.extend(DOORS)
     main_units = ROOF["units"]
     ROOF["units"] = []
