@@ -393,6 +393,235 @@ def road(b, m, x0, x1, y=0.0, along=True, lined=True, road_end=None):
         x += 7.0
 
 
+# The streets running along y = x through the town: its three streets
+# along x, and three across them at its ends and between its blocks.
+# The main street runs on out of town both ways, to where the valley's
+# road takes it.
+CROSSES = (TOWN_WEST, CROSS_X, STREET[1] + 6.0)
+MAIN_OUT = (TOWN_WEST - 60.0, STREET[1] + 60.0)
+# How far round a kerb turns at a corner.
+KERB_RADIUS = 3.0
+KERB_WIDTH = 0.3
+KERB_HIGH = 0.15
+
+
+def streets(b, m):
+    """The town's roads, and the pavements round every block, their kerbs
+    turning round each corner, with lines down the roads and zebra
+    crossings where they meet."""
+    west, east = CROSSES[0] - ROAD_HALF, CROSSES[-1] + ROAD_HALF
+    north, south = STREETS[0] + ROAD_HALF, STREETS[-1] - ROAD_HALF
+    # The roads: each along x whole, the main one on out of town, and
+    # those across between them, so none lies over another.
+    for y in STREETS:
+        x0, x1 = MAIN_OUT if y == 0.0 else (west, east)
+        box(b, (x0, y - ROAD_HALF, -0.4), (x1, y + ROAD_HALF, 0.0), m["asphalt"], 0.25)
+    for x in CROSSES:
+        for y0, y1 in zip(STREETS[1:], STREETS[:-1]):
+            box(b, (x - ROAD_HALF, y0 + ROAD_HALF, -0.4), (x + ROAD_HALF, y1 - ROAD_HALF, 0.0), m["asphalt"], 0.25)
+    # Each block's pavement, inside the roads round it, out to where its
+    # buildings stand: wider along the streets than across the ends.
+    for xa, xb in zip(CROSSES[:-1], CROSSES[1:]):
+        for ya, yb in zip(STREETS[1:], STREETS[:-1]):
+            loop = [(xb - ROAD_HALF, ya + ROAD_HALF), (xb - ROAD_HALF, yb - ROAD_HALF),
+                    (xa + ROAD_HALF, yb - ROAD_HALF), (xa + ROAD_HALF, ya + ROAD_HALF)]
+            kerb_line(b, m, loop, closed=True, widths=[FRONT - ROAD_HALF - 0.8, PAVEMENT, FRONT - ROAD_HALF - 0.8,
+                                                         PAVEMENT])
+    # And round the town's outside, north and south of the main street,
+    # out along it a way past the town's ends.
+    for sign in (1, -1):
+        edge = north if sign > 0 else south
+        line = [(MAIN_OUT[0] + 20, sign * ROAD_HALF), (west, sign * ROAD_HALF), (west, edge), (east, edge),
+                (east, sign * ROAD_HALF), (MAIN_OUT[1] - 20, sign * ROAD_HALF)]
+        if sign < 0:
+            line.reverse()
+        kerb_line(b, m, line, closed=False, widths=[PAVEMENT] * (len(line) - 1))
+    # Lines down the middle of every road, stopping short of each corner,
+    # and a zebra crossing on each road into a junction.
+    clear = ROAD_HALF + KERB_RADIUS + 4.0
+    for y in STREETS:
+        x0, x1 = MAIN_OUT if y == 0.0 else (west, east)
+        dashes(b, m, y, open_road(x0, x1, CROSSES, clear), along=True)
+        for x in CROSSES:
+            for side in (1, -1):
+                at = x + side * (ROAD_HALF + KERB_RADIUS + 1.6)
+                if x0 < at < x1:
+                    zebra(b, m, at, y, along=True)
+    for x in CROSSES:
+        for y0, y1 in zip(STREETS[1:], STREETS[:-1]):
+            dashes(b, m, x, [y0 + clear, y1 - clear], along=False)
+            for at in (y0 + ROAD_HALF + KERB_RADIUS + 1.6, y1 - ROAD_HALF - KERB_RADIUS - 1.6):
+                zebra(b, m, x, at, along=False)
+
+
+def open_road(lo, hi, junctions, clear):
+    """The stretches from `lo` to `hi` more than `clear` from every one of
+    `junctions`, as a flat list of their ends."""
+    stops = [lo]
+    for j in sorted(junctions):
+        a, c = j - clear, j + clear
+        if c <= stops[-1] or a >= hi:
+            if c > stops[-1] and a < stops[-1]:
+                stops[-1] = c
+            continue
+        stops += [max(a, stops[-1]), c]
+    stops.append(hi)
+    ends = []
+    for a, c in zip(stops[0::2], stops[1::2]):
+        if c - a > 1.0:
+            ends += [a, c]
+    return ends
+
+
+def in_junction(x, margin=0.8):
+    """Whether x along a street is where a street across meets it, its
+    kerbs turning: no place for a lamp or a tree."""
+    return any(abs(x - c) < ROAD_HALF + KERB_RADIUS + margin for c in CROSSES)
+
+
+def dashes(b, m, at, stops, along):
+    """Worn dashes down the middle of the road along x at y = `at` (across,
+    along y at x = `at`), between each pair of `stops` that's a stretch
+    of road rather than a junction."""
+    for lo, hi in zip(stops[0::2], stops[1::2]):
+        t = lo + 1.0
+        while t < hi - 3.0:
+            if along:
+                box(b, (t, at - 0.07, 0.0), (t + 3.0, at + 0.07, 0.004), m["line"])
+            else:
+                box(b, (at - 0.07, t, 0.0), (at + 0.07, t + 3.0, 0.004), m["line"])
+            t += 7.0
+
+
+def zebra(b, m, x, y, along):
+    """A zebra crossing over the road along x (across, along y) centred
+    on (`x`, `y`): stripes half a metre wide the length of the crossing,
+    the road's width across."""
+    t = -ROAD_HALF + 0.35
+    while t < ROAD_HALF - 0.35:
+        if along:
+            box(b, (x - 1.5, y + t, 0.0), (x + 1.5, y + t + 0.5, 0.005), m["line"])
+        else:
+            box(b, (x + t, y - 1.5, 0.0), (x + t + 0.5, y + 1.5, 0.005), m["line"])
+        t += 1.0
+
+
+def kerb_line(b, m, points, closed, widths):
+    """A pavement along the kerb through `points`, axis-aligned, the
+    pavement on the left going along: a granite kerb its edge, turning
+    round every corner, then paving out to `widths` (one a stretch) from
+    it. Where the pavement's corner points into the road the corner is
+    cut round and the road filled in; where the road's does, the pavement
+    turns round it."""
+    n = len(points)
+    stretches = n if closed else n - 1
+
+    def direction(i):
+        (ax, ay), (bx, by) = points[i % n], points[(i + 1) % n]
+        dx, dy = bx - ax, by - ay
+        length = math.hypot(dx, dy)
+        return (dx / length, dy / length)
+
+    def left(d):
+        return (-d[1], d[0])
+    # The kerb's road edge as points, each with the way to the pavement
+    # from it; a corner's arc in several, an end in one.
+    kerb = []
+    corners = []
+    for i in range(n):
+        x, y = points[i]
+        if not closed and i in (0, n - 1):
+            d = direction(0 if i == 0 else n - 2)
+            corners.append([len(kerb)])
+            kerb.append(((x, y), left(d), 0))
+            continue
+        din, dout = direction(i - 1), direction(i)
+        turn = din[0] * dout[1] - din[1] * dout[0]
+        r = KERB_RADIUS
+        start = (x - din[0] * r, y - din[1] * r)
+        # A left turn's arc centres on the pavement's side, a right
+        # turn's on the road's.
+        side = left(din) if turn > 0 else (-left(din)[0], -left(din)[1])
+        centre = (start[0] + side[0] * r, start[1] + side[1] * r)
+        a0 = math.atan2(start[1] - centre[1], start[0] - centre[0])
+        end = (x + dout[0] * r, y + dout[1] * r)
+        a1 = math.atan2(end[1] - centre[1], end[0] - centre[0])
+        sweep = (a1 - a0 + math.pi) % math.tau - math.pi
+        idx = []
+        steps = 8
+        for k in range(steps + 1):
+            a = a0 + sweep * k / steps
+            p = (centre[0] + math.cos(a) * r, centre[1] + math.sin(a) * r)
+            radial = (math.cos(a), math.sin(a))
+            towards = (-radial[0], -radial[1]) if turn > 0 else radial
+            idx.append(len(kerb))
+            kerb.append((p, towards, 0))
+        corners.append(idx)
+        if turn > 0:
+            # The pavement's corner cut round: the road fills it in.
+            fan = [b.add([(x, y, 0.0)])] + [b.add([(p[0], p[1], 0.0)]) for p, _, _ in (kerb[j] for j in idx)]
+            for k in range(1, len(fan) - 1):
+                tri_up(b, [fan[0], fan[k], fan[k + 1]], m["asphalt"], 0.25)
+    # Where the paving reaches, behind each corner: the stretches either
+    # side's widths out from the corner, square.
+    behind = []
+    for i in range(n):
+        x, y = points[i]
+        if not closed and i in (0, n - 1):
+            j = 0 if i == 0 else n - 2
+            l = left(direction(j))
+            behind.append((x + l[0] * widths[j], y + l[1] * widths[j]))
+            continue
+        li, lo = left(direction(i - 1)), left(direction(i))
+        wi, wo = widths[(i - 1) % stretches], widths[i % stretches]
+        behind.append((x + li[0] * wi + lo[0] * wo, y + li[1] * wi + lo[1] * wo))
+    # The kerb: its face up from the road, its top, then the paving.
+    def at(p, towards, out, z):
+        return b.add([(p[0] + towards[0] * out, p[1] + towards[1] * out, z)])
+    face = [at(p, t, 0.0, -0.05) for p, t, _ in kerb]
+    edge = [at(p, t, 0.0, KERB_HIGH) for p, t, _ in kerb]
+    inner = [at(p, t, KERB_WIDTH, KERB_HIGH) for p, t, _ in kerb]
+    back = [b.add([(q[0], q[1], KERB_HIGH)]) for q in behind]
+    order = list(range(len(kerb))) + ([0] if closed else [])
+    for a, c in zip(order[:-1], order[1:]):
+        quad_up(b, [face[a], face[c], edge[c], edge[a]], m["kerb"], 1.0, vertical=True)
+        quad_up(b, [edge[a], edge[c], inner[c], inner[a]], m["kerb"], 1.0)
+    for ci, idx in enumerate(corners):
+        for a, c in zip(idx[:-1], idx[1:]):
+            tri_up(b, [inner[a], inner[c], back[ci]], m["paving"], 0.5)
+        if closed or ci < len(corners) - 1:
+            nxt = (ci + 1) % len(corners)
+            quad_up(b, [inner[idx[-1]], inner[corners[nxt][0]], back[nxt], back[ci]], m["paving"], 0.5)
+
+
+def _uv(b, i, scale, vertical=False):
+    x, y, z = b.verts[i]
+    return (x * scale, z * scale) if vertical else (x * scale, y * scale)
+
+
+def quad_up(b, idx, mat, scale, vertical=False):
+    """Quad `idx` of builder `b`'s points facing up, or for an upright one
+    facing whichever way it's given, flipped when it faces down."""
+    pts = [b.verts[i] for i in idx]
+    if not vertical:
+        nz = 0.0
+        for k in range(4):
+            (x0, y0, _), (x1, y1, _) = pts[k], pts[(k + 1) % 4]
+            nz += x0 * y1 - x1 * y0
+        if nz < 0:
+            idx = list(reversed(idx))
+    uvs = [_uv(b, i, scale, vertical) for i in idx]
+    b.face(idx, uvs, mat)
+
+
+def tri_up(b, idx, mat, scale):
+    """Triangle `idx` of builder `b`'s points, facing up."""
+    (x0, y0, _), (x1, y1, _), (x2, y2, _) = [b.verts[i] for i in idx]
+    if (x1 - x0) * (y2 - y0) - (y1 - y0) * (x2 - x0) < 0:
+        idx = list(reversed(idx))
+    b.face(idx, [_uv(b, i, scale) for i in idx], mat)
+
+
 def lamps(rng, layout, x0, x1, y):
     """Lamps and trees in their pits along both sides of the street at y,
     from x0 to x1."""
@@ -401,11 +630,12 @@ def lamps(rng, layout, x0, x1, y):
         x = x0 + 8
         while x < x1 - 4:
             at = (x, y + side * (ROAD_HALF + 0.6), 0.15)
-            layout["props"].append(("fun-out/polyhaven/street_lamp_01/street_lamp_lit.gltf", engine(at), yaw + 90,
-                                    LAMP_SCALE))
-            layout["lights"].append((engine((at[0], at[1], 0.15 + 3.27 * LAMP_SCALE)), (1.0, 0.72, 0.42), 16.0))
+            if not in_junction(x):
+                layout["props"].append(("fun-out/polyhaven/street_lamp_01/street_lamp_lit.gltf", engine(at), yaw + 90,
+                                        LAMP_SCALE))
+                layout["lights"].append((engine((at[0], at[1], 0.15 + 3.27 * LAMP_SCALE)), (1.0, 0.72, 0.42), 16.0))
             tx = x + 9.0
-            if tx < x1 - 4:
+            if tx < x1 - 4 and not in_junction(tx, 1.5):
                 ty = y + side * (ROAD_HALF + 1.25)
                 layout["props"].append(("assets/models/valley/trees/street_%s.glb" % rng.choice("ab"),
                                         engine((tx, ty, 0.15)), rng.uniform(0, 360), rng.uniform(0.9, 1.1)))
@@ -544,12 +774,7 @@ def main():
     b = MeshBuilder()
     # The main street runs on past the town both ways, the others end with
     # it; the cross street runs between their pavements.
-    road(b, m, TOWN_WEST, STREET[1] + 2, road_end=(TOWN_WEST - 60, STREET[1] + 60))
-    for y in STREETS:
-        if y != 0.0:
-            road(b, m, TOWN_WEST, STREET[1] + 6, y)
-    for lo, hi in ((FRONT + 0.2, STREETS[0] - FRONT - 0.2), (STREETS[2] + FRONT + 0.2, -FRONT - 0.2)):
-        road(b, m, lo, hi, CROSS_X, along=False, lined=False)
+    streets(b, m)
     ground = b.build("street")
     bodies = body.build("bodies")
     # The kits' unplaced pieces go before export.

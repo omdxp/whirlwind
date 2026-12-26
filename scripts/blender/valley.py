@@ -24,6 +24,10 @@ from mathutils import Vector, noise
 
 # The town's street, which town.py builds, runs along x to here.
 STREET_END = 66.0
+# Where the town's pavements stop going east, past the street closing
+# its end, and where its main street hands over to the road to the bridge.
+TOWN_EDGE_EAST = 80.0
+MAIN_OUT_EAST = STREET_END + 60.0
 ROAD_HALF = 3.4
 # The bridge's ends, and the river's middle where it passes under it.
 BRIDGE = (76.0, 116.0)
@@ -277,7 +281,7 @@ def build_bridge(m, out_dir):
         for px in (BRIDGE[0], BRIDGE[1] - 0.9):
             box(b, (px, ca - 0.05, deck), (px + 0.9, cb + 0.05, deck + 1.45), m["stone"], 0.5)
     # The road on from the town's street to the bridge.
-    box(b, (STREET_END + 50, -ROAD_HALF, -0.4), (BRIDGE[0] - 0.5, ROAD_HALF, 0.0), m["asphalt"], 0.25)
+    box(b, (MAIN_OUT_EAST, -ROAD_HALF, -0.4), (BRIDGE[0] - 0.5, ROAD_HALF, 0.0), m["asphalt"], 0.25)
     ob = b.build("bridge")
     common.export(os.path.join(out_dir, "bridge.glb"), [], [ob])
 
@@ -378,12 +382,12 @@ def scatter(layout, rng):
         put(ph("grass_medium_02"), x, y, scale=rng.uniform(0.8, 1.3))
     # The meadow between town and river, a few beeches standing in it.
     for _ in range(220):
-        x = rng.uniform(STREET_END, RIVER_X - BANK)
+        x = rng.uniform(TOWN_EDGE_EAST, RIVER_X - BANK)
         y = rng.uniform(-120, 120)
         if abs(y) < ROAD_HALF + 4:
             continue
         put(ph("grass_medium_01" if rng.random() < 0.3 else "grass_medium_02"), x, y, scale=rng.uniform(0.8, 1.3))
-    for (x, y) in ((70, 26), (76, -34), (78, 48), (72, 70)):
+    for (x, y) in ((92, 26), (96, -34), (99, 48), (90, 70)):
         put(trees % rng.choice(["beech_a", "beech_b"]), x, y, scale=rng.uniform(1.0, 1.25))
     # Further off, round the town and up the hills, scanned pines, whose
     # detail holds at any distance.
