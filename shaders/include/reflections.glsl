@@ -33,6 +33,9 @@ vec3 ggx_visible_half(vec3 n, vec3 v, float rough, vec2 u) {
   return normalize(t * h.x + b * h.y + n * h.z);
 }
 
+// Whether what the last ray traced met moved since last frame.
+bool traced_moved = false;
+
 // What a ray from `origin` along `dir` meets: false where it meets
 // nothing, else the surface, where it was met and how far along, and its
 // own normal, taken to the world by the inverse transpose of its
@@ -43,10 +46,12 @@ bool traced_hit(vec3 origin, vec3 dir, out TracedSurface hit, out vec3 p, out ve
   while (rayQueryProceedEXT(q)) {
   }
   if (rayQueryGetIntersectionTypeEXT(q, true) == gl_RayQueryCommittedIntersectionNoneEXT) {
+    traced_moved = false;
     return false;
   }
   dist = rayQueryGetIntersectionTEXT(q, true);
   hit = traced_surfaces[rayQueryGetIntersectionInstanceIdEXT(q, true)];
+  traced_moved = hit.glow.w > 1.5;
   uint prim = rayQueryGetIntersectionPrimitiveIndexEXT(q, true);
   ReflectIndices indices = ReflectIndices(hit.geometry.zw);
   ReflectFloats vertices = ReflectFloats(hit.geometry.xy);
@@ -164,9 +169,12 @@ vec3 traced_light_twice(vec3 origin, vec3 dir, vec2 pixel) {
   if (!traced_hit(origin, dir, hit, p, nrm, dist, uv, texels)) {
     return sky_light(dir);
   }
+  // Whether the first ray met something that moved, not the second.
+  bool moved = traced_moved;
   float u1 = pixel_noise(pixel + vec2(91.0, 13.0), frame.trace.y);
   float u2 = pixel_noise(pixel + vec2(7.0, 43.0), frame.trace.y);
   vec3 around = traced_light(p + nrm * max(1e-3, dist * 1e-4), cosine_dir(nrm, u1, u2));
+  traced_moved = moved;
   return hit_light(hit, p, nrm, dir, dist, uv, texels, around);
 }
 

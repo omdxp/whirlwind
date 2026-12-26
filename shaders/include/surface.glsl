@@ -382,12 +382,16 @@ vec4 shade_surface(Surface s) {
   // What moved gets too little history to settle a glossy ray: unless
   // it's near a mirror, the sky and probes give its reflection.
   vec3 env;
+  traced_moved = false;
   if (surface_moved(s.params) && rough > 0.2) {
     env = probed_reflection(s.world, reflected, rough, nv);
   } else {
     env = ray_clamped(traced_reflection(s.world, face, n, v, rough, s.pixel, surface_moved(s.params)),
       typical * mix(40.0, 5.0, sqrt(rough)));
   }
+  // A still surface reflecting something that moved: its history, found
+  // by its own depth, shows that thing where it was.
+  bool reflects_moving = traced_moved && !surface_moved(s.params);
   if (frame.gi_grid.w != 0) {
     // What's really close round this pixel: a ray a frame, the probes
     // lighting what it meets; beyond a few metres, the probes alone.
@@ -437,6 +441,14 @@ vec4 shade_surface(Surface s) {
     emitted += room_seen(s.world, geometric, -v, s.look) * through;
   }
   vec3 light = direct + ambient + emitted;
+  // Anti-aliasing reads an alpha above 1 as a pixel whose history can't
+  // be trusted, and leans on this frame.
+  float alpha = base.a;
+#ifdef RAY_QUERY
+  if (reflects_moving && dot(reflected_share, vec3(1.0 / 3.0)) > 0.04) {
+    alpha = 2.0;
+  }
+#endif
   // Fog drawn through a volume afterwards is left to that.
-  return vec4(frame.fog.z > 0.5 ? light : fogged(light, s.world), base.a);
+  return vec4(frame.fog.z > 0.5 ? light : fogged(light, s.world), alpha);
 }

@@ -102,10 +102,16 @@ void main() {
   vec3 hi = vec3(-1e9);
   vec3 sum = vec3(0.0);
   vec3 sum2 = vec3(0.0);
+  // How many round it reflect something that moved, each one ray a pixel
+  // that met it only now and then: counted over its neighbours, the
+  // patch reflecting it clears evenly rather than in specks.
+  float reacting = 0.0;
   for (int y = -1; y <= 1; y++) {
     for (int x = -1; x <= 1; x++) {
       ivec2 q = clamp(p + ivec2(x, y), ivec2(0), size - 1);
-      vec3 c = to_ycocg(max(texelFetch(current, q, 0).rgb, vec3(0.0)));
+      vec4 raw = texelFetch(current, q, 0);
+      reacting += raw.a > 1.5 ? 1.0 : 0.0;
+      vec3 c = to_ycocg(max(raw.rgb, vec3(0.0)));
       lo = min(lo, c);
       hi = max(hi, c);
       sum += c;
@@ -180,6 +186,9 @@ void main() {
   // being of a pose a frame old; not so much that one ray a pixel shows
   // through as speckle, the clamp above keeping old poses from trailing.
   float share = moved.a >= 0.5 ? max(pc.params.y, 0.15) : pc.params.y;
+  // A still surface whose reflection shows something moving keeps little
+  // of a history that shows it where it was.
+  share = max(share, mix(0.0, 0.5, clamp(reacting / 2.0, 0.0, 1.0)));
   float w_now = share / (1.0 + luma(now));
   float w_before = (1.0 - share) / (1.0 + luma(before));
   frag = vec4((now * w_now + before * w_before) / (w_now + w_before), kept);

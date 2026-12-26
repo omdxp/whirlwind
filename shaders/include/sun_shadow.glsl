@@ -71,7 +71,7 @@ vec3 off_surface(vec3 p, vec3 n) {
 // Whether the triangle a ray query is weighing, of a copy whose material
 // alpha cuts, is there where the ray meets it: its base colour texture's
 // alpha there at least the material's cutoff, which its surface holds in
-// `glow.w`.
+// `glow.w`, 2 more for a copy that moved.
 bool traced_alpha_holds(rayQueryEXT q) {
   TracedSurface hit = traced_surfaces[rayQueryGetIntersectionInstanceIdEXT(q, false)];
   uint prim = rayQueryGetIntersectionPrimitiveIndexEXT(q, false);
@@ -83,7 +83,7 @@ bool traced_alpha_holds(rayQueryEXT q) {
   vec2 bary = rayQueryGetIntersectionBarycentricsEXT(q, false);
   vec2 uv = ta * (1.0 - bary.x - bary.y) + tb * bary.x + tc * bary.y;
   uint slot = min(uint(hit.material.x), TRACED_TEXTURES - 1u);
-  return textureLod(ray_textures[nonuniformEXT(slot)], uv, 0.0).a >= hit.glow.w;
+  return textureLod(ray_textures[nonuniformEXT(slot)], uv, 0.0).a >= mod(hit.glow.w, 2.0);
 }
 
 // `sky_visible` for a surface's shadow: what alpha cuts away from a
