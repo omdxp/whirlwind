@@ -16,6 +16,7 @@ use std.c.string;
 use std.result;
 use std.io;
 use std.vec;
+use std.string;
 
 // Frames the CPU records ahead of the GPU.
 pub const num FRAMES_IN_FLIGHT = 2;
@@ -25,6 +26,22 @@ pub const u32 HDR_FORMAT = VK_FORMAT_R16G16B16A16_SFLOAT;
 
 // The most swapchain images Whirlwind asks for or keeps track of.
 const num MAX_IMAGES = 8;
+
+// What GPU memory is held for.
+pub enum HeldKind {
+  Images = 0,
+  Meshes = 1,
+  Rays = 2,
+  Data = 3,
+  Shared = 4,
+}
+
+const num HELD_KINDS = 5;
+
+pub compound GpuHeld {
+  num[5] bytes;
+  num all;
+}
 
 pub compound VkContext {
   Vk vk;
@@ -62,6 +79,14 @@ pub compound VkContext {
   // Signaled when an image's rendering is done; one per image, since an
   // image can't be presented twice before it comes back.
   u64[8] render_done;
+  // Given each frame's pixels as it's finished, while set: four bytes
+  // each, `width` by `height`, blue first when `bgra`, top row first.
+  fun(u8*, num, num, flag) void taker;
+  // Where they are copied back to, kept from frame to frame.
+  GpuBuffer taken;
+  // What it holds now and the most it has held, kind by kind, in bytes.
+  GpuHeld held;
+  GpuHeld most;
   // Whether frames can be copied back for screenshots.
   flag readable;
   u64 pool;
@@ -950,7 +975,7 @@ impl VkContext {
     num slot = self.frame % FRAMES_IN_FLIGHT;
     raw* cmd = self.cmds[slot];
     u64 image = self.images[self.image_index];
-    flag capture = len(shot) > 0 && self.readable;
+    flag capture = (len(shot) > 0 || self.taker != nil) && self.readable;
     Readback rb = Readback{width = 0};
     if capture {
       rb = self.readback_begin(cmd, image);
@@ -1018,7 +1043,12 @@ impl VkContext {
     flag saved = len(shot) == 0;
     if capture {
       self.wait(self.slot_done[slot]);
-      saved = self.readback_finish(&rb, shot);
+      if self.taker != nil && rb.buf.buffer != 0 {
+        self.taker(rb.buf.mapped as u8*, rb.width as num, rb.height as num, self.shows_bgra());
+      }
+      if len(shot) > 0 {
+        saved = self.readback_finish(&rb, shot);
+      }
     }
     if shown == VK_ERROR_OUT_OF_DATE_KHR || shown == VK_SUBOPTIMAL_KHR {
       _ = self.rebuild();
@@ -1051,10 +1081,46 @@ impl VkContext {
     ret -1;
   }
 
+  // Counts `bytes` more of `kind` held, or fewer.
+  hold(HeldKind kind, num bytes) {
+    num k = kind as num;
+    self.held.bytes[k] += bytes;
+    self.most.bytes[k] = max(self.most.bytes[k], self.held.bytes[k]);
+    self.held.all += bytes;
+    self.most.all = max(self.most.all, self.held.all);
+  }
+
+  // How much GPU memory it holds and the most it has, a line a kind, in
+  // megabytes.
+  pub memory_held() str {
+    str[5] names = ["images", "meshes", "ray structures", "other data", "shared with the CPU"];
+    StringBuilder out = string_builder_init(256);
+    str first = format(
+      "GPU memory: {num} MB, {num} at most\n",
+      self.held.all >> 20,
+      self.most.all >> 20
+    );
+    out.append(first);
+    free(first);
+    num k = 0;
+    for k < HELD_KINDS {
+      str line = format(
+        "  {str}: {num} MB, {num} at most\n",
+        names[k],
+        self.held.bytes[k] >> 20,
+        self.most.bytes[k] >> 20
+      );
+      out.append(line);
+      free(line);
+      k += 1;
+    }
+    ret out.build();
+  }
+
   // A buffer of `size` bytes for `usage` in memory with `properties`,
   // mapped for the CPU when `map` is set.
   make_buffer(u64 size, u32 usage, u32 properties, flag map) Result<GpuBuffer, str> {
-    GpuBuffer b = GpuBuffer{buffer = 0, memory = 0, mapped = nil, size = size};
+    GpuBuffer b = GpuBuffer{buffer = 0, memory = 0, mapped = nil, size = size, held = .Data};
     VkBufferCreateInfo binfo = VkBufferCreateInfo{
       sType = VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO,
       size = size,
@@ -1089,6 +1155,15 @@ impl VkContext {
       ret .Err("out of memory for a buffer");
     }
     _ = self.vk.BindBufferMemory(self.device, b.buffer, b.memory, 0);
+    if (properties & VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT) == 0 {
+      b.held = .Shared;
+    } elif (usage & VK_BUFFER_USAGE_ACCELERATION_STRUCTURE_STORAGE_BIT_KHR) != 0 {
+      b.held = .Rays;
+    } elif (usage & (VK_BUFFER_USAGE_VERTEX_BUFFER_BIT | VK_BUFFER_USAGE_INDEX_BUFFER_BIT | VK_BUFFER_USAGE_ACCELERATION_STRUCTURE_BUILD_INPUT_READ_ONLY_BIT_KHR)) != 0 {
+      b.held = .Meshes;
+    }
+    b.taken = req.size;
+    self.hold(b.held, b.taken as num);
     if map {
       _ = self.vk.MapMemory(self.device, b.memory, 0, size, 0, &b.mapped);
     }
@@ -1242,6 +1317,8 @@ impl VkContext {
       ret .Err("no GPU memory for an image array");
     }
     _ = self.vk.BindImageMemory(self.device, g.image, g.memory, 0);
+    g.taken = req.size;
+    self.hold(.Images, g.taken as num);
     VkImageSubresourceRange all = color_range();
     all.levelCount = levels;
     all.layerCount = layers;
@@ -1310,6 +1387,8 @@ impl VkContext {
       ret .Err("no GPU memory for an image");
     }
     _ = self.vk.BindImageMemory(self.device, g.image, g.memory, 0);
+    g.taken = req.size;
+    self.hold(.Images, g.taken as num);
     VkImageSubresourceRange all = color_range();
     all.aspectMask = aspect;
     all.levelCount = levels;
@@ -1482,6 +1561,8 @@ impl VkContext {
     }
     if g.memory != 0 {
       self.vk.FreeMemory(self.device, g.memory, nil);
+      self.hold(.Images, 0 - (g.taken as num));
+      g.taken = 0;
     }
     g.image = 0;
     g.view = 0;
@@ -1606,19 +1687,29 @@ impl VkContext {
     }
     self.vk.DestroyBuffer(self.device, b.buffer, nil);
     self.vk.FreeMemory(self.device, b.memory, nil);
+    self.hold(b.held, 0 - (b.taken as num));
     b.buffer = 0;
   }
 
-  // Records a copy of `image`, moved to a transfer layout, into a new
-  // host-visible buffer.
+  // Whether the window's pixels are blue first.
+  shows_bgra() flag {
+    ret self.format == VK_FORMAT_B8G8R8A8_UNORM || self.format == VK_FORMAT_B8G8R8A8_SRGB;
+  }
+
+  // Records a copy of `image`, moved to a transfer layout, into the
+  // buffer frames are read back through, made again when it's too small.
   pub readback_begin(raw* cmd, u64 image) Readback {
     Readback rb = Readback{width = self.extent.width, height = self.extent.height};
     u64 size = (rb.width as u64) * (rb.height as u64) * 4;
-    let made = self.host_buffer(size, VK_BUFFER_USAGE_TRANSFER_DST_BIT);
-    if made.is_err() {
-      ret rb;
+    if self.taken.buffer == 0 || self.taken.size < size {
+      self.free_buffer(&self.taken);
+      let made = self.readback_buffer(size, VK_BUFFER_USAGE_TRANSFER_DST_BIT);
+      if made.is_err() {
+        ret rb;
+      }
+      self.taken = made.unwrap();
     }
-    rb.buf = made.unwrap();
+    rb.buf = self.taken;
     self.barrier(
       cmd,
       image,
@@ -1651,7 +1742,7 @@ impl VkContext {
     ret rb;
   }
 
-  // Writes a finished readback to `path` as a PNG and frees it.
+  // Writes a finished readback to `path` as a PNG.
   pub readback_finish(Readback* rb, str path) flag {
     if rb.buf.buffer == 0 {
       ret false;
@@ -1659,8 +1750,7 @@ impl VkContext {
     u8* px = rb.buf.mapped as u8*;
     num count = (rb.width as num) * (rb.height as num);
     u8* rgba = malloc(count * 4);
-    flag bgra = self.format == VK_FORMAT_B8G8R8A8_UNORM ||
-      self.format == VK_FORMAT_B8G8R8A8_SRGB;
+    flag bgra = self.shows_bgra();
     num i = 0;
     for i < count {
       rgba[i * 4] = bgra ? px[i * 4 + 2] : px[i * 4];
@@ -1671,7 +1761,6 @@ impl VkContext {
     }
     flag ok = png_write(path, rgba, rb.width as num, rb.height as num);
     free(rgba);
-    self.free_buffer(&rb.buf);
     ret ok;
   }
 
@@ -1702,6 +1791,7 @@ impl VkContext {
       _ = self.vk.DeviceWaitIdle(self.device);
       self.collect();
       self.retired.free();
+      self.free_buffer(&self.taken);
       num i = 0;
       for i < FRAMES_IN_FLIGHT {
         self.vk.DestroySemaphore(self.device, self.image_ready[i], nil);
@@ -1735,6 +1825,7 @@ pub compound GpuImage {
   u32 width;
   u32 height;
   u32 levels;
+  u64 taken;
 }
 
 // A Vulkan buffer and its memory, mapped at `mapped` when the CPU can
@@ -1744,6 +1835,9 @@ pub compound GpuBuffer {
   u64 memory;
   raw* mapped;
   u64 size;
+  // What it's counted as holding, and how much with its alignment.
+  HeldKind held;
+  u64 taken;
 }
 
 // A frame being copied back from the GPU for a screenshot.

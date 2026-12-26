@@ -28,6 +28,12 @@ const num SEA_SOURCE = 1 << 40;
 // Static bottom levels a frame may build, and so query the compacted sizes
 // of.
 const num MAX_BUILDS_A_FRAME = 256;
+// The most scratch static bottom levels are built with at once, though one
+// that needs more gets it; and how much those waiting may hold, what
+// building them takes included, before they're built without waiting for a
+// frame, so a world loading holds little more than it keeps.
+const u64 SCRATCH_AT_ONCE = 128 << 20;
+const u64 WAITING_AT_MOST = 256 << 20;
 
 // Where a bottom level's triangles are: a vertex every `stride` bytes from
 // `vertices` with its position in three floats at its start, and 32-bit
@@ -156,6 +162,10 @@ pub compound SceneAccel {
   SkinnedBlas[MAX_TRACED_BENT + 1] skinned;
   Vec<SkinnedJob> jobs;
   CompactQueries[2] queries;
+  // The same for what's built while loading, outside any frame; and what
+  // those waiting hold with what building them takes.
+  CompactQueries loading;
+  u64 waiting_size;
   // The top level, how many instances it has room for, and each frame
   // slot's instances, written by the CPU.
   Accel top;
@@ -342,6 +352,16 @@ pub fun scene_accel_new(VkContext* c) Result<SceneAccel*, str> {
     };
     k += 1;
   }
+  s.waiting_size = 0;
+  s.loading.ids.init(16);
+  VkQueryPoolCreateInfo sizes = VkQueryPoolCreateInfo{
+    sType = VK_STRUCTURE_TYPE_QUERY_POOL_CREATE_INFO,
+    queryType = VK_QUERY_TYPE_ACCELERATION_STRUCTURE_COMPACTED_SIZE_KHR,
+    queryCount = MAX_BUILDS_A_FRAME as u32,
+  };
+  if c.vk.CreateQueryPool(c.device, &sizes, nil, &s.loading.pool) != 0 {
+    ret .Err("could not create the compacted size queries");
+  }
   num f = 0;
   for f < FRAMES_IN_FLIGHT {
     s.instance_buffers[f] = GpuBuffer{buffer = 0};
@@ -398,7 +418,46 @@ impl SceneAccel {
     num id = self.statics.len();
     self.statics.push(b);
     self.waiting.push(id);
+    self.waiting_size += b.accel.storage.size + b.scratch_size;
+    if self.waiting_size > WAITING_AT_MOST && !c.frame_open {
+      self.build_waiting();
+    }
     ret id;
+  }
+
+  // How many of those waiting are built at once next: as many as a
+  // frame may, sharing `SCRATCH_AT_ONCE`.
+  next_builds() num {
+    u64 scratch = 0;
+    num n = 0;
+    for n < self.waiting.len() && n < MAX_BUILDS_A_FRAME {
+      scratch += self.statics.get(self.waiting.get(n)).scratch_size;
+      if n > 0 && scratch > SCRATCH_AT_ONCE {
+        break;
+      }
+      n += 1;
+    }
+    ret n;
+  }
+
+  // Builds and compacts every bottom level waiting now, outside any frame.
+  build_waiting() {
+    VkContext* c = self.ctx;
+    for self.waiting.len() > 0 {
+      num before = self.waiting.len();
+      raw* build = c.run_once_begin();
+      c.vk.CmdResetQueryPool(build, self.loading.pool, 0, MAX_BUILDS_A_FRAME as u32);
+      self.build_bottoms(build, self.next_builds(), &self.loading);
+      c.run_once_end(build);
+      raw* shrink = c.run_once_begin();
+      self.compact(shrink, &self.loading);
+      c.run_once_end(shrink);
+      c.drain();
+      if self.waiting.len() == before {
+        // No memory to build with: left for a frame to try again.
+        ret;
+      }
+    }
   }
 
   // Removes bottom level `id`, freed once no frame in flight reads it.
@@ -417,6 +476,7 @@ impl SceneAccel {
     for w < self.waiting.len() {
       if self.waiting.get(w) == id {
         self.waiting.remove_at(w);
+        self.waiting_size -= b.accel.storage.size + b.scratch_size;
       } else {
         w += 1;
       }
@@ -438,11 +498,12 @@ impl SceneAccel {
     // One still waiting past what this frame's pass builds isn't there to
     // meet yet; it joins once built.
     if b.state == .Waiting {
+      num building = self.next_builds();
       num at = 0;
-      for at < self.waiting.len() && self.waiting.get(at) != id {
+      for at < building && self.waiting.get(at) != id {
         at += 1;
       }
-      if at >= MAX_BUILDS_A_FRAME {
+      if at >= building {
         ret;
       }
     }
@@ -666,11 +727,10 @@ impl SceneAccel {
     ret align_up(c.address(&self.scratch), VK_ACCELERATION_STRUCTURE_SCRATCH_ALIGNMENT);
   }
 
-  // Copies what this frame slot built last time round into structures of
-  // the size each compacts to, now that the queries hold it.
-  compact(raw* cmd) {
+  // Copies what `q` asked after into structures of the size each compacts
+  // to, now that it holds the answers.
+  compact(raw* cmd, CompactQueries* q) {
     VkContext* c = self.ctx;
-    CompactQueries* q = &self.queries[c.slot()];
     num n = q.ids.len();
     if n == 0 {
       ret;
@@ -720,26 +780,13 @@ impl SceneAccel {
     q.ids.clear();
   }
 
-  // Records this frame's builds: compacting what's ready, every bottom
-  // level waiting and every skinned copy, then the top level over this
-  // frame's copies. Copies added after `prepare` past the room it made are
-  // left out.
-  pub record() {
+  // Records building the first `statics` bottom levels waiting and every
+  // skinned copy to bend, in one call, each with its own stretch of
+  // scratch, and asks `q` what compacting each static one would leave.
+  build_bottoms(raw* cmd, num statics, CompactQueries* q) {
     VkContext* c = self.ctx;
-    raw* cmd = c.cmd();
     u32 build = VK_PIPELINE_STAGE_ACCELERATION_STRUCTURE_BUILD_BIT_KHR;
     u32 both = VK_ACCESS_ACCELERATION_STRUCTURE_READ_BIT_KHR | VK_ACCESS_ACCELERATION_STRUCTURE_WRITE_BIT_KHR;
-    // Scratch and structures last frame's builds may still be using.
-    c.memory_barrier(cmd, both, both, build, build);
-    self.compact(cmd);
-    // The compacted copies are read by the top level's build.
-    c.memory_barrier(cmd, both, both, build, build);
-    CompactQueries* q = &self.queries[c.slot()];
-    c.vk.CmdResetQueryPool(cmd, q.pool, 0, MAX_BUILDS_A_FRAME as u32);
-
-    // Every bottom level, static and skinned, in one call, each with its
-    // own stretch of scratch.
-    num statics = min(self.waiting.len(), MAX_BUILDS_A_FRAME);
     num total = statics + self.jobs.len();
     if total > 0 {
       VkAccelerationStructureGeometryKHR* geometries = malloc(
@@ -844,6 +891,7 @@ impl SceneAccel {
           num id = self.waiting.get(k);
           StaticBlas* b = self.statics.get(id);
           b.state = .Built;
+          self.waiting_size -= b.accel.storage.size + b.scratch_size;
           q.ids.push(id);
           k += 1;
         }
@@ -855,6 +903,25 @@ impl SceneAccel {
       }
     }
     self.jobs.clear();
+  }
+
+  // Records this frame's builds: compacting what's ready, every bottom
+  // level waiting and every skinned copy, then the top level over this
+  // frame's copies. Copies added after `prepare` past the room it made are
+  // left out.
+  pub record() {
+    VkContext* c = self.ctx;
+    raw* cmd = c.cmd();
+    u32 build = VK_PIPELINE_STAGE_ACCELERATION_STRUCTURE_BUILD_BIT_KHR;
+    u32 both = VK_ACCESS_ACCELERATION_STRUCTURE_READ_BIT_KHR | VK_ACCESS_ACCELERATION_STRUCTURE_WRITE_BIT_KHR;
+    // Scratch and structures last frame's builds may still be using.
+    c.memory_barrier(cmd, both, both, build, build);
+    CompactQueries* q = &self.queries[c.slot()];
+    self.compact(cmd, q);
+    // The compacted copies are read by the top level's build.
+    c.memory_barrier(cmd, both, both, build, build);
+    c.vk.CmdResetQueryPool(cmd, q.pool, 0, MAX_BUILDS_A_FRAME as u32);
+    self.build_bottoms(cmd, self.next_builds(), q);
 
     // The top level over this frame's copies, written out by `prepare`.
     num count = self.frame_count;
@@ -913,6 +980,11 @@ impl SceneAccel {
       self.queries[f].ids.free();
       f += 1;
     }
+    u64 asked = self.loading.pool;
+    c.later(fun() {
+      c.vk.DestroyQueryPool(c.device, asked, nil);
+    });
+    self.loading.ids.free();
     self.statics.free();
     self.waiting.free();
     self.jobs.free();

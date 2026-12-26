@@ -361,6 +361,8 @@ compound GpuVirtualPart {
 pub compound GpuModel {
   Vec<GpuMesh> meshes;
   Vec<GpuImage> images;
+  // Where each of `images` is among those shared.
+  Vec<num> shared;
   Vec<GpuMaterial> materials;
   Vec<ModelPart> parts;
   Vec<GpuVirtualPart> virtuals;
@@ -420,6 +422,67 @@ compound DrawRun {
 }
 
 // One of a model's images as pixels, when it could be read.
+// Gives `img`'s wholly clear pixels the mean colour of its solid ones:
+// what's cut away shows in the smaller levels sampled from afar, where a
+// white behind a dark brow or a leaf would bleed round its edges.
+fun fill_clear(Image* img) {
+  num count = img.width * img.height;
+  u8* px = img.rgba.data;
+  num[3] sum = [0, 0, 0];
+  num solid = 0;
+  flag clear = false;
+  num i = 0;
+  for i < count {
+    if px[i * 4 + 3] >= 128 {
+      sum[0] += px[i * 4] as num;
+      sum[1] += px[i * 4 + 1] as num;
+      sum[2] += px[i * 4 + 2] as num;
+      solid += 1;
+    } elif px[i * 4 + 3] < 8 {
+      clear = true;
+    }
+    i += 1;
+  }
+  if !clear || solid == 0 {
+    ret;
+  }
+  i = 0;
+  for i < count {
+    if px[i * 4 + 3] < 8 {
+      px[i * 4] = (sum[0] / solid) as u8;
+      px[i * 4 + 1] = (sum[1] / solid) as u8;
+      px[i * 4 + 2] = (sum[2] / solid) as u8;
+    }
+    i += 1;
+  }
+}
+
+// A hash of `len` bytes, eight at a time, to tell images' files apart by.
+fun bytes_key(u8* data, num len) u64 {
+  u64 h = 0xCBF29CE484222325;
+  num i = 0;
+  for i < len {
+    u64 word = 0;
+    memcpy(&word, &data[i], min(len - i, 8));
+    h = (h ^ word) * 0x9E3779B97F4A7C15;
+    h = h ^ (h >> 32);
+    i += 8;
+  }
+  ret h;
+}
+
+// An image on the GPU that every model holding the same one shares, found
+// by a hash of its file, its length and the format it's read in; its mean
+// colour, and how many models hold it.
+compound SharedImage {
+  u64 key;
+  num length;
+  u32 format;
+  GpuImage image;
+  f32[3] mean;
+  num users;
+}
+
 compound DecodedImage {
   Image pixels;
   flag ok;
@@ -596,6 +659,8 @@ pub compound Render3D {
   GpuPipeline clouds_over_pipe;
   // Decodes models' images, once one with any is uploaded.
   JobSystem* decoders;
+  // The images models hold, whichever of them read each.
+  Vec<SharedImage> shared;
   u64 shadow_sampler;
   // The shadow maps each frame slot's descriptor set samples: the one
   // drawn every frame, and the one kept.
@@ -1421,6 +1486,7 @@ pub fun render3d_new(VkContext* c) Result<Render3D*, str> {
   }
   r.white = w.unwrap();
   r.flat = f.unwrap();
+  r.shared.init(64);
   r.traced_views.init(64);
   r.traced_layouts.init(64);
   r.traced_free.init(8);
@@ -1890,6 +1956,7 @@ impl Render3D {
     Vec<num>* uploaded,
     Vec<f32>* means,
     Vec<DecodedImage>* decoded,
+    u64* keys,
     num index,
     u32 format,
     u64 fallback
@@ -1902,10 +1969,25 @@ impl Render3D {
     if uploaded.get(slot) >= 0 {
       ret g.images.get(uploaded.get(slot)).view;
     }
+    num held = self.shared_image(keys[index], m.images.get(index).encoded.len(), format);
+    if held >= 0 {
+      SharedImage* s = self.shared.get_ptr(held);
+      s.users += 1;
+      num c = 0;
+      for c < 3 {
+        means.set(index * 3 + c, s.mean[c]);
+        c += 1;
+      }
+      uploaded.set(slot, g.images.len());
+      g.images.push(s.image);
+      g.shared.push(held);
+      ret s.image.view;
+    }
     if !decoded.get(index).ok {
       ret fallback;
     }
     Image pixels = decoded.get(index).pixels;
+    fill_clear(&pixels);
     if pixels.width * pixels.height > 0 {
       // Every seventh pixel is plenty for a mean.
       flag srgb = format == VK_FORMAT_R8G8B8A8_SRGB;
@@ -1939,14 +2021,85 @@ impl Render3D {
     if made.is_err() {
       ret fallback;
     }
+    SharedImage kept = SharedImage{
+      key = keys[index],
+      length = m.images.get(index).encoded.len(),
+      format = format,
+      image = made.unwrap(),
+      mean = [means.get(index * 3), means.get(index * 3 + 1), means.get(index * 3 + 2)],
+      users = 1,
+    };
+    // Into the place of one no longer held, if there is one.
+    num at = 0;
+    for at < self.shared.len() && self.shared.get(at).users > 0 {
+      at += 1;
+    }
+    if at < self.shared.len() {
+      self.shared.set(at, kept);
+    } else {
+      self.shared.push(kept);
+    }
     uploaded.set(slot, g.images.len());
-    g.images.push(made.unwrap());
-    ret made.unwrap().view;
+    g.images.push(kept.image);
+    g.shared.push(at);
+    ret kept.image.view;
   }
 
-  // Model `m`'s images decoded, on every core at once: a model may read
+  // Where among the shared images the one whose file hashes to `key`,
+  // `length` bytes long and read in `format`, is, or -1.
+  shared_image(u64 key, num length, u32 format) num {
+    num i = 0;
+    for i < self.shared.len() {
+      SharedImage* s = self.shared.get_ptr(i);
+      if s.users > 0 && s.key == key && s.length == length && s.format == format {
+        ret i;
+      }
+      i += 1;
+    }
+    ret -1;
+  }
+
+  // One model fewer holds shared image `at`, freed with the last. No
+  // frame may still read it.
+  let_go_image(num at) {
+    SharedImage* s = self.shared.get_ptr(at);
+    s.users -= 1;
+    if s.users == 0 {
+      self.ctx.free_image(&s.image);
+    }
+  }
+
+  // Which of `m`'s images its materials read in a format that's not
+  // among those shared yet, and so need decoding.
+  images_wanted(Model* m, u64* keys) Vec<flag> {
+    Vec<flag> wanted;
+    wanted.init(m.images.len());
+    wanted.resize(m.images.len(), false);
+    for mm : m.materials {
+      num[MATERIAL_TEXTURES] reads = [
+        mm.base_texture,
+        mm.metal_rough_texture,
+        mm.normal_texture,
+        mm.emissive_texture,
+        mm.sheen_texture,
+      ];
+      num k = 0;
+      for k < MATERIAL_TEXTURES {
+        num i = reads[k];
+        u32 format = k == 1 || k == 2 ? VK_FORMAT_R8G8B8A8_UNORM : VK_FORMAT_R8G8B8A8_SRGB;
+        if i >= 0 && i < m.images.len() &&
+          self.shared_image(keys[i], m.images.get(i).encoded.len(), format) < 0 {
+          wanted.set(i, true);
+        }
+        k += 1;
+      }
+    }
+    ret wanted;
+  }
+
+  // Those of model `m`'s images `wanted` decoded, on every core at once: a model may read
   // dozens, each a good part of the time it takes to load.
-  decode_images(Model* m) Vec<DecodedImage> {
+  decode_images(Model* m, Vec<flag>* wanted) Vec<DecodedImage> {
     Vec<DecodedImage> out;
     out.init(m.images.len());
     for k : m.images {
@@ -1961,9 +2114,14 @@ impl Render3D {
     }
     ModelImage* images = m.images.data;
     DecodedImage* into = out.data;
+    flag* asked = wanted.data;
     let decode = fun(num start, num end) {
       num i = start;
       for i < end {
+        if !asked[i] {
+          i += 1;
+          continue;
+        }
         let read = images[i].decode();
         if read.is_ok() {
           into[i].pixels = read.unwrap();
@@ -1983,6 +2141,7 @@ impl Render3D {
     GpuModel* g = malloc(sizeof(GpuModel));
     g.meshes.init(m.meshes.len());
     g.images.init(m.images.len());
+    g.shared.init(m.images.len());
     g.materials.init(m.materials.len() + 1);
     g.parts.init(m.parts.len());
     g.virtuals.init(m.virtuals.len());
@@ -2007,7 +2166,15 @@ impl Render3D {
       uploaded.push(-1);
       i += 1;
     }
-    Vec<DecodedImage> decoded = self.decode_images(m);
+    Vec<u64> keys;
+    keys.init(m.images.len());
+    defer keys.free();
+    for img : m.images {
+      keys.push(bytes_key(img.encoded.data, img.encoded.len()));
+    }
+    Vec<flag> wanted = self.images_wanted(m, keys.data);
+    defer wanted.free();
+    Vec<DecodedImage> decoded = self.decode_images(m, &wanted);
     defer {
       for d : decoded {
         if d.ok {
@@ -2025,6 +2192,7 @@ impl Render3D {
         &uploaded,
         &means,
         &decoded,
+        keys.data,
         mm.base_texture,
         VK_FORMAT_R8G8B8A8_SRGB,
         self.white.view
@@ -2035,6 +2203,7 @@ impl Render3D {
         &uploaded,
         &means,
         &decoded,
+        keys.data,
         mm.metal_rough_texture,
         VK_FORMAT_R8G8B8A8_UNORM,
         self.white.view
@@ -2045,6 +2214,7 @@ impl Render3D {
         &uploaded,
         &means,
         &decoded,
+        keys.data,
         mm.normal_texture,
         VK_FORMAT_R8G8B8A8_UNORM,
         self.flat.view
@@ -2055,6 +2225,7 @@ impl Render3D {
         &uploaded,
         &means,
         &decoded,
+        keys.data,
         mm.emissive_texture,
         VK_FORMAT_R8G8B8A8_SRGB,
         self.white.view
@@ -2065,6 +2236,7 @@ impl Render3D {
         &uploaded,
         &means,
         &decoded,
+        keys.data,
         mm.sheen_texture,
         VK_FORMAT_R8G8B8A8_SRGB,
         self.white.view
@@ -2232,9 +2404,8 @@ impl Render3D {
     Render3D* me = self;
     GpuModel* gone = g;
     c.later(fun() {
-      for img : gone.images {
-        GpuImage dead = img;
-        c.free_image(&dead);
+      for at : gone.shared {
+        me.let_go_image(at);
       }
       for mat : gone.materials {
         u64 set = mat.set;
@@ -2242,6 +2413,7 @@ impl Render3D {
       }
       gone.meshes.free();
       gone.images.free();
+      gone.shared.free();
       gone.materials.free();
       gone.parts.free();
       gone.virtuals.free();
@@ -4169,6 +4341,7 @@ impl Render3D {
       m += 1;
     }
     c.drain();
+    self.shared.free();
     if self.virtual_geometry != nil {
       self.virtual_geometry.free();
     }

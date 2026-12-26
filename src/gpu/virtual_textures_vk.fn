@@ -7,18 +7,28 @@
 use vkcontext;
 use ..vulkan.vk;
 use std.vec;
+use std.math;
 use std.result;
 use std.c.mem;
 
 pub const u32 VIRTUAL_TEXTURE_SIZE = 1024;
+
+// A layer's textures, by the images they were copied from, and how many
+// materials read it: 0 for a free one, -1 for one frames may still read.
+compound LayerUse {
+  u64 base;
+  u64 metal_rough;
+  u64 normal;
+  num users;
+}
 
 pub compound VirtualTextures {
   VkContext* ctx;
   // Base colour in sRGB, then metal-roughness and normal.
   GpuImage[3] arrays;
   num capacity;
-  // Whether each layer holds a material's textures.
-  Vec<flag> used;
+  // What each layer holds and how many materials read it.
+  Vec<LayerUse> used;
 }
 
 // The format of array `k`.
@@ -97,7 +107,7 @@ pub fun virtual_textures_new(VkContext* c) Result<VirtualTextures*, str> {
   t.ctx = c;
   t.capacity = 1;
   t.used.init(1);
-  t.used.push(false);
+  t.used.push(LayerUse{users = 0});
   if !make_arrays(c, 1, &t.arrays[0]) {
     t.used.free();
     free(t);
@@ -255,12 +265,12 @@ impl VirtualTextures {
     );
   }
 
-  // Replaces the arrays with ones of twice as many layers, the layers
+  // Replaces the arrays with ones of half as many layers again, the layers
   // held copied over; the old ones are freed once no frame reads them.
   // False when there's no memory for the new ones.
   grow() flag {
     VkContext* c = self.ctx;
-    num bigger = self.capacity * 2;
+    num bigger = self.capacity + max(self.capacity / 2, 1);
     GpuImage[3] made;
     if !make_arrays(c, bigger, &made[0]) {
       ret false;
@@ -347,23 +357,34 @@ impl VirtualTextures {
     });
     num l = self.capacity;
     for l < bigger {
-      self.used.push(false);
+      self.used.push(LayerUse{users = 0});
       l += 1;
     }
     self.capacity = bigger;
+    if !c.frame_open {
+      // While loading there's no next frame to free the old ones soon.
+      c.drain();
+    }
     ret true;
   }
 
   // Puts the top levels of `base`, `metal_rough` and `normal`, each in
   // the layout shaders read, into a free layer, growing the arrays when
   // none is, and sets `grew` when it did, their views changed. The layer,
-  // or -1 when there's no memory for one.
+  // or -1 when there's no memory for one. Materials of the same textures
+  // share one.
   pub add(GpuImage* base, GpuImage* metal_rough, GpuImage* normal, flag* grew) num {
     *grew = false;
     num layer = -1;
     num l = 0;
-    for l < self.capacity && layer < 0 {
-      if !self.used.get(l) {
+    for l < self.capacity {
+      LayerUse* u = self.used.get_ptr(l);
+      if u.users > 0 && u.base == base.image && u.metal_rough == metal_rough.image &&
+        u.normal == normal.image {
+        u.users += 1;
+        ret l;
+      }
+      if u.users == 0 && layer < 0 {
         layer = l;
       }
       l += 1;
@@ -375,7 +396,15 @@ impl VirtualTextures {
       }
       *grew = true;
     }
-    self.used.set(layer, true);
+    self.used.set(
+      layer,
+      LayerUse{
+        base = base.image,
+        metal_rough = metal_rough.image,
+        normal = normal.image,
+        users = 1
+      }
+    );
     raw* cmd = self.ctx.run_once_begin();
     self.fill(cmd, base, 0, layer);
     self.fill(cmd, metal_rough, 1, layer);
@@ -384,16 +413,24 @@ impl VirtualTextures {
     ret layer;
   }
 
-  // Gives layer `layer` back, to be used again once no frame reads it.
+  // Gives layer `layer` back, to be used again once no material and no
+  // frame reads it.
   pub remove(num layer) {
     if layer < 0 || layer >= self.capacity {
       ret;
     }
+    LayerUse* u = self.used.get_ptr(layer);
+    u.users -= 1;
+    if u.users > 0 {
+      ret;
+    }
+    // Its images may be freed and their names taken by others before then.
+    *u = LayerUse{users = -1};
     VirtualTextures* me = self;
     num gone = layer;
     self.ctx.later(fun() {
       if gone < me.used.len() {
-        me.used.set(gone, false);
+        me.used.get_ptr(gone).users = 0;
       }
     });
   }
