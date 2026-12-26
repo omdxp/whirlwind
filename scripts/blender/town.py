@@ -211,11 +211,12 @@ def building(kit, place, body, rng, x0, columns, side, front=FRONT):
             if kit.has(name) and not (in_door and name.startswith("base")):
                 place.put(kit.pieces[name], Vector((at_x, y, z)), turn)
         k += 1
+    piers = {x0: [], x0 + width: []}
     for name in ("wall_pier_standard_01",):
         if kit.has(name):
             for f in range(floors):
-                for px in (x0, x0 + width):
-                    place.put(kit.pieces[name], Vector((px, y, LIFT + f * MODULE)), turn)
+                for px in piers:
+                    piers[px].append(place.put(kit.pieces[name], Vector((px, y, LIFT + f * MODULE)), turn))
     # The stone plinth the front stands on, and two steps up to each door
     # from the pavement.
     out = -side
@@ -229,7 +230,16 @@ def building(kit, place, body, rng, x0, columns, side, front=FRONT):
     # sides, a chimney stack or two, and the odd air conditioner.
     depth = rng.uniform(11.0, 16.0)
     ya, yb = sorted((y + side * 0.5, y + side * depth))
-    box(body, (x0, ya, LIFT), (x0 + width, yb, top - 0.2), kit.plaster, 0.33)
+    # Down into the ground, so nothing shows under it.
+    box(body, (x0, ya, -0.3), (x0 + width, yb, top - 0.2), kit.plaster, 0.33)
+    # The front stands off the body by half a metre. The slot between them
+    # is closed down both sides, which show wherever a neighbour is lower
+    # or there's none, and over the top by a parapet along the front.
+    fa, fb = sorted((y + side * 0.03, y + side * 0.6))
+    for xa in (x0, x0 + width - 0.3):
+        box(body, (xa, fa, -0.3), (xa + 0.3, fb, top + 0.85), kit.plaster, 0.33)
+    box(body, (x0, fa, top - 0.2), (x0 + width, fb, top + 0.85), kit.plaster, 0.33)
+    box(body, (x0 - 0.04, fa, top + 0.85), (x0 + width + 0.04, fb + 0.04, top + 0.95), ROOF["coping"], 1.0)
     # Details drawn from a sequence of the building's own, so the town's
     # layout stays as the shared one draws it.
     own = random.Random(int(x0 * 100) * 3 + side * 7 + columns)
@@ -255,7 +265,7 @@ def building(kit, place, body, rng, x0, columns, side, front=FRONT):
             c = own.randrange(columns - 1)
             fire_escape(body, own, x0 + (c + 1) * MODULE, y - side * 0.3, -side, floors)
     roof_details(body, own, x0, width, ya, yb, top)
-    BODIES.append((x0, width, y, yb if side > 0 else ya, floors, top, kit, own))
+    BODIES.append((x0, width, y, yb if side > 0 else ya, floors, top, kit, own, piers))
     return width, floors
 
 
@@ -297,21 +307,87 @@ def window(body, centre, half, z0, z1, normal):
     bar(-half - 0.1, half + 0.1, z1 + t, z1 + t + 0.16, 0.0, 0.07, ROOF["coping"])
 
 
-def end_walls(body):
+def end_walls(place, body):
     """The side walls left open at each end of the row just built, given
     windows on every floor, sills and lintels, and the cornice carried
     round from the front, as a corner building's are; then the row is
     forgotten."""
     if BODIES:
-        for (x0, width, y, back_y, floors, top, kit, own), at, out in (
+        for (x0, width, y, back_y, floors, top, kit, own, piers), at, out in (
                 (BODIES[0], BODIES[0][0], -1), (BODIES[-1], BODIES[-1][0] + BODIES[-1][1], 1)):
-            side_wall(body, own, at, out, y, back_y, floors, top)
-            # The front stands off the body by half a metre: closed at the
-            # row's end, so the slot between them doesn't show.
-            ya, yb = sorted((y, y + (0.6 if back_y > y else -0.6)))
-            xa, xb = sorted((at, at - out * 0.3))
-            box(body, (xa, ya, 0.0), (xb, yb, top + 0.95), kit.plaster, 0.33)
+            # The kit's pier covers the joint with a neighbour; with none,
+            # its edge would stand out past the corner.
+            for o in piers[at]:
+                place.objects.remove(o)
+                bpy.data.objects.remove(o)
+            style = own.choice(["quoins", "quoins", "brick", "brick", "rusticated", "plain"])
+            # Some brick pilastered corners carry the brick down the whole
+            # side, the rest are plaster with the corner standing out.
+            brick = own.choice(ROOF["bricks"])
+            proud = 0.0
+            if style == "brick" and own.random() < 0.5:
+                proud = 0.04
+                sa, sb = sorted((y + (0.6 if back_y > y else -0.6), back_y))
+                xa, xb = sorted((at, at + out * proud))
+                box(body, (xa, sa, 0.0), (xb, sb, top - 0.2), brick, 0.5)
+            side_wall(body, own, at + out * proud, out, y, back_y, floors, top)
+            corner(body, style, brick, at, out, y, 1 if back_y > y else -1, top)
     BODIES.clear()
+
+
+def corner(body, style, brick, at, out, front, inward, top):
+    """The corner where a row's front at y = `front` meets its end wall at
+    x = `at` (facing `out` along x, the body `inward` along y from the
+    front), dressed in `style`: stone quoins, long and short by turns; a
+    pilaster of `brick`; rusticated blocks; or plain plaster. Each wraps the
+    corner from a little in front of the front round onto the side, so
+    nothing between front and body shows."""
+    def xs(a, b):
+        return sorted((at + out * a, at + out * b))
+
+    def ys(a, b):
+        return sorted((front + inward * a, front + inward * b))
+    z = 0.0
+    if style == "plain":
+        xa, xb = xs(-0.35, 0.05)
+        ya, yb = ys(-0.12, 0.9)
+        box(body, (xa, ya, 0.0), (xb, yb, top + 0.95), ROOF["corner_plaster"], 0.33)
+        return
+    if style == "brick":
+        xa, xb = xs(-0.5, 0.08)
+        ya, yb = ys(-0.16, 1.1)
+        box(body, (xa, ya, 0.0), (xb, yb, top + 0.95), brick, 0.5)
+        # A stone plinth at its foot and a cap at its head.
+        xa, xb = xs(-0.56, 0.14)
+        ya, yb = ys(-0.22, 1.16)
+        box(body, (xa, ya, 0.0), (xb, yb, LIFT + 0.3), ROOF["coping"], 1.0)
+        box(body, (xa, ya, top + 0.85), (xb, yb, top + 1.05), ROOF["coping"], 1.0)
+        return
+    # Quoins: blocks a third of a metre high, every other one reaching
+    # further along each face; rusticated: all alike, with deeper joints.
+    xa, xb = xs(-0.3, 0.02)
+    ya, yb = ys(-0.1, 0.8)
+    box(body, (xa, ya, 0.0), (xb, yb, top + 0.95), ROOF["corner_plaster"], 0.33)
+    high = 0.34 if style == "quoins" else 0.42
+    joint = 0.03 if style == "quoins" else 0.06
+    stone = ROOF["quoin"] if style == "quoins" else ROOF["rustic"]
+    k = 0
+    while z + high <= top + 0.8:
+        long = style == "quoins" and k % 2 == 0
+        along_front = 0.75 if long else 0.45
+        along_side = 0.45 if long else 0.75
+        if style == "rusticated":
+            along_front = along_side = 0.6
+        # On the front face, out from the corner along x; and down the side,
+        # back along y.
+        xa, xb = xs(-along_front, 0.07)
+        ya, yb = ys(-0.16, -0.08)
+        box(body, (xa, ya, z + joint / 2), (xb, yb, z + high - joint / 2), stone, 1.0)
+        xa, xb = xs(0.0, 0.07)
+        ya, yb = ys(-0.16, along_side)
+        box(body, (xa, ya, z + joint / 2), (xb, yb, z + high - joint / 2), stone, 1.0)
+        z += high
+        k += 1
 
 
 def side_wall(body, own, face, out, front, back_y, floors, top):
@@ -331,9 +407,9 @@ def side_wall(body, own, face, out, front, back_y, floors, top):
             z0 = LIFT + f * MODULE + (0.6 if f == 0 else 0.85)
             z1 = z0 + (1.2 if f == 0 else 1.5)
             window(body, (face, cy), 0.45, z0, z1, (out, 0))
-    # A band over the ground floor and a cornice under the parapet, as
-    # along the front.
-    for z, depth, high in ((LIFT + MODULE - 0.25, 0.06, 0.2), (top - 0.35, 0.18, 0.3)):
+    # A plinth at the foot, a band over the ground floor and a cornice
+    # under the parapet, as along the front.
+    for z, depth, high in ((-0.3, 0.07, 0.3 + LIFT), (LIFT + MODULE - 0.25, 0.06, 0.2), (top - 0.35, 0.18, 0.3)):
         ca, cb = xs(0.0, depth)
         box(body, (ca, lo, z), (cb, hi, z + high), ROOF["coping"], 1.0)
 
@@ -773,7 +849,7 @@ def row(kits, rng, index, out_dir):
         columns = min(rng.randint(3, 6), int((STREET[1] - x) / MODULE))
         w, floors = building(kit, place, body, rng, x, columns, 1, front=0.0)
         x += w
-    end_walls(body)
+    end_walls(place, body)
     bodies = body.build("row_bodies")
     common.export(os.path.join(out_dir, "row_%d.glb" % index), [("glass", "window")], [bodies] + place.objects)
     for o in place.objects + [bodies]:
@@ -857,7 +933,7 @@ def main():
     # The factory kit's brick is one part of a sheet of its pieces' faces,
     # which tiled across a whole wall shows the rest of the sheet: bodies
     # are built in a brick that tiles.
-    kits[1].plaster = common.surface_material("body_brick", "Bricks076C", scale=(1.5, 1.5), base=(0.92, 0.62, 0.52, 1))
+    kits[1].plaster = common.surface_material("body_brick", "Bricks059", scale=(1.5, 1.5), base=(0.78, 0.52, 0.44, 1))
     ROOF["tar"] = common.surface_material("roof_tar", "Asphalt026C", roughness=0.9, matte=True)
     # Roofs tarred at different times: one weathered grey, one darker and
     # newer, one of pale gravel.
@@ -874,6 +950,13 @@ def main():
     ROOF["shed_roof"] = common.material("shed_roof", base=(0.12, 0.13, 0.12, 1), roughness=0.7)
     ROOF["bin_green"] = common.material("bin_green", base=(0.05, 0.16, 0.08, 1), roughness=0.5)
     ROOF["bin_grey"] = common.material("bin_grey", base=(0.18, 0.18, 0.19, 1), roughness=0.5)
+    ROOF["quoin"] = common.surface_material("quoin_stone", "Concrete034", base=(0.86, 0.83, 0.76, 1))
+    ROOF["rustic"] = common.surface_material("rustic_stone", "Concrete034", base=(0.55, 0.5, 0.44, 1))
+    # Red, brown and buff.
+    ROOF["bricks"] = [common.surface_material("brick_red", "Bricks059", base=(0.78, 0.5, 0.42, 1)),
+                      common.surface_material("brick_brown", "Bricks094", base=(0.72, 0.6, 0.55, 1)),
+                      common.surface_material("brick_buff", "Bricks097", base=(1.0, 0.92, 0.8, 1))]
+    ROOF["corner_plaster"] = common.surface_material("corner_plaster", "Plaster001", base=(0.78, 0.6, 0.5, 1))
     ROOF["frame"] = common.material("window_frame", base=(0.82, 0.8, 0.75, 1), roughness=0.45)
     ROOF["iron"] = common.material("fire_escape_iron", base=(0.05, 0.05, 0.05, 1), roughness=0.55, metallic=0.7)
     ROOF["timber"] = common.surface_material("tank_timber", "WoodSiding008", base=(0.75, 0.68, 0.6, 1))
@@ -894,7 +977,7 @@ def main():
             columns = rng.randint(3, 6)
             w, floors = building(kit, place, body, rng, x, columns, side)
             x += w
-        end_walls(body)
+        end_walls(place, body)
     MAIN_DOORS.extend(DOORS)
     main_units = ROOF["units"]
     ROOF["units"] = []
