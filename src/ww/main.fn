@@ -98,7 +98,9 @@ fun print_usage() {
     `      [-frames N] [-uncapped] [-shot FILE]
     `      a trailer, from SECONDS in, of a town and a ranch in a valley, the sun at HOUR (18.6), walked by people
     `      whose hair swings as they go; WASD flies, or -eye and -at hold the camera
-    `      there. Needs scripts/fetch-assets.sh
+    `      there. Several moments parted by commas, or several places parted by
+    `      semicolons, are seen in turn for N frames each, each saved to FILE
+    `      with its number. Needs scripts/fetch-assets.sh
     `  characters [-time HOUR] [-strands N] [-moment SECONDS] [-reference] [-profile]
     `      [-frames N] [-uncapped] [-shot FILE]
     `      a scanned head lit as skin, N hairs (70000) grown over it, a pair of eyes,
@@ -413,16 +415,22 @@ fun run_command(str[] args) num {
     vo.shot = cli.get_or("shot", "");
     vo.uncapped = cli.has("uncapped");
     vo.profile = cli.has("profile");
-    vo.hour = parse_dec(cli.get_or("time", "19.5")) as f32;
-    if cli.has("eye") {
-      vo.framed = true;
-      vo.eye = parse_vec3(cli.get_or("eye", "0,1.6,4"));
-      vo.at = parse_vec3(cli.get_or("at", "0,1.2,0"));
-    }
     vo.follow = parse_int(cli.get_or("follow", "-1"));
     vo.clouds = parse_dec(cli.get_or("clouds", "0.25")) as f32;
-    vo.moment = parse_dec(cli.get_or("moment", "0")) as f32;
+    vo.stops = valley_stops(
+      cli.get_or("moment", "0"),
+      cli.get_or("eye", ""),
+      cli.get_or("at", "0,1.2,0"),
+      cli.get_or("time", "19.5")
+    );
+    ValleyStop first = vo.stops.get(0);
+    vo.hour = first.hour;
+    vo.moment = first.moment;
+    vo.framed = first.framed;
+    vo.eye = first.eye;
+    vo.at = first.at;
     let stats = run_valley(vo);
+    vo.stops.free();
     if stats.frames == NO_WINDOW {
       println_fmt("ww: could not start ({str})", stats.error);
       ret EXIT_NO_WINDOW;

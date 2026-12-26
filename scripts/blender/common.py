@@ -150,6 +150,8 @@ class MeshBuilder:
         self.mats.append(self.slot(mat))
 
     def build(self, name, smooth=True):
+        """The mesh object `name`; `smooth` says whether its faces are shaded
+        round, or takes a material's name and says so for that one."""
         me = bpy.data.meshes.new(name)
         me.from_pydata(self.verts, [], self.faces)
         layer = me.uv_layers.new(name="UVMap")
@@ -162,7 +164,7 @@ class MeshBuilder:
             me.materials.append(m)
         for poly, mi in zip(me.polygons, self.mats):
             poly.material_index = mi
-            poly.use_smooth = smooth
+            poly.use_smooth = smooth(self.materials[mi].name) if callable(smooth) else smooth
         me.validate()
         ob = bpy.data.objects.new(name, me)
         bpy.context.scene.collection.objects.link(ob)

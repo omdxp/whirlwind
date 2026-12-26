@@ -42,6 +42,16 @@ use std.result;
 use std.string;
 use std.c.mem;
 
+// One of several places a single run is seen from in turn: `eye` looking at
+// `at` when `framed`, else the trailer `moment` seconds in.
+pub compound ValleyStop {
+  flag framed;
+  Vec3 eye;
+  Vec3 at;
+  f32 hour;
+  f32 moment;
+}
+
 // How the scene runs: for `frames` frames, or until the window closes
 // when 0; `shot` saves the last frame; `uncapped` turns vsync off;
 // `profile` prints each render pass's time on the GPU; the sun where it
@@ -62,10 +72,61 @@ pub compound ValleyOptions {
   f32 clouds;
   // Seconds into the trailer to start.
   f32 moment;
+  // The places to see it from, each for `frames` frames, the last of them
+  // saved beside `shot` under the stop's number; none for one run as the
+  // rest says.
+  Vec<ValleyStop> stops;
+}
+
+// The stops `moments`, or `eyes` and `ats` with `hours`, give: each a list
+// parted by semicolons, moments by commas, the last hour standing for any
+// missing.
+pub fun valley_stops(str moments, str eyes, str ats, str hours) Vec<ValleyStop> {
+  Vec<ValleyStop> stops;
+  stops.init(4);
+  Vec<str> hour = split(hours, ';');
+  defer hour.free();
+  if len(eyes) > 0 {
+    Vec<str> eye = split(eyes, ';');
+    defer eye.free();
+    Vec<str> at = split(ats, ';');
+    defer at.free();
+    num i = 0;
+    for i < min(eye.len(), at.len()) {
+      stops.push(
+        ValleyStop{
+          framed = true,
+          eye = parse_vec3(eye.get(i)),
+          at = parse_vec3(at.get(i)),
+          hour = parse_dec(hour.get(min(i, hour.len() - 1))) as f32,
+          moment = 0
+        }
+      );
+      i += 1;
+    }
+    ret stops;
+  }
+  Vec<str> moment = split(moments, ',');
+  defer moment.free();
+  for m : moment {
+    stops.push(
+      ValleyStop{
+        framed = false,
+        eye = vec3(0, 1.6, 4),
+        at = vec3(0, 1.2, 0),
+        hour = parse_dec(hour.get(0)) as f32,
+        moment = parse_dec(m) as f32
+      }
+    );
+  }
+  ret stops;
 }
 
 pub fun valley_options() ValleyOptions {
+  Vec<ValleyStop> none;
+  none.init(0);
   ret ValleyOptions{
+    stops = none,
     frames = 0,
     shot = "",
     uncapped = false,
@@ -100,7 +161,7 @@ const str[3] CAR_BODIES = [
 const str CAR_WHEEL = "fun-out/khronos/CarConcept/car_wheel.gltf";
 const str CARS_DIR = "assets/models/valley/cars/";
 // How many cars drive the town's streets and the road out over the bridge.
-const num CARS_ON_ROAD = 28;
+const num CARS_ON_ROAD = 22;
 
 // A kind of car on the road: its body, its wheel and where the four go,
 // and the wheels' radius.
@@ -183,95 +244,6 @@ const f32 TREE_FARTHEST = 120;
 // And past this, with its solid one, whose crown is seen however small.
 const f32 TREE_SOLID = 230;
 
-// The town as scripts/blender/town.py lays it out: streets along x at
-// these z, built up on both sides from `TOWN_WEST` to `TOWN_EAST`, the
-// buildings' fronts `FRONT` from each street's middle and their backs at
-// most `BACK`; the gaps between blocks along x, which the buildings leave
-// open.
-const f32[3] TOWN_STREETS = [-54, 0, 54];
-const f32 TOWN_WEST = -216;
-const f32 TOWN_EAST = 68;
-const f32 ROAD_HALF = 3.4;
-const f32 FRONT = 6.8;
-// The streets across them, at these x: at the town's two ends and between
-// its blocks; and how far short of a junction a lane stops, where its
-// kerbs start turning the corner.
-const f32[3] TOWN_CROSSES = [-216, -72, 72];
-// Where the main street ends out of town, west and east past the bridge,
-// cars turning back there out of sight.
-const f32[2] MAIN_ENDS = [-276, 222];
-const f32 BACK = 23.4;
-const f32 CROSS_WEST = -78;
-const f32 CROSS_EAST = -66;
-
-// How far across from the nearest of the town's streets (x, z) is, and that
-// street's z.
-fun nearest_street(f32 z, f32* street) f32 {
-  f32 best = 1e9;
-  for s : TOWN_STREETS {
-    if abs(z - s) < best {
-      best = abs(z - s);
-      *street = s;
-    }
-  }
-  ret best;
-}
-
-// Whether (x, z) is within the town's built-up length, out of its cross
-// street.
-fun along_blocks(f32 x) flag {
-  ret x > TOWN_WEST && x < TOWN_EAST && !(x > CROSS_WEST && x < CROSS_EAST);
-}
-
-// The ground's level among the town's streets at (x, z): a pavement's a
-// kerb's height over the road; or -1 off them.
-fun street_level(f32 x, f32 z) f32 {
-  f32 s = 0;
-  f32 across = nearest_street(z, &s);
-  if across < ROAD_HALF &&
-    (x > TOWN_WEST - 60 && (s != 0 || x < 116) && (s == 0 || x < TOWN_EAST + 4)) {
-    ret 0;
-  }
-  if across < FRONT + 0.2 && x > TOWN_WEST && x < TOWN_EAST {
-    ret 0.15;
-  }
-  if x > CROSS_WEST && x < CROSS_EAST && abs(z) < 54 - FRONT {
-    ret abs(x - (CROSS_WEST + CROSS_EAST) / 2) < ROAD_HALF ? 0 : 0.15;
-  }
-  ret -1;
-}
-
-// `z` kept on the pavement it's on at `x` along the town's blocks: off
-// the house fronts, which are walked along, not through.
-fun on_pavement(f32 x, f32 z) f32 {
-  if !along_blocks(x) {
-    ret z;
-  }
-  f32 s = 0;
-  f32 across = nearest_street(z, &s);
-  f32 most = FRONT - 0.8;
-  if across <= most {
-    ret z;
-  }
-  ret z > s ? s + most : s - most;
-}
-
-// `z` moved out of any of the town's buildings it's in at (x, height y),
-// to the front or back it's nearest.
-fun out_of_buildings(f32 x, f32 y, f32 z) f32 {
-  if y > 19 || !along_blocks(x) {
-    ret z;
-  }
-  f32 s = 0;
-  f32 across = nearest_street(z, &s);
-  f32 inside = FRONT - 0.4;
-  if across <= inside || across >= BACK {
-    ret z;
-  }
-  f32 to = across < (inside + BACK) / 2 ? inside : BACK;
-  ret z > s ? s + to : s - to;
-}
-
 // A point written "x,y,z", missing parts 0.
 pub fun parse_vec3(str text) Vec3 {
   Vec<str> parts = split(text, ',');
@@ -285,44 +257,116 @@ pub fun parse_vec3(str text) Vec3 {
   ret vec3(v[0], v[1], v[2]);
 }
 
-// A route a person walks, as the layout gives it.
-compound WalkerPlan {
-  num person;
-  Vec<Vec3> route;
+// A line people walk, as scripts/blender/town.py lays it along the
+// pavements: its points, round and back to the first, how long it is, and
+// which of them a road's crossed from.
+compound WalkLine {
+  Vec<Vec3> points;
+  Vec<num> crosses;
+  f32 length;
 }
 
-// The routes in layout `text`: each `[[walker]]` table's `person` and its
-// `route` of points.
-fun walker_plans(str text) Vec<WalkerPlan> {
-  TomlDoc doc = parse_document(text);
-  defer doc.free();
-  Vec<TomlTable> tables = doc.array("walker");
-  defer tables.free();
-  Vec<WalkerPlan> plans;
-  plans.init(tables.len());
-  for t : tables {
-    WalkerPlan plan = WalkerPlan{person = 0};
-    plan.route.init(8);
-    let person = t.get("person");
-    if person.is_some() {
-      plan.person = person.unwrap().as_num().unwrap_or(0) as num;
+// The points listed under `key` of table `t` into `out`.
+fun points_of(TomlTable t, str key, Vec<Vec3>* out) {
+  let listed = t.get(key);
+  if listed.is_none() {
+    ret;
+  }
+  let points = listed.unwrap().as_array();
+  if points.is_some() {
+    for p : points.unwrap() {
+      Vec3 at = vec3(0, 0, 0);
+      if vec3_of(p, &at) {
+        out.push(at);
+      }
     }
-    let route = t.get("route");
-    if route.is_some() {
-      let points = route.unwrap().as_array();
-      if points.is_some() {
-        for p : points.unwrap() {
-          Vec3 at = vec3(0, 0, 0);
-          if vec3_of(p, &at) {
-            plan.route.push(at);
-          }
+  }
+}
+
+fun walk_lines(TomlDoc* doc) Vec<WalkLine> {
+  Vec<TomlTable> tables = doc.array("walk");
+  defer tables.free();
+  Vec<WalkLine> lines;
+  lines.init(tables.len());
+  for t : tables {
+    WalkLine w = WalkLine{length = 0};
+    w.points.init(128);
+    w.crosses.init(2);
+    points_of(t, "points", &w.points);
+    let length = t.get("length");
+    if length.is_some() {
+      w.length = length.unwrap().as_num().unwrap_or(0) as f32;
+    }
+    let crosses = t.get("crosses");
+    if crosses.is_some() {
+      let listed = crosses.unwrap().as_array();
+      if listed.is_some() {
+        for c : listed.unwrap() {
+          w.crosses.push(c.as_num().unwrap_or(0) as num);
         }
       }
     }
-    plans.push(plan);
+    lines.push(w);
   }
-  ret plans;
+  ret lines;
 }
+
+// Where something stands and which way it faces, as each `[[name]]` table
+// of the layout gives it: people standing, cars parked.
+compound Standing {
+  Vec3 at;
+  Vec3 facing;
+}
+
+fun standing_of(TomlDoc* doc, str name) Vec<Standing> {
+  Vec<TomlTable> tables = doc.array(name);
+  defer tables.free();
+  Vec<Standing> out;
+  out.init(tables.len());
+  for t : tables {
+    Standing s = Standing{at = vec3(0, 0, 0), facing = vec3(0, 0, 1)};
+    let at = t.get("at");
+    let facing = t.get("facing");
+    if at.is_some() && facing.is_some() && vec3_of(at.unwrap(), &s.at) &&
+      vec3_of(facing.unwrap(), &s.facing) {
+      out.push(s);
+    }
+  }
+  ret out;
+}
+
+// The lanes cars drive, each along its street's curve.
+fun lanes_of(TomlDoc* doc) Vec<RoadLane> {
+  Vec<TomlTable> tables = doc.array("lane");
+  defer tables.free();
+  Vec<RoadLane> out;
+  out.init(tables.len());
+  Vec<Vec3> points;
+  points.init(64);
+  defer points.free();
+  for t : tables {
+    points.clear();
+    points_of(t, "points", &points);
+    let from = t.get("from");
+    let to = t.get("to");
+    if points.len() > 1 && from.is_some() && to.is_some() {
+      out.push(
+        road_lane(
+          from.unwrap().as_num().unwrap_or(0) as num,
+          to.unwrap().as_num().unwrap_or(0) as num,
+          &points
+        )
+      );
+    }
+  }
+  ret out;
+}
+
+// How high the river's water stands.
+const f32 RIVER_LEVEL = -4.2;
+
+// How many people walk the town, at most.
+const num WALKERS = 44;
 
 // A lamp's light, as the layout gives it.
 compound Lamp {
@@ -386,52 +430,21 @@ fun river_course(str text, Vec<Vec3>* course) f32 {
 
 // Loads the glTF model at `path` beside the others in `models`, unless
 // it's there already; returns its place there, or -1 when it won't load.
-// The town's streets for cars to drive: three along x and three across,
-// as scripts/blender/town.py lays them, cars taking turns through each
-// junction as at a stop; and the main street on out of town both ways,
-// east over the bridge, to where cars turn back.
-fun town_traffic(num count) Traffic {
-  Vec<RoadStreet> across;
-  across.init(5);
-  defer across.free();
-  across.push(
-    RoadStreet{at = MAIN_ENDS[0], half = ROAD_HALF, pavement = 0, from = 0, to = 0.001}
-  );
-  for x : TOWN_CROSSES {
-    across.push(
-      RoadStreet{
-        at = x,
-        half = ROAD_HALF,
-        pavement = FRONT - ROAD_HALF,
-        from = TOWN_STREETS[0],
-        to = TOWN_STREETS[2]
-      }
-    );
-  }
-  across.push(
-    RoadStreet{at = MAIN_ENDS[1], half = ROAD_HALF, pavement = 0, from = 0, to = 0.001}
-  );
-  Vec<RoadStreet> along;
-  along.init(3);
-  defer along.free();
-  for z : TOWN_STREETS {
-    f32 from = z == 0 ? MAIN_ENDS[0] : TOWN_CROSSES[0];
-    f32 to = z == 0 ? MAIN_ENDS[1] : TOWN_CROSSES[2];
-    along.push(
-      RoadStreet{at = z, half = ROAD_HALF, pavement = FRONT - ROAD_HALF, from = from, to = to}
-    );
-  }
-  ret traffic_of(road_net_of(&across, &along, false, 3), count, 17);
-}
-
 // Where car `i` of `t` is and which way it faces, pitched by `pitch` on
 // its springs; bodies face +z as built.
 fun car_place_of(Traffic* t, num i, f32 pitch) Mat4 {
   Vec3 at = vec3_splat(0);
   Vec3 facing = vec3_splat(0);
   t.pose(t.cars.get_ptr(i), &at, &facing);
+  ret on_road(at, facing, pitch);
+}
+
+// Where a car at `at` heading along `facing` stands, tipped as the road
+// climbs or falls and by `pitch` on its springs.
+fun on_road(Vec3 at, Vec3 facing, f32 pitch) Mat4 {
   Quat yaw = quat_axis_angle(vec3(0, 1, 0), atan2_f32(facing.x(), facing.z()));
-  ret mat4_trs(at, yaw * quat_axis_angle(vec3(1, 0, 0), pitch), vec3_splat(1));
+  f32 climb = asin_f32(clamp(facing.y(), -1, 1));
+  ret mat4_trs(at, yaw * quat_axis_angle(vec3(1, 0, 0), pitch - climb), vec3_splat(1));
 }
 
 // Loads the recording `name` scripts/blender/sounds.py made into `au`, as
@@ -874,8 +887,54 @@ pub fun run_valley(ValleyOptions o) ValleyStats {
   defer lights.free();
   // The town's street furniture and lamps, placed by the script that
   // built it.
+  Vec<WalkLine> lines;
+  Vec<Standing> stands;
+  Vec<Standing> parked;
+  Vec<Standing> boats;
+  Vec<RoadLane> lanes;
+  lines.init(0);
+  stands.init(0);
+  parked.init(0);
+  boats.init(0);
+  lanes.init(0);
+  Vec<str> boat_models;
+  boat_models.init(12);
+  defer boat_models.free();
+  // What stands in the way of anyone walking: stalls, trees, tables.
+  Vec<Vec3> fixed;
+  fixed.init(64);
+  defer fixed.free();
   if exists(town_path) {
     str town_text = read_to_string(town_path);
+    TomlDoc doc = parse_document(town_text);
+    lines = walk_lines(&doc);
+    stands = standing_of(&doc, "stand");
+    parked = standing_of(&doc, "parked");
+    lanes = lanes_of(&doc);
+    Vec<TomlTable> moored = doc.array("boat");
+    for t : moored {
+      Vec3 at = vec3(0, 0, 0);
+      let where = t.get("at");
+      if where.is_some() && vec3_of(where.unwrap(), &at) {
+        let turn = t.get("turn");
+        f32 yaw = turn.is_some() ? turn.unwrap().as_num().unwrap_or(0) as f32 : 0;
+        str model = t.get_str("model");
+        boat_models.push(substr(model, 0, len(model)));
+        boats.push(Standing{at = at, facing = vec3(0, yaw * (PI as f32) / 180, 0)});
+      }
+    }
+    moored.free();
+    Vec<TomlTable> blocks = doc.array("block");
+    for t : blocks {
+      Vec3 at = vec3(0, 0, 0);
+      let where = t.get("at");
+      let radius = t.get("radius");
+      if where.is_some() && radius.is_some() && vec3_of(where.unwrap(), &at) {
+        fixed.push(vec3(at.x(), radius.unwrap().as_num().unwrap_or(0.5) as f32, at.z()));
+      }
+    }
+    blocks.free();
+    doc.free();
     Vec<Lamp> town_lamps = lamps(town_text);
     lights.push_many(town_lamps.data, town_lamps.len());
     town_lamps.free();
@@ -893,8 +952,10 @@ pub fun run_valley(ValleyOptions o) ValleyStats {
     furniture.props.init(0);
     furniture.free();
   }
-  Vec<WalkerPlan> plans = walker_plans(text);
-  defer plans.free();
+  defer lines.free();
+  defer stands.free();
+  defer parked.free();
+  defer boats.free();
   // Every model, loaded once however often it's placed: the people
   // first, in the cast's order, then the ground, then what's placed.
   Vec<Model> models;
@@ -950,6 +1011,9 @@ pub fun run_valley(ValleyOptions o) ValleyStats {
     wanted.push(k.wheel);
     wanted.push(k.model);
   }
+  for m : boat_models {
+    wanted.push(m);
+  }
   Vec<num> which;
   which.init(wanted.len());
   defer which.free();
@@ -959,10 +1023,7 @@ pub fun run_valley(ValleyOptions o) ValleyStats {
   for path : wanted {
     // Trees have lighter models of their own for distance, and leaves
     // alpha cuts, which virtual meshes can't show: they're drawn as they are.
-    // So are the land and the mountains, whose wide grids show holes cut
-    // into virtual parts.
-    flag still = nth >= cast_count && nth < moving_from && !contains(path, "trees/") &&
-      !contains(path, "land.glb") && !contains(path, "mountains.glb");
+    flag still = nth >= cast_count && nth < moving_from && !contains(path, "trees/");
     nth += 1;
     num at = load_once(&models, &paths, path, still);
     if at < 0 {
@@ -1130,11 +1191,8 @@ pub fun run_valley(ValleyOptions o) ValleyStats {
   MeshData bead_data = mesh_sphere(0.07, 8, 10);
   defer bead_data.free();
   MeshId bead = r.upload_mesh(&bead_data).unwrap();
-  // What people step round on the pavements: lamps, trees, hydrants, bins,
-  // boxes and benches, each with the room it takes.
-  Vec<Vec3> fixed;
-  fixed.init(64);
-  defer fixed.free();
+  // And on the pavements lamps, trees, hydrants, bins, boxes and benches,
+  // each with the room it takes.
   for pr : layout.props {
     f32 room = 0;
     if contains(pr.model, "street_lamp") || contains(pr.model, "fire_hydrant") {
@@ -1172,7 +1230,8 @@ pub fun run_valley(ValleyOptions o) ValleyStats {
     );
     kind += 1;
   }
-  Traffic traffic = town_traffic(CARS_ON_ROAD);
+  num boat_at = car_at + kinds.len() * 2;
+  Traffic traffic = traffic_of(road_net_laid(lanes), CARS_ON_ROAD, 17);
   defer traffic.free();
   // Each car's ground covered, which turns its wheels, and its body's
   // pitch on its springs and how fast that's changing.
@@ -1200,9 +1259,6 @@ pub fun run_valley(ValleyOptions o) ValleyStats {
   Vec<Vec3> viewers;
   viewers.init(1);
   defer viewers.free();
-  Vec<Vec3> crossing;
-  crossing.init(16);
-  defer crossing.free();
   // The valley's sound: wind, birds and the forest all round, the river
   // along its banks, each car's engine and tyres, footsteps where feet
   // land. Recorded where scripts/blender/sounds.py has made them, else
@@ -1307,16 +1363,45 @@ pub fun run_valley(ValleyOptions o) ValleyStats {
   defer free(heard_at);
   *heard_at = o.eye;
   Vec<RouteWalker> walkers;
-  walkers.init(plans.len());
+  walkers.init(WALKERS + stands.len());
   defer walkers.free();
-  i = 0;
-  for plan : plans {
-    num person = plan.person % looks.len();
-    walkers.push(route_walker_new(looks.data, person, &plan.route, 17 + i * 31));
-    // On a town's pavement people keep walking; they stop only at the
-    // kerb, for cars.
-    walkers.get_ptr(walkers.len() - 1).lingers = 0;
-    i += 1;
+  // As many on each line as its length has room for, spread along it.
+  f32 whole = 0;
+  for l : lines {
+    whole += l.length;
+  }
+  num person = 0;
+  for l : lines {
+    num many = max(round_f32((WALKERS as f32) * l.length / max(whole, 1)) as num, 1);
+    num n = 0;
+    for n < many {
+      RouteWalker w = route_walker_new(
+        looks.data,
+        person % looks.len(),
+        &l.points,
+        17 + person * 31
+      );
+      w.crosses.push_many(l.crosses.data, l.crosses.len());
+      w.begin(l.length * ((n as f32) + ((person * 37) % 100) as f32 / 140) / (many as f32));
+      walkers.push(w);
+      // One after another through the cast, so no two alike walk together.
+      person += 7;
+      n += 1;
+    }
+  }
+  num walking = walkers.len();
+  for s : stands {
+    Vec<Vec3> spot;
+    spot.init(1);
+    spot.push(s.at);
+    RouteWalker w = route_walker_new(looks.data, person % looks.len(), &spot, 17 + person * 31);
+    spot.free();
+    w.facing = atan2_f32(s.facing.x(), s.facing.z());
+    if w.matched != nil {
+      w.matched.stand_from(((person * 53) % 97) as f32 / 97);
+    }
+    walkers.push(w);
+    person += 5;
   }
   // The sun turned to set just off the far end of the street, along +x,
   // so it rakes down it and shines through its haze; the same as turning
@@ -1371,19 +1456,26 @@ pub fun run_valley(ValleyOptions o) ValleyStats {
   // (-458, -518) to (640, 520), z running the other way to Blender's y.
   Heights land = heights_of(models.get_ptr(which.get(cast_count)), -458, -518, 3, 367, 347);
   defer land.at.free();
-  // The street's levels: its pavements stand a kerb's height over the
-  // road between them, along the town, the road level beyond; off the
-  // road, the land.
-  let flat = fun(f32 x, f32 z) f32 {
-    f32 level = street_level(x, z);
-    if level >= 0 {
-      ret level;
+  // Whether a car's coming to where someone's about to cross: near, moving
+  // and heading that way.
+  let busy = fun(Vec3 at) flag {
+    num ci = 0;
+    for ci < traffic.cars.len() {
+      Vec3 p = vec3_splat(0);
+      Vec3 way = vec3_splat(0);
+      traffic.pose(traffic.cars.get_ptr(ci), &p, &way);
+      Vec3 to = vec3(at.x() - p.x(), 0, at.z() - p.z());
+      f32 pace = traffic.cars.get(ci).v;
+      if pace > 0.5 && to.length() < 4 + pace * 2.6 && to.dot(way) > -2 {
+        ret true;
+      }
+      ci += 1;
     }
-    ret max(land.sample(x, z), 0);
+    ret false;
   };
   // The lists refilled every step are reached by reference: a copy grown
   // in here would leave the function's own pointing at what it outgrew.
-  let on_step = fun[&avoid, &crossing](f32 dt) {
+  let on_step = fun[&avoid](f32 dt) {
     seconds += dt;
     // A breeze that rises and falls.
     f32 gust = 0.6 + 0.5 * sin_f32(seconds * 0.7) + 0.3 * sin_f32(seconds * 2.3);
@@ -1406,35 +1498,19 @@ pub fun run_valley(ValleyOptions o) ValleyStats {
     num k = 0;
     for k < walkers.len() {
       RouteWalker* w = walkers.get_ptr(k);
-      // A walker about to step off the kerb waits while a car comes.
-      // Asked soon enough that it comes to rest on the pavement, both feet
-      // down, short of the kerb.
-      if abs(w.at.z()) > 3.9 && abs(w.at.z()) < 5.2 && w.waiting <= 0 {
-        Vec3 heading = vec3(sin_f32(w.facing), 0, cos_f32(w.facing));
-        flag stepping = heading.z() * w.at.z() < -0.3;
-        num cj = 0;
-        for cj < traffic.cars.len() {
-          Vec3 p = car_place_of(&traffic, cj, 0).transform_point(vec3(0, 0, 0));
-          // A car on the street being crossed, coming close.
-          if stepping && abs(p.z()) < ROAD_HALF && abs(p.x() - w.at.x()) < 22 &&
-            traffic.cars.get(cj).v > 0.5 {
-            w.waiting = 0.6;
-          }
-          cj += 1;
-        }
-      }
       w.away = (w.at - *heard_at).length();
-      w.step(looks.data, dt, flat, wind, &avoid);
-      w.at = vec3(w.at.x(), w.at.y(), on_pavement(w.at.x(), w.at.z()));
+      w.step(looks.data, dt, busy, wind, &avoid);
       k += 1;
     }
-    crossing.clear();
-    for w : walkers {
-      crossing.push(w.at);
-    }
+    // Cars stop for whoever's in the road, which only those crossing are.
     in_road.clear();
-    for p : crossing {
-      in_road.push(Obstacle{at = p, radius = 0.4});
+    k = 0;
+    for k < walking {
+      RouteWalker* w = walkers.get_ptr(k);
+      if w.crosses.len() > 0 {
+        in_road.push(Obstacle{at = w.at, radius = 0.4});
+      }
+      k += 1;
     }
     viewers.clear();
     viewers.push(*heard_at);
@@ -1524,8 +1600,42 @@ pub fun run_valley(ValleyOptions o) ValleyStats {
       *next_call = 1.2 + ((*chance / 13) % 100) as f32 * 0.05;
     }
   };
+  // Frames drawn so far, for a run seen from several places.
+  num* drawn = malloc(sizeof(num));
+  defer free(drawn);
+  *drawn = 0;
+  flag* framed = malloc(sizeof(flag));
+  defer free(framed);
+  *framed = o.framed;
+  flag touring = o.stops.len() > 1 && o.frames > 0;
+  // Each stop's picture's name, kept till the last is written.
+  Vec<str> shot_names;
+  shot_names.init(o.stops.len());
+  str stem = substr(o.shot, 0, len(o.shot) - len(extname(o.shot)));
+  num nth_stop = 1;
+  for nth_stop <= o.stops.len() {
+    shot_names.push(format("{str}-{num}{str}", stem, nth_stop, extname(o.shot)));
+    nth_stop += 1;
+  }
+  free(stem);
+  defer {
+    for n : shot_names {
+      free(n);
+    }
+    shot_names.free();
+  }
   let on_draw = fun(f32 alpha) {
     _ = alpha;
+    if touring && *drawn % o.frames == 0 && *drawn / o.frames < o.stops.len() {
+      ValleyStop stop = o.stops.get(*drawn / o.frames);
+      *framed = stop.framed;
+      *clock = stop.moment;
+      Vec3 forth = (stop.at - stop.eye).normalize();
+      cam = cam3d(stop.eye, atan2_f32(forth.x(), 0 - forth.z()), asin_f32(forth.y()));
+      r.light(sun_at(stop.hour).scale(-1), vec3(3.6, 3.4, 3.1));
+      lit[0] = stop.hour;
+    }
+    *drawn += 1;
     // Past 1440 rows the world is rendered at 1440 and anti-aliasing builds
     // the rest from frame to frame, as it does from its jitter anyway.
     // A recording has the time to draw every row.
@@ -1550,7 +1660,7 @@ pub fun run_valley(ValleyOptions o) ValleyStats {
     num shot = -1;
     f32 through = 0;
     f32 fov = 0.7;
-    if !o.framed && o.follow < 0 {
+    if !*framed && o.follow < 0 {
       Cam3DInput input = Cam3DInput{
         forward = key_axis(gfx, .W, .S),
         right = key_axis(gfx, .D, .A),
@@ -1567,11 +1677,10 @@ pub fun run_valley(ValleyOptions o) ValleyStats {
       }
       if *flying {
         cam.update(input, gfx.frame_time());
-        // The camera stays above the land, and between the town's house
-        // fronts while it's down among them.
+        // The camera stays above the land.
         Vec3 p = cam.position;
         f32 floor = max(land.sample(p.x(), p.z()), 0) + 0.4;
-        cam.position = vec3(p.x(), max(p.y(), floor), out_of_buildings(p.x(), p.y(), p.z()));
+        cam.position = vec3(p.x(), max(p.y(), floor), p.z());
         r.physical_camera(0, 0.01, 100, 12);
       } else {
         CamPose p = trailer_pose(&shots, *clock, &walkers, &shot, &through);
@@ -1681,6 +1790,27 @@ pub fun run_valley(ValleyOptions o) ValleyStats {
         );
       }
     }
+    num pk = 0;
+    for p : parked {
+      draw_car_at(
+        r,
+        car_looks.get_ptr((pk * 5 + 2) % car_looks.len()),
+        on_road(p.at, p.facing, 0),
+        0
+      );
+      pk += 1;
+    }
+    // Boats rock at their moorings.
+    num bk = 0;
+    for b : boats {
+      f32 t = *clock + (bk as f32) * 1.7;
+      Quat sway = quat_axis_angle(vec3(0, 1, 0), b.facing.y() + 0.03 * sin_f32(t * 0.31)) *
+        quat_axis_angle(vec3(1, 0, 0), 0.045 * sin_f32(t * 0.9)) *
+        quat_axis_angle(vec3(0, 0, 1), 0.02 * sin_f32(t * 0.7 + 1));
+      Vec3 at = vec3(b.at.x(), RIVER_LEVEL + 0.025 * sin_f32(t * 1.1), b.at.z());
+      r.draw_model(ids.get(which.get(boat_at + bk)), mat4_trs(at, sway, vec3_splat(1)));
+      bk += 1;
+    }
     if shot >= 0 {
       // Bars to 2.39 to 1, a fade in and out at the trailer's ends, and
       // the title over its last shot.
@@ -1713,13 +1843,24 @@ pub fun run_valley(ValleyOptions o) ValleyStats {
       defer free(line1);
       hud(gfx, line1, ["an old town and a forest at golden hour"], 1);
     }
+    if touring && *drawn % o.frames == 0 && len(o.shot) > 0 {
+      gfx.screenshot(shot_names.get(*drawn / o.frames - 1));
+    }
   };
   f64 started = gfx.time();
-  stats.frames = loop_gfx(gfx, rgba(150, 185, 220, 255), o.frames, o.shot, 60, on_step, on_draw);
+  stats.frames = loop_gfx(
+    gfx,
+    rgba(150, 185, 220, 255),
+    touring ? o.frames * o.stops.len() : o.frames,
+    touring ? "" : o.shot,
+    60,
+    on_step,
+    on_draw
+  );
   stats.seconds = gfx.time() - started;
   on_step.free();
   on_draw.free();
-  flat.free();
+  busy.free();
   if o.profile {
     str passes = host.profile();
     print(passes);
@@ -1732,8 +1873,9 @@ pub fun run_valley(ValleyOptions o) ValleyStats {
   for w : walkers {
     w.free();
   }
-  for plan : plans {
-    plan.route.free();
+  for l : lines {
+    l.points.free();
+    l.crosses.free();
   }
   au.close();
   for f : flocks {

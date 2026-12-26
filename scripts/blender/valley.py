@@ -5,8 +5,7 @@
 # forest. Writes land.glb, bridge.glb and track.glb into the folder given,
 # and valley.toml there placing the forest (Poly Haven's CC0 scanned
 # pines, ferns, shrubs, grass, rocks and fallen wood beside the trees
-# scripts/blender/trees.py grows), the river's course and the routes
-# people walk. Run it as
+# scripts/blender/trees.py grows) and the river's course. Run it as
 # `blender -b --python scripts/blender/valley.py -- OUTDIR`.
 #
 # Blender's z is up; the engine's y is, so a point (x, y, z) here is
@@ -20,82 +19,20 @@ import sys
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import common
+import polyhaven
+import streets
 from common import MeshBuilder, box
+from terrain import (BANK, BED, BRIDGE, FOREST_X, LAND, QUAY, QUAY_REACH, RIVER_X, ROAD_HALF, TOWN, WATER, land_height,
+                     on_quay, river_middle, valley_height)
 from mathutils import Vector, noise
-
-# The town's street, which town.py builds, runs along x to here.
-STREET_END = 66.0
-# Where the town's pavements stop going east, past the street closing
-# its end; its main street runs on to the bridge.
-TOWN_EDGE_EAST = 80.0
-ROAD_HALF = 3.4
-# The bridge's ends, and the river's middle where it passes under it.
-RIVER_X = 108.0
-BRIDGE = (RIVER_X - 20.0, RIVER_X + 20.0)
-# How far the river's bed and banks reach from its middle, and the
-# water's height.
-BED = 8.0
-BANK = 22.0
-WATER = -4.2
-# The forest begins past the river.
-FOREST_X = 128.0
-# The land's extent, west to east then south to north; and the town's,
-# which town.py builds on it and which stays level.
-LAND = (-458.0, 640.0, -520.0, 520.0)
-TOWN = (-236.0, 84.0, -92.0, 92.0)
-
 
 def engine(p):
     return (round(p[0], 3), round(p[2], 3), round(-p[1], 3))
 
 
-def river_middle(y):
-    """The river's middle along x, where it crosses y."""
-    return RIVER_X + 11.0 * math.sin(y / 75.0) + 4.0 * math.sin(y / 23.0)
-
-
 def track_middle(x):
     """The track's middle along y, past the bridge."""
     return 18.0 * math.sin((x - BRIDGE[1]) / 90.0) * min(1.0, max(0.0, (x - BRIDGE[1]) / 40.0))
-
-
-def valley_height(x, y):
-    far = abs(y - 10.0)
-    rise = max(0.0, min(1.0, (far - 120.0) / 330.0))
-    rise = rise * rise * (3 - 2 * rise)
-    hills = 60.0 + 50.0 * noise.noise(Vector((x / 380.0, y / 380.0, 0.3)))
-    # The forest's floor rolls gently; the town's stays flat.
-    roll_in = max(0.0, min(1.0, (x - FOREST_X) / 60.0)) + max(0.0, min(1.0, (far - 40.0) / 60.0))
-    out_of_town = max(TOWN[0] - x, x - TOWN[1], TOWN[2] - y, y - TOWN[3])
-    roll_in = min(roll_in, max(0.0, min(1.0, out_of_town / 30.0)))
-    roll = 2.2 * noise.noise(Vector((x / 55.0, y / 55.0, 1.7))) * min(roll_in, 1.0)
-    return rise * hills + roll
-
-
-def land_height(x, y):
-    """The land's height at (x, y): the valley, cut by the river's channel,
-    level along the road."""
-    h = valley_height(x, y)
-    d = abs(x - river_middle(y))
-    if d < BED:
-        h = -5.6 + 0.9 * (d / BED) ** 2
-    elif d < BANK + max(0.0, h - 2.0) * 1.6:
-        # Wider where it cuts through higher ground, so its sides are
-        # slopes there and not cliffs.
-        t = (d - BED) / (BANK + max(0.0, h - 2.0) * 1.6 - BED)
-        t = t * t * (3 - 2 * t)
-        h = min(h, -4.7 + (h + 4.7) * t)
-    # The road's line stays level with the street up to the bridge, and
-    # earth is banked up to carry it onto each end.
-    if abs(y) < ROAD_HALF + 3 and x < BRIDGE[0]:
-        near = max(0.0, min(1.0, (abs(y) - ROAD_HALF) / 3.0))
-        h = h * near - 0.03 * (1 - near)
-    for end, inward in ((BRIDGE[0], 1), (BRIDGE[1], -1)):
-        into = (x - end) * inward
-        if into < 4.0 and abs(y) < ROAD_HALF + 14:
-            fill = -0.05 - max(0.0, abs(y) - ROAD_HALF - 2) * 0.55 - max(0.0, into) * 0.9 - max(0.0, -into - 4) * 0.4
-            h = max(h, fill)
-    return h - 0.02
 
 
 # Shades of grass from lush to dry, few enough apart that one passes into
@@ -170,6 +107,10 @@ def build_land(m, out_dir):
         y = y0 + j * step
         rows.append(b.add([(x0 + i * step, y, land_height(x0 + i * step, y)) for i in range(nx + 1)]))
     tile = 1.0 / 3.0
+    town = streets.Town(QUAY_REACH)
+
+    def unpaved(px, py):
+        return town.paved((px, py)) if town.near(px, py) else 1.0
     for j in range(ny):
         for i in range(nx):
             a = rows[j] + i
@@ -184,6 +125,13 @@ def build_land(m, out_dir):
             # the bank, the bed and the forest end in curves, not steps.
             pieces = []
             rest = [square]
+            if town.near(mx, my):
+                # What the town paves is its own ground.
+                left = cut(square, unpaved)[0]
+                if len(left) < 3:
+                    continue
+                rest = [left]
+            whole = rest[0] is square
             for kind, field in (("bed", lambda px, py: BED + 1.0 - abs(px - river_middle(py))),
                                 ("bank", lambda px, py: BANK - 3.0 + 2.5 * noise.noise(
                                     Vector((px / 9.0, py / 9.0, 7.0))) - abs(px - river_middle(py))),
@@ -199,7 +147,7 @@ def build_land(m, out_dir):
             pieces += [(shade, poly) for poly in rest]
             woods = "forest_%d" % min(FOREST_SHADES - 1, int(depth_in_woods(mx, my) * FOREST_SHADES))
             pieces = [(woods if kind == "forest" else kind, poly) for kind, poly in pieces]
-            if len(pieces) == 1:
+            if len(pieces) == 1 and whole:
                 b.face([a, a + 1, c + 1, c], [(u0, v0), (u0 + s, v0), (u0 + s, v0 + s), (u0, v0 + s)],
                        m[pieces[0][0]])
                 continue
@@ -576,7 +524,14 @@ def scatter(layout, rng):
                                 rng.uniform(0, 360) if yaw is None else yaw, scale))
 
     def ph(name):
+        if name not in fetched:
+            fetched.add(name)
+            polyhaven.fetch(name, os.path.join(common.HERE, "..", "..", "fun-out", "polyhaven"))
         return "fun-out/polyhaven/%s/%s_1k.gltf" % (name, name)
+
+    def on_the_quay(x, y):
+        return x < river_middle(y) and on_quay(y)
+    fetched = set()
     trees = "assets/models/valley/trees/%s.glb"
     placed = []
 
@@ -630,22 +585,37 @@ def scatter(layout, rng):
         if abs(y) < 8:
             continue
         x = river_middle(y) + rng.choice([-1, 1]) * rng.uniform(BED - 1, BANK - 4)
+        if on_the_quay(x, y):
+            continue
         put(ph("boulder_01"), x, y, scale=rng.uniform(0.4, 0.9), sink=0.3)
     for _ in range(260):
         y = rng.uniform(-260, 260)
         if abs(y) < 6:
             continue
         x = river_middle(y) + rng.choice([-1, 1]) * rng.uniform(BED + 1, BANK + 6)
-        put(ph("grass_medium_02"), x, y, scale=rng.uniform(0.8, 1.3))
-    # The meadow between town and river, a few beeches standing in it.
-    for _ in range(220):
-        x = rng.uniform(TOWN_EDGE_EAST, RIVER_X - BANK)
-        y = rng.uniform(-120, 120)
-        if abs(y) < ROAD_HALF + 4:
+        if on_the_quay(x, y):
             continue
-        put(ph("grass_medium_01" if rng.random() < 0.3 else "grass_medium_02"), x, y, scale=rng.uniform(0.8, 1.3))
-    for (x, y) in ((82, 26), (84, -34), (83, 48), (81, 70)):
-        put(trees % rng.choice(["beech_a", "beech_b"]), x, y, scale=rng.uniform(1.0, 1.25))
+        put(ph("grass_medium_02"), x, y, scale=rng.uniform(0.8, 1.3))
+    # What grows under the trees along the track, where it's walked past:
+    # grass and ferns in drifts, nettles, saplings, moss and fallen wood.
+    for _ in range(5200):
+        x = rng.uniform(BRIDGE[1] + 3, 330)
+        off = rng.choice([-1, 1]) * (3.1 + abs(rng.gauss(0, 13)))
+        y = track_middle(x) + off
+        drift = noise.noise(Vector((x / 9.0, y / 9.0, 4.0))) + 0.4 * noise.noise(Vector((x / 3.0, y / 3.0, 8.0)))
+        if abs(x - river_middle(y)) < BANK - 2 or drift < rng.uniform(-0.35, 0.35):
+            continue
+        kind = rng.random() + drift * 0.3
+        what, size = (("grass_medium_01", (0.7, 1.3)) if kind < 0.42 else ("grass_medium_02", (0.7, 1.3)) if kind < 0.72 else
+                      ("fern_02", (0.6, 1.3)) if kind < 0.97 else ("nettle_plant", (0.8, 1.3)) if kind < 1.03 else
+                      ("shrub_01", (0.6, 1.0)))
+        put(ph(what), x, y, scale=rng.uniform(*size), sink=0.02)
+    for what, many, size in (("pine_sapling_small", 26, (0.8, 1.6)), ("dry_branches_medium_01", 30, (0.8, 1.4)), ("rock_moss_set_02", 14, (0.7, 1.4)),
+                             ("tree_stump_02", 8, (0.8, 1.2))):
+        for _ in range(many):
+            x = rng.uniform(BRIDGE[1] + 12, 320)
+            y = track_middle(x) + rng.choice([-1, 1]) * rng.uniform(4.5, 24.0)
+            put(ph(what), x, y, scale=rng.uniform(*size), sink=0.06)
     # Round the town and up the hills, copses with open meadow between, a
     # few trees standing off on their own; beeches down in the valley,
     # pines higher up.
@@ -673,9 +643,6 @@ def write_layout(out_dir, layout):
     for model, at, yaw, scale in layout["props"]:
         lines += ["[[prop]]", 'model = "%s"' % model, "at = [%s, %s, %s]" % at,
                   "turn = [0.0, %s, 0.0]" % round(yaw, 2), "scale = %s" % round(scale, 3), "solid = false", ""]
-    for person, route in layout["walkers"]:
-        pts = ", ".join("[%s, %s, %s]" % p for p in route)
-        lines += ["[[walker]]", "person = %d" % person, "route = [%s]" % pts, ""]
     pts = ", ".join("[%s, %s, %s]" % p for p in layout["river"])
     lines += ["[river]", "width = %s" % layout["river_width"], "course = [%s]" % pts, ""]
     open(os.path.join(out_dir, "valley.toml"), "w", newline="\n").write("\n".join(lines))
@@ -707,33 +674,15 @@ def main():
     }, out_dir)
     common.reset()
     track = build_track({"gravel": sm("gravel", "Gravel023", base=(0.42, 0.37, 0.31, 1), matte=True)}, out_dir)
-    layout = {"props": [], "walkers": [], "river": [], "river_width": 2 * BED + 1.0}
+    layout = {"props": [], "river": [], "river_width": 2 * BED + 1.0}
     scatter(layout, random.Random(19))
     # The river's course, downstream from the north, its water over the bed.
     y = 2400.0
     while y >= -2400.0:
         layout["river"].append(engine((river_middle(y), y, WATER)))
         y -= 8.0
-    # People walk the town's pavements, up one side and back down the
-    # other, crossing at the street's ends.
-    half, x0, x1 = 3.4, -62.0, 62.0
-    walk = random.Random(5)
-    for k in range(16):
-        side = 1 if k % 2 == 0 else -1
-        lane = half + 0.8 + walk.uniform(0, 1.6)
-        start = x0 + 4 + walk.uniform(0, x1 - x0 - 8)
-        # Some walk the whole street and back, crossing at its ends; others
-        # stroll a stretch of it and turn.
-        if k % 3 == 0:
-            a = walk.uniform(x0 + 6, 0)
-            b = a + walk.uniform(25, 55)
-            route = [(a, side * lane, 0), (b, side * lane, 0), (b, side * (lane + 0.4), 0), (a, side * (lane + 0.4), 0)]
-        else:
-            route = [(start, side * lane, 0), (x1 - 4, side * lane, 0), (x1 - 4, -side * lane, 0),
-                     (x0 + 4, -side * lane, 0), (x0 + 4, side * lane, 0)]
-        layout["walkers"].append((k, [engine(p) for p in route]))
     write_layout(out_dir, layout)
-    print("VALLEY", len(layout["props"]), "props", len(layout["walkers"]), "walkers", len(track), "track points")
+    print("VALLEY", len(layout["props"]), "props", len(track), "track points")
 
 
 main()
