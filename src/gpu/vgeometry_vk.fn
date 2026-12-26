@@ -41,6 +41,7 @@
 // the start of a frame's culling; until then the coarser clusters above
 // it are drawn.
 
+use std.log;
 use vkcontext;
 use caps;
 use vkpipeline;
@@ -372,6 +373,8 @@ pub compound GpuVirtualGeometry {
   Vec<VkBufferCopy> to_table;
   // Reads one page at a time: on Windows, reads of one file mustn't
   // overlap.
+  // Whether it's said a frame picked more clusters than there's room for.
+  flag told_full;
   JobSystem* loader;
   LoaderShared* shared;
   // Reads back but not placed yet, for want of room this frame; and how
@@ -1158,6 +1161,17 @@ impl GpuVirtualGeometry {
     for phase < PHASES {
       // Both rasterizers' clusters, the third and fourth words.
       self.last_counts[phase] = state[4 + phase * 4 + 2] + state[4 + phase * 4 + 3];
+      if self.last_counts[phase] >= MAX_PICKED && !self.told_full {
+        // Clusters past the room for them aren't drawn: holes, missing
+        // leaves. Said once, not left to be found by eye.
+        log_now(
+          logs_for("whirlwind").warn_r("more clusters picked than there's room for").num_field(
+            "picked",
+            self.last_counts[phase] as num
+          )
+        );
+        self.told_full = true;
+      }
       phase += 1;
     }
     self.frame += 1;

@@ -68,6 +68,8 @@ const f32 SMALLEST_DRAWN = 2.0;
 const f32 DETAIL_ROWS = 1080.0;
 // The same for a mesh whose material alpha cuts.
 const f32 SMALLEST_MASKED = 10.0;
+// How far off a small mesh out of view must be to be left out.
+const f32 FAR_UNSEEN = 60.0;
 // Light probes: how many along x, y and z, how many are captured a frame,
 // and how many texels across each of a capture's six faces is.
 const num PROBES_X = 16;
@@ -1652,7 +1654,12 @@ impl Render3D {
     if mat.layer < 0 && !self.told_unlayered {
       // Without a layer its virtual parts have no textures to show: said
       // once, not left to be found by eye.
-      log_now(logs_for("whirlwind").warn_r("no room for a virtual mesh's textures").num_field("layers", self.virtual_textures.capacity));
+      log_now(
+        logs_for("whirlwind").warn_r("no room for a virtual mesh's textures").num_field(
+          "layers",
+          self.virtual_textures.capacity
+        )
+      );
       self.told_unlayered = true;
     }
     if grew {
@@ -3142,6 +3149,14 @@ impl Render3D {
     // Foliage, alpha-cut, goes sooner: a clump a few pixels across is
     // shimmer, and costs as much as one up close.
     if !bent && across < (d.masked ? SMALLEST_MASKED : SMALLEST_DRAWN) {
+      ret;
+    }
+    // Far off and out of view, where rays are traced it casts no shadow
+    // seen here and lights little: left out, as thousands of distant trees
+    // behind the camera would otherwise each cost a full draw.
+    f32 radius = mesh.bounds[3] * model.max_scale();
+    if !bent && self.accel != nil && away > FAR_UNSEEN && radius < 15 &&
+      !frustum_of(self.view_proj).sees_sphere(middle, radius) {
       ret;
     }
     MeshDraw q = d;
