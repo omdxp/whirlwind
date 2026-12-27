@@ -1138,6 +1138,9 @@ def market(t, m, rng):
                 houses.beam(b, last, at, 0.008, houses.M["iron"], 4)
             if 0 < k < n:
                 houses.fruit(b, (at[0], at[1], at[2] - 0.07), 0.042, m["bulb"])
+            # The light they throw, a lamp's worth for each few metres.
+            if k % 6 == 3:
+                t.lights.append((engine((at[0], at[1], at[2] - 0.12)), (0.3, 0.2, 0.105), 7.0))
             last = at
 
 
@@ -1427,6 +1430,15 @@ BENCH = "legs_single,legs_double,crossbar,seat,seat_back,back_support_r,back_sup
 BENCH_MODEL = "fun-out/polyhaven/modular_street_seating/modular_street_seating_1k.gltf#" + BENCH
 
 
+def glowing(name, colour, strength):
+    """A material giving off light of `colour`, as a bulb's glass does."""
+    mat = common.material(name, base=(*colour, 1), roughness=0.4)
+    bsdf = next(n for n in mat.node_tree.nodes if n.type == "BSDF_PRINCIPLED")
+    bsdf.inputs["Emission Color"].default_value = (*colour, 1)
+    bsdf.inputs["Emission Strength"].default_value = strength
+    return mat
+
+
 def surfaces():
     """What the kits' buildings and the ground are made of."""
     sm = common.surface_material
@@ -1462,7 +1474,7 @@ def surfaces():
         "setts": sm("setts", "PavingStones070", base=(1.0, 0.94, 0.85, 1)),
         "quay": sm("quay_stone", "Bricks101", base=(0.62, 0.58, 0.52, 1)),
         "basin": plain("basin_water", base=(0.02, 0.05, 0.05, 1), roughness=0.04),
-        "bulb": plain("string_bulb", base=(1.0, 0.8, 0.5, 1), roughness=0.4),
+        "bulb": glowing("string_bulb", (1.0, 0.68, 0.34), 7.0),
         "line": plain("road_line", base=(0.78, 0.76, 0.7, 1), roughness=0.7),
     }
 
