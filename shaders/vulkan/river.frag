@@ -69,6 +69,8 @@ void main() {
   // Livelier where it runs hard or has just broken, calm in the lee of
   // things.
   float lively = mix(0.22, 1.15, smoothstep(0.3, 2.3, speed)) + 0.5 * clamp(water.z, 0.0, 1.0);
+  // Drops falling hard beat the small waves down, leaving their rings.
+  lively *= 1.0 - 0.55 * clamp(river.patch_at.w, 0.0, 1.0);
   vec4 wide = river_ripples(p, v, 1.0, -1.0);
   vec4 fine = river_ripples(p.yx + 4.1, v.yx, 0.37, -1.0);
   vec2 slope = flow.xy + (wide.xy + fine.yx * 0.55) * lively;

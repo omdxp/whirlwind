@@ -35,9 +35,9 @@ void main() {
   // Mist is wide and thin, drops small and sharp.
   float mist = 1.0 - smoothstep(0.003, 0.009, q.moves.w);
   float away = length(q.at.xyz - frame.eye.xyz);
-  float wide = max(mix(q.moves.w * 0.6, 0.09, mist), away * 0.0006);
+  float wide = max(mix(q.moves.w * 0.45, 0.09, mist), away * 0.0006);
   float drawn_out = wide + mix(speed * 0.006, 0.0, mist);
-  v_fade = mix(1.0, 0.07, mist) * smoothstep(0.0, 0.25, q.at.w) * smoothstep(0.15, 0.6, away) *
-    min(1.0, mix(q.moves.w * 0.6, 0.09, mist) / (away * 0.0006));
+  v_fade = mix(1.0, 0.022, mist) * smoothstep(0.0, 0.25, q.at.w) * smoothstep(0.15, 0.6, away) *
+    min(1.0, mix(q.moves.w * 0.45, 0.09, mist) / (away * 0.0006));
   gl_Position = frame.view_proj * vec4(q.at.xyz + side * c.x * wide + along * c.y * drawn_out, 1.0);
 }
