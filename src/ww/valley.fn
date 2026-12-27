@@ -256,6 +256,12 @@ fun car_kinds(str text) Vec<CarKind> {
   }
   ret kinds;
 }
+// What people have when it rains, as scripts/blender/rainwear.py makes it:
+// umbrellas, so many of them, and for some of the people a raincoat.
+const str RAIN_DIR = "assets/models/valley/rain/";
+const num UMBRELLAS = 8;
+// How hard it rains before they're put up, a shower being 1.
+const f32 PUTS_UP = 0.02;
 const str PEOPLE_DIR = "assets/models/valley/people/";
 
 // What the valley's ground is made of, each drawn where it was built.
@@ -1545,6 +1551,31 @@ pub fun run_valley(ValleyOptions o) ValleyStats {
   for m : boat_models {
     wanted.push(m);
   }
+  num[UMBRELLAS] umbrella_at;
+  for u : 0..UMBRELLAS {
+    umbrella_at[u] = -1;
+    str path = format("{str}umbrella_{num}.glb", RAIN_DIR, u);
+    if exists(shipped_file(path)) {
+      umbrella_at[u] = wanted.len();
+      wanted.push(path);
+    }
+  }
+  // Each person's raincoat, where they have one.
+  Vec<num> coat_at;
+  coat_at.init(cast_count);
+  defer coat_at.free();
+  for name : people {
+    str path = format(
+      "{str}raincoat_{str}.glb",
+      RAIN_DIR,
+      substr(name, len("person_"), len(name) - len("person_"))
+    );
+    flag has = exists(shipped_file(path));
+    coat_at.push(has ? wanted.len() : -1);
+    if has {
+      wanted.push(path);
+    }
+  }
   Vec<num> which;
   which.init(wanted.len());
   defer which.free();
@@ -2019,6 +2050,11 @@ pub fun run_valley(ValleyOptions o) ValleyStats {
     }
   }
   num walking = walkers.len();
+  // The umbrella each would put up, -1 for those in a coat or in under an
+  // awning.
+  Vec<num> umbrella_of;
+  umbrella_of.init(walkers.len() + stands.len());
+  defer umbrella_of.free();
   // What they do besides, played over how each stands or sits.
   let acted = takes_load(shipped_file("assets/mocap/cmu"), models.get_ptr(which.get(0)));
   if acted.is_err() {
@@ -2058,6 +2094,19 @@ pub fun run_valley(ValleyOptions o) ValleyStats {
     }
     walkers.push(w);
     person += 5;
+  }
+  num holder = 0;
+  for holder < walkers.len() {
+    RouteWalker* w = walkers.get_ptr(holder);
+    flag under = w.actor != nil &&
+      (w.actor.doing == .Sell || w.actor.doing == .Work);
+    umbrella_of.push(
+      coat_at.get(w.look) >= 0 || under ? -1 : umbrella_at[(holder * 5 + holder / 8) % UMBRELLAS]
+    );
+    // The hand that's free, and each a little otherwise.
+    w.lifts_in = (w.actor != nil && w.actor.doing == .Drink) || holder % 5 == 0 ? "l" : "r";
+    w.leans = 0.1 + ((holder * 29) % 11) as f32 * 0.014;
+    holder += 1;
   }
   // Everyone together is heard talking, from where they are, too low and
   // too mixed to make out: no two groups the same people, nor in step.
@@ -2264,6 +2313,7 @@ pub fun run_valley(ValleyOptions o) ValleyStats {
       for k < to {
         RouteWalker* w = walkers.get_ptr(k);
         w.away = (w.at - heard).length();
+        w.lifts = *raining > PUTS_UP && umbrella_of.get(k) >= 0;
         w.step(looks.data, dt, busy, wind, &avoid);
         k += 1;
       }
@@ -2626,8 +2676,25 @@ pub fun run_valley(ValleyOptions o) ValleyStats {
     for l : lights {
       r.point_light(l.at, l.color.scale(9), l.range);
     }
+    num whose = -1;
     for w : walkers {
+      whose += 1;
+      // Nobody sits out in the rain.
+      if w.sits && falling > PUTS_UP {
+        continue;
+      }
       w.draw(looks.data, r);
+      num coat = coat_at.get(w.look);
+      if falling > PUTS_UP && coat >= 0 {
+        w.draw_worn(ids.get(which.get(coat)), r);
+      }
+      if w.lifted > 0 && umbrella_of.get(whose) >= 0 {
+        // Opened as it's brought up.
+        r.draw_model(
+          ids.get(which.get(umbrella_of.get(whose))),
+          w.overhead(looks.get_ptr(w.look).model) * mat4_scaling(vec3(w.lifted, 1, w.lifted))
+        );
+      }
       if w.actor == nil || w.away > HELD_WITHIN {
         continue;
       }
