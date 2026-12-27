@@ -26,6 +26,8 @@ use std.c.mem;
 // each second.
 const f32 TURN_RATE = 2.4;
 const f32 SPEED_RATE = 1.2;
+// How far someone standing shifts about their spot, in metres.
+const f32 SHIFTS = 0.08;
 // How far ahead along its line a walker looks to where it's going, which
 // swings it round corners rather than turning at them, and how much room
 // it leaves round people and things, in metres.
@@ -529,9 +531,18 @@ impl RouteWalker {
         self.at = self.ground.keep_out(self.at, BODY);
       }
     } elif self.route.len() == 1 {
-      // Standing, it shifts its weight about its spot and never off it.
+      // Standing, it shifts its weight about its spot and never off it;
+      // sitting, it stays where its seat is.
       Vec3 spot = self.route.get(0);
-      self.at = spot + (self.at - spot).scale(max(1 - dt * 2, 0));
+      Vec3 off = (self.at - spot).scale(max(1 - dt * 2, 0));
+      f32 most_off = self.sits ? 0 : SHIFTS;
+      if off.length() > most_off {
+        off = most_off > 0 ? off.normalize().scale(most_off) : vec3(0, 0, 0);
+      }
+      self.at = spot + off;
+      // Going nowhere, whatever the capture playing does, so the next one
+      // picked is of someone standing.
+      self.velocity = vec3(0, 0, 0);
     }
     flag close = self.away < FAR_DETAIL;
     if self.matched != nil && close {
