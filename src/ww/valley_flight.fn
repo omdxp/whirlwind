@@ -32,8 +32,19 @@ const f32 LIT_BEFORE = 0.7;
 const f32 GRAVITY = 9.81;
 const f32 LEANS = 0.45;
 const f32 LEANS_MOST = 0.3;
+// Going this many metres a second, a turn leans it half as far.
+const f32 LEANS_LESS = 45;
 // Seconds either side a turn is felt over.
 const f32 FELT_OVER = 0.8;
+
+// Falling fast, the air shakes the camera: from this many metres a second
+// down, all of it at the second of these; and how far, in radians, it's
+// swung slowly, shivers, and rocks from side to side.
+const f32 SHAKES_FROM = 60;
+const f32 SHAKES_AT = 260;
+const f32 SWINGS = 0.016;
+const f32 SHIVERS = 0.0032;
+const f32 ROCKS = 0.03;
 
 // Where the camera is at `t` seconds, what it looks at from there, and its
 // vertical field of view, in radians.
@@ -92,11 +103,16 @@ pub fun flight() Flight {
   Flight f;
   f.course.init(48);
   f.skies.init(24);
-  // Over a sea of cloud, down through it, and out under it to the river.
-  f.course.push(by(0, vec3(420, 3300, -3900), vec3(100, 2350, 0), 0.75));
-  f.course.push(by(8, vec3(262, 1760, -2150), vec3(100, 900, 0), 0.75));
-  f.course.push(by(14.5, vec3(140, 420, -760), vec3(98, 60, 0), 0.78));
-  f.course.push(by(18.5, vec3(119, 40, -285), vec3(110, -4, -60), 0.8));
+  // Level over a sea of cloud, tipping over into it, and falling through to
+  // the valley, its lake ahead; then round a bend of the river and along it.
+  f.course.push(by(0, vec3(330, 3080, -4350), vec3(160, 2950, 0), 0.7));
+  f.course.push(by(2.6, vec3(320, 2960, -3980), vec3(170, 2500, -1200), 0.74));
+  f.course.push(by(5.4, vec3(312, 2300, -3350), vec3(180, 500, -900), 0.86));
+  f.course.push(by(8.6, vec3(318, 1330, -2420), vec3(130, 560, 200), 0.84));
+  f.course.push(by(12, vec3(350, 520, -1420), vec3(230, 120, 0), 0.8));
+  f.course.push(by(15.2, vec3(384, 150, -720), vec3(196, 6, -260), 0.8));
+  f.course.push(by(17.7, vec3(272, 46, -404), vec3(124, -3, -150), 0.8));
+  f.course.push(by(19.7, vec3(163, 9, -262), vec3(114, -4, -90), 0.82));
   // Skimming it, and up over the quay as the band comes in.
   f.course.push(
     by(21.5, vec3(118.5, -1.6, -172), vec3(114, -3, -60), 0.82)
@@ -154,11 +170,11 @@ pub fun flight() Flight {
   f.skies.push(sky(9, 17.62, 0, 0.5, 0, 0, 0));
   f.skies.push(sky(19, 17.72, 0, 0.24, 0, 0, 0));
   f.skies.push(sky(36.5, 17.99, 0, 0.3, 0, 0, 0));
-  f.skies.push(sky(48, 18.3, 0, 0.5, 0, 0, 0.05));
-  f.skies.push(sky(55, 18.52, 0.8, 0.84, 0, 0, 0.4));
-  f.skies.push(sky(59, 18.66, 1, 0.86, 0.3, 0.3, 0.6));
-  f.skies.push(sky(64, 18.74, 1, 0.86, 0.75, 0.9, 0.55));
-  f.skies.push(sky(84, 18.82, 1, 0.86, 0.75, 1, 0.5));
+  f.skies.push(sky(48, 18.2, 0, 0.5, 0, 0, 0.05));
+  f.skies.push(sky(55, 18.3, 0.8, 0.84, 0, 0, 0.4));
+  f.skies.push(sky(59, 18.37, 1, 0.86, 0.3, 0.3, 0.6));
+  f.skies.push(sky(64, 18.42, 1, 0.86, 0.75, 0.9, 0.55));
+  f.skies.push(sky(84, 18.48, 1, 0.86, 0.75, 1, 0.5));
   f.skies.push(sky(84.6, 29.7, 0, 0.6, 0.4, 1, 0.3));
   f.skies.push(sky(87, 33, 0, 0.35, 0, 0.9, 0.1));
   f.skies.push(sky(94, 40.4, 0, 0.24, 0, 0.35, 0));
@@ -290,14 +306,30 @@ impl Flight {
     // far up, where only the clouds are there to lean against.
     Vec3 pull = (will + was - is.scale(2)).scale(1 / (FELT_OVER* FELT_OVER));
     Vec3 right = vec3(0 - way.z(), 0, way.x()).normalize();
-    f32 lean = atan2_f32(pull.dot(right), GRAVITY) * LEANS;
+    f32 pace = (will - was).length() / (2 * FELT_OVER);
+    f32 lean = atan2_f32(pull.dot(right), GRAVITY * (1 + pace / LEANS_LESS)) * LEANS;
+    // Thrown about by the air it falls through.
+    f32 falls = clamp(
+      ((was.y() - will.y()) / (2 * FELT_OVER) - SHAKES_FROM) / (SHAKES_AT - SHAKES_FROM),
+      0,
+      1
+    );
+    f32 aside = falls * (SWINGS * (sin_f32(t * 2.9) + 0.6 * sin_f32(t * 4.7 + 1.3)) + SHIVERS * (sin_f32(
+      t * 23.0
+      ) + sin_f32(t * 37.1 + 0.7)));
+    f32 upward = falls * (SWINGS * 0.8 * (sin_f32(t * 3.7 + 2) + 0.5 * sin_f32(t * 5.9)) + SHIVERS * (sin_f32(
+      t * 29.3 + 1.9
+      ) + sin_f32(t * 41.7)));
+    way = (way + right.scale(aside) + vec3(0, upward, 0)).normalize();
     f32 fov = self.course.get(i).fov;
     FlightPose p = FlightPose{
       eye = self.eye(t),
       way = way,
-      roll = lean / sqrt_f32(1 + lean * lean / (LEANS_MOST* LEANS_MOST)),
+      roll = lean / sqrt_f32(1 + lean * lean / (LEANS_MOST* LEANS_MOST)) + falls * ROCKS * (sin_f32(
+        t * 2.1 + 0.4
+        ) + 0.4 * sin_f32(t * 5.3)),
       fov = fov + (self.course.get(i + 1).fov - fov) * soft,
-      speed = (will - was).length() / (2 * FELT_OVER)
+      speed = pace
     };
     num k = 0;
     for k < self.skies.len() - 2 && t >= self.skies.get(k + 1).t {

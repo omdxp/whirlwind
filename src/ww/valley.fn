@@ -99,6 +99,9 @@ pub compound ValleyOptions {
   f32 haze;
   // Seconds into the trailer to start.
   f32 moment;
+  // Which of the trailer's scores plays, by what's after `score_` in its
+  // file's name; the band's when "".
+  str score;
   // The places to see it from, each for `frames` frames, the last of them
   // saved beside `shot` under the stop's number; none for one run as the
   // rest says.
@@ -167,7 +170,8 @@ pub fun valley_options() ValleyOptions {
     rain = 0,
     haze = HAZE,
     wet = 0,
-    moment = 0
+    moment = 0,
+    score = ""
   };
 }
 
@@ -194,7 +198,7 @@ const f32 DRIES_IN = 4.5;
 const f32 RAIN_ON_LENS = 0.24;
 const f32 HUSHED_FOR = 3;
 // The sun's light once a storm's clouds are before it.
-const Vec3 STORM_LIGHT = vec3(0.3, 0.38, 0.5);
+const Vec3 STORM_LIGHT = vec3(0.62, 0.75, 0.92);
 // Which way it comes down from them.
 const Vec3 CLOUDS_SHINE = vec3(0.35, -0.85, 0.4);
 // How bright lightning is over the sun's own light.
@@ -667,10 +671,12 @@ fun recording(Audio* au, str name, Sound* out) flag {
   ret true;
 }
 
-// The trailer's music, both its channels, held ready in `au` and unheard;
-// -1 where there's none.
-fun held_score(Audio* au) num {
-  str path = shipped_file(format("{str}score.wav", SOUNDS_DIR));
+// The trailer's music, the score called `name`, both its channels, held
+// ready in `au` and unheard; -1 where there's none.
+fun held_score(Audio* au, str name) num {
+  str path = shipped_file(
+    format("{str}score{str}{str}.wav", SOUNDS_DIR, equals(name, "") ? "" : "_", name)
+  );
   if !exists(path) {
     ret -1;
   }
@@ -1056,6 +1062,31 @@ fun river_middle_at(Vec<Vec3>* course, f32 z) f32 {
     i += 1;
   }
   ret 0;
+}
+
+// Metres off the furthest mountains are still drawn, past the lake's far
+// end.
+const f32 SEEN_TO = 18000;
+// The lake the river comes to: its near shore along z and its far one, and
+// how far it reaches either side. It lies under all the land between, and
+// a hand under the river, which runs out over it.
+const f32 LAKE_FROM = 2450;
+const f32 LAKE_TO = 15000;
+const f32 LAKE_WIDE = 3600;
+const f32 LAKE_UNDER = 0.05;
+
+// Lays the lake's surface into the river's own, `m`. Across it a river's
+// texture coordinates run from 0 to 1: a lake's are 2 all over.
+fun add_lake(MeshData* m) {
+  Vec3 up = vec3(0, 1, 0);
+  f32 level = RIVER_LEVEL - LAKE_UNDER;
+  u32 a = m.vertex(vec3(0 - LAKE_WIDE, level, LAKE_FROM), up, 2, 0);
+  u32 b = m.vertex(vec3(LAKE_WIDE, level, LAKE_FROM), up, 2, 0);
+  u32 c = m.vertex(vec3(0 - LAKE_WIDE, level, LAKE_TO), up, 2, 0);
+  u32 d = m.vertex(vec3(LAKE_WIDE, level, LAKE_TO), up, 2, 0);
+  for v : [a, c, b, b, c, d] {
+    m.indices.push(v);
+  }
 }
 
 // How fast the river runs, metres a second.
@@ -1555,6 +1586,7 @@ pub fun run_valley(ValleyOptions o) ValleyStats {
   // Past where it's simulated it reaches into its banks, which hide its edge.
   MeshData river_data = river_mesh(course.data, course.len(), max(river_width, 46));
   defer river_data.free();
+  add_lake(&river_data);
   flag has_river = course.len() > 1;
   MeshId river = MeshId{id = 0};
   if has_river {
@@ -1752,7 +1784,7 @@ pub fun run_valley(ValleyOptions o) ValleyStats {
     deep_voice = au.hold(deep_sound, 0, 0, 0, 0, 0);
     au.keep_clear(deep_voice);
   }
-  num score_voice = held_score(au);
+  num score_voice = held_score(au, o.score);
   // The river as something goes into it and as it comes out, and thunder.
   Vec<Sound> splashes = recordings(au, "splash");
   defer splashes.free();
@@ -2429,8 +2461,8 @@ pub fun run_valley(ValleyOptions o) ValleyStats {
       cam.view(),
       fov,
       gfx.width() / gfx.height(),
-      clamp(up / 120, 0.05, 20),
-      4000 + 4 * up,
+      clamp(up / 40, 0.05, 20),
+      SEEN_TO,
       cam.position
     );
     // Heard from where the camera is, moving as it moves.

@@ -54,6 +54,9 @@ pub compound ValleyOptions {
   f32 haze;
   // Seconds into the trailer to start.
   f32 moment;
+  // Which of the trailer's scores plays, by what's after `score_` in its
+  // file's name; the band's when "".
+  str score;
   // The places to see it from, each for `frames` frames, the last of them
   // saved beside `shot` under the stop's number; none for one run as the
   // rest says.
