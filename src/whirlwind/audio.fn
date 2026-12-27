@@ -26,8 +26,8 @@ pub const num TONE_RATE = 44100;
 
 // How many sounds can play at once: the first `SHOTS` for sounds played
 // once, the rest held by sounds that loop until they're let go.
-const num VOICES = 48;
-const num SHOTS = 24;
+const num VOICES = 112;
+const num SHOTS = 32;
 
 const i32 AL_BUFFER = 0x1009;
 const i32 AL_GAIN = 0x100A;
@@ -36,6 +36,7 @@ const i32 AL_SOURCE_STATE = 0x1010;
 const i32 AL_PLAYING = 0x1012;
 const i32 AL_FORMAT_MONO16 = 0x1101;
 const i32 AL_POSITION = 0x1004;
+const i32 AL_SEC_OFFSET = 0x1024;
 const i32 AL_VELOCITY = 0x1006;
 const i32 AL_LOOPING = 0x1007;
 const i32 AL_ORIENTATION = 0x100F;
@@ -62,8 +63,8 @@ pub compound Audio {
   raw* context;
   // Sources sounds play through, reused once they finish; and which of
   // the looping ones are held.
-  u32[48] voices;
-  flag[48] held;
+  u32[VOICES] voices;
+  flag[VOICES] held;
   // False when no OpenAL or no audio device was found.
   flag ready;
   fun(str) raw* alcOpenDevice;
@@ -324,6 +325,15 @@ impl Audio {
       ret;
     }
     self.alSourcef(self.voices[v], AL_ROLLOFF_FACTOR, rolloff);
+  }
+
+  // Takes held voice `v` to `seconds` into its sound, so two of one sound
+  // needn't be heard in step.
+  pub seek(num v, f32 seconds) {
+    if !self.ready || v < SHOTS || v >= VOICES || !self.held[v] {
+      ret;
+    }
+    self.alSourcef(self.voices[v], AL_SEC_OFFSET, seconds);
   }
 
   // Stops held voice `v` and frees it.
