@@ -6,6 +6,7 @@
 use caps;
 use ..vulkan.vk;
 use ..glfw.glfw;
+use ..whirlwind.image;
 use ..whirlwind.png;
 use ..whirlwind.files;
 use std.fs;
@@ -1411,14 +1412,7 @@ impl VkContext {
   // `rgba`, in `format`, sampled by shaders. With `mips`, every smaller
   // level down to one pixel is made from the one above by linear blits.
   pub upload_image(u8* rgba, num width, num height, u32 format, flag mips) Result<GpuImage, str> {
-    u32 levels = 1;
-    if mips {
-      num side = max(width, height);
-      for side > 1 {
-        side = side / 2;
-        levels += 1;
-      }
-    }
+    u32 levels = mips ? level_count(width, height) as u32 : 1;
     let made = self.create_image(
       width as u32,
       height as u32,
@@ -1539,6 +1533,87 @@ impl VkContext {
       cmd,
       g.image,
       last,
+      VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,
+      VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL,
+      VK_ACCESS_TRANSFER_WRITE_BIT,
+      VK_ACCESS_SHADER_READ_BIT,
+      VK_PIPELINE_STAGE_TRANSFER_BIT,
+      VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT
+    );
+    self.run_once_end(cmd);
+    self.free_buffer(&staging);
+    ret .Ok(g);
+  }
+
+  // A `width` by `height` image like `upload_image`'s, with every level
+  // given: `chain` holds them one after another, each half the one above.
+  pub upload_levels(Vec<u8> chain, num width, num height, u32 format) Result<GpuImage, str> {
+    u32 levels = level_count(width, height) as u32;
+    let made = self.create_image(
+      width as u32,
+      height as u32,
+      format,
+      levels,
+      VK_IMAGE_USAGE_TRANSFER_DST_BIT | VK_IMAGE_USAGE_SAMPLED_BIT,
+      VK_IMAGE_ASPECT_COLOR_BIT
+    );
+    if made.is_err() {
+      ret .Err(made.unwrap_err());
+    }
+    GpuImage g = made.unwrap();
+    let staged = self.host_buffer(chain.len() as u64, VK_BUFFER_USAGE_TRANSFER_SRC_BIT);
+    if staged.is_err() {
+      self.free_image(&g);
+      ret .Err("no memory to stage an image");
+    }
+    GpuBuffer staging = staged.unwrap();
+    memcpy(staging.mapped, chain.data, chain.len());
+    raw* cmd = self.run_once_begin();
+    VkImageSubresourceRange all = color_range();
+    all.levelCount = levels;
+    self.image_barrier(
+      cmd,
+      g.image,
+      all,
+      VK_IMAGE_LAYOUT_UNDEFINED,
+      VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,
+      0,
+      VK_ACCESS_TRANSFER_WRITE_BIT,
+      VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT,
+      VK_PIPELINE_STAGE_TRANSFER_BIT
+    );
+    num w = width;
+    num h = height;
+    u64 at = 0;
+    u32 level = 0;
+    for level < levels {
+      VkBufferImageCopy region = VkBufferImageCopy{
+        bufferOffset = at,
+        imageSubresource = VkImageSubresourceLayers{
+          aspectMask = VK_IMAGE_ASPECT_COLOR_BIT,
+          mipLevel = level,
+          baseArrayLayer = 0,
+          layerCount = 1,
+        },
+        imageExtent = VkExtent3D{width = w as u32, height = h as u32, depth = 1},
+      };
+      self.vk.CmdCopyBufferToImage(
+        cmd,
+        staging.buffer,
+        g.image,
+        VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,
+        1,
+        &region
+      );
+      at += (w * h * 4) as u64;
+      w = max(w / 2, 1);
+      h = max(h / 2, 1);
+      level += 1;
+    }
+    self.image_barrier(
+      cmd,
+      g.image,
+      all,
       VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,
       VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL,
       VK_ACCESS_TRANSFER_WRITE_BIT,

@@ -1,7 +1,14 @@
 // Decoded pictures, as rows of RGBA bytes, whatever file format they came
 // from.
 
+use std.math;
+use std.range;
 use std.vec;
+
+// How finely light is told apart while pixels are averaged.
+const num LIGHT_STEPS = 4096;
+// The most pixels of a level looked at to see how much of it a cut keeps.
+const num MOST_SAMPLED = 65536;
 
 // An image, top row first, four bytes a pixel.
 pub compound Image {
@@ -13,5 +20,202 @@ pub compound Image {
 impl Image {
   pub free() {
     self.rgba.free();
+  }
+}
+
+fun from_srgb(f32 v) f32 {
+  ret v <= 0.04045 ? v / 12.92 : pow_f32((v + 0.055) / 1.055, 2.4);
+}
+
+fun to_srgb(f32 v) f32 {
+  ret v <= 0.0031308 ? v * 12.92 : 1.055 * pow_f32(v, 1 / 2.4) - 0.055;
+}
+
+// How many levels a `width` by `height` image has, halved down to one pixel.
+pub fun level_count(num width, num height) num {
+  num levels = 1;
+  num side = max(width, height);
+  for side > 1 {
+    side = side / 2;
+    levels += 1;
+  }
+  ret levels;
+}
+
+// What part of the `count` pixels at `px` a cut at `cutoff` of 255 keeps.
+fun kept_by(u8* px, num count, num cutoff) f32 {
+  num kept = 0;
+  for i : 0..count {
+    if px[i * 4 + 3] >= cutoff {
+      kept += 1;
+    }
+  }
+  ret kept as f32 / max(count, 1) as f32;
+}
+
+// Every level of `img`, whose colours are sRGB's, one after another down to
+// one pixel, for a surface cut out where alpha falls below `cutoff`. Each
+// is averaged from the one above, then its alpha is scaled until the cut
+// keeps as much of it as of the whole image: averaged alone, a leaf's edge
+// sinks below the cutoff, and a tree goes bare as it's seen from further.
+pub fun cutout_levels(Image img, f32 cutoff) Vec<u8> {
+  num cut = clamp((cutoff * 255 + 0.5) as num, 1, 255);
+  f32[256] light;
+  for i : 0..256 {
+    light[i] = from_srgb(i as f32 / 255);
+  }
+  Vec<u8> shown;
+  shown.init(LIGHT_STEPS);
+  defer shown.free();
+  for i : 0..LIGHT_STEPS {
+    shown.push((to_srgb(i as f32 / (LIGHT_STEPS - 1) as f32) * 255 + 0.5) as u8);
+  }
+  num total = 0;
+  num w = img.width;
+  num h = img.height;
+  num levels = level_count(w, h);
+  for l : 0..levels {
+    total += w * h * 4;
+    w = max(w / 2, 1);
+    h = max(h / 2, 1);
+  }
+  Vec<u8> out;
+  out.init(total);
+  out.resize(total, 0);
+  memcpy(out.data, img.rgba.data, img.width * img.height * 4);
+  f32 kept = kept_by(out.data, img.width * img.height, cut);
+  w = img.width;
+  h = img.height;
+  num above = 0;
+  for l : 1..levels {
+    num nw = max(w / 2, 1);
+    num nh = max(h / 2, 1);
+    num here = above + w * h * 4;
+    for y : 0..nh {
+      for x : 0..nw {
+        num x1 = min(x * 2 + 1, w - 1);
+        num y1 = min(y * 2 + 1, h - 1);
+        u8 * [4] from = [
+          &out.data[above + (y * 2 * w + x * 2) * 4],
+          &out.data[above + (y * 2 * w + x1) * 4],
+          &out.data[above + (y1 * w + x * 2) * 4],
+          &out.data[above + (y1 * w + x1) * 4]
+        ];
+        u8* to = &out.data[here + (y * nw + x) * 4];
+        for c : 0..3 {
+          f32 sum = 0;
+          for k : 0..4 {
+            sum += light[from[k][c]];
+          }
+          to[c] = shown.get((sum / 4 * (LIGHT_STEPS - 1) as f32 + 0.5) as num);
+        }
+        num alpha = 0;
+        for k : 0..4 {
+          alpha += from[k][3] as num;
+        }
+        to[3] = ((alpha + 2) / 4) as u8;
+      }
+    }
+    above = here;
+    w = nw;
+    h = nh;
+  }
+  // Scaled once all are averaged, so none is made from one already scaled.
+  w = max(img.width / 2, 1);
+  h = max(img.height / 2, 1);
+  num at = img.width * img.height * 4;
+  for l : 1..levels {
+    keep_part(&out.data[at], w, h, cut, kept);
+    at += w * h * 4;
+    w = max(w / 2, 1);
+    h = max(h / 2, 1);
+  }
+  ret out;
+}
+
+// How often the `w` by `h` pixels at `px` reach each alpha as they're
+// sampled: between pixels as much as on them, where a thin edge is
+// averaged away once more.
+fun sampled_alpha(u8* px, num w, num h, num* having) num {
+  for i : 0..256 {
+    having[i] = 0;
+  }
+  // Some spread across a large one say as much as all of them.
+  num skip = max(w * h / MOST_SAMPLED, 1);
+  num taken = 0;
+  num i = 0;
+  for i < w * h {
+    num x = i % w;
+    num y = i / w;
+    num x1 = (x + 1) % w;
+    num y1 = (y + 1) % h;
+    num a = px[i * 4 + 3] as num;
+    num b = px[(y * w + x1) * 4 + 3] as num;
+    num c = px[(y1 * w + x) * 4 + 3] as num;
+    num d = px[(y1 * w + x1) * 4 + 3] as num;
+    for v : 0..4 {
+      for u : 0..4 {
+        num right = u * 2 + 1;
+        num down = v * 2 + 1;
+        num top = a * (8 - right) + b * right;
+        num low = c * (8 - right) + d * right;
+        having[(top * (8 - down) + low * down + 32) / 64] += 1;
+      }
+    }
+    taken += 16;
+    i += skip;
+  }
+  ret taken;
+}
+
+// Scales the alpha of the `w` by `h` pixels at `px` until a cut at `cut` of
+// 255 keeps `part` of what's sampled of them.
+fun keep_part(u8* px, num w, num h, num cut, f32 part) {
+  num[256] having;
+  num taken = sampled_alpha(px, w, h, &having[0]);
+  // The alpha that as much of it reaches as should be kept.
+  num wanted = (part * taken as f32 + 0.5) as num;
+  num reaching = 0;
+  num at = 256;
+  for at > 1 && reaching < wanted {
+    at -= 1;
+    reaching += having[at];
+  }
+  if at >= cut {
+    ret;
+  }
+  for i : 0..w * h {
+    num scaled = (px[i * 4 + 3] as num * cut + at - 1) / at;
+    px[i * 4 + 3] = min(scaled, 255) as u8;
+  }
+}
+
+test "a cut-out image keeps as much of itself at every size" {
+  const num SIDE = 64;
+  Image img = Image{width = SIDE, height = SIDE};
+  img.rgba.init(SIDE * SIDE * 4);
+  defer img.free();
+  // Needles strewn about, three pixels in ten.
+  u32 strewn = 7;
+  for y : 0..SIDE {
+    for x : 0..SIDE {
+      img.rgba.push(60);
+      img.rgba.push(120);
+      img.rgba.push(40);
+      strewn = strewn * 1664525 + 1013904223;
+      img.rgba.push((strewn >> 16) % 10 < 3 ? 255 : 0);
+    }
+  }
+  Vec<u8> all = cutout_levels(img, 0.5);
+  defer all.free();
+  assert (all.len() == (64 * 64 + 32 * 32 + 16 * 16 + 8 * 8 + 4 * 4 + 2 * 2 + 1) * 4);
+  num at = SIDE * SIDE * 4;
+  num side = SIDE / 2;
+  for side >= 8 {
+    f32 kept = kept_by(&all.data[at], side * side, 128);
+    assert (kept > 0.25 && kept < 0.55);
+    assert (all.get(at + 1) >= 119 && all.get(at + 1) <= 121);
+    at += side * side * 4;
+    side = side / 2;
   }
 }

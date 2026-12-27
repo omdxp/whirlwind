@@ -2001,7 +2001,8 @@ impl Render3D {
   // The view of image `index` of `m` uploaded in `format`, uploaded on
   // first use, or `fallback` for none. Its mean, linear, is kept in
   // `means`, three floats an image: an sRGB image's from its colour.
-  // A linear image's from its values.
+  // A linear image's from its values. One that `cutoff` cuts out keeps as
+  // much of itself in its smaller levels.
   image_view(
     Model* m,
     GpuModel* g,
@@ -2011,7 +2012,8 @@ impl Render3D {
     u64* keys,
     num index,
     u32 format,
-    u64 fallback
+    u64 fallback,
+    f32 cutoff = 0
   ) u64 {
     if index < 0 || index >= m.images.len() {
       ret fallback;
@@ -2063,13 +2065,12 @@ impl Render3D {
         c += 1;
       }
     }
-    let made = self.ctx.upload_image(
-      pixels.rgba.data,
-      pixels.width,
-      pixels.height,
+    let made = cutoff > 0 &&
+      pixels.width * pixels.height > 0 ? self.upload_cutout(
+      pixels,
       format,
-      true
-    );
+      cutoff
+    ) : self.ctx.upload_image(pixels.rgba.data, pixels.width, pixels.height, format, true);
     if made.is_err() {
       ret fallback;
     }
@@ -2095,6 +2096,12 @@ impl Render3D {
     g.images.push(kept.image);
     g.shared.push(at);
     ret kept.image.view;
+  }
+
+  upload_cutout(Image pixels, u32 format, f32 cutoff) Result<GpuImage, str> {
+    Vec<u8> levels = cutout_levels(pixels, cutoff);
+    defer levels.free();
+    ret self.ctx.upload_levels(levels, pixels.width, pixels.height, format);
   }
 
   // Where among the shared images the one whose file hashes to `key`,
@@ -2249,7 +2256,8 @@ impl Render3D {
         keys.data,
         mm.base_texture,
         VK_FORMAT_R8G8B8A8_SRGB,
-        self.white.view
+        self.white.view,
+        mm.alpha_cutoff
       );
       u64 mr = self.image_view(
         m,
