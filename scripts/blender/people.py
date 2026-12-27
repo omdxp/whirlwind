@@ -132,7 +132,9 @@ FEATURES = [
 ]
 # What lies over what else is worn stands off it by this much, in metres.
 OVER = {"mindfront_cardigan_long_open_front": 0.014, "mindfront_knitted_sweater_01": 0.006, "mindfront_knitted_sweater_02": 0.006, "janexx_old_female_sweater": 0.006,
-        "male_worksuit01": 0.006, "punkduck_lace_up_blouse": 0.006, "namuhekam_male_polo_shirt": 0.004, "elvs_hooded_sweat_jacket1": 0.004}
+        "male_worksuit01": 0.006, "punkduck_lace_up_blouse": 0.006, "namuhekam_male_polo_shirt": 0.004, "elvs_hooded_sweat_jacket1": 0.004,
+        # A close cut, so near the scalp that it shows through in patches.
+        "short01": 0.005, "short02": 0.005, "short03": 0.005, "short04": 0.005}
 # Which way people's faces lean at rest, off no expression at all.
 AT_EASE = {"mouth-angles-up": 0.3, "eyebrows-angle-up": 0.22, "eyebrows-trans-up": 0.1}
 SHAPES = ["head-oval", "head-round", "head-square", "head-rectangular", "head-diamond", "head-triangular", "head-invertedtriangular"]
