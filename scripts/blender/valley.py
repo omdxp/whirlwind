@@ -108,7 +108,8 @@ def ground_at(x, y, z):
     and 3 the forest's floor, and between those how far one has given way
     to the next."""
     off = by_the_river(x, y)
-    if off < 0 and abs(y) < QUAY_REACH + 3:
+    # Under the quay's paving and the water by its wall.
+    if -QUAY - 5.0 < off < 0 and abs(y) < QUAY_REACH + 3:
         return 0.0
     broken = noise.noise(Vector((x / 5.0, y / 5.0, 3.0))) + 0.6 * noise.noise(Vector((x / 1.7, y / 1.7, 7.0)))
     wide = noise.noise(Vector((x / 23.0, y / 23.0, 1.0)))
