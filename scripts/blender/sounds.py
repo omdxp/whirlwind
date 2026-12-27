@@ -8,7 +8,8 @@
 # 16-bit mono WAV at 48 kHz: the beds and the engine as loops whose ends
 # are crossfaded into their starts, levelled to one loudness, and the
 # short sounds trimmed of silence. Run in the background with this
-# script as Blender's Python, the folder after the arguments' separator.
+# script as Blender's Python, the folder after the arguments' separator,
+# and before it the word `score` to make only the trailer's music.
 # Who recorded what is in THIRD_PARTY_NOTICES.md.
 import hashlib
 import math
@@ -42,7 +43,27 @@ SOURCES = {
                  "8c9b3e378fc23bdabb7e417308db88a415bff1eec409529c99b63fd5612cd887"),
     "footsteps": ("footsteps.7z", OGA + "Fantozzi-footsteps.7z",
                   "415d360e0911c1c1c5355ee94023b772e6f4044f59b9b580610e7dbffd1840fd"),
+    "peace": ("peace-06.mp3", OGA + "06%20keep%20you%20heart%20close%20to%20your%20chest..mp3",
+              "79de2d2e4e806c6cd6b6c915f88f74e1eeafefc3a9734f47dc58bd89bb80f9a4"),
 }
+
+# The trailer's music, cut from a song for guitar and band by bbatv: each
+# stretch by where in the trailer it starts and ends, where in the song
+# it's from and how much louder it's made, in dB. The song turns every 16
+# bars, `TURN` seconds, so every stretch starts on a turn: the guitar
+# swells through the clouds, the band comes in over the river, only the
+# guitar's left in the rain, it rises again under the water, and the band
+# is back as the camera breaks out, till the guitar alone holds the title.
+TURN = 27.586
+SCORE_LONG = 132.0
+SCORE = [
+    (0.0, 2 * TURN, 27.908, 0.0),
+    (2 * TURN, 3 * TURN, 110.666, 4.0),
+    (3 * TURN, 3.5 * TURN, 152.014, 1.0),
+    (3.5 * TURN, SCORE_LONG, 248.596, 1.5),
+]
+# Each is faded to the next just before its first beat, over this long.
+SCORE_JOIN = 0.03
 
 # BigSoundBank's recordings, by Joseph Sardin, CC0, each by its number
 # there and its SHA-256.
@@ -94,6 +115,16 @@ RECORDED = {
     ],
     "bell": [
         ("3446", "606a7e32ace204e5fbc93f89e200b6c3015451f6f13dafddea46a566c3599116"),
+    ],
+    # Thunder far off and near, and something big going into water.
+    "thunder": [
+        ("3116", "343c3b60e73893c1c0242d52a5ab436aaf05e5bb588ce352e1d184ab3fcaa709"),
+        ("3115", "be21acc153c8c4da54aed4c553ce9262fa9b4a0ff1cb5d308c62f816d0f6734f"),
+        ("3179", "87f3b22be7bc756e2b8e605373ce103e9c90a8207e97e47ba7419590054c6aa9"),
+    ],
+    "splash": [
+        ("1519", "ca877585c65d7c2f744eef0260f7897626fcc19c84b441ec1e676d2d919de50f"),
+        ("1521", "e41809c5ab0bc344d0237c3df118c6eea16196b63162a82d768c17efd19873f9"),
     ],
     "underwater": [
         ("3430", "3ded6d9b72716d7cc45ef910000fffe1d186173c2760c7c00bb2496a2e7bfa1e"),
@@ -291,9 +322,45 @@ def rain(out):
     write(out, "rain_far", level(band(wash, low=90, high=1500), rms=-24))
 
 
+def score(out):
+    """The trailer's music, both its channels, as `SCORE` cuts it."""
+    s = aud.Sound(source("peace")).resample(RATE, True)
+    whole = s.data().astype(np.float64)
+    mix = np.zeros((int(SCORE_LONG * RATE), 2))
+    join = int(SCORE_JOIN * RATE)
+    up = np.sin(np.linspace(0, np.pi / 2, join))[:, None]
+    for start, end, at, gain in SCORE:
+        # From a little before its beat, so the fade's over as it's struck.
+        a = max(int(start * RATE) - join - 240, 0)
+        n = min(int(end * RATE) - 240, len(mix)) - a
+        first = int(at * RATE) - (int(start * RATE) - a)
+        part = whole[first:first + n].copy()
+        part[:join] *= up
+        if a + n < len(mix):
+            part[n - join:] *= up[::-1]
+        mix[a:a + n] += part * 10 ** (gain / 20)
+    # Held under its peak: turned down smoothly just before anything over.
+    most = 10 ** (-1.0 / 20)
+    block = 240
+    peaks = np.abs(mix).max(1).reshape(-1, block).max(1)
+    need = np.minimum(1.0, most / np.maximum(peaks, 1e-9))
+    held = np.array([need[max(k - 4, 0):k + 5].min() for k in range(len(need))])
+    held = np.convolve(np.pad(held, 4, "edge"), np.ones(9) / 9, "valid")
+    mix *= np.interp(np.arange(len(mix)), (np.arange(len(held)) + 0.5) * block, held)[:, None]
+    with wave.open(os.path.join(out, "score.wav"), "wb") as w:
+        w.setnchannels(2)
+        w.setsampwidth(2)
+        w.setframerate(RATE)
+        w.writeframes((np.clip(mix, -1.0, 1.0) * 32767).astype("<i2").tobytes())
+    print("SOUND %-12s %6.2f s, peak %.2f" % ("score", SCORE_LONG, np.abs(mix).max()))
+
+
 def main():
     out = sys.argv[-1]
     os.makedirs(out, exist_ok=True)
+    score(out)
+    if "score" in sys.argv[sys.argv.index("--") + 1:-1]:
+        return
     # Beds heard all round, each a loop a few times longer than any one
     # gust or call in it, so its repeat isn't heard.
     write(out, "wind", level(loop(mono(source("wind")), 6.0, 40.0, 4.0), rms=-22))
@@ -317,6 +384,9 @@ def main():
     # One stroke of a church's bell, ringing until it's gone: the game
     # strikes it as many times as the hour.
     write(out, "bell", level(trimmed(mono(recorded("bell")[0]), 0.001), peak=-4))
+    for kind in ("thunder", "splash"):
+        for k, path in enumerate(recorded(kind)):
+            write(out, "%s_%d" % (kind, k), level(trimmed(mono(path), 0.004), peak=-2))
     # What a river sounds like from inside it: a low rush, the hiss of the
     # fall it was recorded under left out.
     x = band(mono(recorded("underwater")[0]), high=380)

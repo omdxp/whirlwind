@@ -151,10 +151,10 @@ build the valley's models and sounds; none is kept in the repository.
 - Bark, leaves and the town's surfaces from
   [ambientCG](https://ambientcg.com), CC0.
 - The sounds `scripts/blender/sounds.py` makes, each checked against its
-  SHA-256, all CC0 but for the leaves in the rain:
+  SHA-256, all CC0 but for the leaves in the rain and the music:
   - wind: [wind1](https://opengameart.org/content/wind1) by Luke.RUSTLTD;
-  - people talking, the market, birds, a church bell, a fountain, rain
-    and the river from inside it: recordings by Joseph Sardin from
+  - people talking, the market, birds, a church bell, a fountain, rain,
+    thunder, splashes and the river from inside it: recordings by Joseph Sardin from
     [BigSoundBank](https://bigsoundbank.com), each by its number there in
     the script;
   - rain on leaves: [Rain on leaves](https://commons.wikimedia.org/wiki/File:Rain_on_leaves_(Gravity_Sound).wav)
@@ -168,4 +168,8 @@ build the valley's models and sounds; none is kept in the repository.
   - the engine, horn and door: [Car Sound Effects Pack](https://opengameart.org/content/car-sound-effects-pack-low-quality)
     by GGBotNet;
   - footsteps: [Fantozzi's Footsteps](https://opengameart.org/content/fantozzis-footsteps-grasssand-stone)
-    by Fantozzi.
+    by Fantozzi;
+  - the trailer's music: "keep you heart close to your chest." from
+    [PEACE is king here.](https://opengameart.org/content/peace-is-king-here)
+    by bbatv, under [CC BY 3.0](https://creativecommons.org/licenses/by/3.0/),
+    cut to the trailer's length.
