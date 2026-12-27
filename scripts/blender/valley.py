@@ -16,14 +16,16 @@ import numpy as np
 import os
 import random
 import sys
+import zlib
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import alps
 import common
 import polyhaven
 import streets
 from common import MeshBuilder, box
-from terrain import (BANK, BED, BRIDGE, FOREST_X, LAND, QUAY, QUAY_REACH, RIVER_X, ROAD_HALF, TOWN, WATER, land_height,
-                     on_quay, river_middle, valley_height, worn)
+from terrain import (BANK, BED, BRIDGE, CUT_MOST, FOREST_X, LAND, QUAY, QUAY_REACH, RIVER_X, ROAD_HALF, TOWN, WATER, land_height,
+                     on_quay, river_middle, river_off, worn)
 from mathutils import Vector, noise
 
 def engine(p):
@@ -43,11 +45,11 @@ GROUNDS = ("bed", "bank", "grass", "forest")
 GLADE = (-32.0, 98.0, 116.0, 285.0)
 # The forest floor's tint, and where it's mossed over and hidden by crowns,
 # as the mountains' woods are painted, beside it.
-FOREST_FLOOR = (0.56, 0.72, 0.52, 1)
+FOREST_FLOOR = (0.26, 0.4, 0.27, 1)
 WOODS_FAR = (0.17, 0.29, 0.34, 1)
 # Grass's own tint, and what ground is tinted from lush to parched, as
 # shaders/include/ground.glsl has it.
-GRASS = (0.5, 0.55, 0.6)
+GRASS = (0.78, 0.75, 0.95)
 LUSH, PARCHED = (0.62, 0.84, 0.95), (1.5, 1.16, 1.1)
 
 
@@ -65,14 +67,29 @@ def dryness(x, y):
     hollows, drier on the rises, so from above it isn't one wash of
     green."""
     n = noise.noise(Vector((x / 160.0, y / 160.0, 9.0))) + 0.5 * noise.noise(Vector((x / 45.0, y / 45.0, 3.0)))
-    return max(0.0, min(1.0, 0.5 + n * 0.75))
+    # Mown and grown field by field, as the survey's photographs have them.
+    return max(0.0, min(1.0, 0.12 + 0.62 * alps.told_at("dry", x, y) + n * 0.3))
 
 
 def forest_in(x, y):
     """How far inside the forest's edge (x, y) is, in metres, below 0 in
-    the open."""
-    return x - FOREST_X - 34 * noise.noise(Vector((x / 60.0, y / 60.0, 5.0))) - 9 * noise.noise(
-        Vector((x / 14.0, y / 14.0, 2.0)))
+    the open: along the river's far bank and up from it, its other sides
+    wandering, with clearings in it, and wherever else the survey's
+    photographs have woods."""
+    def wander(size, seed):
+        return noise.noise(Vector((x / size, y / size, seed)))
+    by_river = x - FOREST_X - 34 * wander(60.0, 5.0) - 9 * wander(14.0, 2.0)
+    broad = wander(150.0, 21.0)
+    out = math.hypot((x - 250.0) / 210.0, (y - 30.0) / (330.0 if y > 30.0 else 370.0))
+    forest = min(by_river, (1.0 - out) * 210.0 + 125.0 * broad + 30.0 * wander(48.0, 22.0) + 8.0 * wander(13.0, 23.0))
+    # The clearings lie back from the river and the track.
+    clear = 0.24 - wander(85.0, 24.0) - 0.25 * wander(30.0, 25.0)
+    back = min((x - FOREST_X - 45.0) / 40.0, (abs(y - track_middle(x)) - 40.0) / 40.0) if x < 440 else 1.0
+    if back > 0.0:
+        forest = min(forest, clear * 90.0 + (1.0 - min(back, 1.0)) * 120.0)
+    if x < FOREST_X or forest > 0.0:
+        return forest if x > FOREST_X else min(forest, by_river)
+    return max(forest, (alps.told_at("woods", x, y) - 0.5) * 24.0)
 
 
 def grass_tint(dry):
@@ -100,7 +117,7 @@ def cut(poly, field):
 
 def by_the_river(x, y):
     """How far (x, y) is from the river's middle, below 0 toward the town."""
-    return x - river_middle(y)
+    return river_off(x, y)
 
 
 def ground_at(x, y, z):
@@ -203,7 +220,7 @@ def build_land(m, out_dir):
         mixes only two."""
         kinds = [ground_at(*b.verts[c]) for c in corners]
         if min(kinds) >= 3.0:
-            b.face(corners, [(0.0, dry_at(*b.verts[c], 3.0)) for c in corners], m[GROUNDS[3]])
+            b.face(corners, [common.ground_uv(0.0, dry_at(*b.verts[c], 3.0)) for c in corners], m[GROUNDS[3]])
             return
         for lo in range(int(min(kinds)), max(int(math.ceil(max(kinds))), int(min(kinds)) + 1)):
             lo = min(lo, 2)
@@ -223,7 +240,7 @@ def build_land(m, out_dir):
                 continue
             whole = len(poly) == len(corners) and all(p[0] == b.verts[c] for p, c in zip(poly, corners))
             idx = corners if whole else [b.add([p]) for p, _ in poly]
-            uvs = [(g - lo, dry_at(*p, g)) for p, g in poly]
+            uvs = [common.ground_uv(g - lo, dry_at(*p, g)) for p, g in poly]
             b.face(idx, uvs, m[GROUNDS[lo]])
 
     for j in range(ny):
@@ -289,13 +306,18 @@ SPRING = -3.6
 WET = -3.92
 
 
-# The mountains' square: how wide, and the grid it's built on.
-RANGE = 7000.0
-RANGE_STEP = 12.0
-RANGE_MIDDLE = (190.0, 0.0)
-# The river's gorge through them: how far either side of the water the
-# valley's floor carries on.
-GORGE = 90.0
+# The mountains round the land, west to east and south to north: near, on
+# a grid fine enough to see their gullies by, and beyond, coarser. Their
+# picture is cut into squares so wide, each a texture of its own, as a mesh
+# of the engine's keeps no more than `SQUARE` of one.
+NEAR = (-2160.0, 2160.0, -3240.0, 3240.0)
+NEAR_STEP, NEAR_WIDE = 6.0, 1080.0
+FAR = (-3564.0, 3564.0, -11880.0, 4752.0)
+FAR_STEP, FAR_WIDE = 18.0, 2376.0
+SQUARE = 1024
+# Pixels of it round each square that belong to its neighbours, so no line
+# shows where two meet.
+MARGIN = 6
 
 
 def outside(x, y):
@@ -304,29 +326,8 @@ def outside(x, y):
 
 
 def mountain_height(x, y):
-    """The mountains ringing the valley: ridges from a ridged multifractal,
-    rising from a wandering line past the land's edge to peaks over a
-    kilometre high, parted north and south by the gorge the river takes."""
-    out = outside(x, y)
-    # Where they start rising wanders, and up the river hardly at all, so
-    # the valley's floor has no square about it.
-    wander = 170 + 150 * noise.noise(Vector((x / 420.0, y / 420.0, 8.0)))
-    rise = max(0.0, min(1.0, (out - wander) / 900.0))
-    off = abs(x - river_middle(y))
-    rise *= max(0.0, min(1.0, (off - GORGE) / 420.0)) if abs(y) > LAND[3] - 60 else 1.0
-    rise = rise * rise * (3 - 2 * rise)
-    ridges = noise.ridged_multi_fractal(Vector((x / 900.0, y / 900.0, 0.7)), 0.9, 2.1, 6, 1.0, 2.0)
-    # Gullies and spurs down the slopes, finer than the ridges.
-    gullies = noise.ridged_multi_fractal(Vector((x / 180.0, y / 180.0, 4.1)), 1.0, 2.2, 3, 1.0, 2.0)
-    h = (valley_height(max(LAND[0], min(LAND[1], x)), max(LAND[2], min(LAND[3], y))) * (1 - rise) +
-         rise * (120 + 520 * ridges + 45 * gullies * min(1.0, out / 400.0)))
-    # Rolling ground between, and the river's channel, wide enough for the
-    # grid to hold.
-    h += min(1.0, out / 120.0) * (1 - rise) * 9 * noise.noise(Vector((x / 140.0, y / 140.0, 6.0)))
-    if out > 0 and abs(y) > LAND[3] - 1:
-        t = max(0.0, min(1.0, (off - 13.0) / (30.0 + max(0.0, h) * 1.6)))
-        h = -7.0 + (h + 7.0) * t * t * (3 - 2 * t)
-    return h
+    """The mountains ringing the valley, as `terrain.py` has all its land."""
+    return land_height(x, y)
 
 
 def smooth(lo, hi, v):
@@ -334,42 +335,33 @@ def smooth(lo, hi, v):
     return t * t * (3 - 2 * t)
 
 
-def spread(grid, size):
-    """`grid`, values at a square grid's points, read at `size` by `size`
-    texels' middles across it, straight between them."""
-    n = grid.shape[0] - 1
-    at = (np.arange(size) + 0.5) / size * n
-    i = np.minimum(at.astype(int), n - 1)
-    f = (at - i).astype(np.float32)
-    rows = grid[i] * (1 - f)[:, None] + grid[i + 1] * f[:, None]
-    return rows[:, i] * (1 - f)[None, :] + rows[:, i + 1] * f[None, :]
-
-
-def ragged(size, cells, seed, octaves=5):
-    """Noise about 0, `cells` lumps across at its broadest, each octave
-    twice as fine and half as strong."""
+def ragged(shape, cells, seed, octaves=4):
+    """Noise about 0 over a grid of `shape`, a lump every `cells` of it at
+    its broadest, each octave twice as fine and half as strong."""
     rng = np.random.default_rng(seed)
-    out = np.zeros((size, size), np.float32)
+    out = np.zeros(shape, np.float32)
     strength = 1.0
     for _ in range(octaves):
-        cells = min(cells, size // 2)
-        out += strength * spread(rng.standard_normal((cells + 1, cells + 1)).astype(np.float32), size)
+        cells = max(cells, 2)
+        coarse = rng.standard_normal((shape[0] // cells + 3, shape[1] // cells + 3)).astype(np.float32)
+        out += strength * between(coarse, np.arange(shape[0]) / cells, np.arange(shape[1]) / cells)
         strength *= 0.55
-        cells *= 2
+        cells //= 2
     return out
 
 
-def on_walls(tex, x, h, metres):
-    """Noise `tex` read as hung on a wall: across by `x`, up by `h`, a
-    texel every `metres`, straight between them. Painted from above, a
-    cliff's detail would run down it in streaks."""
-    size = tex.shape[0]
-    u, v = x / metres, (h + 200.0) / metres
-    i, j = np.floor(u).astype(int), np.floor(v).astype(int)
-    fu, fv = (u - i).astype(np.float32), (v - j).astype(np.float32)
-    i, j = i % (size - 1), j % (size - 1)
-    return ((tex[j, i] * (1 - fu) + tex[j, i + 1] * fu) * (1 - fv) +
-            (tex[j + 1, i] * (1 - fu) + tex[j + 1, i + 1] * fu) * fv)
+def between(grid, i, j):
+    """`grid` read along rows `i` and columns `j`, straight between its
+    points."""
+    i0, j0 = np.minimum(i.astype(int), grid.shape[0] - 2), np.minimum(j.astype(int), grid.shape[1] - 2)
+    fi, fj = (i - i0).astype(np.float32), (j - j0).astype(np.float32)
+    if grid.ndim == 3:
+        fi, fj = fi[:, None, None], fj[None, :, None]
+    else:
+        fi, fj = fi[:, None], fj[None, :]
+    a, b = grid[i0], grid[i0 + 1]
+    rows = a * (1 - fi) + b * fi
+    return rows[:, j0] * (1 - fj) + rows[:, j0 + 1] * fj
 
 
 def mean_colour(asset, tint=(1, 1, 1, 1)):
@@ -395,127 +387,183 @@ def painted(name, px, colour):
     return im
 
 
-def mountain_maps(heights):
-    """The mountains' colour and relief, painted over their whole square:
-    snow lying where it's high and not too steep, rock where it's steep,
-    scree under it, forest and alpine grass below, each giving way to the
-    next raggedly over a range of heights and slopes; and near the valley
-    the valley's own ground, so the one runs into the other."""
-    size = 4096
-    step = RANGE_STEP
-    gy, gx = np.gradient(heights, step)
-    h = spread(heights, size)
-    slope = spread(np.hypot(gx, gy), size)
-    # How much each wall faces east or west rather than north or south.
-    east = spread(np.abs(gx) / (np.abs(gx) + np.abs(gy) + 1e-6), size)
-    n = heights.shape[0]
-    x0, y0 = RANGE_MIDDLE[0] - RANGE / 2, RANGE_MIDDLE[1] - RANGE / 2
-    dry = np.zeros((n, n), np.float32)
-    wood = np.zeros((n, n), np.float32)
-    away = np.zeros((n, n), np.float32)
-    wet = np.zeros((n, n), np.float32)
-    for j in range(n):
-        for i in range(n):
-            x, y = x0 + i * step, y0 + j * step
-            dry[j, i] = dryness(x, y)
-            wood[j, i] = forest_in(x, y)
-            # Below 0 inside the land, where they meet and a little under it.
-            away[j, i] = outside(x, y) or -min(x - LAND[0], LAND[1] - x, y - LAND[2], LAND[3] - y)
-            wet[j, i] = abs(x - river_middle(y)) if abs(y) > LAND[3] - 30 else 1e4
-    dry, wood, away, wet = (spread(g, size) for g in (dry, wood, away, wet))
-    broad = ragged(size, 40, 1)
-    fine = ragged(size, 500, 2, 3)
-    grain = ragged(size, 1500, 3, 2)
-    # On the cliffs, the crags' own: across by whichever way the wall runs,
-    # and up by its height, its lumps some tens of metres.
-    across = np.broadcast_to(((np.arange(size) + 0.5) / size * RANGE).astype(np.float32), (size, size))
-    crags = on_walls(ragged(1024, 48, 4, 6), across.T, h, 1.9) * east + on_walls(
-        ragged(1024, 48, 5, 6), across, h, 1.9) * (1 - east)
-    cliff = smooth(0.35, 0.8, slope)
-    fine = fine + (crags - fine) * cliff
-    grain = grain * (1 - 0.8 * cliff)
-    shades = [mean_colour("Grass004", grass_tint(k / 4)) for k in range(5)]
+# Where the survey's ground is told from ours, and the river's bank from
+# both: a value every so many metres is plenty.
+FIELD = 12.0
+
+
+class Fields:
+    """What `terrain.py` and this script say of the ground, over all the
+    mountains, read a square at a time."""
+
+    def __init__(self):
+        xs = np.arange(alps.REACH[0], alps.REACH[1] + FIELD, FIELD)
+        ys = np.arange(alps.REACH[2], alps.REACH[3] + FIELD, FIELD)
+        shape = (len(ys), len(xs))
+        self.away, self.wood, self.dry, self.river = (np.full(shape, 1e4, np.float32) for _ in range(4))
+        for j, y in enumerate(ys):
+            middle = river_middle(y)
+            for i, x in enumerate(xs):
+                if abs(x - middle) < 160 and y > -2900:
+                    self.river[j, i] = abs(river_off(x, y))
+                away = outside(x, y)
+                self.away[j, i] = away or -min(x - LAND[0], LAND[1] - x, y - LAND[2], LAND[3] - y)
+                if away < 420:
+                    self.wood[j, i], self.dry[j, i] = forest_in(x, y), dryness(x, y)
+
+    def read(self, grid, xs, ys):
+        return between(grid, (ys - alps.REACH[2]) / FIELD, (xs - alps.REACH[0]) / FIELD)
+
+
+def square_maps(name, x0, y0, wide, grid_step, fields, picture, broad, palette):
+    """The colour and relief of the square `wide` across from (`x0`, `y0`):
+    the survey's photograph, turning into the valley's own ground beside it,
+    with the river's banks, and snow where it's high and not steep; and the
+    relief too fine for a grid of `grid_step`."""
+    texel = wide / (SQUARE - 2 * MARGIN)
+    # A row and a column more, for the relief's slopes.
+    at = (np.arange(SQUARE) + 0.5 - MARGIN) * texel
+    xs, ys = x0 + at, y0 + at
+    gx, gy = np.meshgrid(xs, ys)
+    h = alps.heights(gx, gy).astype(np.float32)
+    colour, soft = (between(p, np.clip((ys - alps.REACH[2]) / alps.SHOT, 0, picture.shape[0] - 1.01),
+                     np.clip((xs - alps.REACH[0]) / alps.SHOT, 0, picture.shape[1] - 1.01)).astype(np.float32) for p in (picture, broad))
+    away, wood, dry, wet = (fields.read(g, xs, ys) for g in (fields.away, fields.wood, fields.dry, fields.river))
+    rough = ragged((SQUARE, SQUARE), int(64 / texel), zlib.crc32(name.encode()))
+    dhy, dhx = np.gradient(h, texel)
+    slope = np.hypot(dhx, dhy)
+    # The colours a clear day's haze took from the photographs.
+    grey = colour.mean(axis=2, keepdims=True)
+    colour = np.clip(grey + (colour - grey) * 0.98, 0.0, 1.0) * np.array([0.97, 0.9, 0.86], np.float32)
+    # Ours, beside the land.
     d = np.clip(dry * 4, 0, 3.999)
     k = d.astype(int)
     f = (d - k)[..., None]
-    lut = np.array(shades, np.float32)
-    grass = lut[k] * (1 - f) + lut[k + 1] * f
-    alpine = grass * np.array([0.62, 0.6, 0.55], np.float32)
-    rock = mean_colour("Rock030")
-    floor = mean_colour("Ground078", WOODS_FAR)
-    colour = grass + (alpine - grass) * smooth(60, 260, h)[..., None]
-    # Woods: the crowns' dark green, mottled as crowns are, thinning out up
-    # the slope to a ragged tree line, and to bare floor at their edge.
-    trees = smooth(-14, 14, wood) + smooth(150, 420, away) * smooth(-0.6, 0.5, broad)
-    trees = np.clip(trees, 0, 1) * (1 - smooth(260, 430, h + 70 * broad)) * (1 - smooth(0.7, 1.05, slope))
-    crowns = np.array([0.014, 0.027, 0.012], np.float32) * (1 + 0.6 * np.clip(grain, -1.5, 2.4))[..., None]
-    under = floor + (crowns - floor) * smooth(-70, -20, away + 14 * fine)[..., None]
-    colour = colour + (under - colour) * trees[..., None]
-    # Rock where it's steep, banded and weathered, scree at its foot.
-    steep = smooth(0.52, 0.95, slope + 0.16 * broad + 0.12 * fine)
-    bands = 1 + 0.12 * np.sin((h + 26 * broad + 7 * fine) / 11.0) + 0.24 * np.clip(fine, -2.2, 2.2) + 0.1 * grain
-    stone = rock * np.clip(bands, 0.35, 1.7)[..., None]
-    scree = rock * np.array([1.15, 1.1, 1.0], np.float32) * np.clip(1 + 0.18 * grain, 0.5, 1.5)[..., None]
-    high = smooth(300, 480, h + 60 * broad)
-    colour = colour + (scree - colour) * (high * (1 - steep) * 0.85)[..., None]
-    colour = colour + (stone - colour) * steep[..., None]
-    # Snow, on the ledges first, filling in higher up.
-    snow = smooth(430, 760, h + 110 * broad + 45 * fine) * (1 - smooth(0.75, 1.45, slope + 0.25 * fine))
-    colour = colour + (np.array([0.8, 0.83, 0.88], np.float32) - colour) * snow[..., None]
-    # The river's bed and banks, on up its gorge.
-    bank = mean_colour("Ground106")
-    colour = colour + (bank - colour) * (1 - smooth(BANK - 4, BANK + 6, wet + 4 * fine))[..., None]
-    colour = np.clip(colour, 0, 1)
-    encoded = np.where(colour <= 0.0031308, colour * 12.92, 1.055 * colour ** (1 / 2.4) - 0.055)
-    # Relief finer than the grid: rock's in crags, snow's in soft drifts,
-    # woods' by the crown.
-    rough = (1.1 * fine + 0.35 * grain) * (0.3 + 4.2 * steep) / (1 + slope * slope) * (1 - 0.7 * snow) + 1.6 * grain * trees
-    ry, rx = np.gradient(rough.astype(np.float32), RANGE / size)
+    grass = palette["grass"][k] * (1 - f) + palette["grass"][k + 1] * f
+    grass = grass + (palette["floor"] - grass) * smooth(-14, 14, wood)[..., None]
+    colour = grass + (colour - grass) * smooth(6.0, 110.0, away + 22 * rough)[..., None]
+    bank = palette["bank"] * (1 + 0.12 * rough)[..., None]
+    colour = colour + (bank - colour) * (1 - smooth(BED + 4, BED + 9, wet + 2.5 * rough))[..., None]
+    snow = smooth(980, 1330, h + 90 * rough) * (1 - smooth(0.75, 1.35, slope + 0.2 * rough))
+    colour = colour + (np.array([0.78, 0.81, 0.87], np.float32) - colour) * snow[..., None]
+    # A picture from above smears down a cliff: there only its broad colour,
+    # for the shader to lay rock from the side in.
+    cliff = smooth(0.65, 1.15, slope)[..., None]
+    colour = colour + (soft * 0.9 - colour) * cliff * (1 - snow[..., None])
+    encoded = np.where(colour <= 0.0031308, colour * 12.92, 1.055 * np.clip(colour, 0, 1) ** (1 / 2.4) - 0.055)
+    # What the mesh's grid can't hold of the heights, and crowns and tufts by
+    # how light the photograph has them.
+    pad = int(math.ceil(grid_step / texel))
+    fine = h - alps.blurred(h, max(pad // 2, 1))
+    light = colour.mean(axis=2)
+    crowns = (light - alps.blurred(light, 3)) / (alps.blurred(light, 3) + 0.01)
+    fine = fine + 0.9 * np.clip(crowns, -0.7, 0.9) * (1 - snow) * (1 - cliff[..., 0])
+    ry, rx = np.gradient(fine.astype(np.float32), texel)
     up = 1 / np.sqrt(rx * rx + ry * ry + 1)
     relief = np.dstack([-rx * up, -ry * up, up]) * 0.5 + 0.5
-    return painted("mountain_colour", encoded, True), painted("mountain_relief", relief, False)
+    return painted(name + "_colour", encoded, True), painted(name + "_relief", relief, False)
 
 
 def build_mountains(out_dir):
-    b = MeshBuilder()
-    size, step = RANGE, RANGE_STEP
-    cx, cy = RANGE_MIDDLE
-    n = int(size / step)
-    heights = np.zeros((n + 1, n + 1), np.float32)
-    rows = []
-    # Under the valley's land a little way in from its edge, so no gap
-    # shows between them, and left out further in.
-    under = 2 * step
-    for j in range(n + 1):
-        y = cy - size / 2 + j * step
-        row = []
-        for i in range(n + 1):
-            x = cx - size / 2 + i * step
-            h = mountain_height(x, y)
-            if outside(x, y) == 0.0:
-                edge = min(x - LAND[0], LAND[1] - x, y - LAND[2], LAND[3] - y)
-                h = min(h, land_height(x, y)) - 0.4 - min(edge, 60.0) * 0.12
-            heights[j, i] = h
-            row.append((x, y, h))
-        rows.append(b.add(row))
-    colour, relief = mountain_maps(heights)
-    mat = common.material("mountains", colour=colour, normal=relief, roughness=0.92)
-    for j in range(n):
-        for i in range(n):
-            x = cx - size / 2 + i * step
-            y = cy - size / 2 + j * step
-            if LAND[0] + under < x and x + step < LAND[1] - under and LAND[2] + under < y and y + step < LAND[3] - under:
-                continue
-            a = rows[j] + i
-            c = rows[j + 1] + i
-            b.face([a, a + 1, c + 1, c], [(i / n, j / n), ((i + 1) / n, j / n), ((i + 1) / n, (j + 1) / n),
-                                         (i / n, (j + 1) / n)], mat)
+    fields = Fields()
+    picture = alps.picture()
+    broad = np.dstack([alps.blurred(picture[..., k], 12) for k in range(3)]).astype(np.float16)
+    palette = {"grass": np.array([mean_colour("Grass004", grass_tint(k / 4)) for k in range(5)], np.float32),
+               "floor": mean_colour("Ground078", WOODS_FAR), "bank": mean_colour("Ground106")}
+    verts, faces, uvs, slots, mats = [], [], [], [], []
+    count = 0
+
+    def tall(xs, ys):
+        """The land's heights over a grid, ours where the river runs or the
+        land's edge is near, the survey's elsewhere, much quicker."""
+        gx, gy = np.meshgrid(xs, ys)
+        h = alps.heights(gx, gy) - 0.02
+        for j, y in enumerate(ys):
+            middle = river_middle(y)
+            # As far as its channel's sides reach into higher ground.
+            near = (np.abs(xs - middle) < 1.5 * (BANK + CUT_MOST) + 8) | ((xs > LAND[0] - 560) & (xs < LAND[1] + 200) & (LAND[2] - 200 < y < LAND[3] + 200))
+            for i in np.nonzero(near)[0]:
+                x = float(xs[i])
+                h[j, i] = land_height(x, float(y))
+                if outside(x, y) == 0.0:
+                    # Under the valley's land a little way in from its edge,
+                    # so no gap shows between them.
+                    edge = min(x - LAND[0], LAND[1] - x, y - LAND[2], LAND[3] - y)
+                    h[j, i] -= 0.4 + min(edge, 60.0) * 0.12
+        return h
+
+    def lay(kind, reach, step, wide, hole, grid):
+        """Squares `wide` across over `reach`, all but what lies in `hole`."""
+        nonlocal count
+        n = int(round(wide / step))
+        for q in range(int(round((reach[3] - reach[2]) / wide))):
+            for p in range(int(round((reach[1] - reach[0]) / wide))):
+                x0, y0 = reach[0] + p * wide, reach[2] + q * wide
+                xs, ys = x0 + np.arange(n + 1) * step, y0 + np.arange(n + 1) * step
+                mx, my = np.meshgrid(xs[:-1], ys[:-1])
+                keep = ~((mx >= hole[0] - 0.1) & (mx + step <= hole[1] + 0.1) & (my >= hole[2] - 0.1) & (my + step <= hole[3] + 0.1))
+                if not keep.any():
+                    continue
+                h = grid(xs, ys)
+                gx, gy = np.meshgrid(xs, ys)
+                verts.append(np.stack([gx, gy, h], axis=2).reshape(-1, 3).astype(np.float32))
+                j, i = np.nonzero(keep)
+                a = count + j * (n + 1) + i
+                faces.append(np.stack([a, a + 1, a + n + 2, a + n + 1], axis=1))
+                name = "mountains_%s_%d_%d" % (kind, q, p)
+                colour, relief = square_maps(name, x0, y0, wide, step, fields, picture, broad, palette)
+                m = common.material(name, colour=colour, normal=relief, roughness=0.92)
+                span = (SQUARE - 2 * MARGIN) / SQUARE
+                u = lambda c: MARGIN / SQUARE + c / n * span
+                uvs.append(np.stack([np.stack([u(i + e), u(j + f)], axis=1) for e, f in ((0, 0), (1, 0), (1, 1), (0, 1))], axis=1))
+                slots.append(np.full(len(i), len(mats)))
+                mats.append(m)
+                count += (n + 1) ** 2
+                print("SQUARE", name, len(i), flush=True)
+
+    # The coarse grid meets the fine one along its edge, drawn straight there
+    # between the coarse one's points so no gap opens.
+    def near_grid(xs, ys):
+        h = tall(xs, ys)
+        ratio = int(FAR_STEP / NEAR_STEP)
+        for side, line in ((0, xs[0] == NEAR[0]), (-1, xs[-1] == NEAR[1])):
+            if line:
+                k = np.arange(len(ys))
+                h[:, side] = np.interp(k, k[::ratio], h[::ratio, side])
+        for side, line in ((0, ys[0] == NEAR[2]), (-1, ys[-1] == NEAR[3])):
+            if line:
+                k = np.arange(len(xs))
+                h[side, :] = np.interp(k, k[::ratio], h[side, ::ratio])
+        return h
+    under = 4 * NEAR_STEP
+    lay("near", NEAR, NEAR_STEP, NEAR_WIDE, (LAND[0] + under, LAND[1] - under, LAND[2] + under, LAND[3] - under), near_grid)
+    lay("far", FAR, FAR_STEP, FAR_WIDE, NEAR, tall)
     # The rock whose relief they're given up close, on a speck of ground far
     # under them.
-    s = b.add([(cx, cy, -90.0), (cx + 0.1, cy, -90.0), (cx, cy + 0.1, -90.0)])
-    b.face([s, s + 1, s + 2], [(0, 0), (1, 0), (0, 1)], common.ground_material("crag", "cliff_side"))
-    ob = b.build("mountains")
-    common.export(os.path.join(out_dir, "mountains.glb"), [], [ob], crags={"mountains": "crag"})
+    verts.append(np.array([(0, 0, -90.0), (0.1, 0, -90.0), (0.1, 0.1, -90.0), (0, 0.1, -90.0)], np.float32))
+    faces.append(np.array([[count, count + 1, count + 2, count + 3]]))
+    uvs.append(np.array([[(0, 0), (1, 0), (1, 1), (0, 1)]], np.float32))
+    slots.append(np.array([len(mats)]))
+    mats.append(common.ground_material("crag", "cliff_side"))
+    v, f = np.concatenate(verts), np.concatenate(faces)
+    me = bpy.data.meshes.new("mountains")
+    me.vertices.add(len(v))
+    me.vertices.foreach_set("co", v.ravel())
+    me.loops.add(f.size)
+    me.loops.foreach_set("vertex_index", f.ravel().astype(np.int32))
+    me.polygons.add(len(f))
+    me.polygons.foreach_set("loop_start", np.arange(0, f.size, 4, dtype=np.int32))
+    me.uv_layers.new(name="UVMap").data.foreach_set("uv", np.concatenate(uvs).astype(np.float32).ravel())
+    for m in mats:
+        me.materials.append(m)
+    me.polygons.foreach_set("material_index", np.concatenate(slots).astype(np.int32))
+    me.polygons.foreach_set("use_smooth", np.ones(len(f), bool))
+    me.update(calc_edges=True)
+    ob = bpy.data.objects.new("mountains", me)
+    bpy.context.scene.collection.objects.link(ob)
+    print("MOUNTAINS", len(f), "faces", len(mats), "materials")
+    common.export(os.path.join(out_dir, "mountains.glb"), [], [ob], crags={m.name: "crag" for m in mats[:-1]})
+
 
 
 def arch_ring(arch, out=0.0):
@@ -646,11 +694,30 @@ def build_bridge(m, out_dir):
     for side in (1, -1):
         ya, yb = sorted((side * (width - 0.02), side * (width + 0.1)))
         box(b, (BRIDGE[0], ya, -0.2), (BRIDGE[1], yb, 0.0), m["dressed"], 0.4)
-    # The deck's road, kerbs, and parapets with coping stones along the top.
-    box(b, (BRIDGE[0] - 0.5, -ROAD_HALF, -0.4), (BRIDGE[1] + 0.5, ROAD_HALF, 0.0), m["asphalt"], 0.25)
+    def lay(x0, y0, x1, y1, z, mat, gutter):
+        """A level floor of `mat`, worn in patches and dirtier near the line
+        y = `gutter` either side of the middle."""
+        nx, ny = max(1, round((x1 - x0) / 0.5)), max(1, round((y1 - y0) / 0.5))
+        at = [[(x0 + (x1 - x0) * i / nx, y0 + (y1 - y0) * j / ny) for i in range(nx + 1)] for j in range(ny + 1)]
+
+        def used(p):
+            n = 0.5 * noise.noise(Vector((p[0] / 9.0, p[1] / 5.0, 5.7))) + 0.35 * noise.noise(Vector((p[0] / 2.9, p[1] / 2.9, 2.2)))
+            return common.ground_uv(max(0.0, min(1.0, 0.36 + 0.8 * n)), 0.95 * math.exp(-abs(abs(p[1]) - gutter) / 0.4))
+        for j in range(ny):
+            for i in range(nx):
+                cell = [at[j][i], at[j][i + 1], at[j + 1][i + 1], at[j + 1][i]]
+                quad([(*p, z) for p in cell], [used(p) for p in cell], mat, (0, 0, 1))
+
+    # The deck's road, kerbs, paving, and parapets with coping stones along
+    # the top.
+    lay(BRIDGE[0] - 0.5, -ROAD_HALF, BRIDGE[1] + 0.5, ROAD_HALF, 0.0, "asphalt", ROAD_HALF)
     for side in (1, -1):
-        ka, kb = sorted((side * ROAD_HALF, side * (width - 0.45)))
-        box(b, (BRIDGE[0] - 0.5, ka, -0.4), (BRIDGE[1] + 0.5, kb, deck), m["kerb"], 0.5)
+        ks, ps = sorted((side * ROAD_HALF, side * (ROAD_HALF + 0.3))), sorted((side * (ROAD_HALF + 0.3), side * (width - 0.45)))
+        x = BRIDGE[0] - 0.5
+        while x < BRIDGE[1] + 0.5:
+            box(b, (x, ks[0], -0.4), (min(x + 0.985, BRIDGE[1] + 0.5), ks[1], deck), m["kerb"], 0.5)
+            x += 1.0
+        lay(BRIDGE[0] - 0.5, ps[0], BRIDGE[1] + 0.5, ps[1], deck, "paving", width - 0.45)
         pa, pb = sorted((side * (width - 0.45), side * width))
         box(b, (BRIDGE[0], pa, deck), (BRIDGE[1], pb, top), m["stone"], 0.33)
         ca, cb = sorted((side * (width - 0.5), side * (width + 0.05)))
@@ -660,7 +727,7 @@ def build_bridge(m, out_dir):
             x += 0.92
         for px in (BRIDGE[0], BRIDGE[1] - 0.9):
             box(b, (px, ca - 0.05, deck), (px + 0.9, cb + 0.05, deck + 1.45), m["stone"], 0.5)
-    ob = b.build("bridge")
+    ob = b.build("bridge", smooth=False)
     common.export(os.path.join(out_dir, "bridge.glb"), [], [ob])
 
 
@@ -749,7 +816,7 @@ def scatter(layout, rng):
         x = rng.uniform(FOREST_X - 40, LAND[1] - 4)
         y = rng.uniform(LAND[2] + 4, LAND[3] - 4)
         inside = forest_in(x, y)
-        if inside < 0 or rng.random() > 0.35 + inside / 30.0 or abs(x - river_middle(y)) < BANK + 3:
+        if inside < 0 or rng.random() > 0.35 + inside / 30.0 or abs(river_off(x, y)) < BANK + 3:
             continue
         if abs(y - track_middle(x)) < 6 or not free(x, y, 2.6):
             continue
@@ -762,21 +829,21 @@ def scatter(layout, rng):
         else:
             put(trees % rng.choice(["beech_a", "beech_b"]), x, y, scale=rng.uniform(0.9, 1.2))
     # And on up the mountains' sides past the land's edge, thinning out with
-    # height and where it's steep, so the woods end raggedly and not at a
-    # line.
+    # distance, wherever the survey's photographs have woods, so those stand
+    # up off the ground from as near as they're seen.
     climbing = 0
     tries = 0
-    while climbing < 3400 and tries < 90000:
+    while climbing < 9000 and tries < 120000:
         tries += 1
-        x = rng.uniform(FOREST_X - 60, LAND[1] + 460)
-        y = rng.uniform(LAND[2] - 460, LAND[3] + 460)
+        x = rng.uniform(LAND[0] - 700, LAND[1] + 700)
+        y = rng.uniform(LAND[2] - 900, LAND[3] + 1100)
         out = outside(x, y)
-        if out < 1.0 or forest_in(x, y) < 0 or abs(x - river_middle(y)) < BANK + 16:
+        if out < 1.0 or abs(river_off(x, y)) < BANK + 4 or rng.random() > alps.told_at("woods", x, y):
             continue
         z = mountain_height(x, y)
         slope = math.hypot(mountain_height(x + 6, y) - z, mountain_height(x, y + 6) - z) / 6
         clumps = noise.noise(Vector((x / 90.0, y / 90.0, 14.0)))
-        if slope > 0.95 or rng.random() > 1.15 - out / 460.0 - max(0.0, z - 90.0) / 260.0 + 0.5 * clumps or not free(x, y, 2.6):
+        if slope > 1.5 or rng.random() > 1.2 - out / 900.0 + 0.4 * clumps or not free(x, y, 2.4):
             continue
         cells.setdefault((int(x // 6), int(y // 6)), []).append((x, y, 2.6))
         climbing += 1
@@ -841,7 +908,7 @@ def scatter(layout, rng):
         off = rng.choice([-1, 1]) * (3.1 + abs(rng.gauss(0, 13)))
         y = track_middle(x) + off
         drift = noise.noise(Vector((x / 9.0, y / 9.0, 4.0))) + 0.4 * noise.noise(Vector((x / 3.0, y / 3.0, 8.0)))
-        if abs(x - river_middle(y)) < BANK - 2 or drift < rng.uniform(-0.35, 0.35):
+        if abs(river_off(x, y)) < BANK - 2 or drift < rng.uniform(-0.35, 0.35):
             continue
         kind = rng.random() + drift * 0.3
         what, size = (("grass_medium_01", (0.7, 1.3)) if kind < 0.42 else ("grass_medium_02", (0.7, 1.3)) if kind < 0.72 else
@@ -879,7 +946,7 @@ def scatter(layout, rng):
     # Tall grass over the glade in drifts, thickest in its hollows.
     for _ in range(9000):
         x, y = rng.uniform(GLADE[0] - 30, GLADE[1]), rng.uniform(GLADE[2] - 4, GLADE[3] + 25)
-        if abs(x - river_middle(y)) < BANK + 6 or rng.random() > 0.28 + 1.3 * drifting(x, y, 17.0, 21.0) + 0.5 * drifting(x, y, 5.0, 3.0):
+        if abs(river_off(x, y)) < BANK + 6 or rng.random() > 0.28 + 1.3 * drifting(x, y, 17.0, 21.0) + 0.5 * drifting(x, y, 5.0, 3.0):
             continue
         stand(beside % ("long_grass_%s" % rng.choice("ab")), x, y, rng.uniform(0.7, 1.5))
 
@@ -917,13 +984,18 @@ def main():
     if wanted("mountains"):
         build_mountains(out_dir)
     if wanted("bridge"):
+        worn = common.worn_material
+        mossed = common.ground_material("mossed_plaster", "worn_mossy_plasterwall", wanted=(0.21, 0.195, 0.155), roughness=0.95)
+        cracked = common.ground_material("asphalt_old", "asphalt_02", wanted=(0.115, 0.112, 0.104), roughness=0.95)
+        moss = common.ground_material("paving_moss", "Ground037", wanted=(0.06, 0.068, 0.028), roughness=1.0)
         build_bridge({
-            "stone": sm("stone", "Bricks100"),
+            "stone": worn("stone", "Bricks100", mossed, common.PATTERNED),
             "wet_stone": sm("wet_stone", "Bricks100", base=(0.36, 0.4, 0.31, 1), roughness=0.45),
-            "dressed": sm("dressed_stone", "Concrete034", base=(0.8, 0.71, 0.55, 1)),
-            "coping": sm("coping", "Concrete034", base=(0.8, 0.78, 0.74, 1)),
-            "asphalt": sm("asphalt", "Asphalt026C"),
-            "kerb": sm("kerb", "Concrete034"),
+            "dressed": worn("dressed_stone", "grey_plaster_02", mossed, 0, wanted=(0.36, 0.31, 0.235)),
+            "coping": worn("coping", "concrete_wall_007", mossed, 0, wanted=(0.38, 0.34, 0.28)),
+            "asphalt": worn("asphalt", "asphalt_pit_lane", cracked, common.LAID, wanted=(0.068, 0.066, 0.062), roughness=0.95),
+            "kerb": worn("kerb", "grey_plaster_02", mossed, 0, wanted=(0.33, 0.3, 0.255)),
+            "paving": worn("paving", "pavement_02", moss, common.LAID + common.JOINTS, wanted=(0.29, 0.245, 0.19)),
         }, out_dir)
     if wanted("track"):
         build_track({"gravel": sm("gravel", "Gravel023", base=(0.42, 0.37, 0.31, 1), matte=True)}, out_dir)
@@ -932,12 +1004,13 @@ def main():
     layout = {"props": [], "river": [], "river_width": 2 * BED + 1.0}
     scatter(layout, random.Random(19))
     # The river's course, downstream from the north, its water over the bed.
-    y = 2400.0
-    while y >= -2400.0:
+    y = 4700.0
+    while y >= -2840.0:
         layout["river"].append(engine((river_middle(y), y, WATER)))
         y -= 8.0
     write_layout(out_dir, layout)
     print("VALLEY", len(layout["props"]), "props")
 
 
-main()
+if __name__ == "__main__":
+    main()
