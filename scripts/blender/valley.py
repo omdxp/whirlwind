@@ -38,6 +38,9 @@ def track_middle(x):
 # The ground's surfaces from the river's bed up to the woods, each mixing
 # into the next: cobbles, stony earth, grass, and the forest's floor.
 GROUNDS = ("bed", "bank", "grass", "forest")
+# The meadow below the town kept clear of trees, x then y, open for what
+# stands in it.
+GLADE = (-32.0, 98.0, 116.0, 285.0)
 # The forest floor's tint, and where it's mossed over and hidden by crowns,
 # as the mountains' woods are painted, beside it.
 FOREST_FLOOR = (0.56, 0.72, 0.52, 1)
@@ -868,7 +871,16 @@ def scatter(layout, rng):
         stood += 1
         pines = 0.15 + 0.8 * max(0.0, min(1.0, land_height(x, y) / 25.0))
         kind = ["pine_a", "pine_b"] if rng.random() < pines else ["beech_a", "beech_b"]
-        put(trees % rng.choice(kind), x, y, scale=rng.uniform(0.85, 1.3))
+        tree, size, yaw = trees % rng.choice(kind), rng.uniform(0.85, 1.3), rng.uniform(0, 360)
+        if not (GLADE[0] < x < GLADE[1] and GLADE[2] < y < GLADE[3]):
+            put(tree, x, y, yaw, size)
+
+    # Tall grass over the glade in drifts, thickest in its hollows.
+    for _ in range(9000):
+        x, y = rng.uniform(GLADE[0] - 30, GLADE[1]), rng.uniform(GLADE[2] - 4, GLADE[3] + 25)
+        if abs(x - river_middle(y)) < BANK + 6 or rng.random() > 0.28 + 1.3 * drifting(x, y, 17.0, 21.0) + 0.5 * drifting(x, y, 5.0, 3.0):
+            continue
+        stand(beside % ("long_grass_%s" % rng.choice("ab")), x, y, rng.uniform(0.7, 1.5))
 
 
 def write_layout(out_dir, layout):
