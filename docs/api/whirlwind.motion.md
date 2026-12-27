@@ -36,8 +36,8 @@ pub compound MotionDatabase {
   Vec<flag> landable;
   Vec<f32> features;
   // What each feature had taken from it and was divided by.
-  f32[27] mean;
-  f32[27] spread;
+  f32[FEATURES] mean;
+  f32[FEATURES] spread;
   // The joints the features read, the same in every capture.
   num hips;
   num left_foot;

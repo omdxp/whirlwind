@@ -174,9 +174,9 @@ pub compound Link {
   flag heard_any;
   // When each recent packet was sent, by sequence modulo the window, and
   // whether the peer has acknowledged it.
-  f64[256] sent_at;
-  num[256] sent_seq;
-  flag[256] acked;
+  f64[SENT_WINDOW] sent_at;
+  num[SENT_WINDOW] sent_seq;
+  flag[SENT_WINDOW] acked;
   // Round trip, smoothed, in seconds.
   f64 rtt;
   // Packets the peer acknowledged, of those sent.
@@ -246,9 +246,9 @@ pub compound NetServer {
   Vec<Link> clients;
   num max_clients;
   ByteWriter out;
-  u8[1200] buf;
+  u8[MAX_PACKET] buf;
   // A received packet's payload, opened.
-  u8[1200] plain;
+  u8[MAX_PACKET] plain;
   // Its lasting identity, which clients may know ahead.
   X25519Key identity;
 }
@@ -385,9 +385,9 @@ pub compound NetClient {
   // The slot the server gave this client.
   num slot;
   ByteWriter out;
-  u8[1200] buf;
+  u8[MAX_PACKET] buf;
   // A received packet's payload, opened.
-  u8[1200] plain;
+  u8[MAX_PACKET] plain;
   // The server's identity: pinned ahead when `pinned`, otherwise as the
   // server gave it.
   u8[32] server_identity;

@@ -445,6 +445,15 @@ A buffer in GPU memory holding a copy of `size` bytes at `data`, for
 `usage`; the copy goes through a staging buffer, and is done when
 this returns.
 
+### VkContext.copy_into
+
+```fun
+pub copy_into(GpuBuffer* dst, GpuBuffer* from, u64 size)
+```
+
+Copies the first `size` bytes of `from` into `dst`, after whatever
+used either before and before whatever does after.
+
 ### VkContext.upload_into
 
 ```fun

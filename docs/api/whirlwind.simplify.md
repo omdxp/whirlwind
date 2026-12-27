@@ -14,7 +14,9 @@ surface is followed by place, not by vertex: the two sides of a seam,
 split so each has its own texture coordinates, move together, each onto
 the vertex on its own side. Vertices on an open edge of the surface,
 and any the caller locks, never move: clusters simplified together keep
-the borders they share with their neighbours, so no cracks open.
+the borders they share with their neighbours, so no cracks open. A mesh
+simplified on its own may let its open edges be shortened instead, a
+vertex on one only ever sliding along it, as hair's cards need.
 
 ## simplify
 
@@ -26,7 +28,8 @@ pub fun simplify(
   Vec<flag>* locked,
   num target,
   f32 max_error,
-  Vec<u32>* out
+  Vec<u32>* out,
+  flag slides = false
 ) f32
 ```
 
@@ -34,6 +37,6 @@ Simplifies the triangles `indices` (three vertex numbers each into `m`)
 toward `target` triangles. `weld` is `mesh_weld(m)`, telling which
 vertices share a place. Never moves a place `locked` holds true for (at
 its welded vertex), nor one on an open edge, and never by a fold farther
-than `max_error` from the surface. Writes the triangles left to `out`
-and returns how far the surface moved: the largest distance error a fold
+than `max_error` from the surface; with `slides`, open edges are
+shortened too. Writes the triangles left to `out` and returns how far the surface moved: the largest distance error a fold
 made.

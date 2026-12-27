@@ -101,7 +101,7 @@ or "".
 ## DEFAULT_FONT
 
 ```fun
-pub const str DEFAULT_FONT = "assets/fonts/atkinson/AtkinsonHyperlegible-Regular.ttf";
+pub const str DEFAULT_FONT = "assets/fonts/whirlwind/Whirlwind-Regular.ttf";
 ```
 
 The face text is drawn in unless a scene picks another.

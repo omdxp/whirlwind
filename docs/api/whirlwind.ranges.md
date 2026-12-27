@@ -29,6 +29,14 @@ pub take(num count) num
 Where a run of `count` free slots starts, now taken, or -1 when there
 is no such run.
 
+### Ranges.grow
+
+```fun
+pub grow(num capacity)
+```
+
+Makes room for `capacity` slots, no fewer than there were.
+
 ### Ranges.give
 
 ```fun

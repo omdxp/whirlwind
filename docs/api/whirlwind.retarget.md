@@ -104,6 +104,14 @@ between them until the face looks level, the nod of each step kept.
 pub free()
 ```
 
+## turn_of
+
+```fun
+pub fun turn_of(Mat4 m) Quat
+```
+
+The rotation in matrix `m`, its scale taken out.
+
 ## retarget_new
 
 ```fun

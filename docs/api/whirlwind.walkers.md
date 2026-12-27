@@ -35,12 +35,14 @@ pub const str[44] MAKEHUMAN_FROM_100STYLE
 
 The pairs of joints a 100STYLE capture moves on a MakeHuman body rigged
 with MPFB's game-engine skeleton, body joint first; and the arm joints
-whose rest is turned to lie as the capture's, held out straight.
+whose rest is turned to lie as the capture's, held out straight; not
+the collarbones, which slope as each body's own do, only moved by what
+the performer's move.
 
 ## MAKEHUMAN_ARMS
 
 ```fun
-pub const str[8] MAKEHUMAN_ARMS
+pub const str[6] MAKEHUMAN_ARMS
 ```
 
 ## makehuman_retarget
@@ -51,6 +53,23 @@ pub fun makehuman_retarget(Capture* capture, Pose* stance, Model* model) Retarge
 
 How `model`, a MakeHuman body, takes the poses of `capture`, a 100STYLE
 one, calibrated against `stance`, the capture's performer standing.
+
+## makehuman_retarget_from
+
+```fun
+pub fun makehuman_retarget_from(
+  Capture* capture,
+  Pose* stance,
+  Model* model,
+  Vec<str>* pairs,
+  str hips,
+  str ankle
+) Retarget
+```
+
+The same from a capture whose joints go by other names: `pairs` names
+each of the body's joints and then the capture's, whose root is `hips`
+and one of whose ankles is `ankle`.
 
 ## RouteWalker
 
@@ -76,11 +95,26 @@ pub compound RouteWalker {
   f32 waiting;
   // How far to either side of its line it may stray, in metres.
   f32 strays;
+  // Where it was when last looked at for getting anywhere, seconds since
+  // then, and seconds left keeping to the middle of its line, dodging
+  // nothing, after it didn't.
+  Vec3 was;
+  f32 since;
+  f32 hugs;
   // The points a road is crossed from, by their place in the route.
   Vec<num> crosses;
   Vec3 at;
   f32 facing;
   f32 speed;
+  // The ground it walks, if there's a map of it, which nothing moves it
+  // off: not others it makes way for, nor its own strides.
+  Clearance* ground;
+  // What it's doing besides, if anything, and whether it does it sitting.
+  Actor* actor;
+  flag sits;
+  // Whether there's something it's looking at, and where.
+  flag looking;
+  Vec3 look_to;
   // Where its gaze has wandered, as a turn of the head off straight
   // ahead, where it's wandering to, and seconds until it looks elsewhere.
   f32 gaze;
@@ -130,6 +164,26 @@ pub placed() Mat4
 Where the model stands and which way it faces: models face +z as
 exported, turned about y to face along `facing`, its feet on the
 ground.
+
+### RouteWalker.held
+
+```fun
+pub held(Model* m, str side) Mat4
+```
+
+Where something held in the hand on `side`, "l" or "r", is in the
+world: at the palm, its y running out past the thumb as a cup or a
+handle gripped there stands, and its z straight off the palm.
+
+### RouteWalker.grip
+
+```fun
+pub grip(Model* m, str side, f32 bend)
+```
+
+Closes the fingers of the hand on `side` round something, each of
+their joints bent `bend` radians further. Once is enough: nothing
+else moves them.
 
 ### RouteWalker.draw
 

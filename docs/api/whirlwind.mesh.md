@@ -33,6 +33,15 @@ pub compound MeshData {
 }
 ```
 
+### MeshData.only
+
+```fun
+pub only(Vec<u32>* indices) MeshData
+```
+
+The mesh of just the triangles `indices`, holding only the vertices
+they use, with all this one says of each.
+
 ### MeshData.vertex_count
 
 ```fun
@@ -221,6 +230,17 @@ pub fun mesh_plane(f32 size, f32 tiles) MeshData
 
 A flat square `size` across on the XZ plane, facing up, its texture
 coordinates repeating `tiles` times across.
+
+## mesh_turned
+
+```fun
+pub fun mesh_turned(Vec<f32>* outline, num segments) MeshData
+```
+
+A shape turned about y, as on a lathe: `outline` gives its radius and
+height at each step from its bottom up, two floats a step, each step
+shaded flat so its edges stay crisp, and `segments` goes around. Close
+an end by starting or ending at radius 0.
 
 ## mesh_sphere
 

@@ -19,10 +19,10 @@ of exactly that size, the original freed once no frame in flight uses it.
 ## MAX_TRACED_BENT
 
 ```fun
-pub const num MAX_TRACED_BENT = 512;
+pub const num MAX_TRACED_BENT = 4096;
 ```
 
-Skinned copies a frame may trace: one for every copy it may bend. The
+Skinned copies a frame may bend, and trace: a part of someone each. The
 sea's surface takes the slot after theirs, its vertices moving every
 frame as theirs do, told from them by a source no mesh has.
 
@@ -72,6 +72,12 @@ pub compound SceneAccel {
   Vec<StaticBlas*> statics;
   Vec<num> waiting;
   SkinnedBlas[MAX_TRACED_BENT + 1] skinned;
+  // For this frame's copies, the first slot left holding each mesh, and
+  // the slots no copy used last frame.
+  Map<num, num> holding;
+  Vec<num> idle;
+  // Whether those are this frame's yet.
+  flag sorted;
   Vec<SkinnedJob> jobs;
   CompactQueries[2] queries;
   // The same for what's built while loading, outside any frame; and what
@@ -129,13 +135,13 @@ block rays.
 ### SceneAccel.instance_skinned
 
 ```fun
-pub instance_skinned(num slot, num source, BlasInput input, f32* model, TraceSurface surface)
+pub instance_skinned(num source, BlasInput input, f32* model, TraceSurface surface)
 ```
 
-Adds a skinned copy in skinned slot `slot`, bent this frame into
-`input`'s vertices from the mesh whose rest vertices start at
-`source`, placed by `model`. Refitted when the slot held a copy of the
-same mesh last frame, built afresh otherwise.
+Adds a skinned copy, bent this frame into `input`'s vertices from the
+mesh whose rest vertices start at `source`, placed by `model`.
+Refitted when a copy of the same mesh was there last frame, built
+afresh otherwise.
 
 ### SceneAccel.instance_sea
 

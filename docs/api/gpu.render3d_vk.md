@@ -148,6 +148,8 @@ textures (-1 for none); and its factors.
 ```fun
 pub compound GpuModel {
   Vec<GpuMesh> meshes;
+  // Each mesh's next lighter version, as its model lists them.
+  Vec<Lighter> lighter;
   Vec<GpuImage> images;
   // Where each of `images` is among those shared.
   Vec<num> shared;

@@ -49,8 +49,8 @@ pub compound Audio {
   raw* context;
   // Sources sounds play through, reused once they finish; and which of
   // the looping ones are held.
-  u32[48] voices;
-  flag[48] held;
+  u32[VOICES] voices;
+  flag[VOICES] held;
   // False when no OpenAL or no audio device was found.
   flag ready;
   fun(str) raw* alcOpenDevice;
@@ -142,6 +142,15 @@ pub falloff(num v, f32 rolloff)
 How steeply held voice `v` fades with distance: 1 as sound in the
 open does, more for one that should only be heard close, as water
 past its banks.
+
+### Audio.seek
+
+```fun
+pub seek(num v, f32 seconds)
+```
+
+Takes held voice `v` to `seconds` into its sound, so two of one sound
+needn't be heard in step.
 
 ### Audio.release
 

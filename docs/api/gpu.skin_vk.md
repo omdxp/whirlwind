@@ -14,10 +14,8 @@ freed by an unloaded mesh are used again.
 ## MAX_SKIN_VERTICES
 
 ```fun
-pub const num MAX_SKIN_VERTICES = 524288;
+pub const num MAX_SKIN_VERTICES = 8388608;
 ```
-
-Vertices the shared buffers hold, across every skinned mesh.
 
 ## MAX_BENT_VERTICES
 
@@ -74,6 +72,8 @@ pub compound GpuSkinning {
   u64 layout;
   u64 pool;
   u64[2] sets;
+  // Which frame slots' sets still name buffers since outgrown.
+  flag[2] outgrown;
   GpuPipeline pipe;
   Vec<SkinJob> jobs;
 }

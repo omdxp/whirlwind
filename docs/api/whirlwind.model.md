@@ -132,6 +132,19 @@ pub compound ModelPart {
 
 A mesh placed in the model.
 
+## Lighter
+
+```fun
+pub compound Lighter {
+  num mesh;
+  f32 off;
+}
+```
+
+The version of a mesh to draw in its place from farther off: an index
+into the model's meshes, -1 for none, and how far in metres its surface
+strays from the mesh as it was made.
+
 ## VirtualPart
 
 ```fun
@@ -245,6 +258,9 @@ A named animation: the channels moving joints, `duration` seconds long.
 ```fun
 pub compound Model {
   Vec<MeshData> meshes;
+  // Each mesh's next lighter version, as `lighten` made them; empty when
+  // none were made.
+  Vec<Lighter> lighter;
   Vec<ModelImage> images;
   Vec<ModelMaterial> materials;
   Vec<ModelPart> parts;
@@ -320,6 +336,16 @@ pub virtualize_from(num triangles) flag
 
 `virtualize` for a model with `triangles` or more: fewer is worth it
 for one placed many times, each copy culled and simplified on the GPU.
+
+### Model.lighten
+
+```fun
+pub lighten() flag
+```
+
+Makes lighter versions of its skinned meshes, each a quarter of the
+one before, for drawing it from farther off: a crowd bends every
+vertex of everyone in it each frame. Whether it made any.
 
 ### Model.save
 
