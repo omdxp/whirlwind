@@ -81,6 +81,8 @@ pub compound Audio {
   // The filter that muffles, 0 where OpenAL has none, and how muffled
   // everything is now, from 0 to 1.
   u32 filter;
+  // The filter a voice muffled alone is given, set again for each.
+  u32 own_filter;
   f32 muffled;
   // False when no OpenAL or no audio device was found.
   flag ready;
@@ -239,6 +241,7 @@ pub fun audio_open(Audio* a) {
   // Muffling takes filters, which OpenAL Soft has and others may not.
   num no_filters = 0;
   a.filter = 0;
+  a.own_filter = 0;
   a.muffled = 0;
   a.alGenFilters = al_proc(lib, "alGenFilters", &no_filters) as fun(i32, u32*) void;
   a.alDeleteFilters = al_proc(lib, "alDeleteFilters", &no_filters) as fun(i32, u32*) void;
@@ -247,6 +250,8 @@ pub fun audio_open(Audio* a) {
   if no_filters == 0 {
     a.alGenFilters(1, &a.filter);
     a.alFilteri(a.filter, AL_FILTER_TYPE, AL_FILTER_LOWPASS);
+    a.alGenFilters(1, &a.own_filter);
+    a.alFilteri(a.own_filter, AL_FILTER_TYPE, AL_FILTER_LOWPASS);
   }
   // Sounds fall off with distance as they do in the open, and pitch with
   // how fast their source and the listener close.
@@ -404,6 +409,18 @@ impl Audio {
     }
   }
 
+  // Hears held voice `v` alone as from inside water by `amount`, as
+  // `muffle` does everything; it's then out of what that does.
+  pub muffle_voice(num v, f32 amount) {
+    if !self.ready || self.own_filter == 0 || v < SHOTS || v >= VOICES || !self.held[v] {
+      ret;
+    }
+    self.clear[v] = true;
+    self.alFilterf(self.own_filter, AL_LOWPASS_GAIN, pow_f32(DROWNED, amount));
+    self.alFilterf(self.own_filter, AL_LOWPASS_GAINHF, pow_f32(DROWNED_HIGHS, amount));
+    self.alSourcei(self.voices[v], AL_DIRECT_FILTER, self.own_filter as i32);
+  }
+
   // Keeps held voice `v` out of what `muffle` does, for what's heard
   // inside the water or isn't in the world at all.
   pub keep_clear(num v) {
@@ -500,6 +517,7 @@ impl Audio {
     self.alDeleteSources(VOICES as i32, &self.voices[0]);
     if self.filter != 0 {
       self.alDeleteFilters(1, &self.filter);
+      self.alDeleteFilters(1, &self.own_filter);
     }
     recorder().stop_hearing();
     _ = self.alcMakeContextCurrent(nil);

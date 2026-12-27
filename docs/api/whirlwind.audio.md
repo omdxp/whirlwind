@@ -56,6 +56,8 @@ pub compound Audio {
   // The filter that muffles, 0 where OpenAL has none, and how muffled
   // everything is now, from 0 to 1.
   u32 filter;
+  // The filter a voice muffled alone is given, set again for each.
+  u32 own_filter;
   f32 muffled;
   // False when no OpenAL or no audio device was found.
   flag ready;
@@ -182,6 +184,15 @@ Hears everything as from inside water, by `amount` from 0, in the
 open, to 1, well under: quieter and its highs lost. The voices given
 to `keep_clear` stay as they were. Without filters in the machine's
 OpenAL nothing changes.
+
+### Audio.muffle_voice
+
+```fun
+pub muffle_voice(num v, f32 amount)
+```
+
+Hears held voice `v` alone as from inside water by `amount`, as
+`muffle` does everything; it's then out of what that does.
 
 ### Audio.keep_clear
 
