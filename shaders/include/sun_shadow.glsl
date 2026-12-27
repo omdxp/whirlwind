@@ -100,13 +100,25 @@ float sky_visible_cut(vec3 origin, vec3 toward, float tmin) {
   return rayQueryGetIntersectionTypeEXT(q, true) == gl_RayQueryCommittedIntersectionNoneEXT ? 1.0 : 0.0;
 }
 
-// Interleaved gradient noise at `pixel`, moved on every frame, 0 to 1; its
-// neighbours differ as much as they can, which anti-aliasing's blend of
-// frames evens out fastest. From Jimenez, "Next Generation Post Processing
-// in Call of Duty: Advanced Warfare".
-float pixel_noise(vec2 pixel, float frame_index) {
-  pixel += 5.588238 * mod(frame_index, 64.0);
-  return fract(52.9829189 * fract(dot(pixel, vec2(0.06711056, 0.00583715))));
+// Two numbers from 0 to 1 at `pixel` this frame, a point to draw a ray's
+// way from. Each pixel starts anywhere, by a hash of where it is (Jarzynski
+// and Olano, "Hash Functions for GPU Rendering", 2020), so what's left
+// unsettled is fine even grain with no pattern to it, and its points fill
+// the square evenly from frame to frame, by Roberts' sequence, so
+// anti-aliasing's blend of frames settles fast. `bounce` 1 draws a ray's
+// second leg, by the same sequence's next two numbers, so it goes no
+// particular way for how the first went.
+vec2 pixel_noise(vec2 pixel, float frame_index, int bounce) {
+  uvec3 v = uvec3(uvec2(pixel), uint(bounce)) * 1664525u + 1013904223u;
+  v.x += v.y * v.z;
+  v.y += v.z * v.x;
+  v.z += v.x * v.y;
+  v ^= v >> 16u;
+  v.x += v.y * v.z;
+  v.y += v.z * v.x;
+  vec2 still = vec2(v.xy >> 8u) / 16777216.0;
+  vec2 stride = bounce == 1 ? vec2(0.6287067, 0.5385973) : vec2(0.8566749, 0.7338919);
+  return fract(still + stride * mod(frame_index, 1024.0));
 }
 
 // How much of the sun reaches `world`, with geometric normal `n` and facing
@@ -118,11 +130,10 @@ float pixel_noise(vec2 pixel, float frame_index) {
 float sunlight(vec3 world, vec3 n, float nl) {
   vec3 sun = toward_sun();
   vec2 pixel = gl_FragCoord.xy;
-  float u = pixel_noise(pixel, frame.trace.y);
-  float v = pixel_noise(pixel + vec2(47.0, 17.0), frame.trace.y);
+  vec2 u = pixel_noise(pixel, frame.trace.y, 0);
   // A point uniformly on the sun's disc, its angular radius in trace.x.
-  float r = frame.trace.x * sqrt(u);
-  float a = 6.28318531 * v;
+  float r = frame.trace.x * sqrt(u.x);
+  float a = 6.28318531 * u.y;
   vec3 side = normalize(abs(sun.y) < 0.99 ? cross(sun, vec3(0.0, 1.0, 0.0)) : cross(sun, vec3(1.0, 0.0, 0.0)));
   vec3 up = cross(side, sun);
   vec3 toward = normalize(sun + side * (r * cos(a)) + up * (r * sin(a)));

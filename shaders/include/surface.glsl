@@ -27,6 +27,8 @@
 #include "water_flow.glsl"
 #ifdef RAY_QUERY
 #include "reflections.glsl"
+// Rays a pixel of what moves sends out each frame for the light round it.
+const int MOVED_RAYS = 6;
 #else
 // Last frame as anti-aliasing kept it: its colour, and in alpha one less
 // its depth.
@@ -403,7 +405,16 @@ vec4 shade_surface(Surface s) {
   if (frame.gi_grid.w != 0) {
     // What's really close round this pixel: a ray a frame, the probes
     // lighting what it meets; beyond a few metres, the probes alone.
-    around = ray_clamped(traced_diffuse_near(leaves, face, n, s.pixel), typical * 4.0);
+    // What moves has too little history to settle one ray a frame, and
+    // shows it as a sparkle: it takes several, spread evenly.
+    int rays = surface_moved(s.params) ? MOVED_RAYS : 1;
+    vec2 u = pixel_noise(s.pixel, frame.trace.y, 0);
+    around = vec3(0.0);
+    for (int i = 0; i < rays; i++) {
+      vec2 at = fract(u + float(i) * vec2(0.7548777, 0.5698403));
+      around += ray_clamped(traced_diffuse_near(leaves, face, n, at), typical * 4.0);
+    }
+    around /= float(rays);
   }
 #else
   vec3 env = probed_reflection(s.world, reflected, rough, nv);

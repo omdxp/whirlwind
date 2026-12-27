@@ -171,9 +171,8 @@ vec3 traced_light_twice(vec3 origin, vec3 dir, vec2 pixel) {
   }
   // Whether the first ray met something that moved, not the second.
   bool moved = traced_moved;
-  float u1 = pixel_noise(pixel + vec2(91.0, 13.0), frame.trace.y);
-  float u2 = pixel_noise(pixel + vec2(7.0, 43.0), frame.trace.y);
-  vec3 around = traced_light(p + nrm * max(1e-3, dist * 1e-4), cosine_dir(nrm, u1, u2));
+  vec2 u = pixel_noise(pixel, frame.trace.y, 1);
+  vec3 around = traced_light(p + nrm * max(1e-3, dist * 1e-4), cosine_dir(nrm, u.x, u.y));
   traced_moved = moved;
   return hit_light(hit, p, nrm, dir, dist, uv, texels, around);
 }
@@ -191,7 +190,7 @@ vec3 ray_clamped(vec3 c, float most) {
 // one ray this frame at `pixel`; what it meets lit by a second ray, or by
 // the probes alone when `steady`.
 vec3 traced_reflection(vec3 world, vec3 geometric, vec3 n, vec3 v, float rough, vec2 pixel, bool steady) {
-  vec2 u = vec2(pixel_noise(pixel, frame.trace.y), pixel_noise(pixel + vec2(37.0, 17.0), frame.trace.y));
+  vec2 u = pixel_noise(pixel, frame.trace.y, 0);
   vec3 h = ggx_visible_half(n, v, rough, u);
   vec3 dir = reflect(-v, h);
   // A direction drawn under the surface is no reflection: take the mirror.
@@ -216,8 +215,8 @@ const float NEAR_REACH = 4.0;
 const float NEAR_FADE = 2.5;
 
 // The light arriving at `world` from all round, facing `n` with geometric
-// normal `geometric`, as a diffuse surface takes it: one ray this frame at
-// `pixel`, drawn by the cosine about `n`, which anti-aliasing's blend of
+// normal `geometric`, as a diffuse surface takes it: one ray the way `u`
+// picks, drawn by the cosine about `n`, which anti-aliasing's blend of
 // frames averages, its mean the irradiance over pi. Only what's close by
 // is traced: past a few metres, or into the sky, the ray takes what the
 // probes hold along it.
@@ -225,10 +224,8 @@ const float NEAR_FADE = 2.5;
 // no blend of frames settles on a bright surface in shade; the probes'
 // light changes smoothly from one direction to the next. The ray keeps
 // what they're too coarse for: a step's riser, the wall beside a doorway.
-vec3 traced_diffuse_near(vec3 world, vec3 geometric, vec3 n, vec2 pixel) {
-  float u1 = pixel_noise(pixel + vec2(11.0, 71.0), frame.trace.y);
-  float u2 = pixel_noise(pixel + vec2(53.0, 29.0), frame.trace.y);
-  vec3 dir = cosine_dir(n, u1, u2);
+vec3 traced_diffuse_near(vec3 world, vec3 geometric, vec3 n, vec2 u) {
+  vec3 dir = cosine_dir(n, u.x, u.y);
   if (dot(dir, geometric) <= 0.0) {
     dir = geometric;
   }
