@@ -145,6 +145,9 @@ build the valley's models and sounds; none is kept in the repository.
   `assets/makehuman/LICENSE.md` names.
 - The land's ground and rock from Poly Haven, CC0: Ganges River Pebbles,
   Brown Mud Rocks 01, Mud Forest and Cliff Side.
+- The quay's stone and the boats' and piles' wood from Poly Haven, CC0:
+  Large Sandstone Blocks 01, Wood Peeling Paint Weathered, Wood Table Worn
+  and Rough Wood.
 - Bark, leaves and the town's surfaces from
   [ambientCG](https://ambientcg.com), CC0.
 - The sounds `scripts/blender/sounds.py` makes, each checked against its

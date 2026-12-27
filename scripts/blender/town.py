@@ -6,25 +6,28 @@
 # lanes, and the suburbs' houses in their gardens up the slope. Surfaces
 # are ambientCG's CC0 ones, and the streets are furnished with Poly
 # Haven's scanned lamps, benches, planters, crates and barrels. Writes
-# town.glb and town.toml, which places the props and says where cars
+# town.glb, quay.glb and town.toml, which places the props and says where cars
 # drive and people walk and stand, into the folder given. Run it as
-# `blender -b --python scripts/blender/town.py -- OUTDIR`.
+# `blender -b --python scripts/blender/town.py -- OUTDIR`, or with `quay`
+# after the folder for the quay alone.
 import bpy
 import math
 import os
 import random
 import sys
+import types
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import common
 import clearing
 import houses
+import boat
 import polyhaven
 import streets
 from common import MeshBuilder, box, cylinder
 from mathutils import Matrix, Vector
 from streets import KERB, MARKET, RIVERSIDE, Curve
-from terrain import BRIDGE, QUAY, QUAY_REACH, land_height, river_middle, street_height
+from terrain import BRIDGE, QUAY, QUAY_REACH, WATER, land_height, river_middle, street_height
 
 CACHE = os.path.join(common.HERE, "..", "..", "fun-out", "polyhaven")
 MODULE = 3.0
@@ -861,16 +864,57 @@ def gardens(t, own, frame, lot, hx, wide, back, deep, gates):
                    own.uniform(0.55, 0.85), lift=-0.08)
 
 
-def quay(t, m, rng):
+def weathered(b, mat, rng):
+    """Every face of ground `mat` in builder `b` given how much weed grows
+    on it and how dry it lies, by how far over the river it stands: weed
+    thick at the waterline, thinning up the wall, running lower and higher
+    along it."""
+    from mathutils import Vector, noise
+    slot = b.slot(mat)
+    for i, (face, of) in enumerate(zip(b.faces, b.mats)):
+        if of != slot:
+            continue
+        uvs = []
+        for k in face:
+            x, y, z = b.verts[k]
+            over = z - WATER
+            ragged = noise.noise(Vector((x * 0.5, y * 0.5, 1.7))) * 0.8 + noise.noise(Vector((x * 1.7, y * 1.7, z * 0.8))) * 0.5
+            weed = 0.9 - max(0.0, over + ragged * 0.6) * 1.05
+            seep = 0.42 * max(0.0, noise.noise(Vector((x * 0.9, y * 0.9, 9.3)))) ** 0.7
+            weed = max(0.04, min(0.95, max(weed, seep if over < 3.6 else 0.05)))
+            uvs.append((weed, max(-1.0, min(0.55, (over - 0.35 + ragged * 0.25) * 0.8))))
+        b.uvs[i] = uvs
+
+
+def ladder(b, line, s, top, iron):
+    """An iron ladder down the quay's wall into the water."""
+    for side in (-0.2, 0.2):
+        p = line.off(s + side, 0.12)[0]
+        q = line.off(s + side, -0.14)[0]
+        r = line.off(s + side, -0.66)[0]
+        houses.beam(b, (p[0], p[1], top + 0.14), (p[0], p[1], top + 0.55), 0.02, iron, 6)
+        houses.beam(b, (p[0], p[1], top + 0.55), (q[0], q[1], top + 0.5), 0.02, iron, 6)
+        houses.beam(b, (q[0], q[1], top + 0.5), (r[0], r[1], WATER - 0.9), 0.02, iron, 6)
+    z = WATER - 0.7
+    while z < top + 0.3:
+        f = (top + 0.5 - z) / (top + 0.5 - WATER + 0.9)
+        away = -0.14 - 0.52 * f
+        a, c = line.off(s - 0.2, away)[0], line.off(s + 0.2, away)[0]
+        houses.beam(b, (a[0], a[1], z), (c[0], c[1], z), 0.013, iron, 5)
+        z += 0.3
+
+
+def quay(t, m):
     """The quay's stone wall down into the river with its coping, iron
     railing, mooring posts, steps to the water, and boats tied up along
     it."""
-    b = t.things
+    b = MeshBuilder()
+    rng = random.Random(41)
     line = Curve([(river_middle(y) - QUAY, float(y)) for y in range(-int(QUAY_REACH), int(QUAY_REACH) + 1, 4)])
     # Openings in the rail: where steps go down, and where the bridge is.
     steps = [line.nearest((river_middle(y) - QUAY, y))[1] for y in (-62.0, 27.0, 70.0)]
     bridge = line.nearest((river_middle(0) - QUAY, 0.0))[1]
-    n = int(line.length / 1.5)
+    n = int(line.length / 1.0)
     top = KERB
     for k in range(n):
         s0, s1 = line.length * k / n, line.length * (k + 1) / n
@@ -879,8 +923,11 @@ def quay(t, m, rng):
         # Battered: its foot stands out from its head.
         a2, _ = line.off(s0, -0.55)
         c2, _ = line.off(s1, -0.55)
-        i = b.add([(a2[0], a2[1], -6.2), (c2[0], c2[1], -6.2), (c[0], c[1], top - 0.05), (a[0], a[1], top - 0.05)])
-        b.face([i, i + 1, i + 2, i + 3], [(s0 * 0.4, -2.5), (s1 * 0.4, -2.5), (s1 * 0.4, 0.05), (s0 * 0.4, 0.05)], m["quay"])
+        rows = 14
+        i = b.add([(p[0] + (q[0] - p[0]) * r / rows, p[1] + (q[1] - p[1]) * r / rows, -6.2 + (top + 6.15) * r / rows)
+                   for r in range(rows + 1) for p, q in ((a2, a), (c2, c))])
+        for r in range(rows):
+            b.face([i + 2 * r, i + 2 * r + 1, i + 2 * r + 3, i + 2 * r + 2], [(0, 0)] * 4, m["quay"])
         wall = houses.Wall(b, a, c)
         wall.bar(0.01, wall.long - 0.01, top - 0.22, top + 0.14, -0.62, 0.12, m["kerb"], 0.8)
         mid = (s0 + s1) / 2
@@ -907,9 +954,9 @@ def quay(t, m, rng):
         for k in range(24):
             z = top - 0.19 * (k + 1)
             u = 1.4 + k * 0.3
-            w.bar(u, u + 0.3, -6.2, z, 0.0, 1.35, m["kerb"], 0.6)
-        w.bar(-0.2, 1.4, -6.2, top, 0.0, 1.35, m["kerb"], 0.6)
-        w.bar(1.4 + 24 * 0.3, 1.4 + 24 * 0.3 + 2.4, -6.2, top - 0.19 * 24, 0.0, 1.5, m["kerb"], 0.6)
+            w.bar(u, u + 0.3, -6.2, z, 0.0, 1.35, m["quay"], 0.6)
+        w.bar(-0.2, 1.4, -6.2, top, 0.0, 1.35, m["quay"], 0.6)
+        w.bar(1.4 + 24 * 0.3, 1.4 + 24 * 0.3 + 2.4, -6.2, top - 0.19 * 24, 0.0, 1.5, m["quay"], 0.6)
     # Mooring posts, and boats lying to some.
     s = 6.0
     while s < line.length - 6:
@@ -919,55 +966,36 @@ def quay(t, m, rng):
             cylinder(b, (p[0], p[1], z - 0.1), 0.42, 0.13, houses.M["iron"], sides=12, top_radius=0.1)
             cylinder(b, (p[0], p[1], z + 0.32), 0.09, 0.17, houses.M["iron"], sides=12)
         s += 9.5
-    for y, away, long, k in ((-76, 1.7, 4.6, 0), (-47, 1.8, 5.2, 1), (-38, 1.7, 4.2, 2), (-26, 1.9, 6.4, 3), (19, 1.8, 5.0, 4), (41, 2.0, 6.8, 5),
-                             (52, 1.7, 4.4, 1), (61, 1.8, 5.2, 0), (84, 1.8, 4.8, 3)):
+    for i, (y, away, long, _, _) in enumerate(boat.MOORED):
         q = line.nearest((river_middle(y) - QUAY, y))[1]
         p, d = line.off(q, -(away + 0.45))
-        t.boats.append(((p[0], p[1]), d, long, k))
+        t.boats.append(((p[0], p[1]), d, long, i))
         # Its painter, up to a post on the quay.
         a = line.off(q + long * 0.3, 0.45)[0]
         c = line.off(q + long * 0.42, -(away + 0.45))[0]
-        houses.beam(b, (a[0], a[1], top + 0.35), (c[0], c[1], -3.75), 0.012, houses.M["canvas"], 5)
-
-
-def boat(b, long, paint, inside):
-    """An open boat `long` metres from stem to stern along x, its keel under
-    z = 0 where the water stands: planked sides swept up to the stem, a
-    transom, thwarts, and oars along them."""
-    beam = long * 0.17
-    stations = 13
-    rows = []
-    for k in range(stations):
-        f = k / (stations - 1)
-        x = -long / 2 + long * f
-        # Full aft, fine forward.
-        full = min(1.0, 1.35 * (1 - f) ** 0.62) * (0.74 + 0.26 * min(1.0, f * 4))
-        half = beam * max(full, 0.015)
-        sheer = 0.42 + 0.3 * f * f + 0.08 * (1 - f) ** 2
-        keel = -0.24 + 0.34 * max(0.0, f - 0.72) / 0.28
-        ring = []
-        for (u, v) in ((1.0, 1.0), (0.97, 0.62), (0.82, 0.3), (0.5, 0.1), (0.0, 0.0)):
-            ring.append((x, half * u, keel + (sheer - keel) * v))
-        rows.append((ring + [(x, -p[1], p[2]) for p in ring[-2::-1]], sheer, half))
-    for skin, mat, shrink in ((0, paint, 0.0), (1, inside, 0.035)):
-        starts = []
-        for ring, sheer, half in rows:
-            starts.append(b.add([(x, y * (1 - shrink * 1.6), z + (shrink if i not in (0, 8) else 0)) for i, (x, y, z) in enumerate(ring)]))
-        for a, c in zip(starts, starts[1:]):
-            for i in range(8):
-                q = [a + i, c + i, c + i + 1, a + i + 1]
-                b.face(q if skin == 1 else q[::-1], [(0, i * 0.2), (0.3, i * 0.2), (0.3, i * 0.2 + 0.2), (0, i * 0.2 + 0.2)], mat)
-        q = list(range(starts[0], starts[0] + 9))
-        b.face(q if skin == 1 else q[::-1], [(0, 0)] * 9, mat)
-    for (r0, s0, _), (r1, s1, _) in zip(rows, rows[1:]):
-        for i in (0, 8):
-            houses.beam(b, r0[i], r1[i], 0.035, inside, 5)
-    for f in (0.2, 0.46, 0.7):
-        ring, sheer, half = rows[int(f * (stations - 1))]
-        box(b, (ring[0][0] - 0.12, -half * 0.96, sheer - 0.24), (ring[0][0] + 0.12, half * 0.96, sheer - 0.2), inside, 0.5)
-    for side in (-1, 1):
-        houses.beam(b, (-long * 0.36, side * beam * 0.4, 0.24), (long * 0.18, side * beam * 0.34, 0.27), 0.025, inside, 6)
-        box(b, (-long * 0.36 - 0.5, side * beam * 0.4 - 0.07, 0.225), (-long * 0.36, side * beam * 0.4 + 0.07, 0.25), inside, 0.5)
+        a, c = Vector((a[0], a[1], top + 0.32)), Vector((c[0], c[1], -3.66))
+        slack = [a.lerp(c, k / 16) - Vector((0, 0, 0.42 * math.sin(math.pi * (k / 16) ** 1.3))) for k in range(17)]
+        boat.tube(b, slack, 0.014, m["rope"], sides=6, scale=6.0)
+        turns = [a + Vector((0.115 * math.cos(u), 0.115 * math.sin(u), -0.05 + 0.02 * (u / math.tau))) for u in [math.tau * k / 12 for k in range(37)]]
+        boat.tube(b, turns, 0.014, m["rope"], sides=6, scale=6.0)
+    # Timber piles stood against it for hulls to lie on, and iron ladders.
+    s = 4.0
+    k = 0
+    while s < line.length - 4:
+        if abs(s - bridge) > 9 and not any(-3 < s - q < 13 for q in steps):
+            if k % 4 == 2:
+                ladder(b, line, s, top, houses.M["iron"])
+            else:
+                p, d = line.off(s, -0.68)
+                high = top + rng.uniform(-0.5, 0.05)
+                boat.bar(b, [Vector((p[0], p[1], z)) for z in (-6.2, -4.6, -3.0, -1.4, high)], [Vector((d[0], d[1], 0))] * 5, 0.24, 0.2, m["pile"], seed=k * 1.37)
+        s += 4.4
+        k += 1
+    weathered(b, m["quay"], rng)
+    # A speck of the weed, under the river's bed, carries it into the file.
+    i = b.add([(line.off(9, 1)[0][0], 0, -7), (line.off(9, 1)[0][0], 0.01, -7), (line.off(9, 1)[0][0] + 0.01, 0, -7)])
+    b.face([i, i + 1, i + 2], [(1, 0)] * 3, m["quay_weed"])
+    return b.build("quay", smooth=lambda name: name in ("rope", "pile"))
 
 
 # Where the seats of what people sit at are, across and ahead of where it
@@ -1472,7 +1500,10 @@ def surfaces():
         "flags": sm("flags", "PavingStones128", base=(0.95, 0.9, 0.82, 1)),
         "cobbles": sm("cobbles", "PavingStones070", base=(0.85, 0.82, 0.78, 1)),
         "setts": sm("setts", "PavingStones070", base=(1.0, 0.94, 0.85, 1)),
-        "quay": sm("quay_stone", "Bricks101", base=(0.62, 0.58, 0.52, 1)),
+        "quay": common.ground_material("quay_stone", "large_sandstone_blocks_01", base=(0.74, 0.72, 0.72, 1), roughness=0.9),
+        "quay_weed": common.ground_material("quay_weed", "Ground037", base=(0.13, 0.155, 0.10, 1), roughness=0.7),
+        "pile": boat.wood("pile", "rough_wood", (0.42, 0.38, 0.33, 1), 0.9, turn=True),
+        "rope": common.surface_material("rope", "ThatchedRoof001A", base=(0.80, 0.70, 0.52, 1), matte=True, roughness=0.95),
         "basin": plain("basin_water", base=(0.02, 0.05, 0.05, 1), roughness=0.04),
         "bulb": glowing("string_bulb", (1.0, 0.68, 0.34), 7.0),
         "line": plain("road_line", base=(0.78, 0.76, 0.7, 1), roughness=0.7),
@@ -1482,7 +1513,7 @@ def surfaces():
 def soft(name):
     """Which materials are shaded round: fruit, flowers, leaves, boats and
     the ground, which curves; what's built has edges."""
-    return name.startswith(("goods_", "leaves", "bloom", "boat", "asphalt", "paving", "slabs", "flags", "cobbles", "setts"))
+    return name.startswith(("goods_", "leaves", "bloom", "asphalt", "paving", "slabs", "flags", "cobbles", "setts"))
 
 
 def pits(t):
@@ -1506,6 +1537,11 @@ def main():
     os.makedirs(out_dir, exist_ok=True)
     common.reset()
     rng = random.Random(23)
+    if sys.argv[-1] == "quay":
+        houses.materials()
+        t = types.SimpleNamespace(boats=[])
+        export_quay(quay(t, surfaces()), out_dir)
+        return
     kits = [apartments(), factory()]
     ROOF["escape"] = import_kit("modular_fire_escape")
     # The factory kit's brick is one part of a sheet of its pieces' faces,
@@ -1555,22 +1591,12 @@ def main():
         s = by[name]
         for left in (True, False):
             suburbs(t, rng, s, left)
-    quay(t, m, rng)
+    waterside = quay(t, m)
     promenade(t, m, rng)
     market(t, m, rng)
     furnish(t, m, rng, joints)
     greens(t, rng)
     pits(t)
-    inside = common.material("boat_inside", base=(0.42, 0.27, 0.15, 1), roughness=0.6)
-    paints = [common.material("boat_paint_%d" % k, base=c + (1,), roughness=0.4) for k, c in enumerate((
-        (0.75, 0.74, 0.7), (0.06, 0.18, 0.36), (0.45, 0.07, 0.05), (0.07, 0.26, 0.2), (0.7, 0.5, 0.12), (0.1, 0.1, 0.12)))]
-    for i, (long, k) in enumerate(sorted({(b[2], b[3]) for b in t.boats})):
-        b = MeshBuilder()
-        boat(b, long, paints[k], inside)
-        o = b.build("boat_%d" % i, smooth=soft)
-        common.export(os.path.join(out_dir, "boat_%d.glb" % i), [], [o])
-        bpy.data.objects.remove(o)
-    kinds = sorted({(b[2], b[3]) for b in t.boats})
     built = [ground.build("street", smooth=soft), t.bodies.build("bodies", smooth=False), t.houses.build("houses", smooth=soft),
              t.things.build("things", smooth=soft)]
     # The kits' unplaced pieces go before export.
@@ -1578,6 +1604,8 @@ def main():
         for o in pieces.values():
             bpy.data.objects.remove(o)
     common.export(os.path.join(out_dir, "town.glb"), [("glass", "window"), ("shop_window", "window")], built + t.place.objects)
+    export_quay(waterside, out_dir)
+    built.append(waterside)
     clear = cleared(t, [o for o in built if not o.name.startswith("street")] + t.place.objects)
     clear.save(os.path.join(out_dir, "clear.png"))
     routes = []
@@ -1590,9 +1618,13 @@ def main():
         # were.
         kept = [min(range(len(moved)), key=lambda i: math.dist(moved[i], line[c])) for c in crosses]
         routes.append((moved, kept, long))
-    write(t, out_dir, rng, lanes(t, joints), routes, kinds, clear)
+    write(t, out_dir, rng, lanes(t, joints), routes, clear)
     print("TOWN", len(t.place.objects), "pieces", len(t.props), "props", len(t.standing), "standing", len(t.parked), "parked",
           len(t.ground.taken), "lots")
+
+
+def export_quay(quay, out_dir):
+    common.export(os.path.join(out_dir, "quay.glb"), [], [quay], ground={"quay_stone": "quay_weed", "quay_weed": "quay_weed"})
 
 
 # How much room the things placed about the streets take, by a word in
@@ -1625,16 +1657,18 @@ def cleared(t, objects):
     return ground
 
 
-def write(t, out_dir, rng, roads, routes, kinds, clear):
+def write(t, out_dir, rng, roads, routes, clear):
     lines = ["# Where `ww valley` places what scripts/blender/town.py made.", ""]
     for model, at, yaw, scale in t.props:
         lines += ["[[prop]]", 'model = "%s"' % model, "at = [%s, %s, %s]" % at, "turn = [0.0, %s, 0.0]" % round(yaw, 2),
                   "scale = %s" % round(scale, 3), "solid = false", ""]
     for at, colour, reach in t.lights:
         lines += ["[[light]]", "at = [%s, %s, %s]" % at, "color = [%s, %s, %s]" % colour, "range = %s" % reach, ""]
-    for (p, d, long, k) in t.boats:
-        lines += ["[[boat]]", 'model = "assets/models/valley/boat_%d.glb"' % kinds.index((long, k)),
-                  "at = [%s, %s, %s]" % engine((p[0], p[1], 0.0)), "turn = %s" % round(math.degrees(math.atan2(d[1], d[0])), 2), ""]
+    for (p, d, long, i) in t.boats:
+        stern, bow, widths = boat.Hull(long).widths()
+        lines += ["[[boat]]", 'model = "assets/models/valley/boat_%d.glb"' % i,
+                  "at = [%s, %s, %s]" % engine((p[0], p[1], 0.0)), "turn = %s" % round(math.degrees(math.atan2(d[1], d[0])), 2),
+                  "stern = %.3f" % stern, "bow = %.3f" % bow, "widths = [%s]" % ", ".join("%.3f" % w for w in widths), ""]
     for (p, d) in t.parked:
         lines += ["[[parked]]", "at = [%s, %s, %s]" % engine((p[0], p[1], street_height(*p) + 0.03)),
                   "facing = [%s, %s, %s]" % engine((d[0], d[1], 0.0)), ""]

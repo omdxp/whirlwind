@@ -257,7 +257,7 @@ fun car_kinds(str text) Vec<CarKind> {
 const str PEOPLE_DIR = "assets/models/valley/people/";
 
 // What the valley's ground is made of, each drawn where it was built.
-const str[5] GROUNDS = ["land", "mountains", "town", "bridge", "track"];
+const str[6] GROUNDS = ["land", "mountains", "town", "quay", "bridge", "track"];
 // The most rows the world is rendered at; a taller frame is upsampled.
 const f32 MOST_ROWS = 1080;
 // How far the scene's sound is turned up: as loud as films are mixed.
@@ -344,6 +344,40 @@ compound Standing {
   // What someone there does, and which company they're of, or -1.
   Doing doing;
   num company;
+}
+
+// A boat's outline at the water: where its stern and its bow are along it,
+// and half its width at even steps between them.
+compound Hull {
+  f32 stern;
+  f32 bow;
+  f32[HULL_WIDTHS] widths;
+}
+
+fun hull_of(TomlTable t) Hull {
+  Hull h = Hull{stern = -2, bow = 2};
+  let stern = t.get("stern");
+  if stern.is_some() {
+    h.stern = stern.unwrap().as_num().unwrap_or(-2) as f32;
+  }
+  let bow = t.get("bow");
+  if bow.is_some() {
+    h.bow = bow.unwrap().as_num().unwrap_or(2) as f32;
+  }
+  let widths = t.get("widths");
+  if widths.is_some() {
+    let listed = widths.unwrap().as_array();
+    if listed.is_some() {
+      num k = 0;
+      for w : listed.unwrap() {
+        if k < HULL_WIDTHS {
+          h.widths[k] = w.as_num().unwrap_or(0) as f32;
+        }
+        k += 1;
+      }
+    }
+  }
+  ret h;
 }
 
 fun standing_of(TomlDoc* doc, str name) Vec<Standing> {
@@ -1312,6 +1346,7 @@ pub fun run_valley(ValleyOptions o) ValleyStats {
   Vec<Standing> stands;
   Vec<Standing> parked;
   Vec<Standing> boats;
+  Vec<Hull> hulls;
   Vec<Heard> heard_there;
   heard_there.init(0);
   Vec<RoadLane> lanes;
@@ -1319,6 +1354,8 @@ pub fun run_valley(ValleyOptions o) ValleyStats {
   stands.init(0);
   parked.init(0);
   boats.init(0);
+  hulls.init(0);
+  defer hulls.free();
   lanes.init(0);
   Vec<str> boat_models;
   boat_models.init(12);
@@ -1347,6 +1384,7 @@ pub fun run_valley(ValleyOptions o) ValleyStats {
         f32 yaw = turn.is_some() ? turn.unwrap().as_num().unwrap_or(0) as f32 : 0;
         str model = t.get_str("model");
         boat_models.push(substr(model, 0, len(model)));
+        hulls.push(hull_of(t));
         boats.push(
           Standing{
             at = at,
@@ -2598,7 +2636,14 @@ pub fun run_valley(ValleyOptions o) ValleyStats {
       if rocks > 0.7 && (at - cam.position).length() < 40 {
         r.splash(at, 0.9, 0.0012 * rocks);
       }
-      r.draw_model(ids.get(which.get(boat_at + bk)), mat4_trs(at, sway, vec3_splat(1)));
+      Mat4 afloat = mat4_trs(at, sway, vec3_splat(1));
+      r.draw_model(ids.get(which.get(boat_at + bk)), afloat);
+      Hull* hull = hulls.get_ptr(bk);
+      r.hull(
+        afloat * mat4_translation(vec3((hull.stern + hull.bow) / 2, 0, 0)),
+        hull.bow - hull.stern,
+        &hull.widths[0]
+      );
       bk += 1;
     }
     if shot >= 0 {

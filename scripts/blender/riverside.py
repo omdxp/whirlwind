@@ -69,7 +69,7 @@ def stone(b, rng, at, size, level, mat, mossy=0.0, rounded=1.0, sunk=0.35):
 def stone_grounds():
     """The stones' surface and the moss that grows over it."""
     rock = common.ground_material("stone", "Rock030", base=(1.0, 1.02, 1.0, 1), roughness=0.8)
-    moss = common.ground_material("moss", "Ground037", base=(0.62, 0.78, 0.5, 1), roughness=0.95)
+    moss = common.ground_material("moss", "Ground037", base=(0.21, 0.25, 0.16, 1), roughness=0.95)
     return rock, moss
 
 
