@@ -19,6 +19,7 @@ use scene3d_host;
 use std.vec;
 use std.math;
 use std.rand;
+use std.range;
 use std.c.mem;
 
 // How quickly a walker turns toward where it's going, in radians a
@@ -148,6 +149,11 @@ const f32 FAR_DETAIL = 45;
 // And past this many without what it's doing with its hands.
 const f32 ACTS_WITHIN = 90;
 
+// How long an arm takes to bring up what's held overhead, in seconds, and
+// how far the fingers close round its handle, in radians at each joint.
+const f32 LIFTING = 0.7;
+const f32 HANDLE_GRIP = 0.55;
+
 pub compound RouteWalker {
   num look;
   // How far it is from the camera, set by whoever draws it: far off, what
@@ -186,6 +192,13 @@ pub compound RouteWalker {
   // What it's doing besides, if anything, and whether it does it sitting.
   Actor* actor;
   flag sits;
+  // Whether it's holding something up over its head, an umbrella, in which
+  // hand, how far it leans, and how far the arm has come up with it, 0 to
+  // 1.
+  flag lifts;
+  str lifts_in;
+  f32 leans;
+  f32 lifted;
   // Whether there's something it's looking at, and where.
   flag looking;
   Vec3 look_to;
@@ -268,6 +281,10 @@ pub fun route_walker_new(WalkerLook* looks, num look, Vec<Vec3>* route, num seed
   w.ground = nil;
   w.actor = nil;
   w.sits = false;
+  w.lifts = false;
+  w.lifts_in = "r";
+  w.leans = 0.16;
+  w.lifted = 0;
   w.looking = false;
   w.look_to = vec3(0, 0, 0);
   w.gaze = 0;
@@ -519,6 +536,7 @@ impl RouteWalker {
       if self.away < FAR_DETAIL {
         self.glance(look.model, dt);
       }
+      self.lift(look.model, dt);
       self.at = self.at + self.velocity.scale(dt);
     } else {
       self.at = self.at + forward.scale(self.speed * dt);
@@ -711,6 +729,86 @@ impl RouteWalker {
     ret mat4_trs(where, quat_from_axes(thumb.cross(off), thumb, off), vec3_splat(1));
   }
 
+  // Which way what's held overhead stands, in the body's own space:
+  // leaning back and in from the hand, so it's over the head.
+  shaft() Vec3 {
+    f32 out = equals(self.lifts_in, "l") ? 1 : -1;
+    ret vec3(0 - out * self.leans * 0.7, 1, 0 - self.leans).normalize();
+  }
+
+  // Where what it holds overhead is in the world: its grip in the palm, its
+  // y up the shaft.
+  pub overhead(Model* m) Mat4 {
+    Vec3 up = self.shaft();
+    Vec3 side = up.cross(vec3(0, 0, 1)).normalize();
+    Vec3 grip = self.palm(m, self.lifts_in).transform_point(vec3(0, 0, 0.014));
+    ret self.placed() * mat4_trs(grip, quat_from_axes(side, up, side.cross(up)), vec3_splat(1));
+  }
+
+  // Brings an arm up over how the body moves, or lets it down, for what
+  // it holds over its head.
+  lift(Model* m, f32 dt) {
+    f32 was = self.lifted;
+    self.lifted = clamp(was + (self.lifts ? dt : 0 - dt) / LIFTING, 0, 1);
+    if self.lifted <= 0 && was <= 0 {
+      ret;
+    }
+    str side = self.lifts_in;
+    if was <= 0 {
+      self.grip(m, side, HANDLE_GRIP);
+    } elif self.lifted <= 0 {
+      self.grip(m, side, 0 - HANDLE_GRIP);
+      ret;
+    }
+    f32 share = self.lifted * self.lifted * (3 - 2 * self.lifted);
+    f32 out = equals(side, "l") ? 1 : -1;
+    str arm = format("upperarm_{str}", side);
+    str fore = format("lowerarm_{str}", side);
+    str hand = format("hand_{str}", side);
+    defer free(arm);
+    defer free(fore);
+    defer free(hand);
+    // The elbow by the ribs, the hand before the shoulder.
+    self.point_joint(m, arm, fore, vec3(out * 0.2, -0.93, 0.26), share);
+    self.point_joint(m, fore, hand, vec3(0 - out * 0.22, 0.72, 0.66), share);
+    // The hand closed round the shaft, the thumb up it, the knuckles ahead.
+    Vec3 up = self.shaft();
+    Vec3 fingers = vec3(0 - out * 0.35, 0, 1);
+    fingers = (fingers - up.scale(fingers.dot(up))).normalize();
+    Vec3 off = out > 0 ? fingers.cross(up) : up.cross(fingers);
+    Mat4 palm = self.palm(m, side);
+    Vec3 thumb = palm.transform_dir(vec3(0, 1, 0)).normalize();
+    Vec3 face = palm.transform_dir(vec3(0, 0, 1)).normalize();
+    Quat now = quat_from_axes(thumb.cross(face), thumb, face);
+    Quat want = quat_from_axes(up.cross(off), up, off);
+    self.turn_in_body(m, m.find_joint(hand), want * now.conjugate(), share);
+  }
+
+  // Turns joint `name` so the line from it to `next` runs along `way` in
+  // the body's space, `share` of the way there.
+  point_joint(Model* m, str name, str next, Vec3 way, f32 share) {
+    num j = m.find_joint(name);
+    num k = m.find_joint(next);
+    if j < 0 || k < 0 {
+      ret;
+    }
+    Vec3 from = joint_world(&m.skeleton, &self.body, j).transform_point(vec3(0, 0, 0));
+    Vec3 to = joint_world(&m.skeleton, &self.body, k).transform_point(vec3(0, 0, 0));
+    self.turn_in_body(m, j, quat_from_to((to - from).normalize(), way.normalize()), share);
+  }
+
+  // Turns joint `j` by `share` of `turn`, a turn in the body's space.
+  turn_in_body(Model* m, num j, Quat turn, f32 share) {
+    if j < 0 {
+      ret;
+    }
+    JointPose local = self.body.joints.get(j);
+    Quat frame = self.frame_of(m, j);
+    Quat part = quat_identity().slerp(turn, share);
+    local.r = (frame.conjugate() * part * frame * local.r).normalize();
+    self.body.joints.set(j, local);
+  }
+
   // Closes the fingers of the hand on `side` round something, each of
   // their joints bent `bend` radians further. Once is enough: nothing
   // else moves them.
@@ -739,6 +837,11 @@ impl RouteWalker {
         self.body.joints.set(j, local);
       }
     }
+  }
+
+  // Queues `worn`, made on the same skeleton as it is, over it.
+  pub draw_worn(ModelId worn, SceneRenderer* r) {
+    r.draw_skinned(worn, self.placed(), self.joints, self.joint_count, nil, 0);
   }
 
   // Queues the walker through `r`.
@@ -816,4 +919,71 @@ test "a walker goes round its line for good, however sharp its corners and whate
   assert laps >= 3, "expected it round and round its line";
   w.route.free();
   w.crosses.free();
+}
+
+// A right arm hanging straight down from the shoulder, its hand's thumb
+// ahead.
+fun hanging_arm() Model {
+  Model m = model_new();
+  num k = 0;
+  for name : ["upperarm_r", "lowerarm_r", "hand_r", "middle_01_r", "thumb_02_r"] {
+    JointPose rest = joint_pose_identity();
+    rest.t = [vec3(-0.18, 1.4, 0), vec3(0, -0.28, 0), vec3(0, -0.25, 0), vec3(0, -0.09, 0), vec3(
+      0,
+      -0.05,
+      0.04
+      )][k];
+    m.skeleton.parents.push(k == 4 ? 2 : k - 1);
+    m.skeleton.rest.push(rest);
+    m.skeleton.inverse_bind.push(mat4_identity());
+    m.joint_names.push(substr(name, 0, len(name)));
+    k += 1;
+  }
+  m.skeleton.base = mat4_identity();
+  ret m;
+}
+
+test "an umbrella's brought up over the head in a hand round its shaft, and let down again" {
+  Model m = hanging_arm();
+  defer m.free();
+  RouteWalker w;
+  w.body = pose_rest(&m.skeleton);
+  defer w.body.free();
+  w.at = vec3(0, 0, 0);
+  w.sole = 0;
+  w.facing = 0;
+  w.leans = 0.16;
+  w.lifts = true;
+  w.lifts_in = "r";
+  w.lifted = 0;
+  num arm = m.find_joint("upperarm_r");
+  // Each frame the body's posed afresh and the arm brought up over that.
+  Pose hangs = pose_rest(&m.skeleton);
+  defer hangs.free();
+  num i = 0;
+  for i < 60 {
+    for j : 0..3 {
+      w.body.joints.set(j, hangs.joints.get(j));
+    }
+    w.lift(&m, 1.0 / 60);
+    i += 1;
+  }
+  Vec3 grip = w.overhead(&m).transform_point(vec3(0, 0, 0));
+  Vec3 top = w.overhead(&m).transform_point(vec3(0, 0.8, 0));
+  Vec3 palm = w.palm(&m, "r").transform_point(vec3(0, 0, 0));
+  assert (grip - palm).length() < 0.03, "expected its handle in the hand";
+  assert grip.y() > 1.2 && grip.z() > 0.1, "expected the hand before the shoulder";
+  assert top.y() > 1.9 && abs(top.x()) < 0.2 && abs(top.z()) < 0.2, "expected it over the head";
+  Vec3 thumb = w.palm(&m, "r").transform_dir(vec3(0, 1, 0)).normalize();
+  assert thumb.dot((top - grip).normalize()) > 0.99, "expected the thumb up the shaft";
+  w.lifts = false;
+  i = 0;
+  for i < 60 {
+    for j : 0..3 {
+      w.body.joints.set(j, hangs.joints.get(j));
+    }
+    w.lift(&m, 1.0 / 60);
+    i += 1;
+  }
+  assert w.lifted == 0 && abs(w.body.joints.get(arm).r.v[3] - 1) < 0.0001, "expected the arm down as it hung";
 }

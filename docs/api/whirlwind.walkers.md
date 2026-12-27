@@ -112,6 +112,13 @@ pub compound RouteWalker {
   // What it's doing besides, if anything, and whether it does it sitting.
   Actor* actor;
   flag sits;
+  // Whether it's holding something up over its head, an umbrella, in which
+  // hand, how far it leans, and how far the arm has come up with it, 0 to
+  // 1.
+  flag lifts;
+  str lifts_in;
+  f32 leans;
+  f32 lifted;
   // Whether there's something it's looking at, and where.
   flag looking;
   Vec3 look_to;
@@ -175,6 +182,15 @@ Where something held in the hand on `side`, "l" or "r", is in the
 world: at the palm, its y running out past the thumb as a cup or a
 handle gripped there stands, and its z straight off the palm.
 
+### RouteWalker.overhead
+
+```fun
+pub overhead(Model* m) Mat4
+```
+
+Where what it holds overhead is in the world: its grip in the palm, its
+y up the shaft.
+
 ### RouteWalker.grip
 
 ```fun
@@ -184,6 +200,14 @@ pub grip(Model* m, str side, f32 bend)
 Closes the fingers of the hand on `side` round something, each of
 their joints bent `bend` radians further. Once is enough: nothing
 else moves them.
+
+### RouteWalker.draw_worn
+
+```fun
+pub draw_worn(ModelId worn, SceneRenderer* r)
+```
+
+Queues `worn`, made on the same skeleton as it is, over it.
 
 ### RouteWalker.draw
 
