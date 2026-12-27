@@ -22,6 +22,8 @@ layout(location = 1) in vec2 v_uv;
 #include "gi.glsl"
 #include "lights.glsl"
 #define SURFACE_IMPLICIT_LOD
+// Its waves never stand still for a blend of frames to settle one ray.
+#define MIRROR_RAYS 4
 #include "surface.glsl"
 #define RIVER_SET 2
 #include "river.glsl"
@@ -62,6 +64,11 @@ void main() {
     if (water.w < 0.05) {
       discard;
     }
+  }
+  // A boat's inside is dry.
+  float in_hull = river_in_hull(p);
+  if (in_hull > 0.0) {
+    discard;
   }
   vec2 v = flow.zw;
   float speed = length(v);
@@ -114,6 +121,7 @@ void main() {
   // where the water laps what it meets.
   float foam = water.z;
   float lap = simulated ? (1.0 - smoothstep(0.015, 0.09, water.y)) * 0.25 : 0.0;
+  lap += smoothstep(-0.07, 0.0, in_hull) * 0.3;
   float grain = smoothstep(0.3, 0.72, foam_grain(p, v));
   float thick_foam = clamp((foam + lap) * 0.85, 0.0, 1.0);
   float cover = smoothstep(0.0, 0.7, thick_foam * 1.1 + 1.35 * (grain - 1.0)) * mix(0.55, 0.92, thick_foam);

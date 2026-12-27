@@ -1100,6 +1100,12 @@ pub draw_river(MeshId beyond, f32 seconds)
 pub splash(Vec3 at, f32 radius, f32 push)
 ```
 
+### Render3D.hull
+
+```fun
+pub hull(Mat4 world, f32 length, f32* widths)
+```
+
 ### Render3D.draw_ocean
 
 ```fun

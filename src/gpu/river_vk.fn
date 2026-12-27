@@ -22,6 +22,9 @@ const num TILE_N = 512;
 const num TILE_LEVELS = 10;
 const num MAX_SPLASHES = 16;
 const num MAX_EMITTERS = 32;
+const num MAX_HULLS = 16;
+// Floats in the block for each hull.
+const num HULL_FLOATS = 16;
 // The patch of fine cells round where the camera looks: cells a side, and
 // a cell's width in metres.
 const num PATCH_N = 1024;
@@ -50,6 +53,8 @@ compound RiverBlock {
   f32[4] time;
   f32[64] splashes;
   f32[128] emitters;
+  u32[4] afloat;
+  f32[MAX_HULLS* HULL_FLOATS] hulls;
 }
 
 compound RiverPush {
@@ -101,6 +106,7 @@ pub compound River {
   f32 seconds;
   f32 last_seconds;
   num splash_count;
+  num hull_count;
   num emitter_count;
 }
 
@@ -561,6 +567,30 @@ impl River {
     self.splash_count += 1;
   }
 
+  // Keeps the water out of a hull afloat this frame: `world` places it, its
+  // bow along x, `length` metres long at the water and half as wide there
+  // as the `HULL_WIDTHS` of `widths`, evenly spaced from stern to bow.
+  pub hull(Mat4 world, f32 length, f32* widths) {
+    if self.hull_count >= MAX_HULLS {
+      ret;
+    }
+    Vec3 at = world.transform_point(vec3(0, 0, 0));
+    Vec3 ahead = world.transform_point(vec3(1, 0, 0)) - at;
+    f32 flat = max(sqrt_f32(ahead.x() * ahead.x() + ahead.z() * ahead.z()), 0.0001);
+    f32* h = &self.block.hulls[self.hull_count * HULL_FLOATS];
+    h[0] = at.x();
+    h[1] = at.z();
+    h[2] = ahead.x() / flat;
+    h[3] = ahead.z() / flat;
+    h[4] = length;
+    num k = 0;
+    for k < HULL_WIDTHS {
+      h[8 + k] = widths[k];
+      k += 1;
+    }
+    self.hull_count += 1;
+  }
+
   pub drops_buffer() u64 {
     ret self.drops.buffer;
   }
@@ -708,6 +738,8 @@ impl River {
     self.block.time[1] = dt;
     self.block.grid[3] = self.splash_count as u32;
     self.splash_count = 0;
+    self.block.afloat[0] = self.hull_count as u32;
+    self.hull_count = 0;
     memcpy(self.blocks[slot].mapped, &self.block, sizeof(RiverBlock));
     u64 set = self.sets[slot];
     self.flow_pipe.bind(c);

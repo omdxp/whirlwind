@@ -57,6 +57,7 @@ pub compound River {
   f32 seconds;
   f32 last_seconds;
   num splash_count;
+  num hull_count;
   num emitter_count;
 }
 ```
@@ -88,6 +89,16 @@ pub splash(Vec3 at, f32 radius, f32 push)
 
 Pushes the water down at `at`, over `radius` metres, by `push` metres:
 what falls in, or a hull rocking.
+
+### River.hull
+
+```fun
+pub hull(Mat4 world, f32 length, f32* widths)
+```
+
+Keeps the water out of a hull afloat this frame: `world` places it, its
+bow along x, `length` metres long at the water and half as wide there
+as the `HULL_WIDTHS` of `widths`, evenly spaced from stern to bow.
 
 ### River.drops_buffer
 

@@ -113,6 +113,11 @@ pub shape Scene3D {
   // Something strikes the river at `at` this frame, `radius` metres wide,
   // pushing it down `push` metres: rings spread from it.
   splash(Vec3 at, f32 radius, f32 push);
+  // Keeps the river out of a boat afloat on it this frame: `world` places
+  // it, its bow along x, `length` metres long at the water, half as wide
+  // there as the `HULL_WIDTHS` of `widths`, evenly spaced from its stern to
+  // its bow. At most 16 a frame.
+  hull(Mat4 world, f32 length, f32* widths);
   // Sees through a physical camera: its aperture as an f-number, its
   // shutter in seconds and its film speed set the exposure, as a camera's
   // would, rather than the frame's brightness, and it focuses `focus`

@@ -198,8 +198,9 @@ vec3 ray_clamped(vec3 c, float most) {
 // normal `n`, geometric normal `geometric` and roughness `rough`, seen by
 // one ray this frame at `pixel`; what it meets lit by a second ray, or by
 // the probes alone when `steady`.
-vec3 traced_reflection(vec3 world, vec3 geometric, vec3 n, vec3 v, float rough, vec2 pixel, bool steady) {
-  vec2 u = pixel_noise(pixel, frame.trace.y, 0);
+// `ray` tells apart those of a pixel that sends several.
+vec3 traced_reflection(vec3 world, vec3 geometric, vec3 n, vec3 v, float rough, vec2 pixel, bool steady, int ray) {
+  vec2 u = fract(pixel_noise(pixel, frame.trace.y, 0) + float(ray) * vec2(0.6180340, 0.3247180));
   vec3 h = ggx_visible_half(n, v, rough, u);
   vec3 dir = reflect(-v, h);
   // A direction drawn under the surface is no reflection: take the mirror.

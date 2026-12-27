@@ -29,6 +29,12 @@
 #include "reflections.glsl"
 // Rays a pixel of what moves sends out each frame for the light round it.
 const int MOVED_RAYS = 6;
+// Rays a pixel sends out each frame for what it reflects: more than one,
+// each lit by the probes where it lands, for what no blend of frames can
+// settle, as water never still.
+#ifndef MIRROR_RAYS
+#define MIRROR_RAYS 1
+#endif
 #else
 // Last frame as anti-aliasing kept it: its colour, and in alpha one less
 // its depth.
@@ -406,8 +412,12 @@ vec4 shade_surface(Surface s) {
   if (surface_moved(s.params) && rough > 0.2) {
     env = probed_reflection(s.world, reflected, rough, nv);
   } else {
-    env = ray_clamped(traced_reflection(leaves, face, n, v, rough, s.pixel, surface_moved(s.params)),
-      typical * mix(40.0, 3.0, smoothstep(0.05, 0.4, rough)));
+    env = vec3(0.0);
+    for (int i = 0; i < MIRROR_RAYS; i++) {
+      env += ray_clamped(traced_reflection(leaves, face, n, v, rough, s.pixel, MIRROR_RAYS > 1 || surface_moved(s.params), i),
+        typical * mix(40.0, 3.0, smoothstep(0.05, 0.4, rough)));
+    }
+    env /= float(MIRROR_RAYS);
   }
   // A still surface reflecting something that moved: its history, found
   // by its own depth, shows that thing where it was.

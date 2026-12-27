@@ -17,6 +17,17 @@ const vec3 RIVER_ABSORB = vec3(0.34, 0.15, 0.205);
 const vec3 RIVER_SCATTER = vec3(0.0098, 0.0128, 0.0094);
 const uint RIVER_SPLASHES = 16u;
 const uint RIVER_EMITTERS = 32u;
+const uint RIVER_HULLS = 16u;
+const uint RIVER_HULL_WIDTHS = 8u;
+
+// Something hollow afloat: its middle, x and z, and the way its bow
+// points; how long it is at the water; and half its width there at even
+// steps from its stern to its bow.
+struct RiverHull {
+  vec4 at;
+  vec4 size;
+  vec4 widths[RIVER_HULL_WIDTHS / 4u];
+};
 
 layout(std140, set = RIVER_SET, binding = 0) uniform River {
   // The grid's corner, x and z, its cell in metres and the water's level.
@@ -36,6 +47,9 @@ layout(std140, set = RIVER_SET, binding = 0) uniform River {
   vec4 splashes[RIVER_SPLASHES];
   // Each place spray rises from: x and z, how wide, and how hard.
   vec4 emitters[RIVER_EMITTERS];
+  // How many hulls float this frame, and each.
+  uvec4 afloat;
+  RiverHull hulls[RIVER_HULLS];
 } river;
 
 float river_hash(uvec3 v) {

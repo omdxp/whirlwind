@@ -8,6 +8,14 @@ where spray rises. What draws it (`Scene3D.river`) moves the water over
 this by the physics of shallow water, so the current parts round piers
 and stones by itself.
 
+## HULL_WIDTHS
+
+```fun
+pub const num HULL_WIDTHS = 8;
+```
+
+How many half widths tell a hull's outline at the water.
+
 ## RiverBed
 
 ```fun
