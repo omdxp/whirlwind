@@ -292,11 +292,17 @@ const f32 MOST_ROWS = 1080;
 // How far the scene's sound is turned up: as loud as films are mixed.
 const f32 LOUDNESS = 2.4;
 // Past these distances a tree is drawn with its lighter models.
-const f32 TREE_NEAR = 20;
-const f32 TREE_FAR = 50;
-const f32 TREE_FARTHEST = 120;
-// And past this, with its solid one, whose crown is seen however small.
-const f32 TREE_SOLID = 230;
+const num TREE_MODELS = 4;
+const f32[TREE_MODELS - 1] TREE_LIGHTER = [30, 90, 420];
+// What share of those distances one dissolves into the next over.
+const f32 TREE_DISSOLVES = 0.25;
+// How far trees and what grows low lean before the wind, metres a metre
+// up, and how hard it blows, metres a second, in fair weather and in the
+// storm.
+const f32 TREE_GIVES = 0.0045;
+const f32 PLANT_GIVES = 0.16;
+const f32 WIND_FAIR = 3.5;
+const f32 WIND_STORM = 11;
 
 // A point written "x,y,z", missing parts 0.
 pub fun parse_vec3(str text) Vec3 {
@@ -1069,6 +1075,8 @@ const str[11] UNDERGROWTH = [
   "tree_stump"
 ];
 const f32 UNDERGROWTH_REACH = 55;
+// And those of it no wind moves.
+const str[4] STANDS_STILL = ["cobbles", "tree_stump", "dry_branches", "weed_"];
 // The trout in it, how long the model is, and how fast the water runs near
 // the bed, where they keep.
 const str TROUT = "assets/models/valley/trout.glb";
@@ -1396,38 +1404,35 @@ pub fun run_valley(ValleyOptions o) ValleyStats {
   Vec<f32> reach;
   reach.init(layout.props.len());
   defer reach.free();
-  Vec<num> nearer_lod;
-  nearer_lod.init(layout.props.len());
-  defer nearer_lod.free();
-  Vec<num> far_lod;
-  far_lod.init(layout.props.len());
-  defer far_lod.free();
-  Vec<num> farthest_lod;
-  farthest_lod.init(layout.props.len());
-  defer farthest_lod.free();
-  Vec<num> solid_lod;
-  solid_lod.init(layout.props.len());
-  defer solid_lod.free();
+  Vec<f32> gives;
+  gives.init(layout.props.len());
+  defer gives.free();
+  // Each prop's models from its own to the lightest, or none lighter.
+  Vec<num> lighter;
+  lighter.init(layout.props.len() * (TREE_MODELS - 1));
+  defer lighter.free();
   for pr : layout.props {
-    num one = -1;
-    num two = -1;
-    num three = -1;
-    num four = -1;
-    if contains(pr.model, "trees/") && len(pr.model) > 4 {
-      str stem = substr(pr.model, 0, len(pr.model) - 4);
-      str p1 = format("{str}_lod1.glb", stem);
-      str p2 = format("{str}_lod2.glb", stem);
-      str p3 = format("{str}_lod3.glb", stem);
-      str p4 = format("{str}_lod4.glb", stem);
-      if exists(shipped_file(p1)) && exists(shipped_file(p2)) {
-        one = load_once(&models, &paths, p1, false);
-        two = load_once(&models, &paths, p2, false);
+    flag tree = contains(pr.model, "trees/") && len(pr.model) > 4;
+    num last = -1;
+    for k : 1..TREE_MODELS {
+      if tree {
+        str stem = substr(pr.model, 0, len(pr.model) - 4);
+        str lod = format("{str}_lod{num}.glb", stem, k);
+        if exists(shipped_file(lod)) {
+          last = load_once(&models, &paths, lod, false);
+        }
+        free(stem);
       }
-      three = exists(shipped_file(p3)) ? load_once(&models, &paths, p3, false) : two;
-      four = exists(shipped_file(p4)) ? load_once(&models, &paths, p4, true) : three;
-      free(stem);
+      lighter.push(last);
     }
     f32 seen_to = 0;
+    f32 leans = PLANT_GIVES;
+    for still : STANDS_STILL {
+      if contains(pr.model, still) {
+        leans = 0;
+      }
+    }
+    gives.push(leans);
     for plant : UNDERGROWTH {
       if contains(pr.model, plant) {
         Vec3 lo = vec3_splat(0);
@@ -1437,10 +1442,6 @@ pub fun run_valley(ValleyOptions o) ValleyStats {
       }
     }
     reach.push(seen_to);
-    nearer_lod.push(one);
-    far_lod.push(two);
-    farthest_lod.push(three);
-    solid_lod.push(four);
   }
   GfxHost* host = malloc(sizeof(GfxHost));
   defer free(host);
@@ -2464,17 +2465,35 @@ pub fun run_valley(ValleyOptions o) ValleyStats {
     num k = 0;
     for k < placed.len() {
       ModelId id = placed_ids.get(k);
-      if nearer_lod.get(k) >= 0 {
+      if lighter.get(k * (TREE_MODELS - 1)) >= 0 {
+        // Its model for this far off, dissolving into the next near where
+        // they change over.
         f32 away = (layout.props.get_ptr(k).at - cam.position).length();
-        if away > TREE_SOLID && solid_lod.get(k) >= 0 {
-          id = ids.get(solid_lod.get(k));
-        } elif away > TREE_FARTHEST && farthest_lod.get(k) >= 0 {
-          id = ids.get(farthest_lod.get(k));
-        } elif away > TREE_FAR {
-          id = ids.get(far_lod.get(k));
-        } elif away > TREE_NEAR {
-          id = ids.get(nearer_lod.get(k));
+        num at = 0;
+        f32 over = 0;
+        for at < TREE_MODELS - 1 {
+          f32 from = TREE_LIGHTER[at] * (1 - TREE_DISSOLVES / 2);
+          over = clamp((away - from) / (TREE_LIGHTER[at] * TREE_DISSOLVES), 0, 1);
+          if over < 1 {
+            break;
+          }
+          over = 0;
+          at += 1;
         }
+        if at > 0 {
+          id = ids.get(lighter.get(k * (TREE_MODELS - 1) + at - 1));
+        }
+        r.draw_plant(id, placed.get(k), 1 - over, TREE_GIVES);
+        if over > 0 {
+          r.draw_plant(
+            ids.get(lighter.get(k * (TREE_MODELS - 1) + at)),
+            placed.get(k),
+            0 - over,
+            TREE_GIVES
+          );
+        }
+        k += 1;
+        continue;
       }
       f32 to = reach.get(k);
       if to > 0 {
@@ -2483,9 +2502,11 @@ pub fun run_valley(ValleyOptions o) ValleyStats {
         f32 left = 1 - (layout.props.get_ptr(k).at - cam.position).length() / to;
         if left > 0 {
           f32 grown = min(left * 5, 1);
-          r.draw_model(
+          r.draw_plant(
             id,
-            grown < 1 ? placed.get(k) * mat4_scaling(vec3_splat(grown)) : placed.get(k)
+            grown < 1 ? placed.get(k) * mat4_scaling(vec3_splat(grown)) : placed.get(k),
+            1,
+            gives.get(k)
           );
         }
         k += 1;
@@ -2495,6 +2516,8 @@ pub fun run_valley(ValleyOptions o) ValleyStats {
       k += 1;
     }
     r.rain(falling, wet, *clock);
+    f32 blows = WIND_FAIR + (WIND_STORM - WIND_FAIR) * falling;
+    r.wind(blows * 0.8, blows * 0.6, *clock);
     if has_river {
       r.draw_river(river, *clock);
     }
