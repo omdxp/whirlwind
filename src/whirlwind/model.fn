@@ -471,9 +471,17 @@ impl Model {
 
   // `virtualize` for a model with `triangles` or more: fewer is worth it
   // for one placed many times, each copy culled and simplified on the GPU.
+  // A layered look is only drawn on virtual parts, so a model with one is
+  // cut however small it is.
   pub virtualize_from(num triangles) flag {
-    if self.skeleton.parents.len() > 0 || self.shapes.len() > 0 ||
-      self.triangle_count() < triangles {
+    if self.skeleton.parents.len() > 0 || self.shapes.len() > 0 {
+      ret false;
+    }
+    flag layered = false;
+    for mat : self.materials {
+      layered = layered || mat.look.layered();
+    }
+    if !layered && self.triangle_count() < triangles {
       ret false;
     }
     Vec<num> used;
@@ -1099,6 +1107,18 @@ test "a model cooks and loads back the same" {
   m.free();
   b.free();
   _ = remove_file(path);
+}
+
+test "a small model is cut into virtual parts only when its look needs them" {
+  Model m = model_new();
+  m.meshes.push(mesh_sphere(1, 8, 12));
+  m.materials.push(default_material());
+  m.parts.push(ModelPart{mesh = 0, material = 0, world = mat4_identity()});
+  assert !m.virtualize(), "expected a small plain model kept as it is";
+  m.materials.get_ptr(0).look = .Ground;
+  assert m.virtualize(), "expected ground cut, small as it is";
+  assert m.virtuals.len() == 1 && m.parts.len() == 0, "expected it all in one virtual part";
+  m.free();
 }
 
 test "a detailed model is cut into virtual parts, cooked with them and streamed back" {

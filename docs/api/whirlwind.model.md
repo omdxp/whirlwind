@@ -352,6 +352,8 @@ pub virtualize_from(num triangles) flag
 
 `virtualize` for a model with `triangles` or more: fewer is worth it
 for one placed many times, each copy culled and simplified on the GPU.
+A layered look is only drawn on virtual parts, so a model with one is
+cut however small it is.
 
 ### Model.lighten
 
