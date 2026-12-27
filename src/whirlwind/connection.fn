@@ -174,8 +174,8 @@ compound Incoming {
 compound Reliable {
   Vec<Outgoing> outbox;
   num next_out;
-  num[256] carried_count;
-  num[4096] carried;
+  num[SENT_WINDOW] carried_count;
+  num[SENT_WINDOW* PER_PACKET] carried;
   num next_in;
   Vec<Incoming> inbox;
   // The parts of a message arriving in pieces, so far.
@@ -190,8 +190,12 @@ fun reliable_new() Reliable* {
   r.inbox.init(IN_WINDOW);
   r.partial.init(0);
   num i = 0;
-  for i < IN_WINDOW {
+  for i < SENT_WINDOW {
     r.carried_count[i] = 0;
+    i += 1;
+  }
+  i = 0;
+  for i < IN_WINDOW {
     r.inbox.push(Incoming{id = -1, data = nil, len = 0});
     i += 1;
   }
@@ -360,9 +364,9 @@ pub compound Link {
   flag heard_any;
   // When each recent packet was sent, by sequence modulo the window, and
   // whether the peer has acknowledged it.
-  f64[256] sent_at;
-  num[256] sent_seq;
-  flag[256] acked;
+  f64[SENT_WINDOW] sent_at;
+  num[SENT_WINDOW] sent_seq;
+  flag[SENT_WINDOW] acked;
   // Round trip, smoothed, in seconds.
   f64 rtt;
   // Packets the peer acknowledged, of those sent.
@@ -724,7 +728,7 @@ impl Link {
     }
     // The header in the clear, then the counter, then the sealed payload;
     // header and counter are authenticated with it.
-    u8[1300] packet;
+    u8[MAX_PACKET + SEAL_OVERHEAD] packet;
     num payload = w.len() - HEADER_SIZE;
     memcpy(&packet[0], w.ptr(), HEADER_SIZE);
     num count = self.sec.sealed;
@@ -915,9 +919,9 @@ pub compound NetServer {
   Vec<Link> clients;
   num max_clients;
   ByteWriter out;
-  u8[1200] buf;
+  u8[MAX_PACKET] buf;
   // A received packet's payload, opened.
-  u8[1200] plain;
+  u8[MAX_PACKET] plain;
   // Its lasting identity, which clients may know ahead.
   X25519Key identity;
 }
@@ -1179,9 +1183,9 @@ pub compound NetClient {
   // The slot the server gave this client.
   num slot;
   ByteWriter out;
-  u8[1200] buf;
+  u8[MAX_PACKET] buf;
   // A received packet's payload, opened.
-  u8[1200] plain;
+  u8[MAX_PACKET] plain;
   // The server's identity: pinned ahead when `pinned`, otherwise as the
   // server gave it.
   u8[32] server_identity;
