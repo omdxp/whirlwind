@@ -1,5 +1,8 @@
-# The valley's sounds, from CC0 field recordings: wind, a forest, birds, a
-# stream, a car's engine and road noise, footsteps on stone and a horn.
+# The valley's sounds, from CC0 field recordings: wind, a stream, rain, a
+# fountain, a market and people talking, birds singing one by one, a
+# church bell, a car's engine and road noise, footsteps on stone and a
+# horn. Nothing with a sound of its own is left in what's heard all
+# round, since a loop with a call or a bell in it is heard to repeat.
 # Each is downloaded once into the cache and checked against its SHA-256,
 # then written to the folder given last on Blender's command line as
 # 16-bit mono WAV at 48 kHz: the beds and the engine as loops whose ends
@@ -26,10 +29,6 @@ OGA = "https://opengameart.org/sites/default/files/"
 SOURCES = {
     "wind": ("wind1.wav", OGA + "wind1.wav",
              "a2856f794fbf77e05f8241dc4adeade7f62fa21c3c9dc49f7725b6c6218060c3"),
-    "birds": ("birds.ogg", OGA + "birds-isaiah658_0.ogg",
-              "359e4e3f9da9d75aac64cede511c7e3ef8b461f9d9f8c230f8f80e44c4b3e35f"),
-    "forest": ("forest.mp3", OGA + "Forest_Ambience.mp3",
-               "9850aa1d0d5d66bd9c5daf8bb77c6d852e01f2f4de22f283bd5621e8bed13b75"),
     "stream": ("stream.wav", "https://upload.wikimedia.org/wikipedia/commons/5/54/"
                "433589_jackthemurray_stream-river-water-up-close.wav",
                "be201d2fd0d110fc3ef5d8af060e5ac48439fd54e9f26ce6b69825182748a95b"),
@@ -41,6 +40,75 @@ SOURCES = {
                   "415d360e0911c1c1c5355ee94023b772e6f4044f59b9b580610e7dbffd1840fd"),
 }
 
+# BigSoundBank's recordings, by Joseph Sardin, CC0, each by its number
+# there and its SHA-256.
+BSB = "https://bigsoundbank.com/UPLOAD/ogg/"
+RECORDED = {
+    "talk": [
+        ("2968", "fb92e80ba0f699093108963bedc147800e417b7e3bfec787dc8713efeccddf31"),
+        ("2969", "835e297daf11aca316c76ae8a0484de0d40d1e9dc8a3413dd9c6dba54fab26fe"),
+        ("2970", "48492ba991216aeed543f784acf99bdb71b04b724b735c074ca0fdbb549738cd"),
+        ("3094", "b743d47eb84badfb43ba1507b0c037d4cdc61bcd2afe9d232133beec38e73b94"),
+        ("3095", "b39e4925397156af9c7819e61d1b6b08618deca3d2b8bd199e1838482166f9f8"),
+        ("3096", "2ef6dc5896e9ebec3714766903deb51bf1873b8a10e4bf2dd3b5ade350fb14ac"),
+        ("3542", "1cbe88a39f25646fa75b129beb75b1013ee295cc199b6794e71892469cf2863f"),
+        ("0684", "741a6448e8a2d5bc3372761bfcd95d51175de072c91669253f0f707801bf0942"),
+    ],
+    "market": [
+        ("2728", "e44724348024b127377bddb3dd5f124420e68eb0cf5ef607810eb74166246c28"),
+    ],
+    "robin": [
+        ("1667", "5e11cc2a77253a9a32c7c6053af7c1411632bebdb9f4a58745ee785d1666ce84"),
+        ("1668", "bd2247159b24751aa481d6e62138d8ed188088e27fda21d0452fc397314b6a1d"),
+        ("1669", "c2a45661b59a8dcd48626c30c2efc7413547f9ff803fd284e4be025e69cadad0"),
+        ("1670", "c4d8372ce96b6b507cb2bd7ff90d58c8e9e147e30dc6bca16db384088f05af8d"),
+        ("1671", "10573fb6e8c639ef532a5255e02ca498ce9244d8af259936b7c19f1712159d27"),
+        ("1672", "056e0f1f6f417d1f7341c5328c6beb2293c5238a7ebfd66fecf25289a2e273b3"),
+        ("1673", "7e4602e1b27912a075d307cba76152d963d2c4669739f05a0c8df8c93b5d0cd6"),
+    ],
+    "blackbird": [
+        ("3474", "5123c0aae04fb62ab65485bd9dfe870c0f8e3ed40f1e298ef7d834a20ce734ac"),
+        ("3476", "665b833dfccae536ebfa4ee538988db411195e2458ccb486be30e42af2536bb4"),
+        ("3478", "fa87a6b923da67e5bc883f90eba8b9b218c3d274fc1f9737364c2652b5e2fd4b"),
+        ("3480", "92e253164fdb43f3daabc79847af7c4342531fb406ba601ffd8c5e77e6b0da81"),
+        ("3482", "94b5780488601f0e72a5cae3ca306657afa569db1c5d5bec05edf940086d6bff"),
+        ("3484", "f36e9e5f01d65044dd62b9072274223778d959aaee6582cf901bd1eb9807066b"),
+        ("3486", "9155a7b7b270f6ef8aaf394a4a44d72d9a20e7589cdad61cd01d2a30d2c61de4"),
+        ("3488", "fadd3c911cc666aaa48b16c6f118ddfe485bbef6976423c98d743389eeac3ccb"),
+    ],
+    "blackcap": [
+        ("3466", "4361004789e32c4740a7026bcea0c047bf0377a0916531359c37a4598e003e94"),
+        ("3467", "8388f9a7742aa432d30e041475effcfb11f3bdd8c2898b9afcf02b33227b99fc"),
+        ("3468", "c0943c3ec186e82b51a89398e6166139f5d9d443e2b37e6065943947d348a5b6"),
+        ("3470", "4575d1f6f09b72e45ae62b4628c086ebef64b93820d8f8952e1a7b68ca7421f5"),
+        ("3472", "4bf87f2cd15053951cd10d4a0f525133e8ff95b1c6418704484f243c74879b1c"),
+    ],
+    "crow": [
+        ("3461", "c3c0d0e75f7ff39180351887c62941874635d63fd3a82e2b28168598e0e9db51"),
+        ("3462", "5d2e2756a7266e465aa6fa8ba928d403b5ea76b80217ed210d0f881d28df1bd3"),
+        ("3464", "7bc1bdef949d623dda0c5eb2a92221d4f72b4ff1c7626c4efa76264fe690cb99"),
+    ],
+    "bell": [
+        ("0830", "55305dd35daf5f53ec1a1a5991c7671b0e559d7863c3337ade2acee0b7db88b5"),
+    ],
+    "fountain": [
+        ("1081", "a14afa9c810e0f8ad50e250a57c16bc5cf089324c057fad08112094810cb762d"),
+    ],
+    "rain": [
+        ("1289", "52663329390a1f093280893372143947f9fb1dd621a415d94711e6ff33503aa0"),
+    ],
+}
+
+
+def recorded(kind):
+    """The paths of the recordings of `kind`, downloaded and checked."""
+    paths = []
+    for number, want in RECORDED[kind]:
+        name = "bsb/%s.ogg" % number
+        SOURCES[name] = (name, BSB + number + ".ogg", want)
+        paths.append(source(name))
+    return paths
+
 
 def source(name):
     """The path of source `name` in the cache, downloaded and checked the
@@ -49,7 +117,7 @@ def source(name):
     path = os.path.join(CACHE, file)
     if os.path.exists(path) and sha256(path) == want:
         return path
-    os.makedirs(CACHE, exist_ok=True)
+    os.makedirs(os.path.dirname(path), exist_ok=True)
     req = urllib.request.Request(url, headers={"User-Agent": "whirlwind-assets"})
     data = urllib.request.urlopen(req, timeout=300).read()
     if hashlib.sha256(data).hexdigest() != want:
@@ -113,6 +181,52 @@ def trimmed(x, floor=0.02):
     return x
 
 
+def band(x, low=None, high=None):
+    """`x` with only what's over `low` and under `high`, in Hz, each edge
+    an octave wide."""
+    f = np.fft.rfftfreq(len(x), 1 / RATE)
+    keep = np.ones_like(f)
+    if low is not None:
+        keep *= np.clip(np.log2(np.maximum(f, 1.0) / low) + 1.0, 0.0, 1.0)
+    if high is not None:
+        keep *= np.clip(1.0 - np.log2(np.maximum(f, 1.0) / high), 0.0, 1.0)
+    return np.fft.irfft(np.fft.rfft(x) * keep, len(x))
+
+
+def steadiest(x, seconds):
+    """Where in `x`, in seconds, the `seconds` with the least coming and
+    going in them start: a stretch no cough or shout stands out of."""
+    n = int(0.1 * RATE)
+    power = 10 * np.log10(np.convolve(x * x, np.ones(n) / n, "same")[::n] + 1e-9)
+    w = int(seconds * 10)
+    if len(power) <= w:
+        return 0.0
+    spread = [np.percentile(power[i:i + w], 99) - np.percentile(power[i:i + w], 50) for i in range(0, len(power) - w, 5)]
+    return int(np.argmin(spread)) * 0.5
+
+
+def song(x, longest=7.0):
+    """One bird's phrase out of `x`, what's under its voice taken away, its
+    end faded where it's cut."""
+    x = band(x, low=1100)
+    n = int(0.05 * RATE)
+    power = np.sqrt(np.convolve(x * x, np.ones(n) / n, "same"))
+    loud = np.nonzero(power > 0.22 * np.percentile(power, 99.5))[0]
+    a = max(loud[0] - int(0.05 * RATE), 0)
+    # To the first long rest after a phrase's worth, or as long as it may.
+    end = loud[0]
+    for i in loud[::64]:
+        if i - end > 0.9 * RATE and end - a > 0.8 * RATE:
+            break
+        end = i
+    x = x[a:min(end + int(0.25 * RATE), a + int(longest * RATE))].copy()
+    f = min(int(0.02 * RATE), len(x) // 4)
+    g = min(int(0.3 * RATE), len(x) // 3)
+    x[:f] *= np.linspace(0, 1, f)
+    x[-g:] *= np.linspace(1, 0, g) ** 2
+    return x
+
+
 def level(x, rms=None, peak=None):
     """`x` scaled to a root-mean-square level, or to a peak, in dBFS."""
     if rms is not None:
@@ -137,9 +251,26 @@ def main():
     # Beds heard all round, each a loop a few times longer than any one
     # gust or call in it, so its repeat isn't heard.
     write(out, "wind", level(loop(mono(source("wind")), 6.0, 40.0, 4.0), rms=-22))
-    write(out, "forest", level(loop(mono(source("forest")), 1.0, 38.0, 4.0), rms=-24))
-    write(out, "birds", level(loop(mono(source("birds")), 0.5, 26.0, 3.0), rms=-24))
     write(out, "stream", level(loop(mono(source("stream")), 4.0, 30.0, 3.0), rms=-20))
+    x = mono(recorded("rain")[0])
+    write(out, "rain", level(loop(x, steadiest(x, 24.0), min(20.0, len(x) / RATE - 3.0), 2.0), rms=-22))
+    x = mono(recorded("fountain")[0])
+    write(out, "fountain", level(loop(x, steadiest(x, 16.0), min(14.0, len(x) / RATE - 3.0), 2.0), rms=-22))
+    # The market's hum, and people talking: each a stretch laid over
+    # another of the same people, so voices are heard but no words.
+    x = mono(recorded("market")[0])
+    write(out, "market", level(band(loop(x, steadiest(x, 40.0), min(36.0, len(x) / RATE - 5.0), 4.0), low=120, high=5000), rms=-24))
+    for k, path in enumerate(recorded("talk")):
+        x = band(mono(path), low=140, high=3400)
+        long = min(18.0, len(x) / RATE / 2 - 2.5)
+        first = loop(x, 0.4, long, 2.0)
+        second = loop(x, len(x) / RATE / 2, long, 2.0)
+        write(out, "talk_%d" % k, level(level(first, rms=-20) + 0.7 * level(second[::1], rms=-20), rms=-21))
+    for kind in ("robin", "blackbird", "blackcap", "crow"):
+        for k, path in enumerate(recorded(kind)):
+            write(out, "%s_%d" % (kind, k), level(song(mono(path), 5.0 if kind == "crow" else 7.0), peak=-5))
+    x = trimmed(mono(recorded("bell")[0]), 0.004)
+    write(out, "bell", level(x[:int(9.0 * RATE)], peak=-4))
     # A car: its engine turning over, pitched up with speed as it plays,
     # and the roar of tyres on the road from where a passing car is
     # nearest the microphone.

@@ -17,6 +17,9 @@ use ..whirlwind.gltf;
 use ..whirlwind.files;
 use ..whirlwind.scene;
 use ..whirlwind.walkers;
+use ..whirlwind.acting;
+use ..whirlwind.singers;
+use ..whirlwind.clearance;
 use ..whirlwind.drivers;
 use ..whirlwind.river;
 use ..whirlwind.traffic;
@@ -325,6 +328,9 @@ fun walk_lines(TomlDoc* doc) Vec<WalkLine> {
 compound Standing {
   Vec3 at;
   Vec3 facing;
+  // What someone there does, and which company they're of, or -1.
+  Doing doing;
+  num company;
 }
 
 fun standing_of(TomlDoc* doc, str name) Vec<Standing> {
@@ -333,7 +339,16 @@ fun standing_of(TomlDoc* doc, str name) Vec<Standing> {
   Vec<Standing> out;
   out.init(tables.len());
   for t : tables {
-    Standing s = Standing{at = vec3(0, 0, 0), facing = vec3(0, 0, 1)};
+    Standing s = Standing{
+      at = vec3(0, 0, 0),
+      facing = vec3(0, 0, 1),
+      doing = doing_of(t.get_str("does")),
+      company = -1
+    };
+    let company = t.get("company");
+    if company.is_some() {
+      s.company = company.unwrap().as_num().unwrap_or(-1) as num;
+    }
     let at = t.get("at");
     let facing = t.get("facing");
     if at.is_some() && facing.is_some() && vec3_of(at.unwrap(), &s.at) &&
@@ -373,6 +388,22 @@ fun lanes_of(TomlDoc* doc) Vec<RoadLane> {
 
 // How high the river's water stands.
 const f32 RIVER_LEVEL = -4.2;
+
+// Past this many metres from the camera what someone holds isn't drawn.
+const f32 HELD_WITHIN = 50;
+
+// A mesh turned about y from `outline`, a radius and a height each step.
+fun turned(SceneRenderer* r, f32[8] outline) MeshId {
+  Vec<f32> steps;
+  steps.init(len(outline));
+  defer steps.free();
+  for f : outline {
+    steps.push(f);
+  }
+  MeshData m = mesh_turned(&steps, 24);
+  defer m.free();
+  ret r.upload_mesh(&m).unwrap();
+}
 
 // How many people walk the town, at most.
 const num WALKERS = 44;
@@ -456,6 +487,47 @@ fun on_road(Vec3 at, Vec3 facing, f32 pitch) Mat4 {
   ret mat4_trs(at, yaw * quat_axis_angle(vec3(1, 0, 0), pitch - climb), vec3_splat(1));
 }
 
+// Something heard from a place of its own, as each `[[sound]]` of the
+// layout gives it: a recording's name, where it is, how near it's heard
+// at `volume`.
+compound Heard {
+  str name;
+  Vec3 at;
+  f32 near;
+  f32 volume;
+}
+
+fun heard_of(TomlDoc* doc) Vec<Heard> {
+  Vec<TomlTable> tables = doc.array("sound");
+  defer tables.free();
+  Vec<Heard> out;
+  out.init(tables.len());
+  for t : tables {
+    str name = t.get_str("name");
+    Heard h = Heard{name = substr(name, 0, len(name)), at = vec3(0, 0, 0), near = 4, volume = 1};
+    let at = t.get("at");
+    let near = t.get("near");
+    let volume = t.get("volume");
+    if at.is_some() && vec3_of(at.unwrap(), &h.at) && near.is_some() && volume.is_some() {
+      h.near = near.unwrap().as_num().unwrap_or(4) as f32;
+      h.volume = volume.unwrap().as_num().unwrap_or(1) as f32;
+      out.push(h);
+    }
+  }
+  ret out;
+}
+
+// The recordings `name`_0, `name`_1 and on, as many as were made.
+fun recordings(Audio* au, str name) Vec<Sound> {
+  Vec<Sound> out;
+  out.init(8);
+  Sound s;
+  for recording(au, format("{str}_{num}", name, out.len()), &s) {
+    out.push(s);
+  }
+  ret out;
+}
+
 // Loads the recording `name` scripts/blender/sounds.py made into `au`, as
 // `out`; false where it hasn't been made, or doesn't read.
 fun recording(Audio* au, str name, Sound* out) flag {
@@ -515,18 +587,6 @@ fun load_once(Vec<Model>* models, Vec<str>* paths, str path, flag still) num {
     // A large model that never moves is cut into virtual parts once and
     // kept cooked beside the build, read from there while it's newer than
     // what it came from.
-    if !still {
-      let plain = gltf_load(named);
-      if plain.is_err() {
-        ret -1;
-      }
-      // Drawn a material at a time, not a piece at a time.
-      Model moving = plain.unwrap();
-      _ = moving.merge_parts();
-      models.push(moving);
-      paths.push(path);
-      ret models.len() - 1;
-    }
     str cooked = format("fun-out/cooked/{str}.wwm", path);
     let made = modified_time(file);
     let kept = modified_time(cooked);
@@ -545,7 +605,10 @@ fun load_once(Vec<Model>* models, Vec<str>* paths, str path, flag still) num {
       ret -1;
     }
     Model m = loaded.unwrap();
-    if !m.virtualize() {
+    // What keeps still is cut into virtual parts, people get lighter
+    // versions for further off, and the rest is drawn a material at a
+    // time, not a piece at a time.
+    if !(still ? m.virtualize() : m.lighten()) {
       _ = m.merge_parts();
     } else {
       str folder = dirname(cooked);
@@ -1073,6 +1136,8 @@ pub fun run_valley(ValleyOptions o) ValleyStats {
   Vec<Standing> stands;
   Vec<Standing> parked;
   Vec<Standing> boats;
+  Vec<Heard> heard_there;
+  heard_there.init(0);
   Vec<RoadLane> lanes;
   lines.init(0);
   stands.init(0);
@@ -1083,6 +1148,9 @@ pub fun run_valley(ValleyOptions o) ValleyStats {
   boat_models.init(12);
   defer boat_models.free();
   // What stands in the way of anyone walking: stalls, trees, tables.
+  Clearance* clear = malloc(sizeof(Clearance));
+  *clear = clearance_new(0, 0, 1, 2, 2);
+  flag mapped = false;
   Vec<Vec3> fixed;
   fixed.init(64);
   defer fixed.free();
@@ -1093,6 +1161,7 @@ pub fun run_valley(ValleyOptions o) ValleyStats {
     stands = standing_of(&doc, "stand");
     parked = standing_of(&doc, "parked");
     lanes = lanes_of(&doc);
+    heard_there = heard_of(&doc);
     Vec<TomlTable> moored = doc.array("boat");
     for t : moored {
       Vec3 at = vec3(0, 0, 0);
@@ -1102,10 +1171,36 @@ pub fun run_valley(ValleyOptions o) ValleyStats {
         f32 yaw = turn.is_some() ? turn.unwrap().as_num().unwrap_or(0) as f32 : 0;
         str model = t.get_str("model");
         boat_models.push(substr(model, 0, len(model)));
-        boats.push(Standing{at = at, facing = vec3(0, yaw * (PI as f32) / 180, 0)});
+        boats.push(
+          Standing{
+            at = at,
+            facing = vec3(0, yaw * (PI as f32) / 180, 0),
+            doing = .Nothing,
+            company = -1
+          }
+        );
       }
     }
     moored.free();
+    let room = doc.table("clear");
+    if room.is_some() {
+      TomlTable map = room.unwrap();
+      let corner = map.get("corner");
+      let cell = map.get("cell");
+      if corner.is_some() && cell.is_some() {
+        Vec<TomlValue> xz = corner.unwrap().as_array().unwrap();
+        let read = clearance_load(
+          shipped_file(format("assets/models/valley/{str}", map.get_str("map"))),
+          xz.get(0).as_num().unwrap_or(0) as f32,
+          xz.get(1).as_num().unwrap_or(0) as f32,
+          cell.unwrap().as_num().unwrap_or(1) as f32
+        );
+        if read.is_ok() {
+          *clear = read.unwrap();
+          mapped = true;
+        }
+      }
+    }
     Vec<TomlTable> blocks = doc.array("block");
     for t : blocks {
       Vec3 at = vec3(0, 0, 0);
@@ -1388,6 +1483,15 @@ pub fun run_valley(ValleyOptions o) ValleyStats {
   MeshData bead_data = mesh_sphere(0.07, 8, 10);
   defer bead_data.free();
   MeshId bead = r.upload_mesh(&bead_data).unwrap();
+  // What people have in their hands: a phone, and a paper cup and its lid.
+  MeshData slab_data = mesh_cube(1);
+  defer slab_data.free();
+  MeshId slab = r.upload_mesh(&slab_data).unwrap();
+  MeshId cup = turned(r, [0, 0, 0.028, 0, 0.0385, 0.105, 0, 0.105]);
+  MeshId lid = turned(
+    r,
+    [0.041, 0.1, 0.041, 0.108, 0.037, 0.116, 0, 0.116]
+  );
   // And on the pavements lamps, trees, hydrants, bins, boxes and benches,
   // each with the room it takes.
   for pr : layout.props {
@@ -1484,20 +1588,34 @@ pub fun run_valley(ValleyOptions o) ValleyStats {
   Sound tyre_sound = recorded_or(au, "road", fun() Vec<i16> {
     ret tyre_loop(3);
   });
-  Sound bed;
-  // Recorded, birds and the forest are heard all round; made, the town
-  // hums and birds of the flocks call now and then.
-  flag recorded = recording(au, "birds", &bed);
-  if recorded {
-    _ = au.hold(bed, 0.3, 0, 0, 0, 0);
-    if recording(au, "forest", &bed) {
-      _ = au.hold(bed, 0.18, 0, 0, 0, 0);
+  // Birds sing from the trees, one by one; where none are recorded the
+  // flocks' birds call instead, over a town's hum.
+  Vec<Vec3> perches;
+  perches.init(64);
+  defer perches.free();
+  for pr : layout.props {
+    if contains(pr.model, "/trees/") {
+      perches.push(pr.at + vec3(0, 4.5 * pr.scale, 0));
     }
+  }
+  Singers* singers = malloc(sizeof(Singers));
+  *singers = singers_new(&perches, 3, 11);
+  for kind : [["robin", "0.34", "7"], ["blackbird", "0.4", "9"], ["blackcap", "0.32", "11"]] {
+    Vec<Sound> of_kind = recordings(au, kind[0]);
+    singers.add(&of_kind, parse_dec(kind[1]) as f32, parse_dec(kind[2]) as f32, 5);
+    of_kind.free();
+  }
+  flag recorded = singers.calls.len() > 0;
+  if recorded {
+    // The flocks over the town are crows, and call seldom.
+    Vec<Sound> crows = recordings(au, "crow");
+    calls.push_many(crows.data, crows.len());
+    crows.free();
   } else {
     Vec<i16> made = hum_loop(8);
-    bed = au.load_samples(made.data, made.len(), TONE_RATE);
+    Sound hum = au.load_samples(made.data, made.len(), TONE_RATE);
     made.free();
-    _ = au.hold(bed, 0.12, 0, 0, 0, 0);
+    _ = au.hold(hum, 0.12, 0, 0, 0, 0);
     num v = 0;
     for v < 6 {
       made = birdsong(v as u32);
@@ -1505,6 +1623,31 @@ pub fun run_valley(ValleyOptions o) ValleyStats {
       made.free();
       v += 1;
     }
+  }
+  // What has a place of its own: the market's hum, the fountain, and the
+  // bell in the town hall's tower, which strikes only the hours.
+  Sound bell = Sound{buffer = 0};
+  Vec3 tower = vec3(0, 0, 0);
+  f32 tower_near = 1;
+  for h : heard_there {
+    Sound s;
+    if !recording(au, h.name, &s) {
+      continue;
+    }
+    if equals(h.name, "bell") {
+      bell = s;
+      tower = h.at;
+      tower_near = h.near;
+    } else {
+      num v = au.hold(s, h.volume, h.at.x(), h.at.y(), h.at.z(), h.near);
+      au.falloff(v, 1.6);
+    }
+  }
+  // Rain all round, as hard as it's raining.
+  num rain_voice = -1;
+  Sound rain_sound;
+  if recording(au, "rain", &rain_sound) {
+    rain_voice = au.hold(rain_sound, 0, 0, 0, 0, 0);
   }
   num v = 0;
   for v < 6 {
@@ -1523,7 +1666,7 @@ pub fun run_valley(ValleyOptions o) ValleyStats {
       v += 1;
     }
   }
-  _ = au.hold(wind_sound, recorded ? 0.4 : 0.32, 0, 0, 0, 0);
+  num wind_voice = au.hold(wind_sound, 0, 0, 0, 0, 0);
   // The river heard from a few places along its banks near the bridge.
   for p : course {
     if abs(p.z()) < 60 && ((p.z() as num) % 24 == 0 || abs(p.z()) < 5) {
@@ -1538,6 +1681,10 @@ pub fun run_valley(ValleyOptions o) ValleyStats {
   for car : traffic.cars {
     engines.push(au.hold(engine_sound, 0.5, 0, 0, 0, 4));
     engines.push(au.hold(tyre_sound, 0.35, 0, 0, 0, 4));
+    // Lost sooner than open air alone would, among the houses: two dozen
+    // cars heard from everywhere are a roar.
+    au.falloff(engines.get(engines.len() - 2), 1.8);
+    au.falloff(engines.get(engines.len() - 1), 1.8);
   }
   // Flocks wheeling over the town and over the river and forest, the
   // calls coming from the birds themselves.
@@ -1588,7 +1735,26 @@ pub fun run_valley(ValleyOptions o) ValleyStats {
       n += 1;
     }
   }
+  if mapped {
+    num on = 0;
+    for on < walkers.len() {
+      walkers.get_ptr(on).ground = clear;
+      on += 1;
+    }
+  }
   num walking = walkers.len();
+  // What they do besides, played over how each stands or sits.
+  let acted = takes_load(shipped_file("assets/mocap/cmu"), models.get_ptr(which.get(0)));
+  if acted.is_err() {
+    host.close();
+    stats.frames = NO_WINDOW;
+    stats.error = acted.unwrap_err();
+    ret stats;
+  }
+  Takes* takes = malloc(sizeof(Takes));
+  *takes = acted.unwrap();
+  Vec<Company> companies;
+  companies.init(48);
   for s : stands {
     Vec<Vec3> spot;
     spot.init(1);
@@ -1599,9 +1765,62 @@ pub fun run_valley(ValleyOptions o) ValleyStats {
     if w.matched != nil {
       w.matched.stand_from(((person * 53) % 97) as f32 / 97);
     }
+    w.actor = malloc(sizeof(Actor));
+    *w.actor = actor_new(takes, looks.get_ptr(w.look).model, 91 + person * 13);
+    w.sits = s.doing == .Sit;
+    w.actor.play(s.doing, true);
+    if s.doing == .Phone || s.doing == .Drink {
+      w.grip(looks.get_ptr(w.look).model, s.doing == .Phone ? "l" : "r", 0.35);
+    }
+    if s.company >= 0 {
+      for companies.len() <= s.company {
+        companies.push(company_new(false, 7 + companies.len() * 5));
+      }
+      Company* c = companies.get_ptr(s.company);
+      c.trading = s.doing == .Sell || s.doing == .Buy;
+      c.who.push(walkers.len());
+    }
     walkers.push(w);
     person += 5;
   }
+  // Everyone together is heard talking, from where they are, too low and
+  // too mixed to make out: no two groups the same people, nor in step.
+  Vec<Sound> voices = recordings(au, "talk");
+  if voices.len() > 0 {
+    num g = 0;
+    for g < companies.len() {
+      Company* c = companies.get_ptr(g);
+      if c.who.len() > 1 {
+        Vec3 middle = vec3(0, 1.5, 0);
+        for k : c.who {
+          middle = middle + walkers.get_ptr(k).at.scale(1 / c.who.len() as f32);
+        }
+        num voice = au.hold(
+          voices.get((g * 3) % voices.len()),
+          0.5,
+          middle.x(),
+          middle.y(),
+          middle.z(),
+          1.4
+        );
+        au.falloff(voice, 1.25);
+        au.seek(voice, ((g * 37) % 90) as f32 / 10);
+        au.move(
+          voice,
+          middle.x(),
+          middle.y(),
+          middle.z(),
+          0,
+          0,
+          0,
+          0.5,
+          0.95 + ((g * 29) % 10) as f32 * 0.01
+        );
+      }
+      g += 1;
+    }
+  }
+  voices.free();
   // The sun turned to set just off the far end of the street, along +x,
   // so it rakes down it and shines through its haze; the same as turning
   // the valley.
@@ -1710,6 +1929,17 @@ pub fun run_valley(ValleyOptions o) ValleyStats {
     }
     ret false;
   };
+  f32* raining = malloc(sizeof(f32));
+  defer free(raining);
+  *raining = o.rain;
+  // The last hour struck and strokes yet to come, seconds to the next.
+  num* struck = malloc(2 * sizeof(num));
+  defer free(struck);
+  struck[0] = floor_f32(o.hour) as num;
+  struck[1] = 0;
+  f32* next_stroke = malloc(sizeof(f32));
+  defer free(next_stroke);
+  *next_stroke = 0;
   // The lists refilled every step are reached by reference: a copy grown
   // in here would leave the function's own pointing at what it outgrew.
   let on_step = fun[&avoid, &in_road, &viewers, &trout](f32 dt) {
@@ -1733,6 +1963,11 @@ pub fun run_valley(ValleyOptions o) ValleyStats {
       }
     }
     ProfZone walking_on = prof_zone("walkers");
+    num together = 0;
+    for together < companies.len() {
+      companies.get_ptr(together).step(dt, walkers.data);
+      together += 1;
+    }
     // Each minds only itself and where the others were, so they're moved on
     // several threads at once.
     Vec3 heard = *heard_at;
@@ -1848,7 +2083,40 @@ pub fun run_valley(ValleyOptions o) ValleyStats {
           12
         );
       }
-      *next_call = 1.2 + ((*chance / 13) % 100) as f32 * 0.05;
+      *next_call = recorded ? 9 + ((*chance / 13) % 100) as f32 * 0.2 : 1.2 +
+        ((*chance / 13) % 100) as f32 * 0.05;
+    }
+    f32 dark = clamp((abs(lit[0] - 13) - 6.5) * 0.8, 0, 1);
+    singers.step(au, dt, *heard_at, max(dark, clamp(*raining * 1.6, 0, 1)));
+    au.move(rain_voice, 0, 0, 0, 0, 0, 0, clamp(*raining, 0, 1) * 0.8, 1);
+    // Wind is heard up where nothing breaks it, rushing past in the
+    // clouds; down in the streets, only now and then a light breeze.
+    f32 up_there = clamp((heard_at.y() - 20) / 500, 0, 1);
+    f32 breeze = max(sin_f32(*clock * 0.31) * sin_f32(*clock * 0.117 + 2), 0);
+    au.move(
+      wind_voice,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      sqrt_f32(up_there) * 0.55 + breeze * breeze * 0.07 * (1 - up_there),
+      0.92 + up_there * 0.2
+    );
+    // The hour struck as it comes round, a stroke each two seconds or so.
+    num hour_now = floor_f32(lit[0]) as num;
+    if hour_now != struck[0] {
+      // Not where the clock was only set to another hour.
+      struck[1] = lit[0] - (hour_now as f32) < 0.03 ? (hour_now + 11) % 12 + 1 : 0;
+      *next_stroke = 0;
+      struck[0] = hour_now;
+    }
+    *next_stroke -= dt;
+    if struck[1] > 0 && *next_stroke <= 0 {
+      au.play_at(bell, 0.8, 1, tower.x(), tower.y(), tower.z(), tower_near);
+      struck[1] -= 1;
+      *next_stroke = 2.3;
     }
   };
   // Frames drawn so far, for a run seen from several places.
@@ -1938,6 +2206,7 @@ pub fun run_valley(ValleyOptions o) ValleyStats {
         f32 hour = p.hour > 0 ? p.hour : o.hour;
         f32 cover = p.clouds > 0 ? p.clouds : o.clouds;
         falling = max(p.rain, o.rain);
+        *raining = falling;
         wet = max(p.wet, max(o.wet, o.rain));
         if hour != lit[0] {
           r.light(sun_at(hour).scale(-1), vec3(3.6, 3.4, 3.1));
@@ -2041,6 +2310,25 @@ pub fun run_valley(ValleyOptions o) ValleyStats {
     }
     for w : walkers {
       w.draw(looks.data, r);
+      if w.actor == nil || w.away > HELD_WITHIN {
+        continue;
+      }
+      if w.actor.doing == .Phone {
+        // Along the cheek, aslant in the hand.
+        Mat4 hand = w.held(looks.get_ptr(w.look).model, "l") *
+          mat4_trs(
+          vec3(0.01, 0.01, 0.012),
+          quat_axis_angle(vec3(0, 0, 1), -0.6),
+          vec3(0.072, 0.15, 0.009)
+        );
+        r.draw_surface(slab, hand, vec3(0.012, 0.012, 0.014), 0, 0.18);
+      } elif w.actor.doing == .Drink {
+        Mat4 hand = w.held(looks.get_ptr(w.look).model, "r") * mat4_translation(
+          vec3(0, -0.045, 0.034)
+        );
+        r.draw_surface(cup, hand, vec3(0.62, 0.55, 0.45), 0, 0.75);
+        r.draw_surface(lid, hand, vec3(0.03, 0.027, 0.025), 0, 0.4);
+      }
     }
     for f : flocks {
       f.draw(r, bird_body_id, bird_wing_id, vec3(0.05, 0.05, 0.055));
@@ -2154,6 +2442,12 @@ pub fun run_valley(ValleyOptions o) ValleyStats {
     l.points.free();
     l.crosses.free();
   }
+  singers.free();
+  free(singers);
+  for h : heard_there {
+    free(h.name);
+  }
+  heard_there.free();
   au.close();
   for f : flocks {
     f.free();
@@ -2167,6 +2461,14 @@ pub fun run_valley(ValleyOptions o) ValleyStats {
     rt.free();
   }
   motion.free();
+  takes.free();
+  free(takes);
+  for c : companies {
+    c.free();
+  }
+  companies.free();
+  clear.free();
+  free(clear);
   for id : ids {
     r.unload_model(id);
   }
@@ -2174,6 +2476,9 @@ pub fun run_valley(ValleyOptions o) ValleyStats {
     r.unload_mesh(river);
   }
   r.unload_mesh(bead);
+  r.unload_mesh(slab);
+  r.unload_mesh(cup);
+  r.unload_mesh(lid);
   for m : models {
     m.free();
   }

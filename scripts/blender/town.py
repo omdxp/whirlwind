@@ -17,6 +17,7 @@ import sys
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import common
+import clearing
 import houses
 import polyhaven
 import streets
@@ -575,6 +576,31 @@ class Builder:
         # Doorways, as points props keep clear of.
         self.doors = []
 
+    def company(self):
+        """A new company of people, those standing or sitting together."""
+        self.companies += 1
+        return self.companies - 1
+
+    def stand(self, p, d, does="wait", company=-1):
+        """Someone at `p` facing `d`, doing `does` by themselves or with
+        the others of `company`."""
+        self.standing.append((p, d, does, company))
+
+    def seats(self, p, yaw, places, rng, chance=1.0):
+        """People sitting at a bench or table standing at `p` turned `yaw`
+        degrees: `places` are its seats, each across and ahead of where it
+        stands and which way it faces, in degrees off ahead, together when
+        there are two."""
+        if rng.random() > chance:
+            return
+        taken = places if len(places) == 1 or rng.random() < 0.7 else [rng.choice(places)]
+        a = math.radians(yaw)
+        group = self.company()
+        for (x, ahead, off) in taken:
+            at = (p[0] + x * math.cos(a) + ahead * math.sin(a), p[1] + x * math.sin(a) - ahead * math.cos(a))
+            f = a + math.radians(off)
+            self.stand(at, (math.sin(f), -math.cos(f)), "sit", group)
+
     def prop(self, model, p, yaw, scale=1.0, lift=None):
         """Stands `model` at (x, y), turned `yaw` degrees, on the street or
         `lift` over it."""
@@ -944,6 +970,22 @@ def boat(b, long, paint, inside):
         box(b, (-long * 0.36 - 0.5, side * beam * 0.4 - 0.07, 0.225), (-long * 0.36, side * beam * 0.4 + 0.07, 0.25), inside, 0.5)
 
 
+# Where the seats of what people sit at are, across and ahead of where it
+# stands, and whether each faces ahead.
+BENCH_SEATS = [(-0.72, 0.0, 0.0), (-1.5, 0.0, 0.0)]
+TABLE_SEATS = [(0.05, 0.61, 193.9), (-0.08, -0.56, 15.4)]
+
+
+def gather(t, at, n, rng):
+    """`n` people stood round `at` talking."""
+    turn = rng.uniform(0, math.tau)
+    group = t.company()
+    out = {2: 0.52, 3: 0.66, 4: 0.82}[n]
+    for k in range(n):
+        a = turn + math.tau * k / n + rng.uniform(-0.18, 0.18)
+        t.stand((at[0] + math.cos(a) * out, at[1] + math.sin(a) * out), (-math.cos(a), -math.sin(a)), "talk", group)
+
+
 def promenade(t, m, rng):
     """Lamps, benches facing the water, plane trees and planters along the
     quay, a coffee cart and tables by it."""
@@ -965,6 +1007,7 @@ def promenade(t, m, rng):
                 p, yaw = on(s, 1.7)
                 # Its back to the street, facing the river.
                 t.prop(BENCH_MODEL, p, yaw + 180.0)
+                t.seats(p, yaw + 180.0, BENCH_SEATS, rng, 0.6)
             if what == 2:
                 p, yaw = on(s, 4.6)
                 t.prop("assets/models/valley/trees/street_%s.glb" % rng.choice("ab"), p, rng.uniform(0, 360), rng.uniform(1.0, 1.25))
@@ -976,7 +1019,17 @@ def promenade(t, m, rng):
         t.prop(model, p, d + yaw)
         for k in range(3):
             q, d2 = on(line.nearest((river_middle(y) - QUAY, y))[1] + 3.2 + k * 2.6, 3.6 + 0.5 * (k % 2))
-            t.prop("outdoor_table_chair_set_01", q, rng.uniform(0, 360))
+            turn = rng.uniform(0, 360)
+            t.prop("outdoor_table_chair_set_01", q, turn)
+            t.seats(q, turn, TABLE_SEATS, rng, 0.7)
+    # Some stop to talk, some to watch the river from the rail.
+    for y, n in ((22.0, 2), (-20.0, 3), (47.0, 2), (-52.0, 2), (66.0, 3)):
+        gather(t, on(line.nearest((river_middle(y) - QUAY, y))[1], 5.4)[0], n, rng)
+    for y, does in ((15.5, "wait"), (25.0, "phone"), (-15.0, "wait"), (-29.0, "drink"), (52.0, "wait"), (-44.0, "phone")):
+        s1 = line.nearest((river_middle(y) - QUAY, y))[1]
+        q, _ = on(s1, 0.75)
+        w, _ = on(s1, 0.0)
+        t.stand(q, (w[0] - q[0], w[1] - q[1]), does)
     for y in (12.0, -12.0, 58.0, -58.0):
         q, d = on(line.nearest((river_middle(y) - QUAY, y))[1], 5.6)
         t.prop("planter_box_01", q, d)
@@ -1003,9 +1056,15 @@ def market(t, m, rng):
             t.blocks.append(((x + 1.3, y + (-0.8 if up else 0.8)), 1.55))
             # Someone selling behind it, shoppers before it.
             f = 1.0 if up else -1.0
-            t.stand((x + rng.uniform(0.8, 1.8), y - f * 1.35), (0.0, f))
-            if rng.random() < 0.62:
-                t.stand((x + rng.uniform(0.3, 2.3), y + f * 0.85), (rng.uniform(-0.3, 0.3), -f))
+            shop = t.company()
+            at = x + rng.uniform(1.0, 1.6)
+            t.stand((at, y - f * 1.35), (0.0, f), "sell", shop)
+            if rng.random() < 0.7:
+                t.stand((at + rng.uniform(-0.25, 0.25), y + f * 0.8), (rng.uniform(-0.1, 0.1), -f), "buy", shop)
+                if rng.random() < 0.45:
+                    # The next in line, off to a side.
+                    aside = rng.choice([-0.75, 0.75])
+                    t.stand((at + aside, y + f * 1.45), (-aside * 0.5, -f), "buy", shop)
             if rng.random() < 0.5:
                 t.prop(rng.choice(["wooden_crate_01", "wooden_crate_02", "plastic_crate_01", "wicker_basket_01"]),
                        (x + 2.95, y - f * rng.uniform(0.2, 1.2)), rng.uniform(0, 360))
@@ -1036,7 +1095,9 @@ def market(t, m, rng):
         if 46.5 < x < 50:
             continue
         for dy in (0.0, 2.3):
-            t.prop("outdoor_table_chair_set_01", (x + (0.6 if dy else 0.0), 40.4 + dy), rng.uniform(0, 360))
+            turn = rng.uniform(0, 360)
+            t.prop("outdoor_table_chair_set_01", (x + (0.6 if dy else 0.0), 40.4 + dy), turn)
+            t.seats((x + (0.6 if dy else 0.0), 40.4 + dy), turn, TABLE_SEATS, rng, 0.55)
             t.blocks.append(((x + (0.6 if dy else 0.0), 40.4 + dy), 0.9))
     for x in (35.2, 47.0, 60.0):
         t.prop("standing_chalkboard_01", (x, 43.8), rng.uniform(-25, 25) + 180)
@@ -1049,19 +1110,18 @@ def market(t, m, rng):
         t.blocks.append(((x, y), 0.4))
     for x, y, yaw in ((46.6, 25.0, 60), (46.6, 31.0, 120), (57.4, 25.0, -60), (57.4, 31.0, -120)):
         t.prop(BENCH_MODEL, (x, y), yaw)
-        t.blocks.append(((x, y), 0.9))
+        t.seats((x, y), yaw, BENCH_SEATS, rng, 0.85)
     for x, y, what in ((66.0, 15.5, "wine_barrel_01"), (66.9, 15.1, "wine_barrel_01"), (66.4, 16.2, "wine_barrel_01"), (31.8, 16.6, "hand_truck"),
                        (65.8, 18.6, "wooden_crate_01"), (48.9, 12.4, "wooden_crate_02"), (72.2, 36.5, "planter_box_01"),
                        (72.4, 22.0, "planter_box_01"), (72.4, 18.0, "planter_box_01"), (32.4, 38.0, "potted_plant_01")):
         t.prop(what, (x, y), rng.uniform(0, 360))
         t.blocks.append(((x, y), 0.6))
-    # People talking in twos and threes.
-    for x, y in ((41.0, 30.0), (63.0, 28.0), (55.5, 34.3), (68.0, 20.8)):
-        n = rng.choice([2, 2, 3])
-        turn = rng.uniform(0, math.tau)
-        for k in range(n):
-            a = turn + math.tau * k / n
-            t.stand((x + math.cos(a) * 0.6, y + math.sin(a) * 0.6), (-math.cos(a), -math.sin(a)))
+    # People talking in twos, threes and fours, and a few by themselves.
+    for x, y, n in ((41.0, 30.0, 3), (63.0, 29.4, 2), (54.6, 34.6, 4), (68.2, 20.6, 3), (36.5, 32.5, 2), (70.5, 31.5, 2), (48.6, 20.4, 2)):
+        gather(t, (x, y), n, rng)
+    for x, y, does in ((39.0, 25.2, "phone"), (49.2, 37.6, "wait"), (71.4, 27.0, "phone"), (32.8, 24.0, "wait"), (57.2, 20.6, "drink")):
+        a = rng.uniform(0, math.tau)
+        t.stand((x, y), (math.cos(a), math.sin(a)), does)
     # Strings of bulbs from lamp to lamp over the stalls.
     posts = [(33.0, 10.6), (47.6, 14.0), (64.6, 10.6), (33.0, 21.6), (47.9, 21.6), (64.6, 21.6)]
     for x, y in ((33.0, 10.6), (64.6, 10.6), (33.0, 21.6), (47.9, 21.6), (64.6, 21.6)):
@@ -1447,7 +1507,7 @@ def main():
     joints = streets.Junctions(town.streets)
     t = Builder(town)
     t.parked, t.boats, t.pits, t.zebras, t.blocks, t.standing, t.trees = [], [], [], [], [], [], []
-    t.stand = lambda p, d: t.standing.append((p, d))
+    t.companies = 0
     by = {s.name: s for s in town.streets}
     ground = MeshBuilder()
     m["verge"] = m["asphalt"]
@@ -1457,6 +1517,10 @@ def main():
     frame = stands((29.8, 10.5), (0.0, 1.0), KERB)
     wide, deep = houses.town_hall(houses.Moved(t.houses, frame), random.Random(3))
     t.ground.take(frame, 0.0, wide, 0.0, deep)
+    # What's heard from where: the bell in the hall's tower, the market
+    # and the water in the statue's basin.
+    bell = frame @ Vector((wide / 2, 2.5, 21.0))
+    t.sounds = [("bell", tuple(bell), 16.0, 0.8), ("market", (49.0, 17.0, 1.6), 9.0, 0.34), ("fountain", (52.0, 28.0, 0.8), 2.2, 0.5)]
     x = 30.5
     while x < 72.0:
         own = random.Random(rng.random())
@@ -1502,12 +1566,54 @@ def main():
         for o in pieces.values():
             bpy.data.objects.remove(o)
     common.export(os.path.join(out_dir, "town.glb"), [("glass", "window"), ("shop_window", "window")], built + t.place.objects)
-    write(t, out_dir, rng, lanes(t, joints), walks(t, rng), kinds)
+    clear = cleared(t, [o for o in built if not o.name.startswith("street")] + t.place.objects)
+    clear.save(os.path.join(out_dir, "clear.png"))
+    routes = []
+    for line, crosses, long in walks(t, rng):
+        moved = clear.route(line)
+        if moved is None:
+            print("NO WAY round a line near", [round(v) for v in line[0]])
+            continue
+        # The points a road's crossed from are the ones nearest where they
+        # were.
+        kept = [min(range(len(moved)), key=lambda i: math.dist(moved[i], line[c])) for c in crosses]
+        routes.append((moved, kept, long))
+    write(t, out_dir, rng, lanes(t, joints), routes, kinds, clear)
     print("TOWN", len(t.place.objects), "pieces", len(t.props), "props", len(t.standing), "standing", len(t.parked), "parked",
           len(t.ground.taken), "lots")
 
 
-def write(t, out_dir, rng, roads, routes, kinds):
+# How much room the things placed about the streets take, by a word in
+# their model's name.
+ROOM = [("street_lamp", 0.3), ("fire_hydrant", 0.3), ("street_a", 0.5), ("street_b", 0.5), ("trash_can", 0.5), ("utility_box", 0.55)]
+
+
+def cleared(t, objects):
+    """Where people have room to walk: on the paving, clear of all that's
+    built and placed on it."""
+    ground = clearing.Clearing((-240.0, 110.0, -106.0, 106.0))
+    floor = ground.spread(lambda p: street_height(*p) + KERB)
+    ground.solid |= ground.spread(t.town.paved) > 0.05
+    for lot in t.ground.taken:
+        ground.slab(*lot)
+    ground.build(clearing.corners(objects), floor)
+    for at, radius in t.blocks:
+        ground.round(at, radius)
+    for model, at, yaw, scale in t.props:
+        if BENCH in model:
+            # It stands off to a side of its own origin.
+            for x in (-0.45, -1.15, -1.85):
+                a = math.radians(yaw)
+                ground.round((at[0] + x * math.cos(a), -at[2] + x * math.sin(a)), 0.42)
+            continue
+        for word, room in ROOM:
+            if word in model:
+                ground.round((at[0], -at[2]), room)
+    ground.measure()
+    return ground
+
+
+def write(t, out_dir, rng, roads, routes, kinds, clear):
     lines = ["# Where `ww valley` places what scripts/blender/town.py made.", ""]
     for model, at, yaw, scale in t.props:
         lines += ["[[prop]]", 'model = "%s"' % model, "at = [%s, %s, %s]" % at, "turn = [0.0, %s, 0.0]" % round(yaw, 2),
@@ -1528,10 +1634,13 @@ def write(t, out_dir, rng, roads, routes, kinds):
         if long > 20 and len(pts) >= 4:
             lines += ["[[walk]]", "length = %s" % round(long, 1), "crosses = [%s]" % ", ".join(str(c) for c in crosses),
                       "points = [%s]" % ", ".join("[%s, %s, %s]" % engine((p[0], p[1], walk_height(t, p))) for p in pts), ""]
-    for (p, d) in t.standing:
+    for (p, d, does, company) in t.standing:
         n = math.hypot(*d)
         lines += ["[[stand]]", "at = [%s, %s, %s]" % engine((p[0], p[1], walk_height(t, p))),
-                  "facing = [%s, %s, %s]" % engine((d[0] / n, d[1] / n, 0.0)), ""]
+                  "facing = [%s, %s, %s]" % engine((d[0] / n, d[1] / n, 0.0)), 'does = "%s"' % does, "company = %d" % company, ""]
+    for name, at, near, volume in t.sounds:
+        lines += ["[[sound]]", 'name = "%s"' % name, "at = [%s, %s, %s]" % engine(at), "near = %s" % near, "volume = %s" % volume, ""]
+    lines += ["[clear]", 'map = "clear.png"', "corner = [%s, %s]" % clear.corner(), "cell = %s" % clearing.CELL, ""]
     for (p, r) in t.blocks:
         lines += ["[[block]]", "at = [%s, %s, %s]" % engine((p[0], p[1], 0.0)), "radius = %s" % r, ""]
     open(os.path.join(out_dir, "town.toml"), "w", newline="\n").write("\n".join(lines))
