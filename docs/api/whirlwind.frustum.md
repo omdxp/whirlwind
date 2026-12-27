@@ -32,3 +32,36 @@ pub fun frustum_of(Mat4 view_proj) Frustum
 ```
 
 The frustum `view_proj` sees.
+
+## SphereBox
+
+```fun
+pub compound SphereBox {
+  Vec3 lo;
+  Vec3 hi;
+  flag any;
+}
+```
+
+The box round a set of spheres, grown by one at a time, and the sphere
+round that box: what holds a thing made of parts, each held by its own.
+
+### SphereBox.hold
+
+```fun
+pub hold(Vec3 center, f32 radius)
+```
+
+Takes in the sphere at `center` of `radius`.
+
+### SphereBox.center
+
+```fun
+pub center() Vec3
+```
+
+### SphereBox.radius
+
+```fun
+pub radius() f32
+```

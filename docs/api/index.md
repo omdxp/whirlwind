@@ -82,6 +82,7 @@
 - [whirlwind.jpeg](whirlwind.jpeg.md): JPEG files: reading them into RGBA pixels.
 - [whirlwind.keys](whirlwind.keys.md): Keys and mouse buttons, numbered as GLFW numbers them.
 - [whirlwind.lagcomp](whirlwind.lagcomp.md): Lag compensation: judging what a player hit by what that player saw.
+- [whirlwind.lettering](whirlwind.lettering.md): Letters as shapes: a font's outlines filled in with triangles, flat as text is, for words standing in a world, where light meets them as it does everything else.
 - [whirlwind.level](whirlwind.level.md): A scene's boxes in a physics world: each a body, still or one that can be shoved, kept with what it takes to draw it, and room to read where each is every frame.
 - [whirlwind.logs](whirlwind.logs.md): The engine's log: structured records through `std.log`, each a message and fields, with the time, named for what logs them, and written out at once, so a dedicated server's log read while it runs is up to date.
 - [whirlwind.mannequin](whirlwind.mannequin.md): A plain body built over any skeleton, for motion with no character of its own, such as a motion capture: a tapered limb along each bone, its thickness from what the bone's joint is called, a head where the neck ends, and each part bound wholly to the joint it hangs from, so the skeleton's poses move it as a skinned model.
