@@ -375,11 +375,14 @@ pub compound GpuMaterial {
 
 // A model's part drawn through virtualized geometry: its virtual mesh,
 // as `VirtualId` numbers it, the pages it streams from, its own copy of
-// the model's, and its material, or -1.
+// the model's, and its material, or -1; and a draw of it ready but for
+// where it goes, with the frame it was made ready in.
 compound GpuVirtualPart {
   num mesh;
   VirtualPages* pages;
   num material;
+  VirtualDraw* ready;
+  num ready_in;
 }
 
 // A model on the GPU: its meshes, the images its materials read, its
@@ -732,6 +735,8 @@ pub compound Render3D {
   // this frame, and what `VirtualId` handles index, nil once unloaded.
   GpuVirtualGeometry* virtual_geometry;
   Vec<VirtualDraw> virtual_draws;
+  // Frames whose draws have been queued so far.
+  num queued_frames;
   Vec<GpuVirtualMesh*> virtual_meshes;
   // Virtual meshes' textures, and the material set reading them.
   VirtualTextures* virtual_textures;
@@ -1255,8 +1260,10 @@ fun cutoff_of(f32 packed) f32 {
 // textures. A draw with no material leaves both all 0.
 fun trace_surface(InstanceData* data, f32[4] textures, f32[4] mean, f32[4] glow_mean) TraceSurface {
   flag textured = mean[0] > 0 || mean[1] > 0 || mean[2] > 0 || mean[3] > 0;
-  // Flowing water's emission holds its width and speed, not light.
-  flag flowing = textures[3] == Look.Water.shader();
+  // Flowing water's emission holds its width and speed, not light,
+  // and ground's its second surface's tint.
+  flag flowing = textures[3] == Look.Water.shader() || textures[3] == Look.Ground.shader() ||
+    textures[3] == Look.Crag.shader();
   ret TraceSurface{
     color = [data.base[0], data.base[1], data.base[2], data.params[0]],
     emissive = [
@@ -1471,6 +1478,7 @@ pub fun render3d_new(VkContext* c) Result<Render3D*, str> {
   r.models.init(4);
   r.lights.init(16);
   r.virtual_draws.init(16);
+  r.queued_frames = 0;
   r.virtual_meshes.init(4);
   r.focal = 1;
   r.anchors = cascade_anchors();
@@ -2364,9 +2372,18 @@ impl Render3D {
         ret .Err(up.unwrap_err());
       }
       g.virtuals.push(
-        GpuVirtualPart{mesh = up.unwrap().id as num, pages = pages, material = v.material}
+        GpuVirtualPart{
+          mesh = up.unwrap().id as num,
+          pages = pages,
+          material = v.material,
+          ready = malloc(sizeof(VirtualDraw)),
+          ready_in = -1,
+        }
       );
       self.layer_material(g, v.material);
+      if v.material >= 0 && m.materials.get(v.material).look.layered() {
+        self.layer_material(g, m.materials.get(v.material).look_params[0] as num);
+      }
     }
     ret .Ok(g);
   }
@@ -2438,6 +2455,7 @@ impl Render3D {
       self.unload_virtual(VirtualId{id = v.mesh as u32});
       v.pages.free();
       free(v.pages);
+      free(v.ready);
     }
     VkContext* c = self.ctx;
     Render3D* me = self;
@@ -3008,6 +3026,7 @@ impl Render3D {
     self.bent_count = 0;
     self.draws.clear();
     self.virtual_draws.clear();
+    self.queued_frames += 1;
     self.virtual_geometry.begin_frame();
     self.instance_count = 0;
     self.lights.clear();
@@ -3626,17 +3645,17 @@ impl Render3D {
     d.data.emissive = [0, 0, 0, 0];
     d.data.params = [0, 0.6, 1, 0];
     d.data.look = [-1, 0, 0, 0];
-    self.queue_virtual(d, model);
+    self.queue_virtual(&d, model);
   }
 
   // Queues `d`, a copy of its virtual mesh placed by `model`.
-  queue_virtual(VirtualDraw d, Mat4 model) {
-    GpuVirtualMesh* mesh = d.mesh;
+  queue_virtual(VirtualDraw* draw, Mat4 model) {
+    self.virtual_draws.push(*draw);
+    VirtualDraw* d = self.virtual_draws.get_ptr(self.virtual_draws.len() - 1);
     model.store(&d.data.model[0]);
-    d.center = model.transform_point(mesh.center);
+    d.center = model.transform_point(d.mesh.center);
     d.scale = model.max_scale();
-    d.radius = mesh.radius * d.scale;
-    self.virtual_draws.push(d);
+    d.radius = d.mesh.radius * d.scale;
   }
 
   // The buffers the virtual geometry's culling passes write and the world
@@ -3816,7 +3835,7 @@ impl Render3D {
   draw_gpu_model(GpuModel* g, Mat4 world) {
     // One wholly out of view and far off goes at once, as `queue` would
     // leave each of its parts out: a forest is thousands of them.
-    if g.virtuals.len() == 0 && self.accel != nil {
+    if self.accel != nil {
       Vec3 middle = world.transform_point(g.middle);
       f32 radius = g.radius * world.max_scale();
       f32 away = (middle - vec3(self.block.eye[0], self.block.eye[1], self.block.eye[2])).length();
@@ -3835,27 +3854,48 @@ impl Render3D {
         self.queue(self.part_draw(g, part), mesh, placed);
       }
     }
-    // Virtual parts are already placed in the model, and read their
-    // material's layer of virtual meshes' textures.
-    for v : g.virtuals {
-      MeshDraw looks = self.part_draw(
-        g,
-        ModelPart{mesh = 0, material = v.material, world = mat4_identity()}
-      );
-      VirtualDraw d = VirtualDraw{
-        mesh = self.virtual_meshes.get(v.mesh),
-        textures = looks.textures,
-        mean = looks.mean,
-        glow_mean = looks.glow_mean,
-        data = looks.data
-      };
-      num layer = v.material >= 0 ? g.materials.get(v.material).layer : -1;
-      f32 detail = v.material >= 0 ? g.materials.get(v.material).detail : 1;
-      // A virtual copy's look holds its textures' layer and how much
-      // finer than plain its clusters are kept.
-      d.data.look = [layer as f32, detail, 0, 0];
-      self.queue_virtual(d, world);
+    num v = 0;
+    for v < g.virtuals.len() {
+      GpuVirtualPart* part = g.virtuals.get_ptr(v);
+      // Every copy this frame shares what its material comes to.
+      if part.ready_in != self.queued_frames {
+        *part.ready = self.virtual_part_draw(g, part);
+        part.ready_in = self.queued_frames;
+      }
+      self.queue_virtual(part.ready, world);
+      v += 1;
     }
+  }
+
+  // A draw of virtual part `v` of model `g`, but for where it goes: such
+  // parts are already placed in the model, and read their material's layer
+  // of virtual meshes' textures.
+  virtual_part_draw(GpuModel* g, GpuVirtualPart* v) VirtualDraw {
+    MeshDraw looks = self.part_draw(
+      g,
+      ModelPart{mesh = 0, material = v.material, world = mat4_identity()}
+    );
+    VirtualDraw d = VirtualDraw{
+      mesh = self.virtual_meshes.get(v.mesh),
+      textures = looks.textures,
+      mean = looks.mean,
+      glow_mean = looks.glow_mean,
+      data = looks.data
+    };
+    num layer = v.material >= 0 ? g.materials.get(v.material).layer : -1;
+    f32 detail = v.material >= 0 ? g.materials.get(v.material).detail : 1;
+    // A virtual copy's look holds its textures' layer and how much finer
+    // than plain its clusters are kept.
+    d.data.look = [layer as f32, detail, 0, 0];
+    if v.material >= 0 &&
+      (d.data.emissive[3] == Look.Ground.shader() || d.data.emissive[3] == Look.Crag.shader()) {
+      // Ground's second surface: its layer and roughness in the look, and
+      // its tint where a glow would be.
+      GpuMaterial over = g.materials.get(max(g.materials.get(v.material).look[0], 0) as num);
+      d.data.look = [layer as f32, detail, over.layer as f32, over.params[1]];
+      d.data.emissive = [over.base[0], over.base[1], over.base[2], d.data.emissive[3]];
+    }
+    ret d;
   }
 
   // Queues model `g` posed by `count` skinning matrices and blended by

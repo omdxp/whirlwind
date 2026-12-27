@@ -39,7 +39,12 @@ pub const num VIRTUAL_TRIANGLES = 65536;
 // before scattering, in metres, for red, green and blue; hair, its
 // highlights' tilt toward the root in radians and its roughness along the
 // strand; or an eye, its iris's and pupil's radii in texture coordinates
-// from the middle and how deep the iris sits behind the cornea.
+// from the middle and how deep the iris sits behind the cornea; a window,
+// the size of the rooms behind it; or ground, two surfaces laid over the
+// world by where it lies and mixed as its texture coordinates say, the
+// index of the material that's its second; or a crag, a mountain painted
+// whole with the relief of rock laid over it, the index of the material
+// that has the rock.
 // Shaders tell them apart by their number, in this order.
 pub enum Look {
   Plain,
@@ -50,6 +55,16 @@ pub enum Look {
   Hair,
   Eye,
   Window,
+  Ground,
+  Crag,
+}
+
+impl Look {
+  // Whether it's laid over the world from two materials, its own and the
+  // one its first parameter numbers.
+  pub layered() flag {
+    ret *self == .Ground || *self == .Crag;
+  }
 }
 
 impl Look {
@@ -61,7 +76,7 @@ impl Look {
 
 // The look shaders know by `n`, or plain for a number none has.
 pub fun look_from(num n) Look {
-  for look : [Look.Sea, Look.Water, Look.Cloth, Look.Skin, Look.Hair, Look.Eye, Look.Window] {
+  for look : [Look.Sea, Look.Water, Look.Cloth, Look.Skin, Look.Hair, Look.Eye, Look.Window, Look.Ground, Look.Crag] {
     if look as num == n {
       ret look;
     }
@@ -383,14 +398,15 @@ impl Model {
   }
 
   // Whether material `material` (-1 for none) can be drawn through
-  // virtualized geometry: plainly metallic-roughness with no emission
+  // virtualized geometry: ground, crags or plainly metallic-roughness, no emission
   // texture and nothing cut by alpha, as virtual meshes' textures hold them.
   virtual_material(num material) flag {
     if material < 0 {
       ret true;
     }
     ModelMaterial mat = self.materials.get(material);
-    ret mat.look == .Plain && mat.emissive_texture < 0 && mat.alpha_cutoff <= 0;
+    ret (mat.look == .Plain || mat.look.layered()) && mat.emissive_texture < 0 &&
+      mat.alpha_cutoff <= 0;
   }
 
   // Merges its parts into one a material, each part's mesh placed as the

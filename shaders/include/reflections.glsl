@@ -33,6 +33,9 @@ vec3 ggx_visible_half(vec3 n, vec3 v, float rough, vec2 u) {
   return normalize(t * h.x + b * h.y + n * h.z);
 }
 
+// Metres ground's surfaces repeat over.
+const float GROUND_TILE = 3.0;
+
 // Whether what the last ray traced met moved since last frame.
 bool traced_moved = false;
 
@@ -79,6 +82,12 @@ bool traced_hit(vec3 origin, vec3 dir, out TracedSurface hit, out vec3 p, out ve
     nrm = -nrm;
   }
   p = origin + dir * dist;
+  // Ground is laid over the world by where it lies, not by its texture
+  // coordinates, which hold how its two surfaces mix.
+  if (abs(hit.material.w - 8.0) < 0.5) {
+    uv = p.xz / GROUND_TILE;
+    texels = 1.0 / GROUND_TILE;
+  }
   return true;
 }
 

@@ -384,6 +384,8 @@ pub compound Render3D {
   // this frame, and what `VirtualId` handles index, nil once unloaded.
   GpuVirtualGeometry* virtual_geometry;
   Vec<VirtualDraw> virtual_draws;
+  // Frames whose draws have been queued so far.
+  num queued_frames;
   Vec<GpuVirtualMesh*> virtual_meshes;
   // Virtual meshes' textures, and the material set reading them.
   VirtualTextures* virtual_textures;

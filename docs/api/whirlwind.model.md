@@ -32,6 +32,8 @@ pub enum Look {
   Hair,
   Eye,
   Window,
+  Ground,
+  Crag,
 }
 ```
 
@@ -41,8 +43,22 @@ sheen's linear color and roughness; skin, how far light travels in it
 before scattering, in metres, for red, green and blue; hair, its
 highlights' tilt toward the root in radians and its roughness along the
 strand; or an eye, its iris's and pupil's radii in texture coordinates
-from the middle and how deep the iris sits behind the cornea.
+from the middle and how deep the iris sits behind the cornea; a window,
+the size of the rooms behind it; or ground, two surfaces laid over the
+world by where it lies and mixed as its texture coordinates say, the
+index of the material that's its second; or a crag, a mountain painted
+whole with the relief of rock laid over it, the index of the material
+that has the rock.
 Shaders tell them apart by their number, in this order.
+
+### Look.layered
+
+```fun
+pub layered() flag
+```
+
+Whether it's laid over the world from two materials, its own and the
+one its first parameter numbers.
 
 ### Look.shader
 

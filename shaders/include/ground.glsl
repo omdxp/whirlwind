@@ -1,0 +1,140 @@
+// Ground: two surfaces, each laid flat over the world by where it lies and
+// not by texture coordinates, which say instead how the two mix: u how much
+// of the second there is, 0 to 1, and v how dry it lies, 1 parched, 0 lush
+// and down to -1 soaked. Which of the two shows at a point goes by their
+// heights, in their colours' alpha, so grass comes up between stones and
+// gravel lies in the low places of the earth beside it.
+//
+// Include in `surface.glsl` where LAYERED is defined: the first surface's
+// layer is in the look's x, the second's in z with its roughness in w, and
+// the second's tint is in the emission, as ground doesn't glow.
+
+// Metres each surface repeats over, as `GROUND_TILE` in reflections.glsl
+// has it.
+const float GROUND_METRES = 3.0;
+// What ground is tinted where it's lush and where it's parched.
+const vec3 GROUND_LUSH = vec3(0.62, 0.84, 0.95);
+const vec3 GROUND_PARCHED = vec3(1.5, 1.16, 1.1);
+
+// One surface at a point: its colour with its height in alpha, and its
+// normal in the plane it's laid on.
+struct Laid {
+  vec4 color;
+  vec3 bend;
+};
+
+// Surface `layer` at `at`, repeats over it, changing by `dx` and `dy` a
+// pixel; `far`, from 0 to 1, how much of it is taken a second time larger
+// and turned, so from a distance no repeat shows.
+Laid ground_layer(float layer, vec2 at, vec2 dx, vec2 dy, float far) {
+  Laid l;
+  l.color = textureGrad(base_tex, vec3(at, layer), dx, dy);
+  if (far > 0.0) {
+    const mat2 turned = mat2(0.1764, 0.1141, -0.1141, 0.1764);
+    vec3 broad = textureGrad(base_tex, vec3(turned * at + 0.37, layer), turned * dx, turned * dy).rgb;
+    l.color.rgb = mix(l.color.rgb, broad, 0.5 * far);
+  }
+  l.bend = textureGrad(normal_tex, vec3(at, layer), dx, dy).xyz * 2.0 - 1.0;
+  return l;
+}
+
+// Both of ground `s`'s surfaces mixed, laid on the plane `at` runs over.
+Laid ground_mix(Surface s, vec2 at, vec2 dx, vec2 dy, float far, float waver, out float second) {
+  Laid a = ground_layer(max(s.look.x, 0.0), at, dx, dy, far);
+  Laid b = ground_layer(max(s.look.z, 0.0), at + 0.5, dx, dy, far);
+  float ahead = (clamp(s.uv.x, 0.0, 1.0) * 2.0 - 1.0) * 1.35 + (b.color.a - a.color.a) + waver;
+  second = smoothstep(-0.09, 0.09, ahead);
+  Laid l;
+  l.color = vec4(mix(a.color.rgb * s.base.rgb, b.color.rgb * s.emissive.rgb, second), 1.0);
+  l.bend = mix(a.bend, b.bend, second);
+  return l;
+}
+
+// The colour, normal and roughness of ground `s`, facing `geometric`.
+void ground_surface(Surface s, vec3 geometric, out vec3 color, out vec3 n, out float rough) {
+  float away = length(s.world - frame.eye.xyz);
+  float far = smoothstep(6.0, 60.0, away);
+  float waver = (weather_noise(s.world.xz * 1.9) - 0.5) * 0.3;
+  float second;
+  Laid flat_on = ground_mix(s, s.world.xz / GROUND_METRES, s.world_dx.xz / GROUND_METRES, s.world_dy.xz / GROUND_METRES, far, waver, second);
+  vec3 east = normalize(vec3(1.0, 0.0, 0.0) - geometric * geometric.x);
+  vec3 north = cross(geometric, east);
+  color = flat_on.color.rgb;
+  flat_on.bend.xy *= s.params.z;
+  n = mat3(east, north, geometric) * flat_on.bend;
+  // On a steep face the surface laid from above would smear: it's laid
+  // from the side it faces.
+  float steep = smoothstep(0.78, 0.6, geometric.y);
+  if (steep > 0.0) {
+    bool by_x = abs(geometric.x) > abs(geometric.z);
+    vec2 at = (by_x ? s.world.zy : s.world.xy) * vec2(1.0, -1.0) / GROUND_METRES;
+    vec2 dx = (by_x ? s.world_dx.zy : s.world_dx.xy) * vec2(1.0, -1.0) / GROUND_METRES;
+    vec2 dy = (by_x ? s.world_dy.zy : s.world_dy.xy) * vec2(1.0, -1.0) / GROUND_METRES;
+    float ignored;
+    Laid side_on = ground_mix(s, at, dx, dy, far, waver, ignored);
+    vec3 across = by_x ? vec3(0.0, 0.0, 1.0) : vec3(1.0, 0.0, 0.0);
+    across = normalize(across - geometric * dot(across, geometric));
+    vec3 up = vec3(0.0, 1.0, 0.0);
+    up = normalize(up - geometric * dot(up, geometric));
+    side_on.bend.xy *= s.params.z;
+    color = mix(color, side_on.color.rgb, steep);
+    n = mix(n, mat3(across, up, geometric) * side_on.bend, steep);
+  }
+  n = normalize(n);
+  // Broad patches a little lighter and darker, as no ground is one colour.
+  color *= 0.84 + 0.32 * (weather_noise(s.world.xz * 0.043) * 0.6 + weather_noise(s.world.xz * 0.31) * 0.4);
+  float dry = clamp(s.uv.y, 0.0, 1.0);
+  float soaked = clamp(-s.uv.y, 0.0, 1.0);
+  // What stands in the river is wet as far as it laps.
+  soaked = max(soaked, 1.0 - smoothstep(0.04, 0.22 + 0.2 * waver, s.world.y - frame.weather.w));
+  color *= mix(GROUND_LUSH, GROUND_PARCHED, dry);
+  rough = mix(s.params.y, s.look.w, second);
+  color *= mix(1.0, 0.52, soaked);
+  rough = clamp(mix(rough, min(rough, 0.32), soaked), 0.04, 1.0);
+}
+
+// Surface `layer` laid over a mountain from the three ways it can face,
+// repeating every `metres`: how light it is against its own mean, and in
+// xyz how it bends the normal `geometric`.
+vec4 crag_relief(float layer, Surface s, vec3 geometric, float metres) {
+  vec3 w = pow(abs(geometric), vec3(5.0));
+  w /= w.x + w.y + w.z;
+  vec3 sum = vec3(0.0);
+  float light = 0.0;
+  const vec3 LUMA = vec3(0.2126, 0.7152, 0.0722);
+  float mean = dot(textureLod(base_tex, vec3(0.5, 0.5, layer), 20.0).rgb, LUMA);
+  for (int k = 0; k < 3; k++) {
+    if (w[k] < 0.04) {
+      continue;
+    }
+    vec2 at = (k == 0 ? s.world.zy : (k == 1 ? s.world.xz : s.world.xy)) / metres;
+    vec2 dx = (k == 0 ? s.world_dx.zy : (k == 1 ? s.world_dx.xz : s.world_dx.xy)) / metres;
+    vec2 dy = (k == 0 ? s.world_dy.zy : (k == 1 ? s.world_dy.xz : s.world_dy.xy)) / metres;
+    vec3 u = k == 0 ? vec3(0.0, 0.0, 1.0) : vec3(1.0, 0.0, 0.0);
+    vec3 v = k == 1 ? vec3(0.0, 0.0, -1.0) : vec3(0.0, 1.0, 0.0);
+    if (k != 1) {
+      at.y = -at.y;
+      dx.y = -dx.y;
+      dy.y = -dy.y;
+    }
+    light += w[k] * dot(textureGrad(base_tex, vec3(at, layer), dx, dy).rgb, LUMA) / max(mean, 1e-3);
+    vec2 bend = textureGrad(normal_tex, vec3(at, layer), dx, dy).xy * 2.0 - 1.0;
+    sum += w[k] * (u * bend.x + v * bend.y);
+  }
+  return vec4(sum - geometric * dot(sum, geometric), light);
+}
+
+// A mountain's surface: `color` and `n` as its own picture of the whole
+// range has them, given the relief of rock seen near by: strong where
+// it's steep and bare, little of it under snow, woods and grass.
+void crag_surface(Surface s, vec3 geometric, inout vec3 color, inout vec3 n) {
+  float layer = max(s.look.z, 0.0);
+  float snow = smoothstep(0.42, 0.7, min(color.r, min(color.g, color.b)));
+  float green = smoothstep(0.01, 0.06, color.g - max(color.r, color.b));
+  float bare = smoothstep(0.93, 0.72, geometric.y) * (1.0 - 0.75 * snow) * (1.0 - 0.6 * green) + 0.18;
+  vec4 broad = crag_relief(layer, s, geometric, 170.0);
+  vec4 close = crag_relief(layer, s, geometric, 37.0);
+  float light = clamp(broad.w, 0.25, 2.2) * mix(1.0, clamp(close.w, 0.3, 2.0), 0.7);
+  color *= mix(1.0, light, clamp(bare, 0.0, 1.0));
+  n = normalize(n + (broad.xyz * 1.5 + close.xyz * 1.1) * bare);
+}
