@@ -51,6 +51,12 @@ pub compound Audio {
   // the looping ones are held.
   u32[VOICES] voices;
   flag[VOICES] held;
+  // The voices heard clear however muffled the rest are.
+  flag[VOICES] clear;
+  // The filter that muffles, 0 where OpenAL has none, and how muffled
+  // everything is now, from 0 to 1.
+  u32 filter;
+  f32 muffled;
   // False when no OpenAL or no audio device was found.
   flag ready;
   fun(str) raw* alcOpenDevice;
@@ -73,6 +79,10 @@ pub compound Audio {
   fun(i32, f32*) void alListenerfv;
   fun(i32) void alDistanceModel;
   fun(f32) void alDopplerFactor;
+  fun(i32, u32*) void alGenFilters;
+  fun(i32, u32*) void alDeleteFilters;
+  fun(u32, i32, i32) void alFilteri;
+  fun(u32, i32, f32) void alFilterf;
 }
 ```
 
@@ -85,6 +95,16 @@ pub load_samples(i16* samples, num count, num rate) Sound
 ```
 
 A sound from `count` mono 16-bit samples at `rate` per second.
+
+### Audio.load_stereo
+
+```fun
+pub load_stereo(i16* samples, num count, num rate) Sound
+```
+
+A sound from `count` pairs of 16-bit samples, left then right, at
+`rate` pairs a second. It has a width of its own, so it's heard the
+same wherever the listener is, as music is.
 
 ### Audio.tone
 
@@ -151,6 +171,26 @@ pub seek(num v, f32 seconds)
 
 Takes held voice `v` to `seconds` into its sound, so two of one sound
 needn't be heard in step.
+
+### Audio.muffle
+
+```fun
+pub muffle(f32 amount)
+```
+
+Hears everything as from inside water, by `amount` from 0, in the
+open, to 1, well under: quieter and its highs lost. The voices given
+to `keep_clear` stay as they were. Without filters in the machine's
+OpenAL nothing changes.
+
+### Audio.keep_clear
+
+```fun
+pub keep_clear(num v)
+```
+
+Keeps held voice `v` out of what `muffle` does, for what's heard
+inside the water or isn't in the world at all.
 
 ### Audio.release
 

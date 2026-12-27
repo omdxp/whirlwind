@@ -3,18 +3,21 @@
 # whirlwind.wav
 
 Sound read from WAV files: 8, 16 or 24-bit PCM or 32-bit float, at any
-rate, mixed down to one channel, as sounds placed in the world play.
+rate, mixed down to one channel, as sounds placed in the world play, or
+kept in two, as music does.
 
 ## Wav
 
 ```fun
 pub compound Wav {
   Vec<i16> samples;
+  num channels;
   num rate;
 }
 ```
 
-A WAV file's samples, mixed to one channel, and how many play a second.
+A WAV file's samples, each frame's one after another, how many a frame
+has, and how many frames play a second.
 
 ### Wav.free
 
@@ -25,18 +28,20 @@ pub free()
 ## wav_read
 
 ```fun
-pub fun wav_read(str path) Result<Wav, Error>
+pub fun wav_read(str path, flag kept = false) Result<Wav, Error>
 ```
 
-Reads the WAV file at `path`.
+Reads the WAV file at `path`, mixed to one channel, or `kept` as its
+left and right.
 
 ## wav_parse
 
 ```fun
-pub fun wav_parse(u8* data, num len) Result<Wav, Error>
+pub fun wav_parse(u8* data, num len, flag kept = false) Result<Wav, Error>
 ```
 
-Reads a WAV file from `len` bytes at `data`.
+Reads a WAV file from `len` bytes at `data`, mixed to one channel, or
+`kept` as its left and right, both the same where it has only one.
 
 ## wav_write
 

@@ -35,6 +35,7 @@ const i32 AL_PITCH = 0x1003;
 const i32 AL_SOURCE_STATE = 0x1010;
 const i32 AL_PLAYING = 0x1012;
 const i32 AL_FORMAT_MONO16 = 0x1101;
+const i32 AL_FORMAT_STEREO16 = 0x1103;
 const i32 AL_POSITION = 0x1004;
 const i32 AL_SEC_OFFSET = 0x1024;
 const i32 AL_VELOCITY = 0x1006;
@@ -45,11 +46,21 @@ const i32 AL_REFERENCE_DISTANCE = 0x1020;
 const i32 AL_ROLLOFF_FACTOR = 0x1021;
 const i32 AL_MAX_DISTANCE = 0x1023;
 const i32 AL_INVERSE_DISTANCE_CLAMPED = 0xD002;
+const i32 AL_DIRECT_FILTER = 0x20005;
+const i32 AL_FILTER_TYPE = 0x8001;
+const i32 AL_FILTER_LOWPASS = 1;
+const i32 AL_LOWPASS_GAIN = 1;
+const i32 AL_LOWPASS_GAINHF = 2;
 const i32 ALC_FREQUENCY = 0x1007;
 const i32 ALC_FORMAT_CHANNELS_SOFT = 0x1990;
 const i32 ALC_FORMAT_TYPE_SOFT = 0x1991;
 const i32 ALC_STEREO_SOFT = 0x1501;
 const i32 ALC_SHORT_SOFT = 0x1402;
+
+// What's left of a sound heard from inside water that was made outside it:
+// of all of it, and of its highs, which hardly cross the surface.
+const f32 DROWNED = 0.42;
+const f32 DROWNED_HIGHS = 0.0012;
 
 // A loaded sound, ready to play. A buffer of 0 plays as silence.
 pub compound Sound {
@@ -65,6 +76,12 @@ pub compound Audio {
   // the looping ones are held.
   u32[VOICES] voices;
   flag[VOICES] held;
+  // The voices heard clear however muffled the rest are.
+  flag[VOICES] clear;
+  // The filter that muffles, 0 where OpenAL has none, and how muffled
+  // everything is now, from 0 to 1.
+  u32 filter;
+  f32 muffled;
   // False when no OpenAL or no audio device was found.
   flag ready;
   fun(str) raw* alcOpenDevice;
@@ -87,6 +104,10 @@ pub compound Audio {
   fun(i32, f32*) void alListenerfv;
   fun(i32) void alDistanceModel;
   fun(f32) void alDopplerFactor;
+  fun(i32, u32*) void alGenFilters;
+  fun(i32, u32*) void alDeleteFilters;
+  fun(u32, i32, i32) void alFilteri;
+  fun(u32, i32, f32) void alFilterf;
 }
 
 // Where OpenAL lives on macOS, Linux and Windows.
@@ -212,7 +233,20 @@ pub fun audio_open(Audio* a) {
   num v = 0;
   for v < VOICES {
     a.held[v] = false;
+    a.clear[v] = false;
     v += 1;
+  }
+  // Muffling takes filters, which OpenAL Soft has and others may not.
+  num no_filters = 0;
+  a.filter = 0;
+  a.muffled = 0;
+  a.alGenFilters = al_proc(lib, "alGenFilters", &no_filters) as fun(i32, u32*) void;
+  a.alDeleteFilters = al_proc(lib, "alDeleteFilters", &no_filters) as fun(i32, u32*) void;
+  a.alFilteri = al_proc(lib, "alFilteri", &no_filters) as fun(u32, i32, i32) void;
+  a.alFilterf = al_proc(lib, "alFilterf", &no_filters) as fun(u32, i32, f32) void;
+  if no_filters == 0 {
+    a.alGenFilters(1, &a.filter);
+    a.alFilteri(a.filter, AL_FILTER_TYPE, AL_FILTER_LOWPASS);
   }
   // Sounds fall off with distance as they do in the open, and pitch with
   // how fast their source and the listener close.
@@ -230,6 +264,19 @@ impl Audio {
     u32 buf = 0;
     self.alGenBuffers(1, &buf);
     self.alBufferData(buf, AL_FORMAT_MONO16, samples, (count * 2) as i32, rate as i32);
+    ret Sound{buffer = buf};
+  }
+
+  // A sound from `count` pairs of 16-bit samples, left then right, at
+  // `rate` pairs a second. It has a width of its own, so it's heard the
+  // same wherever the listener is, as music is.
+  pub load_stereo(i16* samples, num count, num rate) Sound {
+    if !self.ready {
+      ret Sound{buffer = 0};
+    }
+    u32 buf = 0;
+    self.alGenBuffers(1, &buf);
+    self.alBufferData(buf, AL_FORMAT_STEREO16, samples, (count * 4) as i32, rate as i32);
     ret Sound{buffer = buf};
   }
 
@@ -336,6 +383,37 @@ impl Audio {
     self.alSourcef(self.voices[v], AL_SEC_OFFSET, seconds);
   }
 
+  // Hears everything as from inside water, by `amount` from 0, in the
+  // open, to 1, well under: quieter and its highs lost. The voices given
+  // to `keep_clear` stay as they were. Without filters in the machine's
+  // OpenAL nothing changes.
+  pub muffle(f32 amount) {
+    if !self.ready || self.filter == 0 || abs(amount - self.muffled) < 0.004 {
+      ret;
+    }
+    self.muffled = amount;
+    self.alFilterf(self.filter, AL_LOWPASS_GAIN, pow_f32(DROWNED, amount));
+    self.alFilterf(self.filter, AL_LOWPASS_GAINHF, pow_f32(DROWNED_HIGHS, amount));
+    // A source keeps the filter as it was when it was given it.
+    num v = 0;
+    for v < VOICES {
+      if !self.clear[v] {
+        self.alSourcei(self.voices[v], AL_DIRECT_FILTER, self.filter as i32);
+      }
+      v += 1;
+    }
+  }
+
+  // Keeps held voice `v` out of what `muffle` does, for what's heard
+  // inside the water or isn't in the world at all.
+  pub keep_clear(num v) {
+    if !self.ready || v < SHOTS || v >= VOICES || !self.held[v] {
+      ret;
+    }
+    self.clear[v] = true;
+    self.alSourcei(self.voices[v], AL_DIRECT_FILTER, 0);
+  }
+
   // Stops held voice `v` and frees it.
   pub release(num v) {
     if !self.ready || v < SHOTS || v >= VOICES || !self.held[v] {
@@ -343,6 +421,10 @@ impl Audio {
     }
     self.alSourceStop(self.voices[v]);
     self.held[v] = false;
+    if self.clear[v] {
+      self.clear[v] = false;
+      self.alSourcei(self.voices[v], AL_DIRECT_FILTER, self.filter as i32);
+    }
   }
 
   // Hears from (`x`, `y`, `z`), moving at (`vx`, `vy`, `vz`), facing
@@ -416,6 +498,9 @@ impl Audio {
       v += 1;
     }
     self.alDeleteSources(VOICES as i32, &self.voices[0]);
+    if self.filter != 0 {
+      self.alDeleteFilters(1, &self.filter);
+    }
     recorder().stop_hearing();
     _ = self.alcMakeContextCurrent(nil);
     self.alcDestroyContext(self.context);

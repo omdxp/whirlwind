@@ -1,5 +1,6 @@
 // Sound read from WAV files: 8, 16 or 24-bit PCM or 32-bit float, at any
-// rate, mixed down to one channel, as sounds placed in the world play.
+// rate, mixed down to one channel, as sounds placed in the world play, or
+// kept in two, as music does.
 
 use std.bytes;
 use std.math;
@@ -7,9 +8,11 @@ use std.fs;
 use std.result;
 use std.vec;
 
-// A WAV file's samples, mixed to one channel, and how many play a second.
+// A WAV file's samples, each frame's one after another, how many a frame
+// has, and how many frames play a second.
 pub compound Wav {
   Vec<i16> samples;
+  num channels;
   num rate;
 }
 
@@ -34,18 +37,19 @@ const num DATA_ID = 0x64617461;
 fun no_wav(str why) Result<Wav, Error> {
   Vec<i16> none;
   none.init(0);
-  ret err_kind(.Parse, why, Wav{samples = none, rate = 0});
+  ret err_kind(.Parse, why, Wav{samples = none, channels = 1, rate = 0});
 }
 
-// Reads the WAV file at `path`.
-pub fun wav_read(str path) Result<Wav, Error> {
+// Reads the WAV file at `path`, mixed to one channel, or `kept` as its
+// left and right.
+pub fun wav_read(str path, flag kept = false) Result<Wav, Error> {
   let read = read_binary(path);
   if read.is_err() {
     ret .Err(read.unwrap_err());
   }
   Vec<u8> bytes = read.unwrap();
   defer bytes.free();
-  ret wav_parse(bytes.data, bytes.len());
+  ret wav_parse(bytes.data, bytes.len(), kept);
 }
 
 // One sample of `bits` at `r`, as a 16-bit value: 8-bit PCM is unsigned,
@@ -72,8 +76,9 @@ fun clamp_num(num v, num lo, num hi) num {
   ret v < lo ? lo : (v > hi ? hi : v);
 }
 
-// Reads a WAV file from `len` bytes at `data`.
-pub fun wav_parse(u8* data, num len) Result<Wav, Error> {
+// Reads a WAV file from `len` bytes at `data`, mixed to one channel, or
+// `kept` as its left and right, both the same where it has only one.
+pub fun wav_parse(u8* data, num len, flag kept = false) Result<Wav, Error> {
   ByteReader r = byte_reader(data, len);
   if r.get_u32_be() != RIFF_ID {
     ret no_wav("not a RIFF file");
@@ -114,19 +119,29 @@ pub fun wav_parse(u8* data, num len) Result<Wav, Error> {
       num frame = channels * bits / 8;
       num frames = min(size, r.remaining()) / frame;
       Vec<i16> samples;
-      samples.init(frames);
+      samples.init(kept ? frames * 2 : frames);
       num f = 0;
       for f < frames {
         num sum = 0;
+        num[2] sides = [0, 0];
         num c = 0;
         for c < channels {
-          sum += wav_sample(&r, format, bits);
+          num sample = wav_sample(&r, format, bits);
+          sum += sample;
+          if c < 2 {
+            sides[c] = sample;
+          }
           c += 1;
         }
-        samples.push((sum / channels) as i16);
+        if kept {
+          samples.push(sides[0] as i16);
+          samples.push(sides[channels > 1 ? 1 : 0] as i16);
+        } else {
+          samples.push((sum / channels) as i16);
+        }
         f += 1;
       }
-      ret .Ok(Wav{samples = samples, rate = rate});
+      ret .Ok(Wav{samples = samples, channels = kept ? 2 : 1, rate = rate});
     }
     if next > r.len {
       break;
@@ -171,6 +186,11 @@ test "sound written as a WAV reads back" {
   defer wav.free();
   assert wav.rate == 48000 && wav.samples.len() == 3, "expected three samples at 48000 Hz";
   assert wav.samples.get(0) == 200 && wav.samples.get(1) == -30, "expected each sample's channels averaged";
+  let both = wav_read(path, true);
+  assert both.is_ok(), "expected the WAV read with its sides kept";
+  Wav sides = both.unwrap();
+  defer sides.free();
+  assert sides.samples.len() == 6 && sides.samples.get(1) == 300 && sides.samples.get(4) == 7, "expected left and right kept apart";
 }
 
 test "a stereo 16-bit WAV reads as one channel at its rate" {

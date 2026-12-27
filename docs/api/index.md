@@ -148,7 +148,7 @@
 - [whirlwind.vmath](whirlwind.vmath.md): 3D and 4D math on `std.simd`: vectors, column-major matrices and quaternions, each held in 128-bit registers so the arithmetic runs four lanes at a time.
 - [whirlwind.walkers](whirlwind.walkers.md): People walking routes: each a skinned model following a line round, never straying further from it than there's pavement, waiting at the kerb where it crosses a road, turning as a person turns rather than on the spot, its feet kept on the ground as it rises and falls, blending from standing into walking as it gets going so its feet don't slide, and its hair, where the model hangs it on chains, swung by springs as it moves and as the wind blows.
 - [whirlwind.watch](whirlwind.watch.md): Notices when a file on disk is saved, so whatever was read from it (a level, a shader, a config) can be read again while the game runs.
-- [whirlwind.wav](whirlwind.wav.md): Sound read from WAV files: 8, 16 or 24-bit PCM or 32-bit float, at any rate, mixed down to one channel, as sounds placed in the world play.
+- [whirlwind.wav](whirlwind.wav.md): Sound read from WAV files: 8, 16 or 24-bit PCM or 32-bit float, at any rate, mixed down to one channel, as sounds placed in the world play, or kept in two, as music does.
 - [ww.batchtest](ww.batchtest.md): The `ww batch` scene: thousands of sprites bouncing around the window, drawn by Whirlwind's own sprite batcher with text in its own font.
 - [ww.characters](ww.characters.md): The `ww characters` scene: a scanned head lit as skin, short hair grown over its scalp, a pair of eyes beside it and a swatch of cloth, on a plinth in the sun, the camera close.
 - [ww.check](ww.check.md): `ww check`: what CI asks of the frames scenes save.
