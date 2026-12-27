@@ -1,7 +1,8 @@
 # Grows the valley's trees: broadleaf trees whose trunk splits into limbs,
 # branches and twigs, and pines with whorls of drooping branches up a
-# straight trunk. Branches are tapering tubes in ambientCG bark; leaves
-# are cards cut from photographs of real leaves (ambientCG LeafSet024 and
+# straight trunk. Trunks are cut into the relief of Poly Haven's scanned
+# bark (CC0) and spread into roots at their foot; branches are tapering
+# tubes in it; leaves are cards cut from photographs of real leaves (ambientCG LeafSet024 and
 # LeafSet019, CC0), folded along the midrib, their outline cut by alpha.
 # Each tree is written as a glb into the folder given. Run it as
 # `blender -b --python scripts/blender/trees.py -- OUTDIR`.
@@ -17,8 +18,6 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import common
 from mathutils import Matrix, Quaternion, Vector
 
-# In place of how many leaf cards to keep: none, a solid crown instead.
-SOLID = 0
 GOLDEN = math.radians(137.5)
 UP = Vector((0, 0, 1))
 
@@ -77,6 +76,80 @@ def grow(rng, start, direction, length, radius, level, spec, out):
         shrink = spec["length"][level] * (1 - spec["shorter"][level] * t) * (0.8 + rng.random() * 0.4)
         child_r = max(radii[i] * spec["thin"][level], 0.003)
         grow(rng, base, child_dir, length * shrink, child_r, level + 1, spec, out)
+
+
+# What leaves look like all together, linear: what a leaf's own colour is
+# scaled to, darker and less yellow than one picked and photographed alone.
+BEECH = (0.047, 0.078, 0.021)
+PLANE = (0.056, 0.082, 0.026)
+SPRUCE = (0.044, 0.068, 0.027)
+
+
+def coloured(img, wanted):
+    """`img`, brought to the linear colour `wanted` on the average of what
+    isn't clear, and what's clear filled with it: seen small, or in a wet
+    street, the colour under the clear parts bleeds in."""
+    px = np.empty(img.size[0] * img.size[1] * 4, dtype=np.float32)
+    img.pixels.foreach_get(px)
+    px = px.reshape(-1, 4)
+    c = px[:, :3]
+    light = np.where(c <= 0.04045, c / 12.92, ((c + 0.055) / 1.055) ** 2.4)
+    solid = px[:, 3] > 0.5
+    light = np.clip(light * (np.array(wanted) / light[solid].mean(axis=0)), 0.0, 1.0)
+    light[~solid] = wanted
+    px[:, :3] = np.where(light <= 0.0031308, light * 12.92, 1.055 * light ** (1 / 2.4) - 0.055)
+    img.pixels.foreach_set(px.ravel())
+    img.pack()
+    return img
+
+
+def bark_of(name, base=(1, 1, 1, 1)):
+    """Poly Haven's bark `name` as a material, and its relief, 0 to 1."""
+    m = common.material("bark_" + name, colour=common.scanned(name, "diff"), normal=common.scanned(name, "nor_gl"),
+                        rough=common.scanned(name, "rough"), base=base, roughness=1.0)
+    img = common.load_image(common.scanned(name, "disp"), colour=False)
+    px = np.empty(img.size[0] * img.size[1] * 4, dtype=np.float32)
+    img.pixels.foreach_get(px)
+    relief = px.reshape(img.size[1], img.size[0], 4)[:, :, 0]
+    lo, hi = np.percentile(relief, (2, 98))
+    return m, np.clip((relief - lo) / max(hi - lo, 1e-4), 0, 1)
+
+
+def trunk_tube(builder, b, keep, bark, relief, deep, rng):
+    """The trunk along branch `b`, its bark cut `deep` metres into it and
+    its foot spread into roots; plainer the fewer leaves `keep` leaves it."""
+    sides, step = {1: (34, 0.09), 3: (16, 0.3)}.get(keep, (8, 0.8))
+    # Its points again, `step` apart.
+    along = [0.0]
+    for p, q in zip(b.points, b.points[1:]):
+        along.append(along[-1] + (q - p).length)
+    n = max(4, int(along[-1] / step))
+    at = np.linspace(0, along[-1], n + 1)
+    xyz = [np.interp(at, along, [p[k] for p in b.points]) for k in range(3)]
+    radii = np.interp(at, along, b.radii)
+    roots = rng.randint(4, 6)
+    turns = [rng.random() * math.tau for _ in range(3)]
+    around = round(max(b.radii[0] * math.tau * 1.05, 1.0))
+    rings = []
+    for i in range(n + 1):
+        up = xyz[2][i]
+        foot = math.exp(-max(up, 0.0) / 0.42)
+        ring = []
+        for s in range(sides + 1):
+            a = s / sides * math.tau
+            lobes = 0.5 + 0.5 * math.cos(roots * a + turns[0] + 0.7 * math.sin(a + turns[1]))
+            r = radii[i] * (1.0 + foot * (0.35 + 1.15 * lobes ** 2)) * (1.0 + 0.05 * math.sin(2 * a + turns[2] + up * 0.7))
+            if keep == 1:
+                y, x = int(at[i] * 1.05 * relief.shape[0]) % relief.shape[0], int(s / sides * around * relief.shape[1]) % relief.shape[1]
+                r += (float(relief[y, x]) - 0.6) * min(deep, radii[i] * 0.22)
+            ring.append((xyz[0][i] + math.cos(a) * r, xyz[1][i] + math.sin(a) * r, up))
+        rings.append(builder.add(ring))
+    for i in range(n):
+        for s in range(sides):
+            a, c = rings[i] + s, rings[i + 1] + s
+            u0, u1 = s / sides * around, (s + 1) / sides * around
+            builder.face([a, a + 1, c + 1, c], [(u0, at[i] * 1.05), (u1, at[i] * 1.05), (u1, at[i + 1] * 1.05), (u0, at[i + 1] * 1.05)],
+                         bark)
 
 
 def tube(builder, b, sides, bark, bark_scale):
@@ -256,107 +329,32 @@ STREET = dict(BROADLEAF, span=[(0.5, 0.97), (0.15, 0.95), (0.1, 0.95)], angle=[3
               length=[0.6, 0.5, 0.42])
 
 
-def solid(tree, trunk_pts, trunk_r, tufts, height, leaf_img, bark, shade, out_path):
-    """The tree as it's seen from hundreds of metres off, solid: no leaf
-    is wide enough there to be cut from a card, so its crown is a few
-    closed shapes about where its leaves are (`tufts`), in their colour
-    as it looks from there, dark between them. A pine's is skirts of
-    needles one over another, a broadleaf's lumps about its limbs."""
-    px = np.empty(leaf_img.size[0] * leaf_img.size[1] * 4, dtype=np.float32)
-    leaf_img.pixels.foreach_get(px)
-    px = px.reshape(-1, 4)
-    seen = px[px[:, 3] > 0.5][:, :3]
-    lin = np.where(seen <= 0.04045, seen / 12.92, ((seen + 0.055) / 1.055) ** 2.4).mean(axis=0) * shade
-    crown = common.material("crown", base=(float(lin[0]), float(lin[1]), float(lin[2]), 1), roughness=0.9)
-    b = common.MeshBuilder()
-    tube(b, Branch([trunk_pts[0], trunk_pts[len(trunk_pts) // 2], trunk_pts[-1]],
-                   [trunk_r[0], trunk_r[len(trunk_r) // 2], trunk_r[-1]], 0), 3, bark, 1.0)
-    rng = random.Random(int(height * 10))
-    at = np.array([tuple(p) for p in tufts])
-    if tree == "pine":
-        low, high = at[:, 2].min(), height
-        layers = 7
-        for k in range(layers):
-            z0 = low + (high - low) * k / layers
-            z1 = low + (high - low) * min(1.0, (k + 1.7) / layers)
-            near = at[(at[:, 2] > z0 - 0.3) & (at[:, 2] < z0 + (high - low) / layers)]
-            if len(near) < 3:
-                continue
-            reach = np.percentile(np.hypot(near[:, 0], near[:, 1]), 92)
-            points = 11
-            turn = rng.random() * math.tau
-            ring = []
-            for i in range(points * 2):
-                a = turn + i * math.pi / points
-                r = reach * ((1.08 if i % 2 == 0 else 0.62) + rng.uniform(-0.12, 0.12))
-                ring.append((math.cos(a) * r, math.sin(a) * r, z0 - (0.25 if i % 2 == 0 else -0.15) * (high - low) / layers))
-            s = b.add(ring)
-            top = b.add([(0.0, 0.0, z1)])
-            under = b.add([(0.0, 0.0, z0 + 0.35 * (z1 - z0))])
-            for i in range(points * 2):
-                j = (i + 1) % (points * 2)
-                b.face([s + i, s + j, top], [(0, 0), (1, 0), (0.5, 1)], crown)
-                b.face([s + j, s + i, under], [(0, 0), (1, 0), (0.5, 1)], crown)
-    else:
-        # Lumps: the leaves gathered about a few middles, each gathering's
-        # outline closed over.
-        middles = at[np.array(rng.sample(range(len(at)), 9))]
-        for _ in range(6):
-            nearest = np.argmin(((at[:, None] - middles[None]) ** 2).sum(axis=2), axis=1)
-            middles = np.array([at[nearest == k].mean(axis=0) if (nearest == k).any() else middles[k] for k in range(9)])
-        for k in range(9):
-            mine = at[nearest == k]
-            if len(mine) < 8:
-                continue
-            bm = bmesh.new()
-            for p in {tuple(np.round(q / 0.7) * 0.7) for q in mine}:
-                bm.verts.new(p)
-            hull = bmesh.ops.convex_hull(bm, input=bm.verts)
-            faces = [f for f in hull["geom"] if isinstance(f, bmesh.types.BMFace)]
-            bmesh.ops.recalc_face_normals(bm, faces=faces)
-            bm.verts.ensure_lookup_table()
-            s = b.add([tuple(v.co) for v in bm.verts])
-            bm.verts.index_update()
-            for f in faces:
-                b.face([s + v.index for v in f.verts], [(0, 0), (1, 0), (0, 1), (1, 1)][:len(f.verts)], crown)
-            bm.free()
-    ob = b.build("crown")
-    common.export(out_path, [], [ob])
-    print("TREE", os.path.basename(out_path), len(b.faces), "faces, solid")
-
-
-def broadleaf(seed, height, out_path, spec=BROADLEAF, trunk=0.62, keep=1):
+def broadleaf(seed, height, out_path, spec=BROADLEAF, trunk=0.62, keep=1, bark_name="bark_brown_02", colour=BEECH):
     """A broadleaf tree; with `keep` above 1, the same tree for further
     off, one leaf card in `keep` made as much larger as keeps the canopy as
     full, its branches with fewer sides and its finest twigs left bare."""
     common.reset()
     rng = random.Random(seed)
-    bark = common.surface_material("bark_beech", "Bark012", base=(0.62, 0.58, 0.55, 1))
+    bark, relief = bark_of(bark_name, (0.8, 0.78, 0.76, 1))
     leaf_img = common.with_alpha(common.surface_file("LeafSet024", "Color", fmt="PNG"),
                                  common.surface_file("LeafSet024", "Opacity", fmt="PNG"), "leaf_beech")
-    leaf = common.material("leaf_beech", colour=leaf_img, normal=common.surface_file("LeafSet024", "NormalGL", fmt="PNG"),
+    leaf = common.material("leaf_beech", colour=coloured(leaf_img, colour), normal=common.surface_file("LeafSet024", "NormalGL", fmt="PNG"),
                            roughness=0.55, alpha=True)
     branches = []
     trunk_len = height * trunk
-    grow(rng, Vector((0, 0, -0.2)), Vector((rng.gauss(0, 0.05), rng.gauss(0, 0.05), 1)).normalized(),
+    grow(rng, Vector((0, 0, -0.5)), Vector((rng.gauss(0, 0.05), rng.gauss(0, 0.05), 1)).normalized(),
          trunk_len, height * 0.025, 0, spec, branches)
     b = common.MeshBuilder()
     cells = [(c / 3, r / 3, (c + 1) / 3, (r + 1) / 3) for r in range(3) for c in range(3)]
     leaves = 0
-    if keep == SOLID:
-        solid("broadleaf", branches[0].points, branches[0].radii,
-              [p for br in branches if br.level >= 2 for p in br.points[1:]], height, leaf_img, bark, 0.62, out_path)
-        return
     for br in branches:
         sides = {0: 14, 1: 9, 2: 6}.get(br.level, 4)
         if keep > 1:
             sides = max(3, sides // (2 if keep < 8 else 3))
-        if br.level == 0:
-            # A flare where the trunk meets the ground.
-            for i in range(min(4, len(br.radii))):
-                br.radii[i] *= 1.0 + 0.5 * (1 - i / 4)
         # Far off, only the trunk and the limbs off it show through.
-        if keep == 1 or br.level < (2 if keep >= 24 else 3):
+        if br.level == 0:
+            trunk_tube(b, br, keep, bark, relief, 0.05, random.Random(seed))
+        elif keep == 1 or br.level < (2 if keep >= 24 else 3):
             tube(b, br, sides, bark, 1.2)
         if br.level >= 2:
             n = len(br.points)
@@ -388,9 +386,9 @@ def pine(seed, height, out_path, keep=1):
     `broadleaf` makes it."""
     common.reset()
     rng = random.Random(seed)
-    bark = common.surface_material("bark_pine", "Bark014")
+    bark, relief = bark_of("pine_bark")
     sprig_img, sprig_bend = needle_sprigs()
-    sprig = common.material("sprig_pine", colour=sprig_img, normal=sprig_bend, roughness=0.75, alpha=True)
+    sprig = common.material("sprig_pine", colour=coloured(sprig_img, SPRUCE), normal=sprig_bend, roughness=0.75, alpha=True)
     bands = [(0.0, 0.0, 1.0, 0.5), (0.0, 0.5, 1.0, 1.0)]
     b = common.MeshBuilder()
     # A straight trunk, slightly leaning.
@@ -401,9 +399,9 @@ def pine(seed, height, out_path, keep=1):
     r0 = height * 0.02
     for i in range(n + 1):
         t = i / n
-        trunk_pts.append(Vector((0, 0, -0.2)) + lean * height * t)
-        trunk_r.append(max(r0 * (1 - t) ** 0.9, 0.01) * (1.4 if i == 0 else 1.0))
-    tube(b, Branch(trunk_pts, trunk_r, 0), 12 if keep == 1 else 6, bark, 1.0)
+        trunk_pts.append(Vector((0, 0, -0.5)) + lean * height * t)
+        trunk_r.append(max(r0 * (1 - t) ** 0.9, 0.01))
+    trunk_tube(b, Branch(trunk_pts, trunk_r, 0), keep, bark, relief, 0.045, random.Random(seed))
     branches = []
     z = height * 0.25
     whorl = 0
@@ -419,10 +417,6 @@ def pine(seed, height, out_path, keep=1):
         z += 0.45 + rng.random() * 0.25
         whorl += 1
     sprigs = 0
-    if keep == SOLID:
-        solid("pine", trunk_pts, trunk_r, [p for br in branches for p in br.points[1:]], height, sprig_img, bark, 0.55,
-              out_path)
-        return
     for br in branches:
         # Far off, only the trunk's bark is seen through the needles.
         if keep == 1 or (br.level == 0 and keep < 24):
@@ -449,15 +443,17 @@ def main():
     out_dir = sys.argv[sys.argv.index("--") + 1]
     # Only the models whose names or suffixes follow the folder, or all.
     only = sys.argv[sys.argv.index("--") + 2:]
-    for name, seed, height, spec, trunk in (("beech_a", 3, 13.0, BROADLEAF, 0.62), ("beech_b", 11, 10.0, BROADLEAF, 0.62),
-                                            ("street_a", 31, 9.0, STREET, 0.8), ("street_b", 47, 8.0, STREET, 0.8)):
+    beech, plane = ("bark_brown_02", BEECH), ("chinese_hackberry_bark", PLANE)
+    for name, seed, height, spec, trunk, looks in (
+            ("beech_a", 3, 13.0, BROADLEAF, 0.62, beech), ("beech_b", 11, 10.0, BROADLEAF, 0.62, beech),
+            ("street_a", 31, 9.0, STREET, 0.8, plane), ("street_b", 47, 8.0, STREET, 0.8, plane)):
         # Each at full detail, then lighter for further off.
-        for suffix, keep in (("", 1), ("_lod1", 3), ("_lod2", 8), ("_lod3", 24), ("_lod4", SOLID)):
+        for suffix, keep in (("", 1), ("_lod1", 3), ("_lod2", 8), ("_lod3", 24)):
             if only and suffix not in only and name[:-2] not in only:
                 continue
-            broadleaf(seed, height, os.path.join(out_dir, name + suffix + ".glb"), spec, trunk, keep)
+            broadleaf(seed, height, os.path.join(out_dir, name + suffix + ".glb"), spec, trunk, keep, *looks)
     for name, seed, height in (("pine_a", 5, 17.0), ("pine_b", 23, 13.0)):
-        for suffix, keep in (("", 1), ("_lod1", 3), ("_lod2", 8), ("_lod3", 24), ("_lod4", SOLID)):
+        for suffix, keep in (("", 1), ("_lod1", 3), ("_lod2", 8), ("_lod3", 24)):
             if only and suffix not in only and name[:-2] not in only:
                 continue
             pine(seed, height, os.path.join(out_dir, name + suffix + ".glb"), keep)
