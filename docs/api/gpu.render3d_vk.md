@@ -228,6 +228,8 @@ pub compound Render3D {
   f32 shutter;
   f32 iso;
   f32 focus;
+  // How what's shown is graded.
+  Grade look_graded;
   // The sea, set up the first time it's drawn, whether it's drawn this
   // frame, and how: its height, the wind's x and z, and the time.
   Ocean* ocean;
@@ -525,6 +527,14 @@ pub record_sky_view()
 
 Records, in the compute pass being recorded, the sky the camera sees
 this frame.
+
+### Render3D.graded_as
+
+```fun
+pub graded_as() Grade
+```
+
+How what's shown is graded.
 
 ### Render3D.camera_lens
 
@@ -1062,6 +1072,12 @@ pub reflection_box(Vec3 lo, Vec3 hi, Vec3 at)
 
 ```fun
 pub physical_camera(f32 f_number, f32 shutter, f32 iso, f32 focus)
+```
+
+### Render3D.grade
+
+```fun
+pub grade(Grade look)
 ```
 
 ### Render3D.river

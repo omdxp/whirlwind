@@ -52,6 +52,8 @@ pub compound Recorder {
   // Pictures written, and whether this frame's has been handed over.
   num pictures;
   flag taken;
+  // Frames still to draw and leave out, time standing still.
+  num settling;
   MovieWriter writer;
   flag writing;
   u8* rgba;
@@ -102,13 +104,23 @@ pub stop_hearing()
 
 Hears nothing from here on, as before what it hears is closed.
 
+### Recorder.settle
+
+```fun
+pub settle(num frames)
+```
+
+Leaves out this frame and the next, `frames` in all, time standing
+still as they're drawn: light gathered from frame to frame settles
+after a cut before it's recorded.
+
 ### Recorder.step
 
 ```fun
 pub step() f32
 ```
 
-Seconds each picture stands for.
+Seconds each picture stands for, 0 for one that's left out.
 
 ### Recorder.now
 

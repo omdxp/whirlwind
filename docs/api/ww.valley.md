@@ -6,6 +6,15 @@ The `ww valley` scene: a small town and a ranch in a valley at golden
 hour, walked by people whose hair swings as they go. Needs
 `scripts/fetch-assets.sh` run first.
 
+## HAZE
+
+```fun
+pub const f32 HAZE = 0.0006;
+```
+
+The haze over the valley: the share of light it stops each metre at the
+river's height, and how fast it thins going up, per metre.
+
 ## ValleyStop
 
 ```fun
@@ -40,6 +49,9 @@ pub compound ValleyOptions {
   // How hard it rains, 0 to 1, and how wet it's left everything.
   f32 rain;
   f32 wet;
+  // How thick the haze is at the river, the share of light it stops each
+  // metre.
+  f32 haze;
   // Seconds into the trailer to start.
   f32 moment;
   // The places to see it from, each for `frames` frames, the last of them

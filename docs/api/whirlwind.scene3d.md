@@ -44,6 +44,29 @@ pub compound VirtualId {
 A virtual mesh, its clusters at every level of detail, as the renderer
 that uploaded it knows it.
 
+## Grade
+
+```fun
+pub compound Grade {
+  Vec3 shadows;
+  Vec3 highlights;
+  f32 contrast;
+  f32 saturation;
+}
+```
+
+How a frame's colours are graded, as film is: what its dark and its
+bright parts are multiplied by, the contrast about middle grey, and how
+saturated it is, 1 leaving each as it was.
+
+## grade_none
+
+```fun
+pub fun grade_none() Grade
+```
+
+A grade that changes nothing.
+
 ## Scene3D
 
 ```fun
@@ -98,6 +121,8 @@ pub shape Scene3D {
   // corners a little darker. An f-number of 0, as to begin with, is a
   // pinhole with exposure that adapts.
   physical_camera(f32 f_number, f32 shutter, f32 iso, f32 focus);
+  // Grades what's shown as `look` says, from the next frame on.
+  grade(Grade look);
   // Places a reflection probe: an axis-aligned box from `lo` to `hi`, as
   // a street between buildings is, that smooth surfaces in it reflect as
   // seen from `at` inside it, lined up with its walls, where rays aren't

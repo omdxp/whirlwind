@@ -154,12 +154,13 @@ this frame's clip space to the last's, `width` by `height` pixels.
 ### Lens.record_tone
 
 ```fun
-pub record_tone(u64 scene, u64 bloom, CameraLens camera)
+pub record_tone(u64 scene, u64 bloom, CameraLens camera, Grade look)
 ```
 
 Records, in the pass drawing into what the window shows, the frame
 `scene` with bloom `bloom` mixed in, exposed and tone mapped, through
-`camera`'s exposure and vignetting when it has its own.
+`camera`'s exposure and vignetting when it has its own, and graded as
+`look` says.
 
 ### Lens.exposure
 
