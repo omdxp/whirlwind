@@ -61,6 +61,15 @@ from a copy kept as Whirlwind's `sample-assets-1` release, under the
 [Creative Commons Attribution 4.0 International License](https://creativecommons.org/licenses/by/4.0/legalcode),
 as `assets/mocap/100style/LICENSE.md` says.
 
+### Carnegie Mellon University motion capture
+
+`scripts/fetch-assets.sh` downloads takes of the
+[Carnegie Mellon University Graphics Lab Motion Capture Database](http://mocap.cs.cmu.edu),
+free for use in research and commercial projects worldwide, as
+`assets/mocap/cmu/LICENSE.md` says. The data used in this project was
+obtained from mocap.cs.cmu.edu. The database was created with funding
+from NSF EIA-0196217.
+
 ### ambientCG surfaces
 
 `scripts/fetch-assets.sh` downloads the colour, normal and roughness maps
@@ -78,9 +87,10 @@ downloads its buffer and 2K textures, unchanged, from Poly Haven, under
 
 ### Atkinson Hyperlegible
 
-`assets/fonts/atkinson/` holds the Atkinson Hyperlegible typeface,
-Copyright 2020 Braille Institute of America, Inc., under the SIL Open Font
-License 1.1, whose full text is in `assets/fonts/atkinson/OFL.txt`.
+`assets/fonts/atkinson/` holds the Atkinson Hyperlegible typeface, which
+tests read, Copyright 2020 Braille Institute of America, Inc., under the
+SIL Open Font License 1.1, whose full text is in
+`assets/fonts/atkinson/OFL.txt`.
 
 ### font8x8
 
@@ -129,17 +139,18 @@ build the valley's models and sounds; none is kept in the repository.
 
 - Street lamps, benches, bins, utility boxes, hydrants and air
   conditioners from [Poly Haven](https://polyhaven.com), CC0.
-- The people's bodies, skin, clothes and hair from the MakeHuman system
-  assets, CC0, through the MPFB extension.
+- The people's bodies, through the MPFB extension, their skin, clothes
+  and hair from the MakeHuman system assets, CC0, and the MakeHuman
+  community's asset packs, CC0 and CC BY 4.0, whose authors
+  `assets/makehuman/LICENSE.md` names.
 - Bark, leaves and the town's surfaces from
   [ambientCG](https://ambientcg.com), CC0.
 - The sounds `scripts/blender/sounds.py` makes, each checked against its
   SHA-256, all CC0:
   - wind: [wind1](https://opengameart.org/content/wind1) by Luke.RUSTLTD;
-  - birds: [Ambient Bird Sounds](https://opengameart.org/content/ambient-bird-sounds)
-    by isaiah658;
-  - the forest: [Forest Ambience](https://opengameart.org/content/forest-ambience)
-    by TinyWorlds;
+  - people talking, the market, birds, a church bell, a fountain and rain:
+    recordings by Joseph Sardin from [BigSoundBank](https://bigsoundbank.com),
+    each by its number there in the script;
   - the river: [stream-river-water-up-close](https://commons.wikimedia.org/wiki/File:433589_jackthemurray_stream-river-water-up-close.wav)
     by jackthemurray, from Wikimedia Commons;
   - road noise: [Car 1](https://opengameart.org/content/car-1-1) by
