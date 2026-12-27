@@ -48,6 +48,46 @@ float foam_grain(vec2 p, vec2 v) {
   return sum;
 }
 
+// How near `p` is to where the bubbles round it meet, 1 at the film
+// between two and 0 in the middle of one, the bubbles a unit across and
+// slowly shifting.
+float bubble_web(vec2 p) {
+  vec2 cell = floor(p);
+  vec2 in_cell = p - cell;
+  float nearest = 8.0;
+  float next = 8.0;
+  for (int y = -1; y <= 1; y++) {
+    for (int x = -1; x <= 1; x++) {
+      vec2 off = vec2(x, y);
+      uvec2 at = uvec2(ivec2(cell + off) + 65536);
+      vec2 turn = 6.2832 * vec2(river_hash(uvec3(at, 3u)), river_hash(uvec3(at, 4u)));
+      vec2 d = off + 0.5 + 0.38 * sin(turn + river.time.x * 0.8) - in_cell;
+      float far = dot(d, d);
+      if (far < nearest) {
+        next = nearest;
+        nearest = far;
+      } else {
+        next = min(next, far);
+      }
+    }
+  }
+  return 1.0 - clamp((sqrt(next) - sqrt(nearest)) * 1.6, 0.0, 1.0);
+}
+
+// Foam's bubbles seen from near, large ones with small between, carried
+// by the flow `v` as its lace is.
+float foam_web(vec2 p, vec2 v) {
+  const float SPAN = 2.4;
+  float sum = 0.0;
+  for (int k = 0; k < 2; k++) {
+    float ph = fract(river.time.x / SPAN + 0.5 * float(k));
+    vec2 q = p - v * (ph - 0.5) * SPAN;
+    q += 0.03 * sin(q.yx * 23.0 + vec2(0.0, 1.7));
+    sum += (1.0 - abs(2.0 * ph - 1.0)) * (0.6 * bubble_web(q * 8.0) + 0.4 * bubble_web(q * 27.0 + 7.3));
+  }
+  return sum;
+}
+
 void main() {
   vec2 p = v_world.xz;
   vec2 uv = river_uv(p);
@@ -126,6 +166,16 @@ void main() {
   float thick_foam = clamp((foam + lap) * 0.85, 0.0, 1.0);
   float cover = smoothstep(0.0, 0.7, thick_foam * 1.1 + 1.35 * (grain - 1.0)) * mix(0.55, 0.92, thick_foam);
 
+  // Near enough to tell its bubbles, it's a film drawn thin between them,
+  // closing over only where it's thickest.
+  float close = 1.0 - smoothstep(6.0, 22.0, away);
+  if (cover > 0.01 && close > 0.0) {
+    float web = foam_web(p, v);
+    float film = smoothstep(1.2 - cover, 1.65 - cover, web);
+    cover = mix(cover, cover * mix(0.1, 0.85, film), close);
+    grain = mix(grain, grain * (0.2 + 0.6 * web), close);
+  }
+
   vec3 sun_down = river_sun_down();
   vec3 sun = frame.light_color.rgb * max(-normalize(frame.light_dir.xyz).y, 0.0);
   float sunlit = sunlight(v_world, vec3(0.0, 1.0, 0.0), 1.0);
@@ -199,7 +249,7 @@ void main() {
   s.world_dy = dFdy(v_world);
   s.uv_dx = vec2(0.0);
   s.uv_dy = vec2(0.0);
-  s.base = vec4(vec3(0.62, 0.65, 0.65) * (0.6 + 0.4 * grain) * cover, 1.0);
+  s.base = vec4(vec3(0.62, 0.65, 0.65) * (0.45 + 0.55 * grain) * cover, 1.0);
   s.emissive = vec4(through * (1.0 - fresnel) * (1.0 - cover), LOOK_SEA);
   s.params = vec4(0.0, mix(rough, 0.75, cover), 1.0, 0.0);
   s.look = vec4(0.0);
