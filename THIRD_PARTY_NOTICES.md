@@ -148,9 +148,10 @@ build the valley's models and sounds; none is kept in the repository.
 - The sounds `scripts/blender/sounds.py` makes, each checked against its
   SHA-256, all CC0:
   - wind: [wind1](https://opengameart.org/content/wind1) by Luke.RUSTLTD;
-  - people talking, the market, birds, a church bell, a fountain and rain:
-    recordings by Joseph Sardin from [BigSoundBank](https://bigsoundbank.com),
-    each by its number there in the script;
+  - people talking, the market, birds, a church bell, a fountain, rain
+    and the river from inside it: recordings by Joseph Sardin from
+    [BigSoundBank](https://bigsoundbank.com), each by its number there in
+    the script;
   - the river: [stream-river-water-up-close](https://commons.wikimedia.org/wiki/File:433589_jackthemurray_stream-river-water-up-close.wav)
     by jackthemurray, from Wikimedia Commons;
   - road noise: [Car 1](https://opengameart.org/content/car-1-1) by

@@ -401,6 +401,8 @@ fun lanes_of(TomlDoc* doc) Vec<RoadLane> {
 
 // How high the river's water stands.
 const f32 RIVER_LEVEL = -4.2;
+// Seconds from one stroke of the hour to the next.
+const f32 STROKES_APART = 3.2;
 
 // Past this many metres from the camera what someone holds isn't drawn.
 const f32 HELD_WITHIN = 50;
@@ -1819,6 +1821,13 @@ pub fun run_valley(ValleyOptions o) ValleyStats {
   if recording(au, "rain", &rain_sound) {
     rain_voice = au.hold(rain_sound, 0, 0, 0, 0, 0);
   }
+  // The river from inside it, heard only there.
+  num deep_voice = -1;
+  Sound deep_sound;
+  if recording(au, "underwater", &deep_sound) {
+    deep_voice = au.hold(deep_sound, 0, 0, 0, 0, 0);
+    au.keep_clear(deep_voice);
+  }
   num v = 0;
   for v < 6 {
     Sound step;
@@ -2286,7 +2295,12 @@ pub fun run_valley(ValleyOptions o) ValleyStats {
       sqrt_f32(up_there) * 0.55 + breeze * breeze * 0.07 * (1 - up_there),
       0.92 + up_there * 0.2
     );
-    // The hour struck as it comes round, a stroke each two seconds or so.
+    // Under water the world above is muffled and the river's all round.
+    f32 sunk = clamp((RIVER_LEVEL - heard_at.y()) / 0.3 + 0.5, 0, 1);
+    au.muffle(sunk);
+    au.move(deep_voice, 0, 0, 0, 0, 0, 0, sunk * 0.6, 1);
+    // The hour struck as it comes round, each stroke let ring before the
+    // next.
     num hour_now = floor_f32(lit[0]) as num;
     if hour_now != struck[0] {
       // Not where the clock was only set to another hour.
@@ -2298,7 +2312,7 @@ pub fun run_valley(ValleyOptions o) ValleyStats {
     if struck[1] > 0 && *next_stroke <= 0 {
       au.play_at(bell, 0.8, 1, tower.x(), tower.y(), tower.z(), tower_near);
       struck[1] -= 1;
-      *next_stroke = 2.3;
+      *next_stroke = STROKES_APART;
     }
   };
   // Frames drawn so far, for a run seen from several places.

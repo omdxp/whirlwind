@@ -89,7 +89,10 @@ RECORDED = {
         ("3464", "7bc1bdef949d623dda0c5eb2a92221d4f72b4ff1c7626c4efa76264fe690cb99"),
     ],
     "bell": [
-        ("0830", "55305dd35daf5f53ec1a1a5991c7671b0e559d7863c3337ade2acee0b7db88b5"),
+        ("3446", "606a7e32ace204e5fbc93f89e200b6c3015451f6f13dafddea46a566c3599116"),
+    ],
+    "underwater": [
+        ("3430", "3ded6d9b72716d7cc45ef910000fffe1d186173c2760c7c00bb2496a2e7bfa1e"),
     ],
     "fountain": [
         ("1081", "a14afa9c810e0f8ad50e250a57c16bc5cf089324c057fad08112094810cb762d"),
@@ -269,8 +272,13 @@ def main():
     for kind in ("robin", "blackbird", "blackcap", "crow"):
         for k, path in enumerate(recorded(kind)):
             write(out, "%s_%d" % (kind, k), level(song(mono(path), 5.0 if kind == "crow" else 7.0), peak=-5))
-    x = trimmed(mono(recorded("bell")[0]), 0.004)
-    write(out, "bell", level(x[:int(9.0 * RATE)], peak=-4))
+    # One stroke of a church's bell, ringing until it's gone: the game
+    # strikes it as many times as the hour.
+    write(out, "bell", level(trimmed(mono(recorded("bell")[0]), 0.001), peak=-4))
+    # What a river sounds like from inside it: a low rush, the hiss of the
+    # fall it was recorded under left out.
+    x = band(mono(recorded("underwater")[0]), high=380)
+    write(out, "underwater", level(loop(x, steadiest(x, 16.0), min(14.0, len(x) / RATE - 3.0), 2.0), rms=-25))
     # A car: its engine turning over, pitched up with speed as it plays,
     # and the roar of tyres on the road from where a passing car is
     # nearest the microphone.
