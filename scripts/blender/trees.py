@@ -145,27 +145,82 @@ def sprig_card(builder, at, along, out, length, cell, mat):
     builder.face([s, s + 1, s + 2, s + 3], [(u0, v0), (u1, v0), (u1, v1), (u0, v1)], mat)
 
 
-def atlas_bands(img):
-    """Each sprig's box in a LeafSet atlas whose sprigs lie in rows, from
-    where its alpha is."""
-    import numpy as np
-    w, h = img.size
-    px = np.empty(w * h * 4, dtype=np.float32)
-    img.pixels.foreach_get(px)
-    a = px.reshape(h, w, 4)[:, :, 3] > 0.3
-    rows = a.any(axis=1)
-    bands = []
-    y = 0
-    while y < h:
-        if rows[y]:
-            y0 = y
-            while y < h and rows[y]:
-                y += 1
-            if y - y0 > 8:
-                cols = np.where(a[y0:y].any(axis=0))[0]
-                bands.append((cols[0] / w, y0 / h, (cols[-1] + 1) / w, y / h))
-        y += 1
-    return bands
+def needle_sprigs():
+    """Two sprigs of spruce drawn needle by needle, one over the other: a
+    shoot with side shoots off it, needles thick along each, as an image
+    with alpha and its normal map."""
+    w, h = 1024, 1024
+    rng = np.random.default_rng(12)
+    colour = np.zeros((h, w, 3), dtype=np.float32)
+    colour[:] = (0.25, 0.35, 0.15)
+    alpha = np.zeros((h, w), dtype=np.float32)
+    bend = np.zeros((h, w, 3), dtype=np.float32)
+    bend[:] = (0.5, 0.5, 1.0)
+
+    def stroke(p, q, wide, tint):
+        """A round needle or twig from `p` to `q`, thinning to its end."""
+        x0, x1 = int(max(min(p[0], q[0]) - wide - 1, 0)), int(min(max(p[0], q[0]) + wide + 2, w))
+        y0, y1 = int(max(min(p[1], q[1]) - wide - 1, 0)), int(min(max(p[1], q[1]) + wide + 2, h))
+        if x1 <= x0 or y1 <= y0:
+            return
+        yy, xx = np.mgrid[y0:y1, x0:x1].astype(np.float32)
+        d = np.array(q) - np.array(p)
+        long = max(np.hypot(*d), 1e-3)
+        d = d / long
+        t = np.clip((xx - p[0]) * d[0] + (yy - p[1]) * d[1], 0, long)
+        side = -(xx - p[0]) * d[1] + (yy - p[1]) * d[0]
+        off = np.hypot(xx - p[0] - d[0] * t, yy - p[1] - d[1] * t)
+        r = wide * (1.0 - 0.55 * (t / long) ** 3)
+        inside = off < r
+        s = np.clip(side / r, -1, 1)[inside]
+        lit = 1.0 + 0.18 * (t / long)[inside]
+        colour[y0:y1, x0:x1][inside] = np.array(tint)[None] * (lit * (1.0 - 0.25 * np.abs(s)))[:, None]
+        alpha[y0:y1, x0:x1][inside] = 1.0
+        n = np.stack([-d[1] * s * 0.8, d[0] * s * 0.8, np.sqrt(1 - 0.64 * s * s)], axis=1)
+        bend[y0:y1, x0:x1][inside] = n * 0.5 + 0.5
+
+    def shoot(p, heading, long, needle):
+        """A twig from `p`, its needles swept toward its end."""
+        p = np.array(p, dtype=np.float32)
+        points = [p]
+        steps = int(long / 13)
+        turn = 0.0
+        for _ in range(steps):
+            turn += rng.normal(0, 0.012)
+            p = p + 13 * np.array([math.cos(heading + turn), math.sin(heading + turn)])
+            points.append(p)
+        needles = []
+        for k, at in enumerate(points):
+            reach = needle * (1.0 - 0.45 * (k / max(steps, 1)) ** 2)
+            for way in (-1, 1, -1, 1):
+                a = heading + turn + way * rng.uniform(0.55, 1.05) + rng.normal(0, 0.1)
+                l = reach * rng.uniform(0.75, 1.1) * (1.0 if way else 0.5)
+                g = rng.uniform(0.7, 1.3)
+                tint = (0.25 * g + 0.04 * rng.random(), 0.36 * g, 0.14 * g + 0.04 * rng.random())
+                needles.append((at + rng.normal(0, 2, 2), at + l * np.array([math.cos(a), math.sin(a)]), rng.uniform(1.9, 2.8), tint))
+        for i in range(len(points) - 1):
+            stroke(points[i], points[i + 1], 4.5 * (1 - 0.5 * i / len(points)), (0.36, 0.26, 0.17))
+        rng.shuffle(needles)
+        for n in needles:
+            stroke(*n)
+    for row in range(2):
+        mid = 256 + 512 * row
+        for k in range(8):
+            t = 0.1 + 0.095 * k
+            way = 1 if (k + row) % 2 else -1
+            shoot((20 + 960 * t, mid), way * rng.uniform(0.6, 0.8), 300 * (1.05 - t) ** 0.7 + 30, 52)
+        shoot((12, mid), rng.normal(0, 0.02), 940, 60)
+    made = []
+    for name, px in (("sprig_spruce", np.concatenate([colour, alpha[..., None]], axis=2)),
+                     ("sprig_spruce_normal", np.concatenate([bend, np.ones((h, w, 1), dtype=np.float32)], axis=2))):
+        img = bpy.data.images.new(name, w, h, alpha=True)
+        if name.endswith("normal"):
+            img.colorspace_settings.name = "Non-Color"
+        img.pixels.foreach_set(px.astype(np.float32).ravel())
+        img.file_format = "PNG"
+        img.pack()
+        made.append(img)
+    return made
 
 
 BROADLEAF = dict(
@@ -334,11 +389,9 @@ def pine(seed, height, out_path, keep=1):
     common.reset()
     rng = random.Random(seed)
     bark = common.surface_material("bark_pine", "Bark014")
-    sprig_img = common.with_alpha(common.surface_file("LeafSet019", "Color", fmt="PNG"),
-                                  common.surface_file("LeafSet019", "Opacity", fmt="PNG"), "sprig_pine")
-    sprig = common.material("sprig_pine", colour=sprig_img, normal=common.surface_file("LeafSet019", "NormalGL", fmt="PNG"),
-                            roughness=0.7, alpha=True)
-    bands = atlas_bands(sprig_img)
+    sprig_img, sprig_bend = needle_sprigs()
+    sprig = common.material("sprig_pine", colour=sprig_img, normal=sprig_bend, roughness=0.75, alpha=True)
+    bands = [(0.0, 0.0, 1.0, 0.5), (0.0, 0.5, 1.0, 1.0)]
     b = common.MeshBuilder()
     # A straight trunk, slightly leaning.
     lean = Vector((rng.gauss(0, 0.02), rng.gauss(0, 0.02), 1)).normalized()
@@ -382,7 +435,7 @@ def pine(seed, height, out_path, keep=1):
                 side = Quaternion(along, rng.random() * math.tau) @ side
                 d = (along * 0.7 + side * 0.6 + Vector((0, 0, -0.15))).normalized()
                 out = (UP * 0.7 + side * 0.3).normalized()
-                size = 0.32 * (0.8 + rng.random() * 0.4)
+                size = 0.4 * (0.8 + rng.random() * 0.45)
                 band = rng.choice(bands)
                 if keep == 1 or rng.random() < 1.0 / keep:
                     sprig_card(b, p, d, out, size * (1.0 if keep == 1 else math.sqrt(keep) * 1.12), band, sprig)
@@ -394,18 +447,18 @@ def pine(seed, height, out_path, keep=1):
 
 def main():
     out_dir = sys.argv[sys.argv.index("--") + 1]
-    # Only the models whose suffixes follow the folder, or all.
+    # Only the models whose names or suffixes follow the folder, or all.
     only = sys.argv[sys.argv.index("--") + 2:]
     for name, seed, height, spec, trunk in (("beech_a", 3, 13.0, BROADLEAF, 0.62), ("beech_b", 11, 10.0, BROADLEAF, 0.62),
                                             ("street_a", 31, 9.0, STREET, 0.8), ("street_b", 47, 8.0, STREET, 0.8)):
         # Each at full detail, then lighter for further off.
         for suffix, keep in (("", 1), ("_lod1", 3), ("_lod2", 8), ("_lod3", 24), ("_lod4", SOLID)):
-            if only and suffix not in only:
+            if only and suffix not in only and name[:-2] not in only:
                 continue
             broadleaf(seed, height, os.path.join(out_dir, name + suffix + ".glb"), spec, trunk, keep)
     for name, seed, height in (("pine_a", 5, 17.0), ("pine_b", 23, 13.0)):
         for suffix, keep in (("", 1), ("_lod1", 3), ("_lod2", 8), ("_lod3", 24), ("_lod4", SOLID)):
-            if only and suffix not in only:
+            if only and suffix not in only and name[:-2] not in only:
                 continue
             pine(seed, height, os.path.join(out_dir, name + suffix + ".glb"), keep)
 

@@ -23,7 +23,7 @@ import polyhaven
 import streets
 from common import MeshBuilder, box
 from terrain import (BANK, BED, BRIDGE, FOREST_X, LAND, QUAY, QUAY_REACH, RIVER_X, ROAD_HALF, TOWN, WATER, land_height,
-                     on_quay, river_middle, valley_height)
+                     on_quay, river_middle, valley_height, worn)
 from mathutils import Vector, noise
 
 def engine(p):
@@ -35,16 +35,17 @@ def track_middle(x):
     return 18.0 * math.sin((x - BRIDGE[1]) / 90.0) * min(1.0, max(0.0, (x - BRIDGE[1]) / 40.0))
 
 
-# Shades of grass from lush to dry, few enough apart that one passes into
-# the next unseen.
-SHADES = 12
-# The forest floor's tint, its surface a bright orange earth: down to the
-# brown of needles and moss.
-FOREST_FLOOR = (0.17, 0.29, 0.34, 1)
-# And where it's mossed over and hidden by crowns, as the mountains' woods
-# are painted, in as many shades between.
-FOREST_DEEP = (0.05, 0.165, 0.2, 1)
-FOREST_SHADES = 8
+# The ground's surfaces from the river's bed up to the woods, each mixing
+# into the next: cobbles, stony earth, grass, and the forest's floor.
+GROUNDS = ("bed", "bank", "grass", "forest")
+# The forest floor's tint, and where it's mossed over and hidden by crowns,
+# as the mountains' woods are painted, beside it.
+FOREST_FLOOR = (0.56, 0.72, 0.52, 1)
+WOODS_FAR = (0.17, 0.29, 0.34, 1)
+# Grass's own tint, and what ground is tinted from lush to parched, as
+# shaders/include/ground.glsl has it.
+GRASS = (0.5, 0.55, 0.6)
+LUSH, PARCHED = (0.62, 0.84, 0.95), (1.5, 1.16, 1.1)
 
 
 def depth_in_woods(x, y):
@@ -73,9 +74,7 @@ def forest_in(x, y):
 
 def grass_tint(dry):
     """The colour grass `dry` this much is tinted."""
-    lush, mid, parched = (0.36, 0.5, 0.62), (0.54, 0.58, 0.72), (0.86, 0.7, 0.74)
-    a, b, t = (lush, mid, dry * 2) if dry < 0.5 else (mid, parched, dry * 2 - 1)
-    return tuple(p + (q - p) * t for p, q in zip(a, b)) + (1.0,)
+    return tuple(g * (p + (q - p) * dry) for g, p, q in zip(GRASS, LUSH, PARCHED)) + (1.0,)
 
 
 def cut(poly, field):
@@ -96,94 +95,184 @@ def cut(poly, field):
     return above, below
 
 
+def by_the_river(x, y):
+    """How far (x, y) is from the river's middle, below 0 toward the town."""
+    return x - river_middle(y)
+
+
+def ground_at(x, y, z):
+    """What the ground at (x, y), `z` high, is: 0 cobbles, 1 earth, 2 grass
+    and 3 the forest's floor, and between those how far one has given way
+    to the next."""
+    off = by_the_river(x, y)
+    if off < 0 and abs(y) < QUAY_REACH + 3:
+        return 0.0
+    broken = noise.noise(Vector((x / 5.0, y / 5.0, 3.0))) + 0.6 * noise.noise(Vector((x / 1.7, y / 1.7, 7.0)))
+    wide = noise.noise(Vector((x / 23.0, y / 23.0, 1.0)))
+    if abs(off) < BANK + 30:
+        # By how high over the water it lies: cobbles as far as floods wash
+        # it, then a strip of bare earth, then grass.
+        over = z - WATER
+        cobbles = (over - 0.42 - 0.3 * broken - 0.35 * wide) / 0.35
+        grass = (over - 1.15 - 0.55 * broken - 0.5 * wide) / 0.55
+        low = max(0.0, min(1.0, cobbles)) + max(0.0, min(1.0, grass))
+        if low < 2.0:
+            return low
+    # Worn earth here and there in the open, and woods past their edge.
+    # Grass and moss carry on under the first trees, the bare floor coming
+    # in patches and closing over only deep in.
+    woods = max(0.0, min(1.0, 0.1 + (forest_in(x, y) - 10.0) / 60.0 + 0.55 * broken + 0.35 * wide))
+    woods *= max(0.0, min(1.0, (abs(off) - BANK - 2.0) / 8.0))
+    if woods > 0.0:
+        return 2.0 + woods
+    worn = max(0.0, wide + 0.35 * broken - 0.62)
+    return 2.0 - min(0.75, worn * 2.6)
+
+
+def dry_at(x, y, z, ground):
+    """How dry the ground there lies: 1 parched, 0 lush, down to -1 soaked
+    at the water's edge and under it."""
+    over = z - WATER
+    if abs(by_the_river(x, y)) < BANK + 30 and over < 0.7:
+        splashed = 0.28 + 0.12 * noise.noise(Vector((x / 2.0, y / 2.0, 5.0)))
+        return max(-1.0, min(0.42, (over - splashed) * 5.0))
+    dry = dryness(x, y)
+    if ground > 2.0:
+        dry += (1.0 - depth_in_woods(x, y) - dry) * (ground - 2.0)
+    return dry
+
+
 def build_land(m, out_dir):
     b = MeshBuilder()
     x0, x1, y0, y1 = LAND
     step = 3.0
     nx = int((x1 - x0) / step)
     ny = int((y1 - y0) / step)
-    rows = []
-    for j in range(ny + 1):
-        y = y0 + j * step
-        rows.append(b.add([(x0 + i * step, y, land_height(x0 + i * step, y)) for i in range(nx + 1)]))
-    tile = 1.0 / 3.0
     town = streets.Town(QUAY_REACH)
+    # Each square of the ground is one piece, or, along the river where
+    # it's seen up close, five by five.
+    FINE = 5
 
-    def gravelled(px, py):
-        # Gravel over the bed and up out of the water a stride or two, in
-        # and out along the shore, and right to the quay's wall.
-        off = px - river_middle(py)
-        if off < 0 and abs(py) < QUAY_REACH + 3:
-            return 1.0
-        return BED + 4.8 + 2.4 * noise.noise(Vector((px / 5.0, py / 5.0, 3.0))) - abs(off)
+    def is_fine(i, j):
+        x, y = x0 + (i + 0.5) * step, y0 + (j + 0.5) * step
+        return abs(by_the_river(x, y)) < BANK + 9 and abs(y) < 330
 
     def unpaved(px, py):
         return town.paved((px, py)) if town.near(px, py) else 1.0
+
+    # Heights: the land's own at the corners, and between them, where it's
+    # fine, its own too with the lumps and hollows of a worn bank, meeting
+    # the plain squares beside it along straight edges.
+    corner = {}
+
+    def coarse(i, j):
+        if (i, j) not in corner:
+            corner[(i, j)] = land_height(x0 + i * step, y0 + j * step)
+        return corner[(i, j)]
+    spots = {}
+
+    def spot(k, l):
+        """The vertex at fine step (k, l), made the first time it's asked
+        for."""
+        if (k, l) in spots:
+            return spots[(k, l)]
+        x, y = x0 + k * step / FINE, y0 + l * step / FINE
+        i, j = min(k // FINE, nx - 1), min(l // FINE, ny - 1)
+        fx, fy = k / FINE - i, l / FINE - j
+        even = ((coarse(i, j) * (1 - fx) + coarse(i + 1, j) * fx) * (1 - fy) +
+                (coarse(i, j + 1) * (1 - fx) + coarse(i + 1, j + 1) * fx) * fy)
+        on_edge = k % FINE == 0 or l % FINE == 0
+        beside = [(i, j)]
+        if k % FINE == 0:
+            beside.append((i - 1, j))
+        if l % FINE == 0:
+            beside += [(p, j - 1) for p, _ in list(beside)]
+        z = even
+        if (not on_edge or all(is_fine(*q) for q in beside)) and unpaved(x, y) > 0:
+            z = worn(x, y)
+        spots[(k, l)] = b.add([(x, y, z)])
+        return spots[(k, l)]
+
+    def face(corners):
+        """A piece of ground over `corners`, vertex indices, split along
+        where one surface has wholly given way to the next so each piece
+        mixes only two."""
+        kinds = [ground_at(*b.verts[c]) for c in corners]
+        if min(kinds) >= 3.0:
+            b.face(corners, [(0.0, dry_at(*b.verts[c], 3.0)) for c in corners], m[GROUNDS[3]])
+            return
+        for lo in range(int(min(kinds)), max(int(math.ceil(max(kinds))), int(min(kinds)) + 1)):
+            lo = min(lo, 2)
+            poly = [(b.verts[c], g) for c, g in zip(corners, kinds)]
+            for edge, sign in ((lo, 1), (lo + 1, -1)):
+                kept = []
+                for q in range(len(poly)):
+                    (p, f), (r, h) = poly[q], poly[(q + 1) % len(poly)]
+                    a, c = (f - edge) * sign, (h - edge) * sign
+                    if a >= 0:
+                        kept.append((p, f))
+                    if (a > 0 and c < 0) or (a < 0 and c > 0):
+                        t = a / (a - c)
+                        kept.append((tuple(u + (v - u) * t for u, v in zip(p, r)), float(edge)))
+                poly = kept
+            if len(poly) < 3:
+                continue
+            whole = len(poly) == len(corners) and all(p[0] == b.verts[c] for p, c in zip(poly, corners))
+            idx = corners if whole else [b.add([p]) for p, _ in poly]
+            uvs = [(g - lo, dry_at(*p, g)) for p, g in poly]
+            b.face(idx, uvs, m[GROUNDS[lo]])
+
     for j in range(ny):
         for i in range(nx):
-            a = rows[j] + i
-            c = rows[j + 1] + i
-            x = x0 + i * step
-            y = y0 + j * step
-            mx, my = x + step / 2, y + step / 2
-            u0, v0, s = x * tile, y * tile, step * tile
-            shade = "grass_%d" % min(SHADES - 1, int(dryness(mx, my) * SHADES))
-            square = [(x, y), (x + step, y), (x + step, y + step), (x, y + step)]
-            # What borders run through this square: along them it's cut, so
-            # the bank, the bed and the forest end in curves, not steps.
-            pieces = []
-            rest = [square]
-            if town.near(mx, my):
+            x, y = x0 + i * step, y0 + j * step
+            k, l = i * FINE, j * FINE
+            if town.near(x + step / 2, y + step / 2):
                 # What the town paves is its own ground.
+                square = [(x, y), (x + step, y), (x + step, y + step), (x, y + step)]
                 left = cut(square, unpaved)[0]
                 if len(left) < 3:
                     continue
-                rest = [left]
-            whole = rest[0] is square
-            for kind, field in (("bed", gravelled),
-                                ("bank", lambda px, py: BANK - 3.0 + 2.5 * noise.noise(
-                                    Vector((px / 9.0, py / 9.0, 7.0))) - abs(px - river_middle(py))),
-                                ("forest", forest_in)):
-                left = []
-                for poly in rest:
-                    inside, outside = cut(poly, field)
-                    if len(inside) >= 3:
-                        pieces.append((kind, inside))
-                    if len(outside) >= 3:
-                        left.append(outside)
-                rest = left
-            pieces += [(shade, poly) for poly in rest]
-            woods = "forest_%d" % min(FOREST_SHADES - 1, int(depth_in_woods(mx, my) * FOREST_SHADES))
-            pieces = [(woods if kind == "forest" else kind, poly) for kind, poly in pieces]
-            if len(pieces) == 1 and whole:
-                b.face([a, a + 1, c + 1, c], [(u0, v0), (u0 + s, v0), (u0 + s, v0 + s), (u0, v0 + s)],
-                       m[pieces[0][0]])
+                if left != square:
+                    def on(px, py):
+                        fx, fy = (px - x) / step, (py - y) / step
+                        return ((coarse(i, j) * (1 - fx) + coarse(i + 1, j) * fx) * (1 - fy) +
+                                (coarse(i, j + 1) * (1 - fx) + coarse(i + 1, j + 1) * fx) * fy)
+                    face([b.add([(px, py, on(px, py))]) for px, py in left])
+                    continue
+            if not is_fine(i, j):
+                # A plain square, but with its edges cut wherever a fine one
+                # beside it has points, so no gap opens between them.
+                ring = []
+                for (c, d), (e, f), (p, q) in (((0, 0), (1, 0), (i, j - 1)), ((FINE, 0), (0, 1), (i + 1, j)),
+                                               ((FINE, FINE), (-1, 0), (i, j + 1)), ((0, FINE), (0, -1), (i - 1, j))):
+                    pieces = FINE if 0 <= p < nx and 0 <= q < ny and is_fine(p, q) else 1
+                    ring += [spot(k + c + e * n, l + d + f * n) for n in range(pieces)]
+                face(ring)
                 continue
-            z = [b.verts[k][2] for k in (a, a + 1, c + 1, c)]
-
-            def on(px, py):
-                fx, fy = (px - x) / step, (py - y) / step
-                return ((z[0] * (1 - fx) + z[1] * fx) * (1 - fy) + (z[3] * (1 - fx) + z[2] * fx) * fy)
-            for kind, poly in pieces:
-                k0 = b.add([(px, py, on(px, py)) for px, py in poly])
-                b.face([k0 + k for k in range(len(poly))], [(px * tile, py * tile) for px, py in poly], m[kind])
+            for q in range(FINE):
+                for p in range(FINE):
+                    face([spot(k + p, l + q), spot(k + p + 1, l + q), spot(k + p + 1, l + q + 1), spot(k + p, l + q + 1)])
     ob = b.build("land")
-    # What borders cut is lit as the whole ground is: each point by the
-    # slope round it, not by its own piece's.
+    # Lit by the slope of the ground round each point, not of its own piece.
     normals = []
     for v in ob.data.vertices:
         x, y = v.co.x, v.co.y
         i, j = min(max(int((x - x0) / step), 0), nx - 1), min(max(int((y - y0) / step), 0), ny - 1)
+        if is_fine(i, j) and unpaved(x, y) > 0:
+            e = step / FINE
+            normals.append(Vector((worn(x - e, y) - worn(x + e, y), worn(x, y - e) - worn(x, y + e), 2 * e)).normalized())
+            continue
         fx, fy = (x - x0) / step - i, (y - y0) / step - j
         n = Vector((0, 0, 0))
         for di, dj, k in ((0, 0, (1 - fx) * (1 - fy)), (1, 0, fx * (1 - fy)), (0, 1, (1 - fx) * fy), (1, 1, fx * fy)):
             gi, gj = i + di, j + dj
-            west, east = b.verts[rows[gj] + max(gi - 1, 0)][2], b.verts[rows[gj] + min(gi + 1, nx)][2]
-            south, north = b.verts[rows[max(gj - 1, 0)] + gi][2], b.verts[rows[min(gj + 1, ny)] + gi][2]
+            west, east = coarse(max(gi - 1, 0), gj), coarse(min(gi + 1, nx), gj)
+            south, north = coarse(gi, max(gj - 1, 0)), coarse(gi, min(gj + 1, ny))
             n += k * Vector((west - east, south - north, 2 * step)).normalized()
         normals.append(n.normalized())
     ob.data.normals_split_custom_set_from_vertices(normals)
-    common.export(os.path.join(out_dir, "land.glb"), [], [ob])
+    print("LAND", len(b.faces), "faces")
+    common.export(os.path.join(out_dir, "land.glb"), [], [ob], ground=dict(zip(GROUNDS, GROUNDS[1:] + GROUNDS[-1:])))
 
 
 # The bridge's three openings between its end walls and the two piers
@@ -349,7 +438,7 @@ def mountain_maps(heights):
     grass = lut[k] * (1 - f) + lut[k + 1] * f
     alpine = grass * np.array([0.62, 0.6, 0.55], np.float32)
     rock = mean_colour("Rock030")
-    floor = mean_colour("Ground078", FOREST_FLOOR)
+    floor = mean_colour("Ground078", WOODS_FAR)
     colour = grass + (alpine - grass) * smooth(60, 260, h)[..., None]
     # Woods: the crowns' dark green, mottled as crowns are, thinning out up
     # the slope to a ragged tree line, and to bare floor at their edge.
@@ -417,8 +506,12 @@ def build_mountains(out_dir):
             c = rows[j + 1] + i
             b.face([a, a + 1, c + 1, c], [(i / n, j / n), ((i + 1) / n, j / n), ((i + 1) / n, (j + 1) / n),
                                          (i / n, (j + 1) / n)], mat)
+    # The rock whose relief they're given up close, on a speck of ground far
+    # under them.
+    s = b.add([(cx, cy, -90.0), (cx + 0.1, cy, -90.0), (cx, cy + 0.1, -90.0)])
+    b.face([s, s + 1, s + 2], [(0, 0), (1, 0), (0, 1)], common.ground_material("crag", "cliff_side"))
     ob = b.build("mountains")
-    common.export(os.path.join(out_dir, "mountains.glb"), [], [ob])
+    common.export(os.path.join(out_dir, "mountains.glb"), [], [ob], crags={"mountains": "crag"})
 
 
 def arch_ring(arch, out=0.0):
@@ -619,6 +712,12 @@ def scatter(layout, rng):
             polyhaven.fetch(name, os.path.join(common.HERE, "..", "..", "fun-out", "polyhaven"))
         return "fun-out/polyhaven/%s/%s_1k.gltf" % (name, name)
 
+    beside = "assets/models/valley/riverside/%s.glb"
+
+    def stand(path, x, y, scale, yaw=None):
+        """Puts a model on the ground as it lies up close."""
+        layout["props"].append((path, engine((x, y, worn(x, y))), rng.uniform(0, 360) if yaw is None else yaw, scale))
+
     def on_the_quay(x, y):
         return x < river_middle(y) and on_quay(y)
     fetched = set()
@@ -641,7 +740,7 @@ def scatter(layout, rng):
     # The forest, out to where the mountains' own woods take over, thinning
     # out only at its edge with the meadow.
     tries = 0
-    while len(placed) < 3600 and tries < 120000:
+    while len(placed) < 5200 and tries < 160000:
         tries += 1
         x = rng.uniform(FOREST_X - 40, LAND[1] - 4)
         y = rng.uniform(LAND[2] + 4, LAND[3] - 4)
@@ -658,6 +757,27 @@ def scatter(layout, rng):
             put(trees % rng.choice(["pine_a", "pine_b"]), x, y, scale=rng.uniform(0.85, 1.3))
         else:
             put(trees % rng.choice(["beech_a", "beech_b"]), x, y, scale=rng.uniform(0.9, 1.2))
+    # And on up the mountains' sides past the land's edge, thinning out with
+    # height and where it's steep, so the woods end raggedly and not at a
+    # line.
+    climbing = 0
+    tries = 0
+    while climbing < 3400 and tries < 90000:
+        tries += 1
+        x = rng.uniform(FOREST_X - 60, LAND[1] + 460)
+        y = rng.uniform(LAND[2] - 460, LAND[3] + 460)
+        out = outside(x, y)
+        if out < 1.0 or forest_in(x, y) < 0 or abs(x - river_middle(y)) < BANK + 16:
+            continue
+        z = mountain_height(x, y)
+        slope = math.hypot(mountain_height(x + 6, y) - z, mountain_height(x, y + 6) - z) / 6
+        clumps = noise.noise(Vector((x / 90.0, y / 90.0, 14.0)))
+        if slope > 0.95 or rng.random() > 1.15 - out / 460.0 - max(0.0, z - 90.0) / 260.0 + 0.5 * clumps or not free(x, y, 2.6):
+            continue
+        cells.setdefault((int(x // 6), int(y // 6)), []).append((x, y, 2.6))
+        climbing += 1
+        layout["props"].append((trees % (rng.choice(["pine_a", "pine_b"]) if rng.random() < 0.95 else "beech_a"),
+                                engine((x, y, z - 0.35)), rng.uniform(0, 360), rng.uniform(0.75, 1.25)))
     for _ in range(420):
         put(ph("fern_02"), rng.uniform(FOREST_X, 480), rng.uniform(-300, 300), scale=rng.uniform(0.8, 1.4))
     for _ in range(90):
@@ -677,21 +797,39 @@ def scatter(layout, rng):
         x = river_middle(y) + rng.choice([-1, 1]) * rng.uniform(BED - 1, BANK - 4)
         if on_the_quay(x, y):
             continue
-        put(ph("boulder_01"), x, y, scale=rng.uniform(0.4, 0.9), sink=0.3)
+        put(beside % ("stones_%s" % rng.choice("abc")), x, y, scale=rng.uniform(0.5, 1.3), sink=0.1)
     # And in the stream, in twos and threes, for it to break over.
     for group in (-104, -78, -50, -31, 24, 47, 72, 101):
         for _ in range(rng.randint(2, 4)):
             y = group + rng.uniform(-4, 4)
             x = river_middle(y) + rng.uniform(1.0, BED + 1.5)
-            put(ph("boulder_01"), x, y, scale=rng.uniform(0.8, 1.6), sink=-0.4)
-    for _ in range(420):
-        y = rng.uniform(-260, 260)
-        if abs(y) < 6:
+            put(beside % ("stones_%s" % rng.choice("abc")), x, y, scale=rng.uniform(1.1, 2.0), sink=-0.15)
+    # Up from the bed to the turf: cobbles thick along the water and about
+    # the bed, rushes where they're slack, long grass on the lip over them
+    # in drifts and out into the meadow, and weed streaming in midstream.
+    def drifting(x, y, size, seed):
+        return noise.noise(Vector((x / size, y / size, seed)))
+    for _ in range(12000):
+        y = rng.uniform(-250, 250)
+        off = rng.choice([-1, 1]) * rng.uniform(0, BANK + 12)
+        x = river_middle(y) + off
+        if on_the_quay(x, y) and off < -QUAY + 0.6 or abs(y) < 7 and x > RIVER_X - 20:
             continue
-        x = river_middle(y) + rng.choice([-1, 1]) * rng.uniform(BED + 1, BANK + 6)
-        if on_the_quay(x, y):
-            continue
-        put(ph("grass_medium_02"), x, y, scale=rng.uniform(0.8, 1.3))
+        over = worn(x, y) - WATER
+        chance = rng.random()
+        if over < -0.25:
+            if chance < 0.13 + 0.5 * drifting(x, y, 6.0, 31.0):
+                stand(beside % ("cobbles_%s" % rng.choice("abc")), x, y, rng.uniform(0.8, 1.5))
+            elif chance < 0.2 and over < -0.6 and drifting(x, y, 9.0, 12.0) > 0.05:
+                stand(beside % ("weed_%s" % rng.choice("ab")), x, y, rng.uniform(0.8, 1.4), yaw=rng.gauss(0, 14))
+        elif over < 0.7:
+            if drifting(x, y, 8.0, 5.0) > 0.12 and over < 0.35:
+                if chance < 0.75:
+                    stand(beside % ("rushes_%s" % rng.choice("ab")), x, y, rng.uniform(0.7, 1.15))
+            elif chance < 0.5:
+                stand(beside % ("cobbles_%s" % rng.choice("abc")), x, y, rng.uniform(0.6, 1.2))
+        elif chance < 0.85 + 0.9 * drifting(x, y, 7.0, 8.0):
+            stand(beside % ("long_grass_%s" % rng.choice("ab")), x, y, rng.uniform(0.8, 1.5))
     # What grows under the trees along the track, where it's walked past:
     # grass and ferns in drifts, nettles, saplings, moss and fallen wood.
     for _ in range(5200):
@@ -745,32 +883,39 @@ def write_layout(out_dir, layout):
 
 
 def main():
-    out_dir = sys.argv[sys.argv.index("--") + 1]
+    # The folder, then, to make only some of it again, which.
+    out_dir, *only = sys.argv[sys.argv.index("--") + 1:]
+
+    def wanted(part):
+        if only and part not in only:
+            return False
+        common.reset()
+        return True
     os.makedirs(out_dir, exist_ok=True)
     sm = common.surface_material
-    common.reset()
-    build_land({
-        **{"grass_%d" % k: sm("grass_%d" % k, "Grass004", base=grass_tint((k + 0.5) / SHADES), roughness=0.93,
-                             matte=True) for k in range(SHADES)},
-        **{"forest_%d" % k: sm("forest_floor_%d" % k, "Ground078", roughness=0.95, matte=True, base=tuple(
-            p + (q - p) * k / (FOREST_SHADES - 1) for p, q in zip(FOREST_FLOOR, FOREST_DEEP)))
-           for k in range(FOREST_SHADES)},
-        "bank": sm("river_bank", "Ground106", roughness=0.9, matte=True),
-        "bed": sm("river_bed", "Gravel036L", roughness=0.75, matte=True),
-    }, out_dir)
-    common.reset()
-    build_mountains(out_dir)
-    common.reset()
-    build_bridge({
-        "stone": sm("stone", "Bricks100"),
-        "wet_stone": sm("wet_stone", "Bricks100", base=(0.36, 0.4, 0.31, 1), roughness=0.45),
-        "dressed": sm("dressed_stone", "Concrete034", base=(0.8, 0.71, 0.55, 1)),
-        "coping": sm("coping", "Concrete034", base=(0.8, 0.78, 0.74, 1)),
-        "asphalt": sm("asphalt", "Asphalt026C"),
-        "kerb": sm("kerb", "Concrete034"),
-    }, out_dir)
-    common.reset()
-    track = build_track({"gravel": sm("gravel", "Gravel023", base=(0.42, 0.37, 0.31, 1), matte=True)}, out_dir)
+    gm = common.ground_material
+    if wanted("land"):
+        build_land({
+            "bed": gm("bed", "ganges_river_pebbles", base=(0.66, 0.76, 0.78, 1), roughness=0.78),
+            "bank": gm("bank", "brown_mud_rocks_01", base=(0.95, 0.92, 0.85, 1), roughness=0.92),
+            "grass": gm("grass", "Grass004", base=GRASS + (1,), roughness=0.93),
+            "forest": gm("forest", "mud_forest", base=FOREST_FLOOR, roughness=0.95),
+        }, out_dir)
+    if wanted("mountains"):
+        build_mountains(out_dir)
+    if wanted("bridge"):
+        build_bridge({
+            "stone": sm("stone", "Bricks100"),
+            "wet_stone": sm("wet_stone", "Bricks100", base=(0.36, 0.4, 0.31, 1), roughness=0.45),
+            "dressed": sm("dressed_stone", "Concrete034", base=(0.8, 0.71, 0.55, 1)),
+            "coping": sm("coping", "Concrete034", base=(0.8, 0.78, 0.74, 1)),
+            "asphalt": sm("asphalt", "Asphalt026C"),
+            "kerb": sm("kerb", "Concrete034"),
+        }, out_dir)
+    if wanted("track"):
+        build_track({"gravel": sm("gravel", "Gravel023", base=(0.42, 0.37, 0.31, 1), matte=True)}, out_dir)
+    if not wanted("props"):
+        return
     layout = {"props": [], "river": [], "river_width": 2 * BED + 1.0}
     scatter(layout, random.Random(19))
     # The river's course, downstream from the north, its water over the bed.
@@ -779,7 +924,7 @@ def main():
         layout["river"].append(engine((river_middle(y), y, WATER)))
         y -= 8.0
     write_layout(out_dir, layout)
-    print("VALLEY", len(layout["props"]), "props", len(track), "track points")
+    print("VALLEY", len(layout["props"]), "props")
 
 
 main()

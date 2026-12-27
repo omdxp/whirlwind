@@ -143,6 +143,8 @@ build the valley's models and sounds; none is kept in the repository.
   and hair from the MakeHuman system assets, CC0, and the MakeHuman
   community's asset packs, CC0 and CC BY 4.0, whose authors
   `assets/makehuman/LICENSE.md` names.
+- The land's ground and rock from Poly Haven, CC0: Ganges River Pebbles,
+  Brown Mud Rocks 01, Mud Forest and Cliff Side.
 - Bark, leaves and the town's surfaces from
   [ambientCG](https://ambientcg.com), CC0.
 - The sounds `scripts/blender/sounds.py` makes, each checked against its

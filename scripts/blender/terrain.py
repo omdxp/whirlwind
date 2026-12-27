@@ -92,6 +92,33 @@ def land_height(x, y):
     return h - 0.02
 
 
+def worn(x, y):
+    """The land's height at (x, y) as it is up close: along the river its
+    banks slumped and undercut, bars and hollows in its cobbles, and humps
+    in the grass over them."""
+    h = land_height(x, y)
+    off = x - river_middle(y)
+    if off < 0 and on_quay(y):
+        return h
+    into = BRIDGE[1] - x
+    if abs(y) < ROAD_HALF + 16 and into < 12.0:
+        return h
+    d = abs(off)
+    near = smooth((BANK + 9.0 - d) / 9.0)
+    p = Vector((x, y, 0.0))
+    # Bars and pools along the bed, and stones' worth of lumps on them.
+    h += near * (0.16 * noise.noise(p / 7.0 + Vector((0, 0, 4.0))) + 0.055 * noise.noise(p / 1.3))
+    over = h - WATER
+    if over > 0.1 and d < BANK + 6:
+        # A lip where floods have bitten into the turf: the slope steepens
+        # just over the cobbles, by more in some places than others.
+        bite = max(0.0, 0.5 + 0.9 * noise.noise(p / 11.0 + Vector((0, 0, 9.0))))
+        edge = 0.75 + 0.35 * noise.noise(p / 6.0 + Vector((0, 0, 2.0))) + 0.12 * noise.noise(p / 1.1 + Vector((0, 0, 6.0)))
+        h += near * bite * (0.62 * smooth((over - edge) / 0.3) - 0.3 * smooth((over - 0.2) / 0.6))
+    h += near * smooth((over - 0.8) / 0.8) * 0.1 * noise.noise(p / 0.9 + Vector((0, 0, 1.0)))
+    return h
+
+
 def street_height(x, y):
     """The height streets and lots are laid at: the land's, but level with
     the quay out over its made ground to the wall."""

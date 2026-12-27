@@ -43,9 +43,10 @@ def load_image(path, colour=True):
     return img
 
 
-def with_alpha(colour_path, opacity_path, name):
+def with_alpha(colour_path, opacity_path, name, spread=False):
     """A new image of `colour_path`'s colour with `opacity_path` as its
-    alpha, packed so it travels in the glb."""
+    alpha, packed so it travels in the glb; `spread` stretches it over the
+    whole of 0 to 1, as heights are wanted."""
     import numpy as np
     c = load_image(colour_path)
     o = load_image(opacity_path, colour=False)
@@ -56,6 +57,9 @@ def with_alpha(colour_path, opacity_path, name):
     o.pixels.foreach_get(op)
     px = px.reshape(-1, 4)
     px[:, 3] = op.reshape(-1, 4)[:, 0]
+    if spread:
+        lo, hi = np.percentile(px[:, 3], (1, 99))
+        px[:, 3] = np.clip((px[:, 3] - lo) / max(hi - lo, 1e-4), 0.0, 1.0)
     out = bpy.data.images.new(name, w, h, alpha=True)
     out.pixels.foreach_set(px.ravel())
     out.file_format = "PNG"
@@ -122,6 +126,31 @@ def surface_material(name, asset, scale=(1.0, 1.0), base=(1, 1, 1, 1), roughness
     return material(name, colour=surface_file(asset, "Color"), normal=surface_file(asset, "NormalGL"),
                     rough=None if matte else surface_file(asset, "Roughness"), base=base, roughness=roughness,
                     metallic=metallic, scale=scale)
+
+
+def scanned(name, kind, res="1k"):
+    """The path of map `kind` of Poly Haven's CC0 surface `name`, downloaded
+    the first time it's asked for."""
+    path = os.path.join(CACHE, "polyhaven", "%s_%s_%s.jpg" % (name, kind, res))
+    if not os.path.exists(path):
+        os.makedirs(os.path.dirname(path), exist_ok=True)
+        url = "https://dl.polyhaven.org/file/ph-assets/Textures/jpg/%s/%s/%s_%s_%s.jpg" % (res, name, name, kind, res)
+        req = urllib.request.Request(url, headers={"User-Agent": "whirlwind-assets"})
+        data = urllib.request.urlopen(req, timeout=60).read()
+        open(path, "wb").write(data)
+    return path
+
+
+def ground_material(name, asset, base=(1, 1, 1, 1), roughness=0.9):
+    """A ground surface of ambientCG surface `asset`, or Poly Haven's where
+    its name is in small letters, its height in its colour's alpha for what
+    lies beside it to mix with."""
+    if asset.islower():
+        maps = [scanned(asset, kind) for kind in ("diff", "disp", "nor_gl")]
+    else:
+        maps = [surface_file(asset, kind) for kind in ("Color", "Displacement", "NormalGL")]
+    colour = with_alpha(maps[0], maps[1], name + "_height", spread=True)
+    return material(name, colour=colour, normal=maps[2], base=base, roughness=roughness, alpha=True)
 
 
 class MeshBuilder:
@@ -201,9 +230,10 @@ def shrink_images(limit=1024):
             img.scale(max(1, int(img.size[0] * f)), max(1, int(img.size[1] * f)))
 
 
-def export(path, rules, objects=None):
+def export(path, rules, objects=None, ground=None, crags=None):
     """Writes the scene's meshes, or `objects`, to the glb at `path`, its
-    materials then put right by `rules` as `glb.patch` reads them."""
+    materials then put right by `rules` and `ground` as `glb.patch` reads
+    them."""
     bpy.ops.object.select_all(action="DESELECT")
     for o in (objects or [o for o in bpy.context.scene.objects if o.type == "MESH"]):
         o.select_set(True)
@@ -211,7 +241,7 @@ def export(path, rules, objects=None):
     bpy.ops.export_scene.gltf(filepath=path, export_format="GLB", use_selection=True,
                               export_apply=True, export_yup=True, export_image_format="AUTO",
                               export_animations=False)
-    glb.patch(path, rules)
+    glb.patch(path, rules, ground=ground, crags=crags)
 
 
 def reset():
