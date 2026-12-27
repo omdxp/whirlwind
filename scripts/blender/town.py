@@ -25,7 +25,7 @@ import boat
 import polyhaven
 import streets
 from common import MeshBuilder, box, cylinder
-from mathutils import Matrix, Vector
+from mathutils import Matrix, Vector, noise
 from streets import KERB, MARKET, RIVERSIDE, Curve
 from terrain import BRIDGE, QUAY, QUAY_REACH, WATER, land_height, river_middle, street_height
 
@@ -621,6 +621,14 @@ class Builder:
         lantern; made a street lamp's height, it burns 4.6 metres up."""
         self.prop("fun-out/polyhaven/street_lamp_01/street_lamp_lit.gltf", p, yaw, LAMP_SCALE)
         z = street_height(*p) + KERB
+        # A stone let into the paving with an iron collar on it, bolted.
+        x, y = p[0], p[1]
+        self.lamps.append((x, y))
+        cylinder(self.things, (x, y, z - 0.1), 0.15, 0.34, houses.M["ashlar"], sides=16, top_radius=0.31)
+        cylinder(self.things, (x, y, z + 0.04), 0.07, 0.2, houses.M["iron"], sides=16, top_radius=0.17)
+        for k in range(6):
+            a = math.tau * k / 6
+            cylinder(self.things, (x + math.cos(a) * 0.225, y + math.sin(a) * 0.225, z + 0.04), 0.045, 0.018, houses.M["iron"], sides=6)
         self.lights.append((engine((p[0], p[1], z + 3.27 * LAMP_SCALE)), (1.0, 0.72, 0.42), 16.0))
 
     def clear_of_doors(self, p, gap=1.3):
@@ -689,17 +697,42 @@ def back_yard(t, own, frame, wide, deep):
     b = houses.Moved(t.things, frame)
     end = deep + room - 0.2
     wood = ROOF["fence"]
-    box(b, (0.2, deep, -DOWN), (wide - 0.2, deep + min(2.6, room - 0.5), -0.05), ROOF["patio"], 0.5)
+    box(b, (0.2, deep, -DOWN), (wide - 0.2, deep + min(2.6, room - 0.5), -0.05), ROOF["terrace"], 0.5)
     for (a0, b0, a1, b1) in ((0.02, end - 0.05, wide - 0.02, end), (0.02, deep, 0.07, end), (wide - 0.07, deep, wide - 0.02, end)):
-        box(b, (a0, b0, -DOWN), (a1, b1, 1.55), wood, 0.5)
+        fence(b, own, a0, b0, a1, b1, wood)
     t.ground.take(frame, 0.0, wide, deep, end)
     if room > 6 and own.random() < 0.6:
         q = frame @ Vector((own.uniform(1.5, wide - 1.5), end - 2.0, 0.0))
         t.prop("assets/models/valley/trees/street_%s.glb" % own.choice("ab"), (q.x, q.y), own.uniform(0, 360),
-               own.uniform(0.6, 0.85), lift=-0.05)
+               own.uniform(0.6, 0.85), lift=-0.15)
 
 
-def drape(t, b, frame, x0, x1, y0, y1, lift, mat, scale=0.5):
+def fence(b, own, x0, y0, x1, y1, wood):
+    """A board fence filling the thin box from (x0, y0) to (x1, y1): boards
+    each its own height a finger apart, rails behind and posts between."""
+    along = x1 - x0 > y1 - y0
+    long = x1 - x0 if along else y1 - y0
+
+    def piece(u0, u1, lo, hi, out0, out1):
+        if along:
+            box(b, (x0 + u0, y0 + out0, lo), (x0 + u1, y0 + out1, hi), wood, 0.5)
+        else:
+            box(b, (x0 + out0, y0 + u0, lo), (x0 + out1, y0 + u1, hi), wood, 0.5)
+    u = 0.0
+    while u < long - 0.05:
+        w = min(own.uniform(0.13, 0.17), long - u)
+        high = 1.52 + own.uniform(-0.025, 0.03) - (0.3 if own.random() < 0.012 else 0.0)
+        piece(u + 0.006, u + w - 0.006, -DOWN, high, 0.0, 0.022)
+        u += w
+    for z in (0.35, 1.2):
+        piece(0.0, long, z, z + 0.08, 0.022, 0.055)
+    n = max(1, int(long / 2.2))
+    for k in range(n + 1):
+        at = min(long * k / n, long - 0.1)
+        piece(at, at + 0.1, -DOWN, 1.62, 0.02, 0.12)
+
+
+def drape(t, b, frame, x0, x1, y0, y1, lift, mat):
     """A strip of paving over x0..x1, y0..y1 of `frame`, lying on the
     ground."""
     n = max(1, int(math.ceil(abs(y1 - y0) / 0.8)))
@@ -715,8 +748,8 @@ def drape(t, b, frame, x0, x1, y0, y1, lift, mat, scale=0.5):
     for j in range(n):
         for i in range(m):
             a, c = rows[j] + i, rows[j + 1] + i
-            uv = [((x0 + (x1 - x0) * (i + di) / m) * scale, (y0 + (y1 - y0) * (j + dj) / n) * scale) for di, dj in
-                  ((0, 0), (1, 0), (1, 1), (0, 1))]
+            # Dirt and moss creep in from its sides.
+            uv = [common.ground_uv(0.3 + 0.5 * ((i + di) % m == 0), 0.85 * ((i + di) % m == 0)) for di, _ in ((0, 0), (1, 0), (1, 1), (0, 1))]
             b.face([a, a + 1, c + 1, c], uv, mat)
 
 
@@ -882,7 +915,10 @@ def weathered(b, mat, rng):
             weed = 0.9 - max(0.0, over + ragged * 0.6) * 1.05
             seep = 0.42 * max(0.0, noise.noise(Vector((x * 0.9, y * 0.9, 9.3)))) ** 0.7
             weed = max(0.04, min(0.95, max(weed, seep if over < 3.6 else 0.05)))
-            uvs.append((weed, max(-1.0, min(0.55, (over - 0.35 + ragged * 0.25) * 0.8))))
+            # What rain's carried down from the coping, darker in runs.
+            run = noise.noise(Vector((x * 1.3, y * 1.3, z * 0.09 + 4.0))) + 0.5 * noise.noise(Vector((x * 3.1, y * 3.1, z * 0.2)))
+            dry = 0.55 - 0.75 * max(0.0, run - 0.02)
+            uvs.append(common.ground_uv(weed, max(-1.0, min(dry, (over - 0.35 + ragged * 0.25) * 0.8))))
         b.uvs[i] = uvs
 
 
@@ -992,6 +1028,24 @@ def quay(t, m):
         s += 4.4
         k += 1
     weathered(b, m["quay"], rng)
+    # What's seeded itself in the wall's joints: ferns where it's shaded and
+    # damp, gathered in places, and a few tufts of grass under the coping.
+    own = random.Random(97)
+    s = 1.0
+    while s < line.length - 1.0:
+        s += own.uniform(0.25, 1.1)
+        p, _ = line.off(s, 0.0)
+        thick = noise.noise(Vector((s / 9.0, 3.1, 0.0))) + 0.5 * noise.noise(Vector((s / 2.6, 7.7, 0.0)))
+        if own.random() > 0.5 + 1.3 * thick or abs(s - bridge) < 5.0 or any(-2.5 < s - q < 12.5 for q in steps):
+            continue
+        up = own.choice([own.uniform(1.3, 3.9), top - WATER - own.uniform(0.3, 0.6)])
+        z = WATER + up
+        q, _ = line.off(s, -0.55 * (top - 0.05 - z) / (top + 6.15) - 0.02)
+        kind = own.random()
+        if kind < 0.7:
+            t.prop("fern_02", (q[0], q[1], z), own.uniform(0, 360), own.uniform(0.55, 1.1))
+        else:
+            t.prop("grass_medium_01", (q[0], q[1], z), own.uniform(0, 360), own.uniform(0.5, 0.9))
     # A speck of the weed, under the river's bed, carries it into the file.
     i = b.add([(line.off(9, 1)[0][0], 0, -7), (line.off(9, 1)[0][0], 0.01, -7), (line.off(9, 1)[0][0] + 0.01, 0, -7)])
     b.face([i, i + 1, i + 2], [(1, 0)] * 3, m["quay_weed"])
@@ -1206,7 +1260,7 @@ def furnish(t, m, rng, joints):
             at = 2.0
             while at < line.length - 3.5:
                 if joints.clear(s.name, at + 1.5, 10.5):
-                    streets.strip(b, line, at, at + 3.0, 0.0, 0.065, 0.034, m["line"])
+                    streets.strip(b, line, at, at + 3.0, 0.0, 0.065, 0.028, m["line"])
                 at += 7.0
         # A zebra crossing on each way into a junction.
         for along, k in joints.on[s.name]:
@@ -1218,7 +1272,7 @@ def furnish(t, m, rng, joints):
                     continue
                 c = -s.half + 0.4
                 while c < s.half - 0.4:
-                    streets.strip(b, line, at - 1.4, at + 1.4, c + 0.25, 0.25, 0.034, m["line"])
+                    streets.strip(b, line, at - 1.4, at + 1.4, c + 0.25, 0.25, 0.028, m["line"])
                     c += 1.0
                 t.zebras.append((s, at))
     for name, at, side in (("main", 30.0, 1), ("main", 118.0, -1), ("river south", 40.0, 1)):
@@ -1480,33 +1534,42 @@ def surfaces():
     ROOF["skylight"] = plain("skylight", base=(0.12, 0.14, 0.16, 1), roughness=0.08, metallic=0.3)
     ROOF["metal"] = plain("roof_metal", base=(0.42, 0.42, 0.4, 1), roughness=0.5, metallic=0.8)
     ROOF["fence"] = sm("fence_wood", "Wood049", base=(0.72, 0.62, 0.52, 1))
-    ROOF["patio"] = sm("patio", "PavingStones138", base=(0.85, 0.82, 0.78, 1))
-    ROOF["drive"] = sm("drive", "Concrete034", base=(0.8, 0.78, 0.74, 1))
-    ROOF["quoin"] = sm("quoin_stone", "Concrete034", base=(0.86, 0.83, 0.76, 1))
-    ROOF["rustic"] = sm("rustic_stone", "Concrete034", base=(0.55, 0.5, 0.44, 1))
+    # What comes over what's laid: moss and earth in the joints of paving,
+    # an older, cracked coat of asphalt through the last.
+    laid, patterned, worn = common.LAID, common.PATTERNED, common.worn_material
+    mossed = common.ground_material("paving_moss", "Ground037", wanted=(0.06, 0.068, 0.028), roughness=1.0)
+    cracked = common.ground_material("asphalt_old", "asphalt_02", wanted=(0.115, 0.112, 0.104), roughness=0.95)
+    damp = houses.M["mossed"]
+    grown = laid + common.JOINTS
+    ROOF["patio"] = worn("patio", "pavement_02", mossed, grown, wanted=(0.3, 0.25, 0.19))
+    ROOF["terrace"] = worn("terrace", "pavement_02", mossed, common.JOINTS, wanted=(0.3, 0.25, 0.19))
+    ROOF["drive"] = worn("drive", "cracked_concrete", mossed, grown, wanted=(0.25, 0.225, 0.185))
+    ROOF["quoin"] = worn("quoin_stone", "grey_plaster_02", damp, 0, wanted=(0.46, 0.42, 0.34))
+    ROOF["rustic"] = worn("rustic_stone", "grey_plaster_02", damp, 0, wanted=(0.24, 0.2, 0.155))
     # Red, brown and buff.
-    ROOF["bricks"] = [sm("brick_red", "Bricks059", base=(0.78, 0.5, 0.42, 1)), sm("brick_brown", "Bricks094", base=(0.72, 0.6, 0.55, 1)),
-                      sm("brick_buff", "Bricks097", base=(1.0, 0.92, 0.8, 1))]
-    ROOF["corner_plaster"] = sm("corner_plaster", "Plaster001", base=(0.78, 0.6, 0.5, 1))
+    ROOF["bricks"] = [worn("brick_red", "castle_brick_07", damp, patterned, wanted=(0.25, 0.115, 0.075)),
+                      worn("brick_brown", "Bricks094", damp, patterned, wanted=(0.2, 0.135, 0.1)),
+                      worn("brick_buff", "Bricks097", damp, patterned, wanted=(0.42, 0.34, 0.24))]
+    ROOF["corner_plaster"] = worn("corner_plaster", "red_plaster_weathered", houses.M["bared"], 0, wanted=(0.45, 0.28, 0.2))
     ROOF["frame"] = plain("window_frame", base=(0.82, 0.8, 0.75, 1), roughness=0.45)
     ROOF["timber"] = sm("tank_timber", "WoodSiding008", base=(0.75, 0.68, 0.6, 1))
-    ROOF["coping"] = sm("roof_coping", "Concrete034")
-    ROOF["brick"] = sm("chimney_brick", "Bricks094")
+    ROOF["coping"] = worn("roof_coping", "concrete_wall_007", damp, 0, wanted=(0.38, 0.34, 0.28))
+    ROOF["brick"] = worn("chimney_brick", "Bricks094", damp, patterned, wanted=(0.2, 0.135, 0.1))
     return {
-        "asphalt": sm("asphalt", "Asphalt026C", roughness=1.0),
-        "kerb": sm("kerb", "Concrete034"),
-        "paving": sm("paving", "PavingStones138"),
-        "slabs": sm("slabs", "PavingStones138", base=(0.9, 0.88, 0.84, 1)),
-        "flags": sm("flags", "PavingStones128", base=(0.95, 0.9, 0.82, 1)),
-        "cobbles": sm("cobbles", "PavingStones070", base=(0.85, 0.82, 0.78, 1)),
-        "setts": sm("setts", "PavingStones070", base=(1.0, 0.94, 0.85, 1)),
+        "asphalt": worn("asphalt", "asphalt_pit_lane", cracked, laid, wanted=(0.068, 0.066, 0.062), roughness=0.95),
+        "kerb": worn("kerb", "grey_plaster_02", damp, 0, wanted=(0.33, 0.3, 0.255)),
+        "paving": worn("paving", "cobblestone_pavement", mossed, grown, wanted=(0.21, 0.185, 0.155)),
+        "slabs": worn("slabs", "concrete_pavement", mossed, grown + patterned, wanted=(0.26, 0.235, 0.195)),
+        "flags": worn("flags", "pavement_02", mossed, grown, wanted=(0.29, 0.245, 0.19)),
+        "cobbles": worn("cobbles", "cobblestone_01", mossed, grown, wanted=(0.17, 0.152, 0.12)),
+        "setts": worn("setts", "cobblestone_square", mossed, grown, wanted=(0.25, 0.22, 0.17)),
         "quay": common.ground_material("quay_stone", "large_sandstone_blocks_01", base=(0.74, 0.72, 0.72, 1), roughness=0.9),
         "quay_weed": common.ground_material("quay_weed", "Ground037", base=(0.13, 0.155, 0.10, 1), roughness=0.7),
         "pile": boat.wood("pile", "rough_wood", (0.42, 0.38, 0.33, 1), 0.9, turn=True),
         "rope": common.surface_material("rope", "ThatchedRoof001A", base=(0.80, 0.70, 0.52, 1), matte=True, roughness=0.95),
         "basin": plain("basin_water", base=(0.02, 0.05, 0.05, 1), roughness=0.04),
         "bulb": glowing("string_bulb", (1.0, 0.68, 0.34), 7.0),
-        "line": plain("road_line", base=(0.78, 0.76, 0.7, 1), roughness=0.7),
+        "line": worn("road_line", "white_plaster_rough_01", cracked, laid, wanted=(0.56, 0.54, 0.48), roughness=0.75),
     }
 
 
@@ -1517,19 +1580,63 @@ def soft(name):
 
 
 def pits(t):
-    """A square of soil sunk in the paving round each street tree's foot,
-    an iron grate over it."""
+    """A bed of earth in the paving round each street tree's foot, heaped up
+    to its roots and grown over with grass and moss, stones set on edge
+    round it."""
     b = t.things
-    iron = common.material("iron_grate", base=(0.05, 0.05, 0.05, 1), metallic=0.9, roughness=0.55)
-    soil = common.surface_material("soil", "Ground078")
+    soil = common.ground_material("soil", "brown_mud_leaves_01", wanted=(0.085, 0.068, 0.036), roughness=1.0)
+    rng = random.Random(97)
+    half, n = 0.68, 8
     for (x, y) in t.pits:
         z = street_height(x, y) + KERB
         b2 = houses.Moved(b, Matrix.Translation((x, y, z)))
-        box(b2, (-0.62, -0.62, -0.1), (0.62, 0.62, 0.008), soil, 1.0)
-        for k in range(8):
-            o = -0.6 + k * 0.171
-            box(b2, (-0.62, o - 0.018, -0.02), (0.62, o + 0.018, 0.022), iron)
-            box(b2, (o - 0.018, -0.62, -0.02), (o + 0.018, 0.62, 0.022), iron)
+        rows = []
+        for j in range(n + 1):
+            for i in range(n + 1):
+                u, v = -half + 2 * half * i / n, -half + 2 * half * j / n
+                heap = max(0.0, 1.0 - math.hypot(u, v) / 0.8)
+                rows.append((u, v, 0.012 + 0.11 * heap ** 1.3 + 0.018 * rng.random() * (0 < i < n and 0 < j < n)))
+        k = b2.add(rows)
+        for j in range(n):
+            for i in range(n):
+                a = k + j * (n + 1) + i
+                b2.face([a, a + 1, a + n + 2, a + n + 1],
+                        [((x + u) * 0.5, (y + v) * 0.5) for u, v in ((i / n, j / n), ((i + 1) / n, j / n), ((i + 1) / n, (j + 1) / n), (i / n, (j + 1) / n))],
+                        soil)
+        # Setts on edge, each its own length and height.
+        for turn in range(4):
+            side = houses.Moved(b2, Matrix.Rotation(turn * math.pi / 2, 4, "Z"))
+            u = -half - 0.1
+            while u < half:
+                long = min(rng.uniform(0.16, 0.3), half + 0.1 - u)
+                if long > 0.04:
+                    box(side, (u + 0.006, -half - 0.1 + rng.uniform(-0.008, 0.008), -0.12), (u + long - 0.006, -half + 0.0, rng.uniform(0.022, 0.05)), t.stone, 1.0)
+                u += long
+        for _ in range(rng.randint(3, 5)):
+            a, r = rng.uniform(0, math.tau), rng.uniform(0.32, 0.6)
+            t.prop(rng.choice(["grass_medium_01", "grass_medium_02", "grass_medium_01", "nettle_plant"]), (x + math.cos(a) * r, y + math.sin(a) * r),
+                   rng.uniform(0, 360), rng.uniform(0.28, 0.5), lift=KERB + 0.01)
+
+
+def settled(b, spots, reach=1.7):
+    """Dirt washed out over the paving of ground `b` round each of `spots`,
+    and moss with it, so what stands there looks to have stood long."""
+    cells = {}
+    for x, y in spots:
+        for i in (-1, 0, 1):
+            for j in (-1, 0, 1):
+                cells.setdefault((int(x // 2) + i, int(y // 2) + j), []).append((x, y))
+    laid = {i for i, m in enumerate(b.materials) if common.WORN.get(m.name, (None, 0))[1] & common.LAID}
+    for f, (face, slot) in enumerate(zip(b.faces, b.mats)):
+        if slot not in laid:
+            continue
+        uvs = []
+        for k, (worn, clean) in zip(face, b.uvs[f]):
+            x, y, _ = b.verts[k]
+            near = min([math.dist((x, y), p) for p in cells.get((int(x // 2), int(y // 2)), ())] or [9.0])
+            much = max(0.0, 1.0 - near / reach)
+            uvs.append((min(1.0, worn + 0.5 * much), min(clean, 1.0 - 0.8 * much)))
+        b.uvs[f] = uvs
 
 
 def main():
@@ -1548,13 +1655,13 @@ def main():
     # which tiled across a whole wall shows the rest of the sheet: bodies
     # are built in a brick that tiles.
     kits[1].plaster = common.surface_material("body_brick", "Bricks059", scale=(1.5, 1.5), base=(0.78, 0.52, 0.44, 1))
-    m = surfaces()
     houses.materials()
+    m = surfaces()
     houses.goods_materials()
     town = streets.Town(QUAY_REACH)
     joints = streets.Junctions(town.streets)
     t = Builder(town)
-    t.parked, t.boats, t.pits, t.zebras, t.blocks, t.standing, t.trees = [], [], [], [], [], [], []
+    t.parked, t.boats, t.pits, t.zebras, t.blocks, t.standing, t.trees, t.lamps = [], [], [], [], [], [], [], []
     t.companies = 0
     by = {s.name: s for s in town.streets}
     ground = MeshBuilder()
@@ -1596,7 +1703,9 @@ def main():
     market(t, m, rng)
     furnish(t, m, rng, joints)
     greens(t, rng)
+    t.stone = m["kerb"]
     pits(t)
+    settled(ground, t.pits + t.lamps)
     built = [ground.build("street", smooth=soft), t.bodies.build("bodies", smooth=False), t.houses.build("houses", smooth=soft),
              t.things.build("things", smooth=soft)]
     # The kits' unplaced pieces go before export.

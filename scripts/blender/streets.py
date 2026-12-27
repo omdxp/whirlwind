@@ -8,6 +8,8 @@
 import bisect
 import math
 
+import common
+from mathutils import Vector, noise
 from terrain import QUAY, river_middle, street_height
 
 # How high kerbs stand over the road, and how wide their stone is.
@@ -225,6 +227,26 @@ class Town:
         self.kept[key] = got
         return got
 
+    def zones(self, p):
+        """At `p`, where one kind of ground gives way to another, each below 0
+        on it: the promenade, the market, and by its material the road and
+        the paving of the streets, by how much nearer they are than any of
+        another."""
+        key = ("zones", round(p[0], 4), round(p[1], 4))
+        got = self.kept.get(key)
+        if got is None:
+            _, _, near, _ = self.fields(p)
+            own = near[1].pave if near[1] is not None else 0.0
+            out = river_middle(p[1]) - p[0]
+            got = {"promenade": max(QUAY - out, out - RIVERSIDE, abs(p[1]) - self.reach),
+                   "market": max(rect_field(p, MARKET), own - near[0]), "road": {}, "paving": {}}
+            for s in self.streets:
+                r = 60.0 if s.apart(p, 30.0) else s.curve.nearest(p)[0] - s.half
+                got["road"][s.road] = min(got["road"].get(s.road, 60.0), r)
+                got["paving"][s.paving] = min(got["paving"].get(s.paving, 60.0), r)
+            self.kept[key] = got
+        return got
+
     def near(self, x, y):
         """Whether (x, y) is near enough the town's streets to ask after."""
         return -470 < x < 100 and -110 < y < 110
@@ -282,15 +304,23 @@ def lay(town, b, mats, bounds):
     def flat(scale):
         return lambda p: (p[0] * scale, p[1] * scale)
 
+    def used(p):
+        """How worn what's laid at `p` is, in patches, and how much dirt has
+        gathered there: in the gutters, and along the edges of the paving."""
+        n = 0.5 * noise.noise(Vector((p[0] / 11.0, p[1] / 11.0, 3.3))) + 0.35 * noise.noise(Vector((p[0] / 3.7, p[1] / 3.7, 8.1)))
+        off_road, off_paving, _, _ = town.fields(p)
+        edge = -off_road if off_road < 0.0 else max(-off_paving, 0.0)
+        return common.ground_uv(max(0.0, min(1.0, 0.36 + 0.8 * n)), 0.95 * math.exp(-edge / 0.45))
+
     def stand(line, low, high, mat):
-        """An upright face along `line`, seen from its right."""
+        """An upright face along `line`, seen from its left."""
         (ax, ay), (bx, by) = line
         if math.dist(*line) < 1e-4:
             return
         za, zb = street_height(ax, ay), street_height(bx, by)
         k = b.add([(ax, ay, za + low), (bx, by, zb + low), (bx, by, zb + high), (ax, ay, za + high)])
         u = math.dist(*line)
-        b.face([k, k + 1, k + 2, k + 3], [(0, 0), (u, 0), (u, high - low), (0, high - low)], mats[mat])
+        b.face([k + 3, k + 2, k + 1, k], [(0, high - low), (u, high - low), (u, 0), (0, 0)], mats[mat])
     ny, nx = int((y1 - y0) / CELL), int((x1 - x0) / CELL)
     far = {}
     for j in range(ny):
@@ -318,25 +348,40 @@ def lay(town, b, mats, bounds):
             def road_at(p):
                 return town.fields(p)[0]
             road, rest, kerb = split(inside, [road_at(p) for p in inside])
-            material = s.road if s is not None else "paving"
-            lay_poly(road, 0.02, material, flat(0.25 if material == "asphalt" else 0.5))
+            # The asphalt runs through where a cobbled lane meets it, a row of
+            # stone between the two.
+            coat = town.zones(centre)["road"]
+            if coat.get("cobbles", 60.0) < 2.0 and coat["asphalt"] < 6.0:
+                def off_asphalt(p):
+                    return town.zones(p)["road"]["asphalt"] - 0.4
+                tar, setts, _ = split(road, [off_asphalt(p) for p in road])
+                row, setts, _ = split(setts, [off_asphalt(p) - 0.3 for p in setts]) if len(setts) > 2 else ([], [], None)
+                lay_poly(tar, 0.02, "asphalt", used)
+                lay_poly(row, 0.02, "kerb", flat(1.0))
+                lay_poly(setts, 0.02, "cobbles", used)
+            else:
+                lay_poly(road, 0.02, s.road if s is not None else "asphalt", used)
             if len(rest) < 3 or (s is not None and s.pave == 0 and f[3] == "street"):
                 continue
             if kerb is not None:
                 stand(kerb, 0.0, KERB, "kerb")
             stone, paving, _ = split(rest, [road_at(p) - KERB_WIDTH for p in rest])
             lay_poly(stone, KERB, "kerb", flat(1.0))
-            if f[3] == "market":
-                lay_poly(paving, KERB, "setts", flat(0.4))
-            elif f[3] == "promenade":
-                lay_poly(paving, KERB, "flags", flat(0.4))
-            elif s is not None:
-                # Its slabs laid along the street, bend as it may.
-                def beside(p, s=s, along=along):
-                    a, d = s.curve.at(along)
-                    dx, dy = p[0] - a[0], p[1] - a[1]
-                    return ((along + dx * d[0] + dy * d[1]) * 0.5, (-dx * d[1] + dy * d[0]) * 0.5)
-                lay_poly(paving, KERB, s.paving, beside)
+            # Cut along where each kind of paving ends.
+            for zone, mat in (("promenade", "flags"), ("market", "setts")):
+                if len(paving) > 2:
+                    on, paving, _ = split(paving, [town.zones(p)[zone] for p in paving])
+                    lay_poly(on, KERB, mat, used)
+            if len(paving) < 3 or s is None:
+                continue
+            kinds = town.zones(centre)["paving"]
+            beside = sorted(kinds, key=kinds.get)[:2]
+            if kinds[beside[1]] < kinds[beside[0]] + 3.0:
+                first, second, _ = split(paving, [town.zones(p)["paving"][beside[0]] - town.zones(p)["paving"][beside[1]] for p in paving])
+                lay_poly(first, KERB, beside[0], used)
+                lay_poly(second, KERB, beside[1], used)
+            else:
+                lay_poly(paving, KERB, s.paving, used)
 
 
 def strip(b, curve, s0, s1, side, half, lift, mat, scale=1.0):
@@ -344,6 +389,7 @@ def strip(b, curve, s0, s1, side, half, lift, mat, scale=1.0):
     metres left of it, laid on the street."""
     n = max(1, int(math.ceil((s1 - s0) / 1.0)))
     last = None
+    laid = bool(common.WORN.get(mat.name, (None, 0))[1] & common.LAID)
     for k in range(n + 1):
         s = s0 + (s1 - s0) * k / n
         p, _ = curve.off(s, side + half)
@@ -351,7 +397,7 @@ def strip(b, curve, s0, s1, side, half, lift, mat, scale=1.0):
         i = b.add([(p[0], p[1], street_height(*p) + lift), (q[0], q[1], street_height(*q) + lift)])
         if last is not None:
             v0, v1 = (s0 + (s1 - s0) * (k - 1) / n) * scale, s * scale
-            b.face([last[0] + 1, i + 1, i, last[0]], [(v0, 0), (v1, 0), (v1, 2 * half * scale), (v0, 2 * half * scale)], mat)
+            b.face([last[0] + 1, i + 1, i, last[0]], [common.ground_uv(0.42, 0.12)] * 4 if laid else [(v0, 0), (v1, 0), (v1, 2 * half * scale), (v0, 2 * half * scale)], mat)
         last = (i,)
 
 

@@ -36,17 +36,25 @@ def materials():
     """Every material the houses are made of, made once in the scene."""
     sm = common.surface_material
     plain = common.material
-    M["walls"] = [sm("stucco_%s" % n, "Plaster001", base=c + (1,), roughness=0.95, matte=True) for n, c in (
-        ("ochre", (0.86, 0.62, 0.32)), ("rose", (0.8, 0.47, 0.4)), ("cream", (0.92, 0.84, 0.66)),
-        ("sage", (0.55, 0.63, 0.5)), ("sky", (0.52, 0.64, 0.72)), ("white", (0.92, 0.9, 0.85)),
-        ("terracotta", (0.72, 0.38, 0.25)), ("butter", (0.93, 0.76, 0.45)))]
-    M["stone"] = sm("house_stone", "Bricks101", base=(0.85, 0.8, 0.72, 1))
-    M["ashlar"] = sm("ashlar", "Concrete034", base=(0.8, 0.75, 0.66, 1))
+    # Damp and moss come over plaster and stone, or it's come away from the
+    # brick behind; moss gathers on roofs, and old boards show their wood.
+    worn, rises, patterned = common.worn_material, common.RISES, common.PATTERNED
+    M["mossed"] = common.ground_material("mossed_plaster", "worn_mossy_plasterwall", wanted=(0.21, 0.195, 0.155), roughness=0.95)
+    M["bared"] = common.ground_material("bared_brick", "castle_brick_07", wanted=(0.25, 0.125, 0.075), roughness=0.95)
+    M["moss"] = common.ground_material("roof_moss", "Ground037", wanted=(0.075, 0.085, 0.03), roughness=1.0)
+    M["bared_wood"] = common.ground_material("bared_wood", "weathered_brown_planks", wanted=(0.2, 0.15, 0.11), roughness=0.95)
+    M["walls"] = [worn("stucco_%s" % n, asset, M[over], rises, wanted=c, roughness=0.93) for n, asset, over, c in (
+        ("ochre", "yellow_plaster", "bared", (0.5, 0.33, 0.13)), ("rose", "red_plaster_weathered", "mossed", (0.45, 0.24, 0.17)),
+        ("cream", "painted_plaster_wall", "mossed", (0.56, 0.47, 0.32)), ("sage", "white_plaster_rough_01", "mossed", (0.29, 0.32, 0.22)),
+        ("sky", "blue_plaster_weathered", "mossed", (0.29, 0.36, 0.38)), ("white", "painted_plaster_wall", "mossed", (0.6, 0.56, 0.48)),
+        ("terracotta", "red_plaster_weathered", "bared", (0.42, 0.17, 0.09)), ("butter", "yellow_plaster", "mossed", (0.58, 0.43, 0.2)))]
+    M["stone"] = worn("house_stone", "large_sandstone_blocks_01", M["mossed"], rises + patterned, wanted=(0.44, 0.38, 0.29))
+    M["ashlar"] = worn("ashlar", "grey_plaster_02", M["mossed"], 0, wanted=(0.44, 0.4, 0.32))
     M["trim"] = plain("trim_white", base=(0.85, 0.83, 0.78, 1), roughness=0.5)
-    M["tiles"] = [sm("tiles_%d" % k, "RoofingTiles014A", base=c + (1,)) for k, c in enumerate((
-        (0.95, 0.72, 0.6), (0.75, 0.55, 0.46), (0.85, 0.8, 0.75)))]
-    M["shingles"] = [sm("shingles_%d" % k, "RoofingTiles013A", base=c + (1,)) for k, c in enumerate((
-        (1.0, 1.0, 1.0), (1.0, 0.86, 0.76), (0.85, 0.95, 0.92)))]
+    M["tiles"] = [worn("tiles_%d" % k, asset, M["moss"], patterned + common.JOINTS, wanted=c) for k, (asset, c) in enumerate((
+        ("clay_roof_tiles_03", (0.27, 0.105, 0.055)), ("clay_roof_tiles_03", (0.25, 0.145, 0.09)), ("roof_07", (0.17, 0.115, 0.075))))]
+    M["shingles"] = [worn("shingles_%d" % k, asset, M["moss"], patterned + common.JOINTS, wanted=c) for k, (asset, c) in enumerate((
+        ("RoofingTiles013A", (0.13, 0.13, 0.125)), ("RoofingTiles013A", (0.17, 0.14, 0.115)), ("clay_roof_tiles_03", (0.2, 0.1, 0.065))))]
     M["glass"] = plain("house_glass", base=(0.08, 0.09, 0.1, 1), roughness=0.05)
     M["shop"] = plain("shop_window", base=(0.08, 0.09, 0.1, 1), roughness=0.05)
     M["paint"] = [plain("paint_%d" % k, base=c + (1,), roughness=0.42) for k, c in enumerate((
@@ -60,11 +68,11 @@ def materials():
     M["gold"] = plain("sign_gold", base=(0.85, 0.62, 0.25, 1), roughness=0.35, metallic=0.9)
     M["iron"] = plain("wrought_iron", base=(0.03, 0.03, 0.03, 1), roughness=0.5, metallic=0.6)
     M["gutter"] = plain("gutter", base=(0.3, 0.3, 0.29, 1), roughness=0.45, metallic=0.6)
-    M["boards"] = [sm("boards_%d" % k, "WoodSiding009", base=c + (1,)) for k, c in enumerate((
+    M["boards"] = [worn("boards_%d" % k, "WoodSiding009", M["bared_wood"], rises + patterned, wanted=tuple(0.62 * v ** 1.6 for v in c)) for k, c in enumerate((
         (0.95, 0.94, 0.9), (0.55, 0.66, 0.72), (0.88, 0.8, 0.58), (0.55, 0.62, 0.52), (0.72, 0.42, 0.36),
         (0.62, 0.6, 0.57)))]
     M["deck"] = sm("deck", "Wood049", base=(0.6, 0.5, 0.42, 1))
-    M["brick"] = sm("house_brick", "Bricks059", base=(0.78, 0.52, 0.44, 1))
+    M["brick"] = worn("house_brick", "castle_brick_07", M["mossed"], rises + patterned, wanted=(0.24, 0.115, 0.075))
     M["clock"] = plain("clock_face", base=(0.93, 0.91, 0.84, 1), roughness=0.4)
     M["copper"] = plain("copper_roof", base=(0.2, 0.42, 0.36, 1), roughness=0.55, metallic=0.3)
     M["plants"] = plain("leaves_dark", base=(0.06, 0.16, 0.05, 1), roughness=0.8)
@@ -527,6 +535,9 @@ def town_hall(b, own, down=0.6):
                     front.at(c + math.cos(a1) * 1.05, 0.0, 3.7), front.at(c + math.cos(a1) * 1.05, 0.0, 2.65 + math.sin(a1) * 1.05)]
             s = b.add(fill)
             b.face([s, s + 1, s + 2, s + 3], [(0, 0), (0, 0.3), (0.3, 0.3), (0.3, 0)], stone)
+            # The arch's own underside, back to the window.
+            s = b.add([front.at(c + math.cos(a) * 1.05, out, 2.65 + math.sin(a) * 1.05) for a, out in ((a0, 0.05), (a1, 0.05), (a1, -0.45), (a0, -0.45))])
+            b.face([s, s + 1, s + 2, s + 3], [(0, 0), (0.18, 0), (0.18, 0.25), (0, 0.25)], trim)
         if k == n // 2:
             front.door((c - 1.05, c + 1.05, 0.0, 3.7), M["paint"][4], deep=0.45)
         else:
@@ -574,6 +585,13 @@ def town_hall(b, own, down=0.6):
             q = [w.at(half + math.cos(a) * rr, 0.13, face + math.sin(a) * rr) for a, rr in ((a0, r), (a0, r + 0.12), (a1, r + 0.12), (a1, r))]
             s = b.add(q)
             b.face([s, s + 1, s + 2, s + 3], [(0, 0)] * 4, M["gold"])
+            # A stone hood round it, out of the wall, and the case's side.
+            for rr, o0, o1, mat in ((r + 0.12, 0.13, 0.2, M["gold"]), (r + 0.34, 0.2, 0.0, trim)):
+                side = [w.at(half + math.cos(a) * rr, o, face + math.sin(a) * rr) for a, o in ((a0, o0), (a0, o1), (a1, o1), (a1, o0))]
+                s = b.add(side)
+                b.face([s, s + 1, s + 2, s + 3], [(0, 0), (0, 0.1), (0.1, 0.1), (0.1, 0)], mat)
+            s = b.add([w.at(half + math.cos(a) * rr, 0.2, face + math.sin(a) * rr) for a, rr in ((a0, r + 0.12), (a0, r + 0.34), (a1, r + 0.34), (a1, r + 0.12))])
+            b.face([s, s + 1, s + 2, s + 3], [(0, 0), (0, 0.11), (0.1, 0.11), (0.1, 0)], trim)
         for k in range(12):
             a = math.tau * k / 12
             beam(b, w.at(half + math.cos(a) * r * 0.78, 0.115, face + math.sin(a) * r * 0.78),
