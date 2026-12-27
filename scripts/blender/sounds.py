@@ -9,7 +9,8 @@
 # are crossfaded into their starts, levelled to one loudness, and the
 # short sounds trimmed of silence. Run in the background with this
 # script as Blender's Python, the folder after the arguments' separator,
-# and before it the word `score` to make only the trailer's music.
+# and before it the word `score` to make only the trailer's music, one
+# file for each of the scores it can play to.
 # Who recorded what is in THIRD_PARTY_NOTICES.md.
 import hashlib
 import math
@@ -45,6 +46,8 @@ SOURCES = {
                   "415d360e0911c1c1c5355ee94023b772e6f4044f59b9b580610e7dbffd1840fd"),
     "peace": ("peace-06.mp3", OGA + "06%20keep%20you%20heart%20close%20to%20your%20chest..mp3",
               "79de2d2e4e806c6cd6b6c915f88f74e1eeafefc3a9734f47dc58bd89bb80f9a4"),
+    "sweater weather": ("sweater_weather.zip", OGA + "sweater_weather_-_ogg_vorbis.zip",
+                        "f0a2d13ee183c92b82a35f8fb49123b0020cc7ea85eb331190421cfe3b1d3861"),
 }
 
 # The trailer's music, cut from a song for guitar and band by bbatv: each
@@ -64,6 +67,31 @@ SCORE = [
 ]
 # Each is faded to the next just before its first beat, over this long.
 SCORE_JOIN = 0.03
+
+# Other scores to the same picture, of one acoustic guitar, by Matthew C.
+# Wright: which tune, and its stretches as `SCORE` has them. A phrase
+# starts on the storm, and the strongest one as the camera breaks out of
+# the river; what's between runs on as it was played wherever it can.
+GUITARS = {
+    # Quick and picked, its first tune come back as the camera breaks out.
+    "wind": ("17 - Whispering Wind.ogg", [
+        (0.0, 3.5 * TURN, -0.14, 0.0), (3.5 * TURN, 119.06, 10.27, 2.0), (119.06, SCORE_LONG, 121.17, 1.0)]),
+    # Slow and wide apart, with long rests.
+    "park": ("01 - Nottoway Park.ogg", [
+        (0.0, 3 * TURN, 1.45, 0.0), (3 * TURN, 3.5 * TURN, 94.08, 5.0),
+        (3.5 * TURN, 110.94, 79.69, 2.0), (110.94, SCORE_LONG, 118.65, 1.0)]),
+    # Between the two, and saddest.
+    "leaves": ("16 - Through the Leaves.ogg", [
+        (0.0, 3.5 * TURN, -2.78, 0.0), (3.5 * TURN, SCORE_LONG, 85.64, 2.0)]),
+}
+# How loud each is on the whole, in dB, how much of the hall it's played in
+# is heard, how much of the long low wash under it, and how far that rises
+# into the camera's breaking out, a chord played backwards.
+GUITAR_LOUD = -19.0
+HALL = 0.3
+WASH = 0.5
+SWELL = 0.9
+SWELL_LONG = 3.2
 
 # BigSoundBank's recordings, by Joseph Sardin, CC0, each by its number
 # there and its SHA-256.
@@ -322,37 +350,104 @@ def rain(out):
     write(out, "rain_far", level(band(wash, low=90, high=1500), rms=-24))
 
 
-def score(out):
-    """The trailer's music, both its channels, as `SCORE` cuts it."""
-    s = aud.Sound(source("peace")).resample(RATE, True)
-    whole = s.data().astype(np.float64)
+def cut(whole, stretches):
+    """`stretches` of `whole`, one after the other, as long as the trailer."""
     mix = np.zeros((int(SCORE_LONG * RATE), 2))
     join = int(SCORE_JOIN * RATE)
     up = np.sin(np.linspace(0, np.pi / 2, join))[:, None]
-    for start, end, at, gain in SCORE:
+    # Room before its first note, and after its last.
+    early = 4 * RATE
+    whole = np.concatenate([np.zeros((early, 2)), whole, np.zeros((8 * RATE, 2))])
+    for start, end, at, gain in stretches:
         # From a little before its beat, so the fade's over as it's struck.
         a = max(int(start * RATE) - join - 240, 0)
         n = min(int(end * RATE) - 240, len(mix)) - a
-        first = int(at * RATE) - (int(start * RATE) - a)
+        first = int((at + 4) * RATE) - (int(start * RATE) - a)
         part = whole[first:first + n].copy()
         part[:join] *= up
         if a + n < len(mix):
             part[n - join:] *= up[::-1]
         mix[a:a + n] += part * 10 ** (gain / 20)
-    # Held under its peak: turned down smoothly just before anything over.
+    return mix
+
+
+def held(mix):
+    """`mix` under its peak: turned down smoothly just before anything over."""
     most = 10 ** (-1.0 / 20)
     block = 240
     peaks = np.abs(mix).max(1).reshape(-1, block).max(1)
     need = np.minimum(1.0, most / np.maximum(peaks, 1e-9))
-    held = np.array([need[max(k - 4, 0):k + 5].min() for k in range(len(need))])
-    held = np.convolve(np.pad(held, 4, "edge"), np.ones(9) / 9, "valid")
-    mix *= np.interp(np.arange(len(mix)), (np.arange(len(held)) + 0.5) * block, held)[:, None]
-    with wave.open(os.path.join(out, "score.wav"), "wb") as w:
+    down = np.array([need[max(k - 4, 0):k + 5].min() for k in range(len(need))])
+    down = np.convolve(np.pad(down, 4, "edge"), np.ones(9) / 9, "valid")
+    return mix * np.interp(np.arange(len(mix)), (np.arange(len(down)) + 0.5) * block, down)[:, None]
+
+
+def rung(x, seconds, low, high, seed):
+    """What's left ringing of `x` in a place that takes `seconds` to fall
+    silent and gives back what's between `low` and `high`, in Hz, as loud
+    as `x` is."""
+    n = int(seconds * RATE)
+    t = np.arange(n) / RATE
+    rng = np.random.default_rng(seed)
+    size = 1 << math.ceil(math.log2(len(x) + n))
+    out = np.empty_like(x)
+    for side in range(2):
+        tail = rng.normal(size=n) * 10 ** (-3 * t / seconds) * np.minimum(t / 0.012, 1.0)
+        tail = band(tail, low=low, high=high)
+        out[:, side] = np.fft.irfft(np.fft.rfft(x[:, side], size) * np.fft.rfft(tail, size), size)[:len(x)]
+    return out * np.sqrt(np.mean(x * x) / max(np.mean(out * out), 1e-12))
+
+
+def both(path):
+    return aud.Sound(path).resample(RATE, True).data().astype(np.float64)
+
+
+def guitar(tune, stretches):
+    """The score of guitar tune `tune`, in a hall, its own long echo under
+    it for a bed, swelling into the camera's breaking out."""
+    dry = cut(both(find(unpacked("sweater weather"), tune)), stretches)
+    dry *= 10 ** (GUITAR_LOUD / 20) / np.sqrt(np.mean(dry * dry))
+    wash = rung(dry, 9.0, 90, 700, 2)
+    # Fuller under the storm and the river than under the open valley.
+    t = np.arange(len(dry)) / RATE
+    full = np.interp(t, [0, 4, 2 * TURN - 4, 2 * TURN + 6, 3.5 * TURN, 4.5 * TURN, SCORE_LONG], [0.6, 0.6, 0.6, 1.0, 1.0, 0.8, 1.0])
+    mix = dry + HALL * rung(dry, 2.6, 180, 5200, 1) + WASH * wash * full[:, None]
+    burst = int(3.5 * TURN * RATE)
+    n = int(SWELL_LONG * RATE)
+    chord = np.zeros((n, 2))
+    chord[:RATE // 2] = dry[burst:burst + RATE // 2]
+    swell = rung(chord, SWELL_LONG, 120, 3000, 3)[::-1] * (np.arange(n) / n)[:, None] ** 1.5
+    mix[burst - n:burst] += SWELL * swell
+    # Gone by the last picture.
+    return mix * np.clip((SCORE_LONG - t) / 3.0, 0.0, 1.0)[:, None] ** 0.7
+
+
+def written(out, name, mix):
+    mix = held(mix)
+    with wave.open(os.path.join(out, name + ".wav"), "wb") as w:
         w.setnchannels(2)
         w.setsampwidth(2)
         w.setframerate(RATE)
         w.writeframes((np.clip(mix, -1.0, 1.0) * 32767).astype("<i2").tobytes())
-    print("SOUND %-12s %6.2f s, peak %.2f" % ("score", SCORE_LONG, np.abs(mix).max()))
+    print("SOUND %-12s %6.2f s, peak %.2f, %.1f dB" % (name, SCORE_LONG, np.abs(mix).max(), 10 * np.log10(np.mean(mix * mix))))
+
+
+def score(out):
+    """The trailer's music, both its channels: the band's as `SCORE` cuts
+    it, the guitar's as `GUITARS` does, and the guitar's giving way to the
+    band as the camera breaks out."""
+    band_plays = cut(both(source("peace")), SCORE)
+    written(out, "score", band_plays)
+    alone = {name: guitar(*of) for name, of in GUITARS.items()}
+    for name, mix in alone.items():
+        written(out, "score_" + name, mix)
+    burst = int(3.5 * TURN * RATE)
+    join = int(SCORE_JOIN * RATE)
+    joined = alone["leaves"].copy()
+    joined[burst - join:burst] *= np.linspace(1.0, 0.0, join)[:, None]
+    joined[burst:] = 0.0
+    joined[burst - join:] += band_plays[burst - join:] * np.minimum(np.arange(len(joined) - burst + join) / join, 1.0)[:, None]
+    written(out, "score_joined", joined)
 
 
 def main():

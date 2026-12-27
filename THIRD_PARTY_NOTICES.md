@@ -145,6 +145,17 @@ build the valley's models and sounds; none is kept in the repository.
   `assets/makehuman/LICENSE.md` names.
 - The land's ground and rock from Poly Haven, CC0: Ganges River Pebbles,
   Brown Mud Rocks 01, Mud Forest and Cliff Side.
+- The mountains' and the valley's heights, and their colours from above:
+  swissALTI3D and SWISSIMAGE of the Reuss valley and Lake Uri, Source:
+  Federal Office of Topography swisstopo, brought to the trailer's scale and
+  its river moved.
+- The town's walls, roofs, roads and paving from Poly Haven, CC0: Asphalt
+  02, Asphalt Pit Lane, Blue Plaster Weathered, Castle Brick 07, Clay Roof
+  Tiles 03, Cobblestone 01, Cobblestone Pavement, Cobblestone Square,
+  Concrete Pavement, Concrete Wall 007, Cracked Concrete, Grey Plaster 02,
+  Painted Plaster Wall, Pavement 02, Red Plaster Weathered, Roof 07,
+  Weathered Brown Planks, White Plaster Rough 01, Worn Mossy Plasterwall
+  and Yellow Plaster.
 - The quay's stone and the boats' and piles' wood from Poly Haven, CC0:
   Large Sandstone Blocks 01, Wood Peeling Paint Weathered, Wood Table Worn
   and Rough Wood.
@@ -172,4 +183,10 @@ build the valley's models and sounds; none is kept in the repository.
   - the trailer's music: "keep you heart close to your chest." from
     [PEACE is king here.](https://opengameart.org/content/peace-is-king-here)
     by bbatv, under [CC BY 3.0](https://creativecommons.org/licenses/by/3.0/),
-    cut to the trailer's length.
+    cut to the trailer's length;
+  - the trailer's other scores: "Whispering Wind", "Nottoway Park" and
+    "Through the Leaves" from
+    [Sweater Weather](https://opengameart.org/content/sweater-weather-%E2%80%94-17-calming-solo-acoustic-guitar-tracks)
+    by [Matthew C. Wright](https://matthewcwright.com/album/sweater-weather/),
+    under [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/), cut to
+    the trailer's length, an echo and a swell laid under them.
