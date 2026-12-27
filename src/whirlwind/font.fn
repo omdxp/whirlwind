@@ -305,3 +305,28 @@ test "a baked font measures text and holds its glyphs in the atlas" {
   assert f.kern('A' as num, 'V' as num) < 0, "expected A and V kerned";
   assert f.width("AV", 32) < f.glyph('A' as num).advance + f.glyph('V' as num).advance, "expected kerning in the width";
 }
+
+test "Whirlwind's own face has every glyph that's baked, figures all as wide, and its slanted letters closer together" {
+  for style : ["Regular", "Bold"] {
+    str path = format("assets/fonts/whirlwind/Whirlwind-{str}.ttf", style);
+    let read = ttf_load(path);
+    free(path);
+    assert read.is_ok(), "expected the font to load";
+    TtfFont f = read.unwrap();
+    defer f.free();
+    Vec<num> codes;
+    codes.init(256);
+    defer codes.free();
+    baked_codepoints(&codes);
+    for c : codes {
+      assert f.glyph_index(c) != 0, "expected a glyph for every codepoint";
+    }
+    num wide = f.advance(f.glyph_index('0' as num));
+    num figure = 1;
+    for figure < 10 {
+      assert f.advance(f.glyph_index('0' as num + figure)) == wide, "expected every figure as wide";
+      figure += 1;
+    }
+    assert f.kerning(f.glyph_index('A' as num), f.glyph_index('V' as num)) < 0, "expected AV drawn closer";
+  }
+}
