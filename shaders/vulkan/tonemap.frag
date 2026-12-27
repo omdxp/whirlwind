@@ -11,6 +11,8 @@ layout(std430, set = 0, binding = 2) readonly buffer Exposure {
   float exposure;
   float average;
 } state;
+// The sun's flare, half the frame's size, where there's any.
+layout(set = 0, binding = 3) uniform sampler2D flare;
 layout(location = 0) out vec4 frag;
 
 layout(push_constant) uniform Push {
@@ -26,6 +28,8 @@ layout(push_constant) uniform Push {
   // about middle grey and the saturation, 1 leaving either as it is.
   vec4 shadows_contrast;
   vec4 highlights_saturation;
+  // 1 to add the flare.
+  vec4 flared;
 } pc;
 
 #include "tonemap.glsl"
@@ -45,6 +49,9 @@ vec3 graded(vec3 light) {
 
 void main() {
   vec3 light = mix(max(texture(scene, v_uv).rgb, vec3(0.0)), texture(bloom, v_uv).rgb, pc.strength);
+  if (pc.flared.x > 0.0) {
+    light += texture(flare, v_uv).rgb;
+  }
   float exposure = pc.manual > 0.0 ? pc.manual : (state.exposure > 0.0 ? state.exposure : 1.0);
   // A lens lets through less light off its axis, as the fourth power of
   // the cosine of the angle off it.

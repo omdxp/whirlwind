@@ -309,6 +309,22 @@ pub const num EXPOSURE_COMP_SPV_WORDS = len(EXPOSURE_COMP_SPV_BYTES) / 4;
 
 How many words EXPOSURE_COMP_SPV holds.
 
+## FLARE_FRAG_SPV
+
+```fun
+pub const u32* FLARE_FRAG_SPV = FLARE_FRAG_SPV_BYTES as u32*;
+```
+
+flare.frag for Vulkan, as SPIR-V words.
+
+## FLARE_FRAG_SPV_WORDS
+
+```fun
+pub const num FLARE_FRAG_SPV_WORDS = len(FLARE_FRAG_SPV_BYTES) / 4;
+```
+
+How many words FLARE_FRAG_SPV holds.
+
 ## FOG_COMP_SPV
 
 ```fun

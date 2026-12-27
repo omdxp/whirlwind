@@ -16,6 +16,7 @@ use ..vulkan.vk;
 use ..whirlwind.vmath;
 use ..whirlwind.scene3d;
 use std.result;
+use std.math;
 use std.c.mem;
 
 // Levels in the bloom chain: the first half the frame's size, each after
@@ -61,6 +62,61 @@ compound TonePush {
   f32 tan_y;
   f32[4] shadows_contrast;
   f32[4] highlights_saturation;
+  f32[4] flared;
+}
+
+// How far off the frame's edge, in its heights, the sun still flares.
+const f32 FLARE_OFF = 0.35;
+// How bright the sky round the sun is with nothing before it, over the
+// light the sun casts.
+const f32 FLARE_OPEN = 1.5;
+
+// The sun as it flares in the lens this frame: where it is on screen, in
+// texture coordinates, the frame's width over its height, its light, and
+// how strong the flare is.
+pub compound Flare {
+  f32 x;
+  f32 y;
+  f32 aspect;
+  Vec3 light;
+  f32 strength;
+}
+
+impl Flare {
+  // Whether there's anything of it in the frame.
+  pub shows() flag {
+    ret self.strength > 0 && self.left() > 0;
+  }
+
+  // How much is left of it as the sun goes off the frame.
+  left() f32 {
+    f32 off_x = max(abs(self.x - 0.5) - 0.5, 0) * self.aspect;
+    f32 off_y = max(abs(self.y - 0.5) - 0.5, 0);
+    ret clamp(1 - sqrt_f32(off_x * off_x + off_y * off_y) / FLARE_OFF, 0, 1);
+  }
+}
+
+compound FlarePush {
+  f32[4] sun;
+  f32[4] light;
+}
+
+test "the sun's flare goes as the sun leaves the frame" {
+  Flare f = Flare{
+    x = 0.5,
+    y = 0.4,
+    aspect = 1.8,
+    light = vec3_splat(1),
+    strength = 1
+  };
+  assert f.shows() && f.left() == 1, "expected it whole in the frame";
+  f.x = 1.1;
+  assert f.shows() && f.left() < 0.6, "expected less of it just off the frame";
+  f.x = 1.5;
+  assert !f.shows(), "expected none of it well off the frame";
+  f.x = 0.5;
+  f.strength = 0;
+  assert !f.shows(), "expected none when none's asked for";
 }
 
 // What a physical camera does to the frame, worked out from its settings:
@@ -122,6 +178,9 @@ pub compound Lens {
   u64 camera_layout;
   GpuPipeline camera_pipe;
   u64[2] camera_sets;
+  // The sun's flare, a set per frame slot laid out as the camera's.
+  GpuPipeline flare_pipe;
+  u64[2] flare_sets;
   u64 pool;
   u64[2] exposure_sets;
   u64[2] tone_sets;
@@ -152,14 +211,15 @@ fun lens_layouts(VkContext* c, Lens* l) flag {
   if c.vk.CreateDescriptorSetLayout(c.device, &measure_info, nil, &l.exposure_layout) != 0 {
     ret false;
   }
-  VkDescriptorSetLayoutBinding[3] tone = [
+  VkDescriptorSetLayoutBinding[4] tone = [
     lens_binding(0, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, VK_SHADER_STAGE_FRAGMENT_BIT),
     lens_binding(1, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, VK_SHADER_STAGE_FRAGMENT_BIT),
-    lens_binding(2, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, VK_SHADER_STAGE_FRAGMENT_BIT)
+    lens_binding(2, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, VK_SHADER_STAGE_FRAGMENT_BIT),
+    lens_binding(3, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, VK_SHADER_STAGE_FRAGMENT_BIT)
   ];
   VkDescriptorSetLayoutCreateInfo tone_info = VkDescriptorSetLayoutCreateInfo{
     sType = VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO,
-    bindingCount = 3,
+    bindingCount = 4,
     pBindings = &tone[0],
   };
   if c.vk.CreateDescriptorSetLayout(c.device, &tone_info, nil, &l.tone_layout) != 0 {
@@ -180,7 +240,7 @@ fun lens_layouts(VkContext* c, Lens* l) flag {
   VkDescriptorPoolSize[2] sizes = [
     VkDescriptorPoolSize{
       kind = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER,
-      descriptorCount = (5 * FRAMES_IN_FLIGHT) as u32,
+      descriptorCount = (8 * FRAMES_IN_FLIGHT) as u32,
     },
     VkDescriptorPoolSize{
       kind = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER,
@@ -189,7 +249,7 @@ fun lens_layouts(VkContext* c, Lens* l) flag {
   ];
   VkDescriptorPoolCreateInfo pool_info = VkDescriptorPoolCreateInfo{
     sType = VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO,
-    maxSets = (3 * FRAMES_IN_FLIGHT) as u32,
+    maxSets = (4 * FRAMES_IN_FLIGHT) as u32,
     poolSizeCount = 2,
     pPoolSizes = &sizes[0],
   };
@@ -218,7 +278,8 @@ fun lens_layouts(VkContext* c, Lens* l) flag {
     };
     if c.vk.AllocateDescriptorSets(c.device, &measure_alloc, &l.exposure_sets[f]) != 0 ||
       c.vk.AllocateDescriptorSets(c.device, &tone_alloc, &l.tone_sets[f]) != 0 ||
-      c.vk.AllocateDescriptorSets(c.device, &camera_alloc, &l.camera_sets[f]) != 0 {
+      c.vk.AllocateDescriptorSets(c.device, &camera_alloc, &l.camera_sets[f]) != 0 ||
+      c.vk.AllocateDescriptorSets(c.device, &camera_alloc, &l.flare_sets[f]) != 0 {
       ret false;
     }
     f += 1;
@@ -325,6 +386,16 @@ pub fun lens_new(VkContext* c, u64 texture_layout) Result<Lens*, str> {
     ret .Err(camera_pipe.unwrap_err());
   }
   l.camera_pipe = camera_pipe.unwrap();
+  PipelineDesc flaring = cam;
+  flaring.push_size = sizeof(FlarePush) as u32;
+  flaring.frag = &FLARE_FRAG_SPV[0];
+  flaring.frag_words = FLARE_FRAG_SPV_WORDS;
+  let flare_pipe = gpu_pipeline_build(c, &flaring);
+  if flare_pipe.is_err() {
+    l.free();
+    ret .Err(flare_pipe.unwrap_err());
+  }
+  l.flare_pipe = flare_pipe.unwrap();
   ret .Ok(l);
 }
 
@@ -410,15 +481,48 @@ impl Lens {
   ) {
     VkContext* c = self.ctx;
     u64 set = self.camera_sets[c.slot()];
+    self.read_two(set, scene, depth);
+    CameraPush push = CameraPush{
+      lens = [camera.blur_scale, camera.focus, camera.blur_most, camera.shutter_share],
+      clip = [near, far, width as f32, height as f32]
+    };
+    reproject.store(&push.reproject[0]);
+    self.camera_pipe.bind(c);
+    self.camera_pipe.bind_set(c, set);
+    self.camera_pipe.push(c, &push);
+    c.vk.CmdDraw(c.cmd(), 3, 1, 0, 0);
+  }
+
+  // Records, in the pass drawing into an image of its own, the flare the
+  // sun leaves in the lens as `f` has it, the frame `scene` and its `depth`
+  // telling how much of the sun is in sight.
+  pub record_flare(u64 scene, u64 depth, Flare f) {
+    VkContext* c = self.ctx;
+    u64 set = self.flare_sets[c.slot()];
+    self.read_two(set, scene, depth);
+    f32 open = max(max(f.light.x(), f.light.y()), max(f.light.z(), 0.01)) * FLARE_OPEN;
+    FlarePush push = FlarePush{
+      sun = [f.x, f.y, f.aspect, f.strength * f.left()],
+      light = [f.light.x(), f.light.y(), f.light.z(), open]
+    };
+    self.flare_pipe.bind(c);
+    self.flare_pipe.bind_set(c, set);
+    self.flare_pipe.push(c, &push);
+    c.vk.CmdDraw(c.cmd(), 3, 1, 0, 0);
+  }
+
+  // Points `set`, laid out as the camera's, at two images to read.
+  read_two(u64 set, u64 first, u64 second) {
+    VkContext* c = self.ctx;
     VkDescriptorImageInfo[2] images = [
       VkDescriptorImageInfo{
         sampler = self.sampler,
-        imageView = scene,
+        imageView = first,
         imageLayout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL,
       },
       VkDescriptorImageInfo{
         sampler = self.sampler,
-        imageView = depth,
+        imageView = second,
         imageLayout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL,
       }
     ];
@@ -441,25 +545,16 @@ impl Lens {
       }
     ];
     c.vk.UpdateDescriptorSets(c.device, 2, &writes[0], 0, nil);
-    CameraPush push = CameraPush{
-      lens = [camera.blur_scale, camera.focus, camera.blur_most, camera.shutter_share],
-      clip = [near, far, width as f32, height as f32]
-    };
-    reproject.store(&push.reproject[0]);
-    self.camera_pipe.bind(c);
-    self.camera_pipe.bind_set(c, set);
-    self.camera_pipe.push(c, &push);
-    c.vk.CmdDraw(c.cmd(), 3, 1, 0, 0);
   }
 
   // Records, in the pass drawing into what the window shows, the frame
   // `scene` with bloom `bloom` mixed in, exposed and tone mapped, through
   // `camera`'s exposure and vignetting when it has its own, and graded as
-  // `look` says.
-  pub record_tone(u64 scene, u64 bloom, CameraLens camera, Grade look) {
+  // `look` says, with the sun's flare from `flare` added, or none for 0.
+  pub record_tone(u64 scene, u64 bloom, u64 flare, CameraLens camera, Grade look) {
     VkContext* c = self.ctx;
     u64 set = self.tone_sets[c.slot()];
-    VkDescriptorImageInfo[2] images = [
+    VkDescriptorImageInfo[3] images = [
       VkDescriptorImageInfo{
         sampler = self.sampler,
         imageView = scene,
@@ -469,6 +564,11 @@ impl Lens {
         sampler = self.sampler,
         imageView = bloom,
         imageLayout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL,
+      },
+      VkDescriptorImageInfo{
+        sampler = self.sampler,
+        imageView = flare != 0 ? flare : bloom,
+        imageLayout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL,
       }
     ];
     VkDescriptorBufferInfo kept = VkDescriptorBufferInfo{
@@ -476,7 +576,7 @@ impl Lens {
       offset = 0,
       range = 16
     };
-    VkWriteDescriptorSet[3] writes = [
+    VkWriteDescriptorSet[4] writes = [
       VkWriteDescriptorSet{
         sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET,
         dstSet = set,
@@ -500,9 +600,17 @@ impl Lens {
         descriptorCount = 1,
         descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER,
         pBufferInfo = &kept,
+      },
+      VkWriteDescriptorSet{
+        sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET,
+        dstSet = set,
+        dstBinding = 3,
+        descriptorCount = 1,
+        descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER,
+        pImageInfo = &images[2],
       }
     ];
-    c.vk.UpdateDescriptorSets(c.device, 3, &writes[0], 0, nil);
+    c.vk.UpdateDescriptorSets(c.device, 4, &writes[0], 0, nil);
     TonePush push = TonePush{
       strength = BLOOM_STRENGTH,
       manual = camera.exposure,
@@ -514,7 +622,8 @@ impl Lens {
         look.highlights.y(),
         look.highlights.z(),
         look.saturation
-      ]
+      ],
+      flared = [flare != 0 ? 1.0 : 0.0, 0.0, 0.0, 0.0]
     };
     self.tone_pipe.bind(c);
     self.tone_pipe.bind_set(c, set);
@@ -536,7 +645,8 @@ impl Lens {
   pub free() {
     VkContext* c = self.ctx;
     c.drain();
-    for pipe : [self.down_pipe, self.up_pipe, self.exposure_pipe, self.tone_pipe, self.camera_pipe] {
+    for pipe : [self.down_pipe, self.up_pipe, self.exposure_pipe, self.tone_pipe, self.camera_pipe,
+      self.flare_pipe] {
       if pipe.pipeline != 0 {
         pipe.free(c);
       }

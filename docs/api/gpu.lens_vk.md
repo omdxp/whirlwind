@@ -44,6 +44,30 @@ pub compound BloomPush {
 The bloom passes' push constants: a pixel of the level read, in its
 texture coordinates, and for a step down whether it's the first.
 
+## Flare
+
+```fun
+pub compound Flare {
+  f32 x;
+  f32 y;
+  f32 aspect;
+  Vec3 light;
+  f32 strength;
+}
+```
+
+The sun as it flares in the lens this frame: where it is on screen, in
+texture coordinates, the frame's width over its height, its light, and
+how strong the flare is.
+
+### Flare.shows
+
+```fun
+pub shows() flag
+```
+
+Whether there's anything of it in the frame.
+
 ## CameraLens
 
 ```fun
@@ -101,6 +125,9 @@ pub compound Lens {
   u64 camera_layout;
   GpuPipeline camera_pipe;
   u64[2] camera_sets;
+  // The sun's flare, a set per frame slot laid out as the camera's.
+  GpuPipeline flare_pipe;
+  u64[2] flare_sets;
   u64 pool;
   u64[2] exposure_sets;
   u64[2] tone_sets;
@@ -151,16 +178,26 @@ seen through `camera`: depth of field from `depth`, the camera's near
 and far planes `near` and `far`, and motion blur by `reproject`, from
 this frame's clip space to the last's, `width` by `height` pixels.
 
+### Lens.record_flare
+
+```fun
+pub record_flare(u64 scene, u64 depth, Flare f)
+```
+
+Records, in the pass drawing into an image of its own, the flare the
+sun leaves in the lens as `f` has it, the frame `scene` and its `depth`
+telling how much of the sun is in sight.
+
 ### Lens.record_tone
 
 ```fun
-pub record_tone(u64 scene, u64 bloom, CameraLens camera, Grade look)
+pub record_tone(u64 scene, u64 bloom, u64 flare, CameraLens camera, Grade look)
 ```
 
 Records, in the pass drawing into what the window shows, the frame
 `scene` with bloom `bloom` mixed in, exposed and tone mapped, through
 `camera`'s exposure and vignetting when it has its own, and graded as
-`look` says.
+`look` says, with the sun's flare from `flare` added, or none for 0.
 
 ### Lens.exposure
 

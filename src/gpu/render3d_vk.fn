@@ -581,6 +581,8 @@ pub compound Render3D {
   f32 focus;
   // How what's shown is graded.
   Grade look_graded;
+  // How strongly the sun flares in the lens.
+  f32 flares;
   // The sea, set up the first time it's drawn, whether it's drawn this
   // frame, and how: its height, the wind's x and z, and the time.
   Ocean* ocean;
@@ -3129,6 +3131,26 @@ impl Render3D {
     );
   }
 
+  // The sun as it flares in the lens this frame, `aspect` the frame's
+  // width over its height; with no strength while it's behind the camera.
+  pub flare_now(f32 aspect) Flare {
+    Vec3 eye = vec3(self.block.eye[0], self.block.eye[1], self.block.eye[2]);
+    Vec4 at = self.view_proj.transform((eye - self.sun.normalize().scale(1000)).point());
+    flag ahead = at.w() > 0;
+    f32 w = ahead ? at.w() : 1;
+    ret Flare{
+      x = at.x() / w * 0.5 + 0.5,
+      y = 0.5 - at.y() / w * 0.5,
+      aspect = aspect,
+      light = vec3(
+        self.block.light_color[0],
+        self.block.light_color[1],
+        self.block.light_color[2]
+      ),
+      strength = ahead ? self.flares : 0
+    };
+  }
+
   // How what's shown is graded.
   pub graded_as() Grade {
     ret self.look_graded;
@@ -4754,6 +4776,10 @@ impl Render3D as Scene3D {
     self.shutter = max(shutter, 1e-5);
     self.iso = max(iso, 1);
     self.focus = max(focus, 0.05);
+  }
+
+  pub lens_flare(f32 strength) {
+    self.flares = max(strength, 0);
   }
 
   pub grade(Grade look) {

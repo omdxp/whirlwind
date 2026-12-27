@@ -230,6 +230,8 @@ pub compound Render3D {
   f32 focus;
   // How what's shown is graded.
   Grade look_graded;
+  // How strongly the sun flares in the lens.
+  f32 flares;
   // The sea, set up the first time it's drawn, whether it's drawn this
   // frame, and how: its height, the wind's x and z, and the time.
   Ocean* ocean;
@@ -529,6 +531,15 @@ pub record_sky_view()
 
 Records, in the compute pass being recorded, the sky the camera sees
 this frame.
+
+### Render3D.flare_now
+
+```fun
+pub flare_now(f32 aspect) Flare
+```
+
+The sun as it flares in the lens this frame, `aspect` the frame's
+width over its height; with no strength while it's behind the camera.
 
 ### Render3D.graded_as
 
@@ -1074,6 +1085,12 @@ pub reflection_box(Vec3 lo, Vec3 hi, Vec3 at)
 
 ```fun
 pub physical_camera(f32 f_number, f32 shutter, f32 iso, f32 focus)
+```
+
+### Render3D.lens_flare
+
+```fun
+pub lens_flare(f32 strength)
 ```
 
 ### Render3D.grade

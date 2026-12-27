@@ -770,7 +770,8 @@ impl VkGfx {
           if camera.blurs() {
             shown = self.record_camera(shown, depth, camera, shown_w, shown_h);
           }
-          self.record_lens(shown, shown_w, shown_h, scene, camera);
+          num flare = self.record_flare(shown, depth, shown_w, shown_h);
+          self.record_lens(shown, shown_w, shown_h, scene, camera, flare);
           sprites_clear = false;
         }
       }
@@ -843,7 +844,7 @@ impl VkGfx {
     self.taa_history = false;
     // The path traced camera blurs through its own lens; only its exposure
     // and vignetting are left to the lens.
-    self.record_lens(hdr, width, height, scene, self.world.camera_lens(0));
+    self.record_lens(hdr, width, height, scene, self.world.camera_lens(0), -1);
   }
 
   // Adds the pass blurring the frame in `shown`, `width` by `height`, as
@@ -950,10 +951,42 @@ impl VkGfx {
     self.graph.writes(under_pass, hdr, false, 0, 0, 0, 0);
   }
 
+  // Adds the pass making the sun's flare from the frame in `shown`,
+  // `width` by `height`, and its `depth`. Returns the image it's in, half
+  // the frame's size, or -1 for none.
+  record_flare(num shown, num depth, u32 width, u32 height) num {
+    Flare f = self.world.flare_now((width as f32) / (height as f32));
+    if !f.shows() {
+      ret -1;
+    }
+    let made = self.graph.color_target_sized(
+      "flare",
+      HDR_FORMAT,
+      max(width / 2, 1),
+      max(height / 2, 1)
+    );
+    if made.is_err() {
+      ret -1;
+    }
+    num out = made.unwrap();
+    u64 shown_view = self.graph.vk_view(shown);
+    u64 depth_view = self.graph.vk_view(depth);
+    Lens* lens = self.lens;
+    let draw_flare = fun() {
+      lens.record_flare(shown_view, depth_view, f);
+    };
+    num pass = self.graph.pass("flare", draw_flare);
+    self.graph.reads(pass, shown);
+    self.graph.reads(pass, depth);
+    self.graph.writes(pass, out, false, 0, 0, 0, 0);
+    ret out;
+  }
+
   // Adds the passes from the world's linear light in `shown`, `width` by
   // `height`, to what the window shows in `scene`: the bloom chain down,
-  // the exposure measured from it, the chain back up, and tone mapping.
-  record_lens(num shown, u32 width, u32 height, num scene, CameraLens camera) {
+  // the exposure measured from it, the chain back up, and tone mapping, the
+  // sun's flare from `flare` added, -1 for none.
+  record_lens(num shown, u32 width, u32 height, num scene, CameraLens camera, num flare) {
     str[6] names = ["bloom 0", "bloom 1", "bloom 2", "bloom 3", "bloom 4", "bloom 5"];
     num[6] levels;
     u32[6] widths;
@@ -993,13 +1026,17 @@ impl VkGfx {
     }
     u64 shown_view = self.graph.vk_view(shown);
     u64 bloom_view = self.graph.vk_view(levels[0]);
+    u64 flare_view = flare >= 0 ? self.graph.vk_view(flare) : 0;
     Grade look = self.world.graded_as();
     let map_tones = fun() {
-      lens.record_tone(shown_view, bloom_view, camera, look);
+      lens.record_tone(shown_view, bloom_view, flare_view, camera, look);
     };
     num tone_pass = self.graph.pass("tone mapping", map_tones);
     self.graph.reads(tone_pass, shown);
     self.graph.reads(tone_pass, levels[0]);
+    if flare >= 0 {
+      self.graph.reads(tone_pass, flare);
+    }
     self.graph.draws_from(tone_pass, exposure);
     self.graph.writes(tone_pass, scene, false, 0, 0, 0, 0);
   }
