@@ -26,6 +26,7 @@ use ..whirlwind.traffic;
 use ..whirlwind.audio;
 use ..whirlwind.wav;
 use ..whirlwind.soundscape;
+use ..whirlwind.rainfall;
 use ..whirlwind.birds;
 use ..whirlwind.jobs;
 use ..whirlwind.shoal;
@@ -40,6 +41,7 @@ use ..whirlwind.scene3d_host;
 use ..whirlwind.atmosphere;
 use std.io;
 use std.fs;
+use std.range;
 use std.path;
 use std.toml;
 use std.vec;
@@ -564,6 +566,44 @@ fun heard_of(TomlDoc* doc) Vec<Heard> {
     }
   }
   ret out;
+}
+
+// Tells `rain` where in the valley it falls on what: the river all along
+// its `course`, the streets under their `lanes`, every tree of `layout`,
+// and the market's awnings.
+fun rained_on(
+  RainHeard* rain,
+  Scene* layout,
+  Vec<Vec3>* course,
+  Vec<RoadLane>* lanes,
+  Vec<Heard>* places
+) {
+  const f32 APART = 6;
+  for i : 1..course.len() {
+    Vec3 a = course.get(i - 1);
+    Vec3 b = course.get(i);
+    num steps = ((b - a).length() / APART) as num + 1;
+    for k : 0..steps {
+      Vec3 at = a.lerp(b, k as f32 / (steps as f32));
+      rain.falls_on(.Water, vec3(at.x(), RIVER_LEVEL, at.z()), QUAY - 2);
+    }
+  }
+  for lane : lanes {
+    // Its pavements too, either side.
+    for p : lane.points {
+      rain.falls_on(.Paving, p, 6);
+    }
+  }
+  for pr : layout.props {
+    if contains(pr.model, "trees/") {
+      rain.falls_on(.Leaves, pr.at + vec3(0, 4 * pr.scale, 0), 2.5 * pr.scale);
+    }
+  }
+  for h : places {
+    if equals(h.name, "market") {
+      rain.falls_on(.Canvas, h.at + vec3(0, 1, 0), 9);
+    }
+  }
 }
 
 // The recordings `name`_0, `name`_1 and on, as many as were made.
@@ -1857,12 +1897,27 @@ pub fun run_valley(ValleyOptions o) ValleyStats {
       au.falloff(v, 1.6);
     }
   }
-  // Rain all round, as hard as it's raining.
-  num rain_voice = -1;
+  // Rain, heard by what near by it falls on.
+  RainHeard* rainfall = malloc(sizeof(RainHeard));
+  *rainfall = rain_heard();
+  defer rainfall.free();
   Sound rain_sound;
-  if recording(au, "rain", &rain_sound) {
-    rain_voice = au.hold(rain_sound, 0, 0, 0, 0, 0);
+  if recording(au, "rain_water", &rain_sound) {
+    rainfall.sounds(au, .Water, rain_sound);
   }
+  if recording(au, "rain_paving", &rain_sound) {
+    rainfall.sounds(au, .Paving, rain_sound);
+  }
+  if recording(au, "rain_leaves", &rain_sound) {
+    rainfall.sounds(au, .Leaves, rain_sound);
+  }
+  if recording(au, "rain_canvas", &rain_sound) {
+    rainfall.sounds(au, .Canvas, rain_sound);
+  }
+  if recording(au, "rain_far", &rain_sound) {
+    rainfall.sounds_far(au, rain_sound);
+  }
+  rained_on(rainfall, &layout, &course, &lanes, &heard_there);
   // The river from inside it, heard only there.
   num deep_voice = -1;
   Sound deep_sound;
@@ -2321,7 +2376,6 @@ pub fun run_valley(ValleyOptions o) ValleyStats {
     }
     f32 dark = clamp((abs(lit[0] - 13) - 6.5) * 0.8, 0, 1);
     singers.step(au, dt, *heard_at, max(dark, clamp(*raining * 1.6, 0, 1)));
-    au.move(rain_voice, 0, 0, 0, 0, 0, 0, clamp(*raining, 0, 1) * 0.8, 1);
     // Wind is heard up where nothing breaks it, rushing past in the
     // clouds; down in the streets, only now and then a light breeze.
     f32 up_there = clamp((heard_at.y() - 20) / 500, 0, 1);
@@ -2340,6 +2394,7 @@ pub fun run_valley(ValleyOptions o) ValleyStats {
     // Under water the world above is muffled and the river's all round.
     f32 sunk = clamp((RIVER_LEVEL - heard_at.y()) / 0.3 + 0.5, 0, 1);
     au.muffle(sunk);
+    rainfall.step(au, dt, *raining, *heard_at, sunk);
     au.move(deep_voice, 0, 0, 0, 0, 0, 0, sunk * 0.6, 1);
     // The hour struck as it comes round, each stroke let ring before the
     // next.

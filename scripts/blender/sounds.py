@@ -11,6 +11,7 @@
 # script as Blender's Python, the folder after the arguments' separator.
 # Who recorded what is in THIRD_PARTY_NOTICES.md.
 import hashlib
+import math
 import os
 import subprocess
 import sys
@@ -32,6 +33,9 @@ SOURCES = {
     "stream": ("stream.wav", "https://upload.wikimedia.org/wikipedia/commons/5/54/"
                "433589_jackthemurray_stream-river-water-up-close.wav",
                "be201d2fd0d110fc3ef5d8af060e5ac48439fd54e9f26ce6b69825182748a95b"),
+    "rain on leaves": ("rain-on-leaves.wav", "https://upload.wikimedia.org/wikipedia/commons/9/92/"
+                       "Rain_on_leaves_%28Gravity_Sound%29.wav",
+                       "74889f63f762fd50f8a03077b7a79c3a77b4abc22abb8e6837904e501dd7a7eb"),
     "car": ("car1.wav", OGA + "car1.wav",
             "85d1ca20f95244c558b57e2be465c8efcf2f7425bb54049e9eddcbec7f1739af"),
     "car_pack": ("car_pack.zip", OGA + "car_sound_effects_pack.zip",
@@ -97,8 +101,17 @@ RECORDED = {
     "fountain": [
         ("1081", "a14afa9c810e0f8ad50e250a57c16bc5cf089324c057fad08112094810cb762d"),
     ],
-    "rain": [
+    # Rain by what it falls on.
+    "rain on paving": [
         ("1289", "52663329390a1f093280893372143947f9fb1dd621a415d94711e6ff33503aa0"),
+    ],
+    "rain on water": [
+        ("1290", "72a8ebd83b33f3cd27ccc7b17a9c44b73f7aea0161de68176c182167839b3dbc"),
+        ("1291", "648cebc0f3f20322ec74d80a17beb7c26ff50e822fc67b2834630ac8f3a1ddd2"),
+    ],
+    "rain on canvas": [
+        ("2679", "a334eef4f7a333b74d3d3873195fa8d2f4c5dca8e62385a9a0b80315a085dc3b"),
+        ("1292", "e3465d0c51605c82b076487cd756df91dde04cf7fbe24e8fe8f0bece3cc42392"),
     ],
 }
 
@@ -248,6 +261,36 @@ def write(out, name, x):
     print("SOUND %-12s %6.2f s" % (name, len(x) / RATE))
 
 
+def thick(x, copies, seconds):
+    """`seconds` of `x` that loop, laid over itself `copies` times from
+    places far apart in it: a few drops made the many of a wide surface."""
+    fade = 2.0
+    room = len(x) / RATE - seconds - fade - 0.1
+    first = steadiest(x, seconds + fade)
+    return sum(loop(x, (first + room * k / copies) % max(room, 0.01), seconds, fade) for k in range(copies)) / math.sqrt(copies)
+
+
+def rain(out):
+    """Rain as each thing it falls on sounds, from near by, and all of it
+    together from far off."""
+    paving = mono(recorded("rain on paving")[0])
+    write(out, "rain_paving", level(loop(paving, steadiest(paving, 24.0), 20.0, 2.0), rms=-22))
+    # On open water every drop is a small round plop, and there are too
+    # many to count: a fine seething with plops through it.
+    puddle, barrow = (mono(p) for p in recorded("rain on water"))
+    seething = level(band(thick(puddle, 5, 23.0), low=300), rms=-22)
+    plops = level(band(thick(barrow, 3, 23.0), low=200, high=5000), rms=-22)
+    write(out, "rain_water", level(seething + 0.6 * plops, rms=-22))
+    leaves = mono(source("rain on leaves"))
+    write(out, "rain_leaves", level(band(thick(leaves, 2, 26.0), low=170), rms=-22))
+    umbrella, sheet = (mono(p) for p in recorded("rain on canvas"))
+    drum = level(loop(umbrella, steadiest(umbrella, 20.0), 17.0, 2.0), rms=-22) + 0.5 * level(thick(sheet, 2, 17.0), rms=-22)
+    write(out, "rain_canvas", level(drum, rms=-22))
+    # Far off no drop is heard, only a soft wash with its highs gone.
+    wash = level(thick(paving, 6, 29.0), rms=-22) + level(thick(leaves, 6, 29.0), rms=-22)
+    write(out, "rain_far", level(band(wash, low=90, high=1500), rms=-24))
+
+
 def main():
     out = sys.argv[-1]
     os.makedirs(out, exist_ok=True)
@@ -255,8 +298,7 @@ def main():
     # gust or call in it, so its repeat isn't heard.
     write(out, "wind", level(loop(mono(source("wind")), 6.0, 40.0, 4.0), rms=-22))
     write(out, "stream", level(loop(mono(source("stream")), 4.0, 30.0, 3.0), rms=-20))
-    x = mono(recorded("rain")[0])
-    write(out, "rain", level(loop(x, steadiest(x, 24.0), min(20.0, len(x) / RATE - 3.0), 2.0), rms=-22))
+    rain(out)
     x = mono(recorded("fountain")[0])
     write(out, "fountain", level(loop(x, steadiest(x, 16.0), min(14.0, len(x) / RATE - 3.0), 2.0), rms=-22))
     # The market's hum, and people talking: each a stretch laid over

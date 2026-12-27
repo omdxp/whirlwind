@@ -151,12 +151,16 @@ build the valley's models and sounds; none is kept in the repository.
 - Bark, leaves and the town's surfaces from
   [ambientCG](https://ambientcg.com), CC0.
 - The sounds `scripts/blender/sounds.py` makes, each checked against its
-  SHA-256, all CC0:
+  SHA-256, all CC0 but for the leaves in the rain:
   - wind: [wind1](https://opengameart.org/content/wind1) by Luke.RUSTLTD;
   - people talking, the market, birds, a church bell, a fountain, rain
     and the river from inside it: recordings by Joseph Sardin from
     [BigSoundBank](https://bigsoundbank.com), each by its number there in
     the script;
+  - rain on leaves: [Rain on leaves](https://commons.wikimedia.org/wiki/File:Rain_on_leaves_(Gravity_Sound).wav)
+    by Gravity Sound, from Wikimedia Commons, under
+    [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/), looped and
+    its lowest frequencies taken away;
   - the river: [stream-river-water-up-close](https://commons.wikimedia.org/wiki/File:433589_jackthemurray_stream-river-water-up-close.wav)
     by jackthemurray, from Wikimedia Commons;
   - road noise: [Car 1](https://opengameart.org/content/car-1-1) by
