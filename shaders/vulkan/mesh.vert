@@ -10,6 +10,10 @@ layout(location = 2) in vec2 uv;
 
 #include "instances.glsl"
 
+const float PI = 3.14159265359;
+#include "looks.glsl"
+#include "plant.glsl"
+
 layout(location = 0) out vec3 v_world;
 layout(location = 1) out vec3 v_normal;
 layout(location = 2) out vec2 v_uv;
@@ -24,6 +28,13 @@ invariant gl_Position;
 void main() {
   Instance inst = instances[gl_InstanceIndex];
   vec4 world = inst.model * vec4(pos, 1.0);
+  // A plant's look says how far it gives to the wind; nothing else drawn
+  // here, plain or a leaf, has one.
+  bool leaf = look_is(inst.emissive.w, LOOK_LEAF);
+  if (inst.look.w > 0.0 && (leaf || look_is(inst.emissive.w, LOOK_PLAIN))) {
+    vec3 foot = inst.model[3].xyz;
+    world.xyz += wind_moves(world.xyz, foot, world.y - foot.y, inst.look.w, leaf);
+  }
   v_world = world.xyz;
   v_normal = mat3(inst.model) * normal;
   v_base = inst.base;

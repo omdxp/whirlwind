@@ -48,6 +48,7 @@ layout(location = 6) flat in vec4 v_look;
 #include "lights.glsl"
 #define SURFACE_IMPLICIT_LOD
 #include "surface.glsl"
+#include "plant.glsl"
 
 layout(location = 0) out vec4 frag;
 
@@ -73,9 +74,10 @@ void main() {
 #endif
   s.pixel = gl_FragCoord.xy;
 #ifdef MASKED
-  if (SURFACE_SAMPLE(base_tex, s).a * s.base.a < surface_cutoff(s.params)) {
+  if (dissolved(s.base.a, s.pixel) || SURFACE_SAMPLE(base_tex, s).a < surface_cutoff(s.params)) {
     discard;
   }
+  s.base.a = 1.0;
   if (!gl_FrontFacing) {
     s.normal = -s.normal;
   }

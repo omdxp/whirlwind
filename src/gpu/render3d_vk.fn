@@ -76,7 +76,7 @@ const f32 SMALLEST_DRAWN = 2.0;
 // The rows a virtual mesh's clusters are chosen to a pixel's error for.
 const f32 DETAIL_ROWS = 1080.0;
 // The same for a mesh whose material alpha cuts.
-const f32 SMALLEST_MASKED = 10.0;
+const f32 SMALLEST_MASKED = 4.0;
 // How far off someone out of view must be not to be bent: farther than
 // their shadow or reflection reaches into it.
 const f32 BENT_UNSEEN = 30.0;
@@ -164,6 +164,9 @@ compound FrameBlock {
   f32[16] reflect_lo;
   f32[16] reflect_hi;
   f32[16] reflect_at;
+  // The wind along x and z, tenths of metres a second, and the seconds
+  // it has blown.
+  f32[4] wind;
 }
 
 // A reflection probe: the box what's in it reflects, where it's captured
@@ -3877,8 +3880,9 @@ impl Render3D {
     ret d;
   }
 
-  // Queues every part of model `g`, the model placed by `world`.
-  draw_gpu_model(GpuModel* g, Mat4 world) {
+  // Queues every part of model `g`, the model placed by `world`. As a
+  // plant, `share` of it is drawn and it gives to the wind by `give`.
+  draw_gpu_model(GpuModel* g, Mat4 world, f32 share = 1, f32 give = 0) {
     // One wholly out of view and far off goes at once, as `queue` would
     // leave each of its parts out: a forest is thousands of them.
     if self.accel != nil {
@@ -3896,8 +3900,19 @@ impl Render3D {
       // Looked at before its material is gathered up, most being left out.
       Vec3 middle = placed.transform_point(vec3(mesh.bounds[0], mesh.bounds[1], mesh.bounds[2]));
       flag masked = mat != nil && (mat.cutoff > 0 || mat.double_sided);
+      // What's solid can't be dissolved: the larger share has all of it.
+      if !masked && abs(share) < 0.5 {
+        continue;
+      }
       if !self.left_out(middle, mesh.bounds[3] * placed.max_scale(), masked) {
-        self.queue(self.part_draw(g, part), mesh, placed);
+        MeshDraw d = self.part_draw(g, part);
+        if masked {
+          d.data.base[3] = share;
+        }
+        if give > 0 {
+          d.data.look[3] = give;
+        }
+        self.queue(d, mesh, placed);
       }
     }
     num v = 0;
@@ -4959,6 +4974,14 @@ impl Render3D as Scene3D {
 
   pub draw_model(ModelId model, Mat4 world) {
     self.draw_gpu_model(self.models.get(model.id as num), world);
+  }
+
+  pub draw_plant(ModelId model, Mat4 world, f32 share, f32 give) {
+    self.draw_gpu_model(self.models.get(model.id as num), world, share, give);
+  }
+
+  pub wind(f32 x, f32 z, f32 seconds) {
+    self.block.wind = [x / 10, z / 10, seconds, 0];
   }
 
   pub draw_material(MeshId mesh, ModelId model, num material, Mat4 world) {

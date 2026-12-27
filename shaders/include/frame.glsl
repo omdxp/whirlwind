@@ -57,4 +57,7 @@ layout(set = 0, binding = 0) uniform Frame {
   vec4 reflect_lo[4];
   vec4 reflect_hi[4];
   vec4 reflect_at[4];
+  // The wind over the ground, metres a second along x and z over ten, and
+  // the seconds it has blown.
+  vec4 wind;
 } frame;
