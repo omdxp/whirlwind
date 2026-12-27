@@ -7,7 +7,8 @@
 #extension GL_EXT_buffer_reference_uvec2 : require
 #endif
 // variant: RAY_QUERY
-// The world seen from under a river: what's near coloured by the water
+// The world seen from under a river, or from a lens half in it, where only
+// what of the frame is under the surface as it moves: what's near coloured by the water
 // between, what's far lost in it; the bed lit in moving lines; the sun
 // coming down in shafts where the waves gather it; and specks and bubbles
 // drifting by with the flow.
@@ -20,6 +21,11 @@
 #include "river_look.glsl"
 
 layout(location = 0) out vec4 frag;
+
+// How far before the eye the lens meets the water, and how wide the line it
+// meets it in is, metres.
+const float LENS_OUT = 0.12;
+const float LINE_WIDE = 0.002;
 
 // Specks in the water along `d` from the eye, `v` carrying them: each in a
 // cell of its own, over a few shells round the eye.
@@ -86,6 +92,14 @@ void main() {
   vec2 size = vec2(textureSize(river_behind, 0));
   vec2 uv = gl_FragCoord.xy / size;
   vec4 seen = texelFetch(river_behind, ivec2(gl_FragCoord.xy), 0);
+  vec4 dry = vec4(seen.rgb, 1.0);
+  // How far this much of the lens is over the water that's there.
+  vec3 lens = frame.eye.xyz + LENS_OUT * normalize(river_point(uv, 1.0) - frame.eye.xyz);
+  float over = lens.y - river.region.w - textureLod(river_water, river_uv(lens.xz), 0.0).x;
+  if (over > LINE_WIDE) {
+    frag = dry;
+    return;
+  }
   // What's far shimmers through the moving water; what's near in front of
   // it doesn't smear into it.
   vec2 at = vec2(uv.x * size.x / size.y, uv.y);
@@ -123,8 +137,8 @@ void main() {
   for (int i = 0; i < STEPS; i++) {
     float t = reach * (float(i) + start) / float(STEPS);
     vec3 q = frame.eye.xyz + d * t;
-    float below = river.region.w - q.y;
-    if (below < 0.0) {
+    float below = max(river.region.w - q.y, 0.0);
+    if (q.y > river.region.w + 0.5) {
       break;
     }
     // Shafts: the same gathering the bed shows, broader, all the way down
@@ -140,5 +154,8 @@ void main() {
   c = c * exp(-dim * dist) + murk;
   vec2 s = specks(d, flow);
   c += (sun * open * 0.14 * forward + around * 0.35) * (s.x * 0.5 + s.y * 0.8);
-  frag = vec4(c, 1.0);
+  // The water climbs the lens a little where it meets it, a dark line.
+  float in_it = smoothstep(LINE_WIDE, 0.0, over);
+  c *= mix(0.45, 1.0, smoothstep(0.0, LINE_WIDE * 1.5, abs(over)));
+  frag = vec4(mix(dry.rgb, c, in_it), 1.0);
 }

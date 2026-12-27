@@ -232,6 +232,9 @@ pub compound Render3D {
   Grade look_graded;
   // How strongly the sun flares in the lens.
   f32 flares;
+  // How much water is on the lens, 0 to 1, and the seconds it's run.
+  f32 lens_water;
+  f32 lens_water_for;
   // The sea, set up the first time it's drawn, whether it's drawn this
   // frame, and how: its height, the wind's x and z, and the time.
   Ocean* ocean;
@@ -597,14 +600,22 @@ sea's surface round the camera.
 pub river_on() flag
 ```
 
-Whether running water is drawn this frame, and the camera's under it;
-and the buffer its passes are ordered by.
+Whether running water is drawn this frame, and the camera's under it, or
+its lens may be in it; and the buffer its passes are ordered by.
 
 ### Render3D.river_over
 
 ```fun
 pub river_over() flag
 ```
+
+### Render3D.river_sees_through
+
+```fun
+pub river_sees_through() flag
+```
+
+Whether it's all water the camera sees through, not air.
 
 ### Render3D.river_buffer
 
@@ -1085,6 +1096,12 @@ pub reflection_box(Vec3 lo, Vec3 hi, Vec3 at)
 
 ```fun
 pub physical_camera(f32 f_number, f32 shutter, f32 iso, f32 focus)
+```
+
+### Render3D.wet_lens
+
+```fun
+pub wet_lens(f32 amount, f32 seconds)
 ```
 
 ### Render3D.lens_flare

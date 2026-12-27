@@ -181,6 +181,8 @@ const f32 LUX_PER_UNIT = 27800;
 // A full-frame camera's sensor height, millimetres, against which the field
 // of view gives the focal length.
 const f32 SENSOR_MM = 24;
+// The shortest a shutter's open, seconds: nothing smears.
+const f32 SHUTTER_LEAST = 1e-5;
 // The widest a pixel blurs out of focus, in pixels.
 const f32 BLUR_MOST = 24;
 
@@ -583,6 +585,9 @@ pub compound Render3D {
   Grade look_graded;
   // How strongly the sun flares in the lens.
   f32 flares;
+  // How much water is on the lens, 0 to 1, and the seconds it's run.
+  f32 lens_water;
+  f32 lens_water_for;
   // The sea, set up the first time it's drawn, whether it's drawn this
   // frame, and how: its height, the wind's x and z, and the time.
   Ocean* ocean;
@@ -3161,7 +3166,14 @@ impl Render3D {
   // physical camera, nothing otherwise.
   pub camera_lens(f32 frame_seconds) CameraLens {
     if self.f_number <= 0 {
-      ret camera_lens_none();
+      CameraLens dry = camera_lens_none();
+      dry.wet = self.lens_water;
+      dry.wet_for = self.lens_water_for;
+      // A pinhole's shutter smears what moves as any other's does.
+      if self.shutter > SHUTTER_LEAST && frame_seconds > 0 {
+        dry.shutter_share = clamp(self.shutter / frame_seconds, 0, 1);
+      }
+      ret dry;
     }
     u32 w = 0;
     u32 h = 0;
@@ -3185,7 +3197,9 @@ impl Render3D {
       blur_scale = coc / SENSOR_MM * 0.5 * (h as f32),
       focus = self.focus,
       blur_most = BLUR_MOST,
-      shutter_share = frame_seconds > 0 ? clamp(self.shutter / frame_seconds, 0, 1) : 0
+      shutter_share = frame_seconds > 0 ? clamp(self.shutter / frame_seconds, 0, 1) : 0,
+      wet = self.lens_water,
+      wet_for = self.lens_water_for
     };
   }
 
@@ -3220,17 +3234,23 @@ impl Render3D {
     self.ocean.record_simulate(self.block.eye[0], self.block.eye[2]);
   }
 
-  // Whether running water is drawn this frame, and the camera's under it;
-  // and the buffer its passes are ordered by.
+  // Whether running water is drawn this frame, and the camera's under it, or
+  // its lens may be in it; and the buffer its passes are ordered by.
   pub river_on() flag {
     ret self.river_drawn;
   }
 
   pub river_over() flag {
     ret self.river_drawn &&
-      self.river.over(
+      self.river.laps(
       vec3(self.block.eye[0], self.block.eye[1], self.block.eye[2])
     );
+  }
+
+  // Whether it's all water the camera sees through, not air.
+  pub river_sees_through() flag {
+    ret self.river_drawn &&
+      self.river.over(vec3(self.block.eye[0], self.block.eye[1], self.block.eye[2]));
   }
 
   pub river_buffer() u64 {
@@ -3265,7 +3285,7 @@ impl Render3D {
       m.indices.buffer,
       m.index_count
     );
-    if !self.river_over() {
+    if !self.river_sees_through() {
       self.record_rain(true);
     }
   }
@@ -4773,9 +4793,14 @@ impl Render3D as Scene3D {
 
   pub physical_camera(f32 f_number, f32 shutter, f32 iso, f32 focus) {
     self.f_number = max(f_number, 0);
-    self.shutter = max(shutter, 1e-5);
+    self.shutter = max(shutter, SHUTTER_LEAST);
     self.iso = max(iso, 1);
     self.focus = max(focus, 0.05);
+  }
+
+  pub wet_lens(f32 amount, f32 seconds) {
+    self.lens_water = clamp(amount, 0, 1);
+    self.lens_water_for = seconds;
   }
 
   pub lens_flare(f32 strength) {

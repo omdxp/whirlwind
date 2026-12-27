@@ -124,12 +124,17 @@ pub shape Scene3D {
   // metres away, everything nearer or further blurred as that aperture
   // blurs it, what moves smeared while the shutter is open, and the
   // corners a little darker. An f-number of 0, as to begin with, is a
-  // pinhole with exposure that adapts.
+  // pinhole: everything sharp and exposure that adapts, what moves still
+  // smeared by its shutter.
   physical_camera(f32 f_number, f32 shutter, f32 iso, f32 focus);
   // How strongly the sun flares in the lens while it's in the frame, or
   // just off it, going out as something covers it: about 1 is strong, and
   // 0, as to begin with, is none.
   lens_flare(f32 strength);
+  // Water on the lens, `amount` from 0, dry as to begin with, to 1, just
+  // out of the water: beads and running drops that bend what's seen
+  // through them, moving by `seconds`.
+  wet_lens(f32 amount, f32 seconds);
   // Grades what's shown as `look` says, from the next frame on.
   grade(Grade look);
   // Places a reflection probe: an axis-aligned box from `lo` to `hi`, as

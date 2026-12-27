@@ -28,11 +28,13 @@ layout(push_constant) uniform Push {
   // about middle grey and the saturation, 1 leaving either as it is.
   vec4 shadows_contrast;
   vec4 highlights_saturation;
-  // 1 to add the flare.
+  // 1 to add the flare; how much water is on the lens, from 0 to 1, and
+  // the seconds it's been running.
   vec4 flared;
 } pc;
 
 #include "tonemap.glsl"
+#include "wet_lens.glsl"
 
 // What a meter takes for middle grey.
 const float MIDDLE = 0.18;
@@ -48,7 +50,12 @@ vec3 graded(vec3 light) {
 }
 
 void main() {
-  vec3 light = mix(max(texture(scene, v_uv).rgb, vec3(0.0)), texture(bloom, v_uv).rgb, pc.strength);
+  vec2 seen = v_uv;
+  if (pc.flared.y > 0.0) {
+    vec2 size = vec2(textureSize(scene, 0));
+    seen = clamp(seen + wet_lens(v_uv, size.x / size.y, pc.flared.z, pc.flared.y), 0.0, 1.0);
+  }
+  vec3 light = mix(max(texture(scene, seen).rgb, vec3(0.0)), texture(bloom, seen).rgb, pc.strength);
   if (pc.flared.x > 0.0) {
     light += texture(flare, v_uv).rgb;
   }

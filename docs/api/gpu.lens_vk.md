@@ -79,6 +79,9 @@ pub compound CameraLens {
   f32 focus;
   f32 blur_most;
   f32 shutter_share;
+  // How much water is on it, 0 to 1, and the seconds it's run.
+  f32 wet;
+  f32 wet_for;
 }
 ```
 

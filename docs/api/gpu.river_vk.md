@@ -106,6 +106,15 @@ as the `HULL_WIDTHS` of `widths`, evenly spaced from stern to bow.
 pub drops_buffer() u64
 ```
 
+### River.laps
+
+```fun
+pub laps(Vec3 eye) flag
+```
+
+Whether `eye` is under the water, or so near it its waves reach a lens
+there, where it's simulated.
+
 ### River.over
 
 ```fun
