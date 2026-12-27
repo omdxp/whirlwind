@@ -13,8 +13,8 @@ const float RIVER_TILE = 9.0;
 const uint RIVER_TILE_N = 512u;
 // How far a second the light running water passes falls, by colour, a
 // metre; and the light it scatters back.
-const vec3 RIVER_ABSORB = vec3(0.31, 0.125, 0.15);
-const vec3 RIVER_SCATTER = vec3(0.011, 0.0145, 0.0105);
+const vec3 RIVER_ABSORB = vec3(0.34, 0.15, 0.205);
+const vec3 RIVER_SCATTER = vec3(0.0098, 0.0128, 0.0094);
 const uint RIVER_SPLASHES = 16u;
 const uint RIVER_EMITTERS = 32u;
 

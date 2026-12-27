@@ -58,10 +58,45 @@ vec2 specks(vec3 d, vec2 v) {
   return sum;
 }
 
+// A smooth value from 0 to 1 at `p`, changing over time with `p.z`.
+float swirl(vec3 p) {
+  vec3 c = floor(p);
+  vec3 f = p - c;
+  f = f * f * f * (f * (f * 6.0 - 15.0) + 10.0);
+  uvec3 k = uvec3(ivec3(c) + 4096);
+  float near = mix(mix(river_hash(k), river_hash(k + uvec3(1, 0, 0)), f.x),
+    mix(river_hash(k + uvec3(0, 1, 0)), river_hash(k + uvec3(1, 1, 0)), f.x), f.y);
+  k.z += 1u;
+  float far = mix(mix(river_hash(k), river_hash(k + uvec3(1, 0, 0)), f.x),
+    mix(river_hash(k + uvec3(0, 1, 0)), river_hash(k + uvec3(1, 1, 0)), f.x), f.y);
+  return mix(near, far, f.z);
+}
+
+// How far, as a share of the picture's height, the water between bends
+// what's `dist` metres off at `at`: slow swells of warmer and colder water
+// across the whole view and finer shivers over them, hardly any up close.
+vec2 bent(vec2 at, float dist) {
+  float t = river.time.x;
+  vec2 slow = vec2(swirl(vec3(at * 3.1 + vec2(t * 0.11, 0.0), t * 0.62)), swirl(vec3(at * 3.1 + vec2(31.0, t * 0.09), t * 0.55))) - 0.5;
+  vec2 fine = vec2(swirl(vec3(at * vec2(9.0, 15.0) + vec2(0.0, t * 0.5), t * 1.5)), swirl(vec3(at * vec2(8.0, 17.0) + vec2(57.0, t * 0.42), t * 1.3))) - 0.5;
+  return (slow * 0.021 + fine * 0.0105) * (1.0 - exp(-0.38 * dist));
+}
+
 void main() {
   vec2 size = vec2(textureSize(river_behind, 0));
   vec2 uv = gl_FragCoord.xy / size;
   vec4 seen = texelFetch(river_behind, ivec2(gl_FragCoord.xy), 0);
+  // What's far shimmers through the moving water; what's near in front of
+  // it doesn't smear into it.
+  vec2 at = vec2(uv.x * size.x / size.y, uv.y);
+  float away = min(length(river_point(uv, seen.a) - frame.eye.xyz), 60.0);
+  vec2 through = clamp(uv + bent(at, away) * vec2(size.y / size.x, 1.0), 0.5 / size, 1.0 - 0.5 / size);
+  vec4 moved = textureLod(river_behind, through, 0.0);
+  float there = min(length(river_point(through, moved.a) - frame.eye.xyz), 60.0);
+  // An edge between near and far takes the lesser bend of the two.
+  through = clamp(uv + bent(at, min(away, there)) * vec2(size.y / size.x, 1.0), 0.5 / size, 1.0 - 0.5 / size);
+  seen = vec4(textureLod(river_behind, through, 0.0).rgb, texelFetch(river_behind, ivec2(through * size), 0).a);
+  uv = through;
   vec3 p = river_point(uv, seen.a);
   vec3 d = normalize(p - frame.eye.xyz);
   float dist = min(length(p - frame.eye.xyz), 60.0);
@@ -72,7 +107,7 @@ void main() {
   vec3 c = seen.rgb;
   if (p.y < river.region.w - 0.03 && dist < 40.0) {
     float below = river.region.w - p.y;
-    c *= mix(1.0, river_caustics(p, flow, 0.0), 0.8) * exp(-RIVER_ABSORB * below);
+    c *= mix(1.0, river_caustics(p, flow, 0.0), 0.55) * exp(-RIVER_ABSORB * below);
   }
   // What's lost along the way: the water's own colour, and a little of
   // every colour to what drifts in it.
@@ -101,7 +136,7 @@ void main() {
     vec3 lit = sun * open * shaft * forward * exp(-dim * below / max(-down.y, 0.4)) * 0.6 + around * exp(-dim * below * 0.6);
     gathered += lit * exp(-dim * t) * reach / float(STEPS);
   }
-  vec3 murk = gathered * vec3(0.0052, 0.0118, 0.0112);
+  vec3 murk = gathered * vec3(0.0064, 0.0102, 0.0090);
   c = c * exp(-dim * dist) + murk;
   vec2 s = specks(d, flow);
   c += (sun * open * 0.14 * forward + around * 0.35) * (s.x * 0.5 + s.y * 0.8);
