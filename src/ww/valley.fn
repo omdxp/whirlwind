@@ -867,6 +867,33 @@ compound Aloft {
   flag settled;
 }
 
+// Whether a camera `over` metres over the river, `was_over` it a moment
+// before, is in it, or as good as, `sank` whether it was: it goes in as it
+// nears the water falling, and is out only once it's risen from it.
+fun crosses(flag sank, f32 over, f32 was_over) flag {
+  if sank {
+    ret over < 0.05 || over <= was_over;
+  }
+  ret over < 0.6 && over < was_over;
+}
+
+test "a camera goes into the river once and comes out of it once" {
+  flag sank = false;
+  f32 was = 3;
+  num changes = 0;
+  num i = 0;
+  for i < 400 {
+    // Down from 3 m over to 1 under and up again, held still now and then.
+    f32 over = abs(((i / 2) - 100) as f32) * 0.04 - 1;
+    flag now = crosses(sank, over, was);
+    changes += now != sank ? 1 : 0;
+    sank = now;
+    was = over;
+    i += 1;
+  }
+  assert changes == 2 && !sank, "expected one splash going in and one coming out";
+}
+
 // Frames drawn before the first that's recorded, their light settling.
 const num SETTLES = 48;
 // The line under the title.
@@ -2221,7 +2248,7 @@ pub fun run_valley(ValleyOptions o) ValleyStats {
     // Going in is heard just before the water closes over it, coming out as
     // it opens, and the lens streams for a while after.
     f32 over = heard_at.y() - RIVER_LEVEL;
-    flag under = lens.sank ? over < 0.05 : over < 0.6 && over < lens.was_over;
+    flag under = crosses(lens.sank, over, lens.was_over);
     lens.was_over = over;
     if under != lens.sank {
       if splashes.len() > 1 {
