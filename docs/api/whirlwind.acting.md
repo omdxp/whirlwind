@@ -81,6 +81,9 @@ pub compound Actor {
   // started, and that.
   f32 faded;
   Quat[JOINTS] before;
+  // Where the hips last sat, once they have.
+  flag sat;
+  Vec3 sat_at;
   // Where each joint is in the body's skeleton, and its rest.
   num[JOINTS] joints;
   Quat[JOINTS] rests;
