@@ -58,7 +58,7 @@ fun index_named(Vec<str>* names, str name) num {
 }
 
 // The rotation in matrix `m`, its scale taken out.
-fun turn_of(Mat4 m) Quat {
+pub fun turn_of(Mat4 m) Quat {
   Vec3 o = m.transform_point(vec3(0, 0, 0));
   Vec3 x = (m.transform_point(vec3(1, 0, 0)) - o).normalize();
   Vec3 y = (m.transform_point(vec3(0, 1, 0)) - o).normalize();
@@ -336,8 +336,11 @@ impl Retarget {
     }
   }
 
-  // `world`, forearm `j`'s turn, twisted about `axis`, its way, until the
-  // thumb `thumb` leads along the facing of hips turned by `hips`.
+  // `world`, forearm `j`'s turn, twisted about `axis`, its way, until its
+  // thumb `thumb` lies as it does with nothing turning the wrist, the
+  // hips turned by `hips`: leading along their facing while the arm
+  // hangs, up as it's held out ahead, back over the shoulder as the hand's
+  // raised, and up across the body.
   thumb_forward(Quat world, num j, num thumb, Vec3 axis, Quat hips) Quat {
     num h = self.twist_hand.get(j);
     Mat4 hand_rest = self.target.inverse_bind.get(h).inverse();
@@ -345,7 +348,10 @@ impl Retarget {
     Vec3 across = thumb_rest.transform_point(vec3(0, 0, 0)) -
       hand_rest.transform_point(vec3(0, 0, 0));
     Vec3 now = (world * self.target_rest.get(j).conjugate()).rotate(across);
-    Vec3 lead = hips.rotate(vec3(0, 0, 1));
+    Vec3 ahead = hips.rotate(vec3(0, 0, 1));
+    Vec3 up = hips.rotate(vec3(0, 1, 0));
+    f32 aside = abs(axis.dot(hips.rotate(vec3(1, 0, 0))));
+    Vec3 lead = up.scale(axis.dot(ahead) + aside * 0.7) - ahead.scale(axis.dot(up));
     now = now - axis.scale(now.dot(axis));
     lead = lead - axis.scale(lead.dot(axis));
     if now.length() < 0.000001 || lead.length() < 0.000001 {
