@@ -52,6 +52,8 @@ pub compound Recorder {
   // Pictures written, and whether this frame's has been handed over.
   num pictures;
   flag taken;
+  // Frames still to draw and leave out, time standing still.
+  num settling;
   MovieWriter writer;
   flag writing;
   u8* rgba;
@@ -132,6 +134,7 @@ impl Recorder {
     self.wanted = asked.frames > 0 ? asked.frames : (seconds * (self.asked.fps as f64) + 0.5) as num;
     self.pictures = 0;
     self.taken = false;
+    self.settling = 0;
     self.writing = false;
     self.rgba = nil;
     self.device = nil;
@@ -162,9 +165,18 @@ impl Recorder {
     self.device = nil;
   }
 
-  // Seconds each picture stands for.
+  // Leaves out this frame and the next, `frames` in all, time standing
+  // still as they're drawn: light gathered from frame to frame settles
+  // after a cut before it's recorded.
+  pub settle(num frames) {
+    if self.on {
+      self.settling = frames;
+    }
+  }
+
+  // Seconds each picture stands for, 0 for one that's left out.
   pub step() f32 {
-    ret 1 / (self.asked.fps as f32);
+    ret self.settling > 0 ? 0 : 1 / (self.asked.fps as f32);
   }
 
   // Seconds recorded so far.
@@ -185,7 +197,7 @@ impl Recorder {
   // Takes a finished frame: `width` by `height` pixels of four bytes, top
   // row first unless `upward`, blue first when `bgra`.
   pub take(u8* px, num width, num height, flag bgra, flag upward) {
-    if !self.on || self.taken || len(self.failed) > 0 {
+    if !self.on || self.taken || self.settling > 0 || len(self.failed) > 0 {
       ret;
     }
     if !self.writing {
@@ -245,6 +257,10 @@ impl Recorder {
   // Ends a frame: its picture is written, or the one before again if none
   // came, with the sound that goes with it.
   pub frame_done() {
+    if self.settling > 0 {
+      self.settling -= 1;
+      ret;
+    }
     if !self.on || !self.writing || self.done() {
       ret;
     }
