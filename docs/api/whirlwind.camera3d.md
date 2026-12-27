@@ -15,6 +15,8 @@ pub compound Cam3D {
   // Radians: yaw 0 faces -z, growing toward +x; pitch 0 faces level.
   f32 yaw;
   f32 pitch;
+  // How far it leans to its right about where it looks, as into a turn.
+  f32 roll;
   // Units a second, and radians a second turning.
   f32 speed;
   f32 turn_speed;

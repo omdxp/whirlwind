@@ -14,6 +14,8 @@ pub compound Cam3D {
   // Radians: yaw 0 faces -z, growing toward +x; pitch 0 faces level.
   f32 yaw;
   f32 pitch;
+  // How far it leans to its right about where it looks, as into a turn.
+  f32 roll;
   // Units a second, and radians a second turning.
   f32 speed;
   f32 turn_speed;
@@ -65,7 +67,8 @@ impl Cam3D {
 
   // The view matrix it sees through.
   pub view() Mat4 {
-    ret mat4_look_at(self.position, self.position + self.forward(), vec3(0, 1, 0));
+    Vec3 up = vec3(0, cos_f32(self.roll), 0) + self.right().scale(sin_f32(self.roll));
+    ret mat4_look_at(self.position, self.position + self.forward(), up);
   }
 }
 
@@ -75,6 +78,14 @@ test "a camera with no yaw or pitch faces -z, its right +x" {
   Vec3 r = c.right();
   assert abs(f.z() + 1) < 0.0001 && abs(f.x()) < 0.0001, "expected forward along -z";
   assert abs(r.x() - 1) < 0.0001, "expected right along +x";
+}
+
+test "a camera leaning right sees the ground's right side rise" {
+  Cam3D c = cam3d(vec3(0, 0, 0), 0, 0);
+  c.roll = 0.3;
+  Vec3 seen = c.view().transform_point(vec3(1, 0, -1));
+  assert abs(seen.x() - cos_f32(0.3)) < 0.0001, "expected what's to the right still to the right";
+  assert abs(seen.y() - sin_f32(0.3)) < 0.0001, "expected what's to the right seen higher";
 }
 
 test "moving forward goes where it looks, and pitch stops short of straight up" {
