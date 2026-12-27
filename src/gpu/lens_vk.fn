@@ -14,6 +14,7 @@ use vkpipeline;
 use shaders;
 use ..vulkan.vk;
 use ..whirlwind.vmath;
+use ..whirlwind.scene3d;
 use std.result;
 use std.c.mem;
 
@@ -58,6 +59,8 @@ compound TonePush {
   f32 manual;
   f32 tan_x;
   f32 tan_y;
+  f32[4] shadows_contrast;
+  f32[4] highlights_saturation;
 }
 
 // What a physical camera does to the frame, worked out from its settings:
@@ -451,8 +454,9 @@ impl Lens {
 
   // Records, in the pass drawing into what the window shows, the frame
   // `scene` with bloom `bloom` mixed in, exposed and tone mapped, through
-  // `camera`'s exposure and vignetting when it has its own.
-  pub record_tone(u64 scene, u64 bloom, CameraLens camera) {
+  // `camera`'s exposure and vignetting when it has its own, and graded as
+  // `look` says.
+  pub record_tone(u64 scene, u64 bloom, CameraLens camera, Grade look) {
     VkContext* c = self.ctx;
     u64 set = self.tone_sets[c.slot()];
     VkDescriptorImageInfo[2] images = [
@@ -503,7 +507,14 @@ impl Lens {
       strength = BLOOM_STRENGTH,
       manual = camera.exposure,
       tan_x = camera.tan_x,
-      tan_y = camera.tan_y
+      tan_y = camera.tan_y,
+      shadows_contrast = [look.shadows.x(), look.shadows.y(), look.shadows.z(), look.contrast],
+      highlights_saturation = [
+        look.highlights.x(),
+        look.highlights.y(),
+        look.highlights.z(),
+        look.saturation
+      ]
     };
     self.tone_pipe.bind(c);
     self.tone_pipe.bind_set(c, set);
