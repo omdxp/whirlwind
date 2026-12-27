@@ -167,6 +167,7 @@
 - [ww.project](ww.project.md): Game projects: `ww new` makes one, `ww cook` cooks its models, `ww run` builds and plays it, and `ww package` zips it up to ship.
 - [ww.swarm](ww.swarm.md): The `ww swarm` scene: thousands of critters wander a walled tilemap while the player collects coins.
 - [ww.valley](ww.valley.md): The `ww valley` scene: a small town and a ranch in a valley at golden hour, walked by people whose hair swings as they go.
+- [ww.valley_flight](ww.valley_flight.md): The valley's trailer, flown in one take: out of the clouds, along the river, over the town as a storm comes in, into the river under the rain, through a night down there, and out into the next day's evening for the title.
 - [ww.vktest](ww.vktest.md): The `ww vk` scene: the spinning triangle `ww gl` draws, drawn through Vulkan from the same shader source.
 - [ww.walk](ww.walk.md): `ww walk`: a fox walking a level in third person, the level read from a scene file (assets/scenes/walk.toml: stairs up to a platform, a ramp down, crates to shove).
 - [ww.walk_rules](ww.walk_rules.md): How `ww walk` plays, decided by its gameplay code (walkplay.fn).

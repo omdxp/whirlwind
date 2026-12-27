@@ -2,6 +2,7 @@
 // hour, walked by people whose hair swings as they go. Needs
 // `scripts/fetch-assets.sh` run first.
 
+use valley_flight;
 use ..whirlwind.recorder;
 use ..whirlwind.gfx;
 use ..whirlwind.gfx_host;
@@ -180,6 +181,24 @@ pub compound ValleyStats {
 const str VALLEY_DIR = "assets/models/valley/";
 // The recordings scripts/blender/sounds.py makes.
 const str SOUNDS_DIR = "assets/sounds/valley/";
+// How loud the trailer's music plays, over what's heard in the valley.
+const f32 SCORE_LOUD = 0.66;
+// How far under water it's heard from when the camera is, 1 being as far
+// as everything else.
+const f32 SCORE_SINKS = 0.5;
+// How loud the wind roars past the camera at its fastest.
+const f32 WIND_LOUD = 0.7;
+// Seconds the lens takes to dry out of the water, how much rain leaves on
+// it, and the seconds the music's hushed for as the camera goes under.
+const f32 DRIES_IN = 4.5;
+const f32 RAIN_ON_LENS = 0.24;
+const f32 HUSHED_FOR = 3;
+// The sun's light once a storm's clouds are before it.
+const Vec3 STORM_LIGHT = vec3(0.3, 0.38, 0.5);
+// Which way it comes down from them.
+const Vec3 CLOUDS_SHINE = vec3(0.35, -0.85, 0.4);
+// How bright lightning is over the sun's own light.
+const f32 LIGHTNING = 4;
 // The car that drives the street, its body and one wheel, and where its
 // wheels sit and how big they are.
 const str[3] CAR_BODIES = [
@@ -642,6 +661,31 @@ fun recording(Audio* au, str name, Sound* out) flag {
   ret true;
 }
 
+// The trailer's music, both its channels, held ready in `au` and unheard;
+// -1 where there's none.
+fun held_score(Audio* au) num {
+  str path = shipped_file(format("{str}score.wav", SOUNDS_DIR));
+  if !exists(path) {
+    ret -1;
+  }
+  let read = wav_read(path, true);
+  if read.is_err() {
+    ret -1;
+  }
+  Wav wav = read.unwrap();
+  defer wav.free();
+  num v = au.hold(
+    au.load_stereo(wav.samples.data, wav.samples.len() / 2, wav.rate),
+    0,
+    0,
+    0,
+    0,
+    0
+  );
+  au.keep_clear(v);
+  ret v;
+}
+
 // The recording `name` loaded into `au`, or, where there's none, the sound
 // `made` builds in code instead. Frees `made`.
 fun recorded_or(Audio* au, str name, closure() Vec<i16> made) Sound {
@@ -731,60 +775,6 @@ fun load_once(Vec<Model>* models, Vec<str>* paths, str path, flag still) num {
   ret models.len() - 1;
 }
 
-// Where the camera is in a moment of the trailer: its eye, what it looks
-// at, its vertical field of view in radians, its lens's f-number (0 for
-// everything sharp) and the exposure, as EV at ISO 100. A shot that
-// `follows` keeps by whoever's walking nearest `near` and heading `way` as
-// it starts, the eye and target then being offsets from them: across, up,
-// and ahead along `way`, so the camera goes as they go but doesn't swing
-// as they turn; or, when it `swims`, by the trout nearest there, eased
-// after it as it darts.
-compound Shot {
-  f32 seconds;
-  Vec3 eye0;
-  Vec3 eye1;
-  Vec3 at0;
-  Vec3 at1;
-  f32 fov;
-  f32 f_number;
-  flag follows;
-  flag swims;
-  Vec3 near;
-  Vec3 way;
-  // How bright a light it's exposed for, as EV at ISO 100 (0 for 11).
-  f32 ev;
-  // The hour it's shot at, and by its end, 0 for the same, and how much
-  // of the sky is cloud, 0 for the valley's own.
-  f32 hour;
-  f32 hour_end;
-  f32 clouds;
-  // What the clouds have thinned to, or gathered to, by its end; 0 for no
-  // change.
-  f32 clouds_end;
-  // How hard it rains, and how wet everything is, 0 to 1.
-  f32 rain;
-  f32 wet;
-  // How cool it's graded, 0 to 1.
-  f32 cool;
-  // Flown on a curve, bent toward these on the way, when `curved`.
-  flag curved;
-  Vec3 eye_by;
-  Vec3 at_by;
-}
-
-compound CamPose {
-  Vec3 eye;
-  Vec3 at;
-  f32 fov;
-  f32 f_number;
-  f32 ev;
-  f32 hour;
-  f32 clouds;
-  f32 rain;
-  f32 wet;
-  f32 cool;
-}
-
 // Draws `s` centred on `x`, its letters `apart` of their size further from
 // each other than they'd be, as titles are set.
 fun spread_text(Gfx gfx, str s, f32 x, f32 y, f32 size, f32 apart, Color color) {
@@ -862,10 +852,27 @@ fun stand_text(SceneRenderer* r, str s, Vec3 middle, f32 size, f32 apart) Vec<St
   ret out;
 }
 
-// The share of the way to a darting trout the camera goes each frame.
-const f32 EASED = 0.06;
-// Frames a new shot is drawn for before it's recorded, its light settling.
+// The trailer's camera as it's heard and seen through.
+compound Aloft {
+  // How fast it's flying, metres a second, for the wind it hears.
+  f32 speed;
+  // How much water's on its lens, 0 to 1.
+  f32 wet;
+  // How hushed the music still is after it went into the river, 1 to 0.
+  f32 hush;
+  // Whether it's in the river, and how high it was over it last.
+  flag sank;
+  f32 was_over;
+  // Whether its light has settled at the start of a recording.
+  flag settled;
+}
+
+// Frames drawn before the first that's recorded, their light settling.
 const num SETTLES = 48;
+// The line under the title.
+const str LINE = "AN ENGINE WRITTEN IN FUN";
+// How long the shutter's open for each picture of the trailer, seconds.
+const f32 SHUTTER = 1.0 / 120;
 
 // The trailer's grade: shadows a little cool, light a little gold.
 const f32 GRADE_CONTRAST = 1.12;
@@ -884,301 +891,9 @@ fun graded(f32 cool) Grade {
   };
 }
 
-// A shot of `seconds` at `hour`, the camera going from `eye0` to `eye1` as
-// what it looks at goes from `at0` to `at1`.
-fun take(f32 seconds, f32 hour, Vec3 eye0, Vec3 at0, Vec3 eye1, Vec3 at1) Shot {
-  ret Shot{
-    seconds = seconds,
-    hour = hour,
-    eye0 = eye0,
-    at0 = at0,
-    eye1 = eye1,
-    at1 = at1,
-    fov = 0.55
-  };
-}
-
-// The trailer, shot by shot: down through the clouds to the valley, the
-// river and into the town; the town's people going about their day; rain
-// over the street and the river; the river's clear edge, its trout and its
-// bridge; and the sun going down over the square as its lamps
-// are lit, for the title.
-fun trailer() Vec<Shot> {
-  Vec<Shot> s;
-  s.init(20);
-  // Over a sea of cloud late in the day, down through it, and out under it
-  // up the river toward the sun.
-  Shot sh = take(
-    18,
-    18.1,
-    vec3(420, 3300, -3900),
-    vec3(100, 2350, 0),
-    vec3(116, 46, -205),
-    vec3(92, 14, 0)
-  );
-  sh.curved = true;
-  sh.eye_by = vec3(210, 1250, -1500);
-  sh.at_by = vec3(100, 700, 0);
-  sh.fov = 0.75;
-  sh.clouds = 0.54;
-  sh.clouds_end = 0.22;
-  s.push(sh);
-  // Low over the water to the bridge.
-  sh = take(
-    7,
-    18.1,
-    vec3(119, -2.9, -140),
-    vec3(110, -0.5, 0),
-    vec3(117.5, -3.5, -58),
-    vec3(108, -0.4, 0)
-  );
-  sh.fov = 0.6;
-  s.push(sh);
-  // Along the quay from over the water, then the market, the square and
-  // the roofs from above, the town going about its day.
-  sh = take(
-    6,
-    17.4,
-    vec3(110, 5.6, -97),
-    vec3(94, 1.5, -40),
-    vec3(107, 7.4, -84),
-    vec3(91.5, 1, -28)
-  );
-  s.push(sh);
-  sh = take(
-    7,
-    16.4,
-    vec3(31, 17, -37),
-    vec3(56, 0, -17),
-    vec3(41, 12.5, -32.5),
-    vec3(60, 0.5, -15)
-  );
-  s.push(sh);
-  sh = take(
-    5,
-    16.7,
-    vec3(78, 15, -3),
-    vec3(50, 1, -26),
-    vec3(71, 12.5, -7),
-    vec3(46, 2, -27)
-  );
-  s.push(sh);
-  sh = take(
-    5,
-    17.5,
-    vec3(63, 25, 68),
-    vec3(62, 3, 0),
-    vec3(61, 22, 54),
-    vec3(66, 1, -6)
-  );
-  s.push(sh);
-  // The suburb on the hill.
-  sh = take(
-    5,
-    17.2,
-    vec3(-66, 27, 60),
-    vec3(-150, 0, 0),
-    vec3(-78, 21, 50),
-    vec3(-158, 1, -5)
-  );
-  s.push(sh);
-  // Dusk, its lamps lit, and a night's rain on the market, umbrellas and
-  // awnings up under it, and on the river, ringing where it lands.
-  sh = take(
-    7,
-    19.02,
-    vec3(136, 23, -112),
-    vec3(76, 2, -14),
-    vec3(127, 17, -100),
-    vec3(74, 3, -10)
-  );
-  sh.hour_end = 19.16;
-  s.push(sh);
-  sh = take(
-    7,
-    18.88,
-    vec3(38, 12.5, -39),
-    vec3(58, 0, -16),
-    vec3(44.5, 9.5, -34),
-    vec3(62, 0.6, -13)
-  );
-  sh.clouds = 0.8;
-  sh.rain = 0.75;
-  sh.cool = 0.35;
-  s.push(sh);
-  sh = take(
-    6,
-    18.82,
-    vec3(106.6, -3.1, -53),
-    vec3(102.4, -3.7, -30),
-    vec3(106.2, -3.45, -49),
-    vec3(102.4, -3.7, -28)
-  );
-  sh.clouds = 0.8;
-  sh.rain = 0.75;
-  sh.cool = 0.35;
-  s.push(sh);
-  // Next day: boats over clear water by the quay, the river's clear edge,
-  // then under it, trout far off in the light coming down, and up to where
-  // it breaks on the bridge.
-  sh = take(
-    6,
-    16.8,
-    vec3(113, 5.4, -43),
-    vec3(98, -3, -12),
-    vec3(108.5, 2.6, -36),
-    vec3(98, -3, -10)
-  );
-  sh.f_number = 11;
-  sh.ev = 14.2;
-  s.push(sh);
-  sh = take(
-    5,
-    13.5,
-    vec3(125.2, -2.1, -98),
-    vec3(122.6, -4.8, -94),
-    vec3(123.8, -2.9, -94.8),
-    vec3(121.6, -4.9, -91)
-  );
-  sh.f_number = 8;
-  sh.ev = 14.8;
-  s.push(sh);
-  sh = take(
-    8,
-    15.6,
-    vec3(116.6, -4.95, -47),
-    vec3(111.5, -4.7, -32),
-    vec3(114.6, -4.75, -42),
-    vec3(109.5, -4.2, -28)
-  );
-  s.push(sh);
-  sh = take(
-    5,
-    17.4,
-    vec3(105.4, -2.6, -13.6),
-    vec3(101.4, -3.4, -7),
-    vec3(104.6, -3.0, -11),
-    vec3(101.6, -3.2, -6)
-  );
-  s.push(sh);
-  // Back over the roofs as the sun goes, and out past the title standing
-  // in the meadow below the town, its shadow coming up the grass.
-  sh = take(
-    24,
-    18.48,
-    vec3(70, 26, -64),
-    vec3(84, 6, 20),
-    vec3(24, 33, -280),
-    vec3(37, 23.5, -179)
-  );
-  sh.curved = true;
-  sh.eye_by = vec3(52, 20, -190);
-  sh.at_by = vec3(62, 6, -60);
-  sh.fov = 0.76;
-  sh.hour_end = 18.76;
-  s.push(sh);
-  ret s;
-}
-
-// Eases 0 to 1 slowly in and out, as a camera on a crane moves.
-fun ease(f32 t) f32 {
-  f32 x = clamp(t, 0, 1);
-  ret x * x * x * (x * (x * 6 - 15) + 10);
-}
-
 // From 0 to 1 as `t` goes, starting and ending slowly.
 fun smooth_step(f32 t) f32 {
   ret t * t * (3 - 2 * t);
-}
-
-// The trailer's camera `t` seconds in, the shot it's in and how far
-// through, looping; the walkers for the shots following one, `followed`
-// keeping which through a shot, -1 before it's picked, and `kept` where
-// the camera has followed a trout to.
-fun trailer_pose(
-  Vec<Shot>* shots,
-  f32 t,
-  Vec<RouteWalker>* walkers,
-  Shoal* trout,
-  Vec3* kept,
-  num* followed,
-  num* shot,
-  f32* through
-) CamPose {
-  f32 total = 0;
-  for sh : *shots {
-    total += sh.seconds;
-  }
-  // Recorded, it ends where it ends rather than starting over.
-  f32 at = recorder().on ? min(t, total - 0.001) : t - total * floor_f32(t / total);
-  num i = 0;
-  for i < shots.len() - 1 && at >= shots.get(i).seconds {
-    at -= shots.get(i).seconds;
-    i += 1;
-  }
-  Shot sh = shots.get(i);
-  f32 k = ease(at / sh.seconds);
-  *shot = i;
-  *through = at / sh.seconds;
-  Vec3 eye = sh.eye0 + (sh.eye1 - sh.eye0).scale(k);
-  Vec3 look = sh.at0 + (sh.at1 - sh.at0).scale(k);
-  if sh.curved {
-    f32 u = 1 - k;
-    eye = sh.eye0.scale(u * u) + sh.eye_by.scale(2 * u * k) + sh.eye1.scale(k * k);
-    look = sh.at0.scale(u * u) + sh.at_by.scale(2 * u * k) + sh.at1.scale(k * k);
-  }
-  if sh.follows {
-    if *followed < 0 && sh.swims {
-      f32 nearest = 1000000;
-      num swimmer = 0;
-      for swimmer < trout.fish.len() {
-        f32 apart = (trout.fish.get(swimmer).at - sh.near).length();
-        if apart < nearest {
-          nearest = apart;
-          *followed = swimmer;
-          *kept = trout.fish.get(swimmer).at;
-        }
-        swimmer += 1;
-      }
-    } elif *followed < 0 {
-      f32 best = 1000000;
-      num who = 0;
-      for who < walkers.len() {
-        RouteWalker* w = walkers.get_ptr(who);
-        f32 along = sin_f32(w.facing) * sh.way.x() + cos_f32(w.facing) * sh.way.z();
-        f32 off = (w.at - sh.near).length() + (along > 0.9 ? 0 : 1000);
-        if w.actor == nil && off < best {
-          best = off;
-          *followed = who;
-        }
-        who += 1;
-      }
-    }
-    if *followed >= 0 {
-      Vec3 there = sh.swims ? trout.fish.get(*followed).at : walkers.get_ptr(*followed).at;
-      if sh.swims {
-        there = *kept + (there - *kept).scale(EASED);
-        *kept = there;
-      }
-      Vec3 across = vec3(sh.way.z(), 0, 0 - sh.way.x());
-      eye = there + across.scale(eye.x()) + vec3(0, eye.y(), 0) + sh.way.scale(eye.z());
-      look = there + across.scale(look.x()) + vec3(0, look.y(), 0) + sh.way.scale(look.z());
-    }
-  } else {
-    *followed = -1;
-  }
-  ret CamPose{
-    eye = eye,
-    at = look,
-    fov = sh.fov,
-    f_number = sh.f_number,
-    ev = sh.ev > 0 ? sh.ev : 11,
-    hour = sh.hour_end > 0 ? sh.hour + (sh.hour_end - sh.hour) * (at / sh.seconds) : sh.hour,
-    rain = sh.rain,
-    cool = sh.cool,
-    wet = max(sh.wet, sh.rain),
-    clouds = sh.clouds_end > 0 ? sh.clouds + (sh.clouds_end - sh.clouds) * smooth_step(k) : sh.clouds
-  };
 }
 
 // The land's height on a grid, read from its mesh, which lays its
@@ -2009,6 +1724,15 @@ pub fun run_valley(ValleyOptions o) ValleyStats {
     deep_voice = au.hold(deep_sound, 0, 0, 0, 0, 0);
     au.keep_clear(deep_voice);
   }
+  num score_voice = held_score(au);
+  // The river as something goes into it and as it comes out, and thunder.
+  Vec<Sound> splashes = recordings(au, "splash");
+  defer splashes.free();
+  Vec<Sound> thunders = recordings(au, "thunder");
+  defer thunders.free();
+  f32* scored = malloc(sizeof(f32));
+  defer free(scored);
+  *scored = -1;
   num v = 0;
   for v < 6 {
     Sound step;
@@ -2223,29 +1947,20 @@ pub fun run_valley(ValleyOptions o) ValleyStats {
   r.grade(graded(0));
   r.shadow_distance(220);
   r.global_illumination(4);
-  Vec<Shot> shots = trailer();
-  defer shots.free();
+  Flight flown = flight();
+  defer flown.free();
   Vec<StandingLetter> title = stand_text(r, TITLE, TITLE_AT, TITLE_SIZE, TITLE_APART);
   defer title.free();
-  f32 runs_for = 0;
-  for s : shots {
-    runs_for += s.seconds;
-  }
-  recorder().lasting(max(runs_for - o.moment, 1) as f64);
+  recorder().lasting(max(FLIGHT_LONG - o.moment, 1) as f64);
   f32* clock = malloc(sizeof(f32));
   defer free(clock);
   *clock = o.moment;
-  // The shot last shown, for when it's cut to the next.
-  num* shown_shot = malloc(sizeof(num));
-  defer free(shown_shot);
-  *shown_shot = -1;
-  // Who the trailer's shot follows, -1 for no one.
-  Vec3* kept = malloc(sizeof(Vec3));
-  defer free(kept);
-  *kept = vec3(0, 0, 0);
-  num* followed = malloc(sizeof(num));
-  defer free(followed);
-  *followed = -1;
+  Aloft* lens = malloc(sizeof(Aloft));
+  defer free(lens);
+  *lens = Aloft{speed = 0};
+  flag* framed = malloc(sizeof(flag));
+  defer free(framed);
+  *framed = o.framed;
   flag* flying = malloc(sizeof(flag));
   defer free(flying);
   *flying = false;
@@ -2485,6 +2200,10 @@ pub fun run_valley(ValleyOptions o) ValleyStats {
     // clouds; down in the streets, only now and then a light breeze.
     f32 up_there = clamp((heard_at.y() - 20) / 500, 0, 1);
     f32 breeze = max(sin_f32(*clock * 0.31) * sin_f32(*clock * 0.117 + 2), 0);
+    f32 sunk = clamp((RIVER_LEVEL - heard_at.y()) / 0.3 + 0.5, 0, 1);
+    // Flying fast it roars whatever the height.
+    f32 roar = clamp((lens.speed - 7) / 40, 0, 1);
+    f32 blowing = 0.85 + 0.15 * sin_f32(*clock * 1.7) * sin_f32(*clock * 0.9 + 1);
     au.move(
       wind_voice,
       0,
@@ -2493,20 +2212,58 @@ pub fun run_valley(ValleyOptions o) ValleyStats {
       0,
       0,
       0,
-      sqrt_f32(up_there) * 0.55 + breeze * breeze * 0.07 * (1 - up_there),
-      0.92 + up_there * 0.2
+      max(sqrt_f32(up_there) * 0.55, sqrt_f32(roar) * WIND_LOUD * blowing) * (1 - sunk) +
+      breeze * breeze * 0.07 * (1 - up_there),
+      0.9 + max(up_there * 0.2, roar * 0.35)
     );
     // Under water the world above is muffled and the river's all round.
-    f32 sunk = clamp((RIVER_LEVEL - heard_at.y()) / 0.3 + 0.5, 0, 1);
     au.muffle(sunk);
+    // Going in is heard just before the water closes over it, coming out as
+    // it opens, and the lens streams for a while after.
+    f32 over = heard_at.y() - RIVER_LEVEL;
+    flag under = lens.sank ? over < 0.05 : over < 0.6 && over < lens.was_over;
+    lens.was_over = over;
+    if under != lens.sank {
+      if splashes.len() > 1 {
+        au.play(splashes.get(under ? 0 : 1), 1);
+      }
+      lens.sank = under;
+      lens.hush = under ? 1 : 0;
+    }
+    lens.wet = under ? 1 : max(lens.wet - dt / DRIES_IN, *raining * RAIN_ON_LENS);
+    lens.hush = max(lens.hush - dt / HUSHED_FOR, 0);
     rainfall.step(au, dt, *raining, *heard_at, sunk);
     au.move(deep_voice, 0, 0, 0, 0, 0, 0, sunk * 0.6, 1);
+    // The music keeps to the trailer's clock, taken to its place again
+    // only when it's gone from it.
+    flag plays = !*framed && !*flying && o.follow < 0;
+    f32 into = *clock - FLIGHT_LONG * floor_f32(*clock / FLIGHT_LONG);
+    *scored += dt;
+    if plays && abs(*scored - into) > 0.15 {
+      au.seek(score_voice, into);
+      *scored = into;
+    }
+    // It gives way to the rain and to the crowd below, all but stops as
+    // the camera goes into the river, and is heard through the water till
+    // it's out again.
+    f32 below = clamp((26 - heard_at.y()) / 16, 0, 1) * (1 - roar) * (1 - sunk);
+    f32 loud = SCORE_LOUD * (1 - 0.4 * *raining) * (1 - 0.35 * below) * (1 - 0.85 * lens.hush);
+    au.move(score_voice, 0, 0, 0, 0, 0, 0, plays ? loud : 0, 1);
+    au.muffle_voice(score_voice, sunk * SCORE_SINKS);
+    num peal = 0;
+    for plays && peal < THUNDERS && peal < thunders.len() {
+      if into >= THUNDER_AT[peal] && into - dt < THUNDER_AT[peal] {
+        au.play(thunders.get(peal), THUNDER_LOUD[peal]);
+      }
+      peal += 1;
+    }
     // The hour struck as it comes round, each stroke let ring before the
     // next.
     num hour_now = floor_f32(lit[0]) as num;
     if hour_now != struck[0] {
-      // Not where the clock was only set to another hour.
-      struck[1] = lit[0] - (hour_now as f32) < 0.03 ? (hour_now + 11) % 12 + 1 : 0;
+      // Not where the clock was only set to another hour, or hours are
+      // rushing by.
+      struck[1] = lit[0] - (hour_now as f32) < 0.002 ? (hour_now + 11) % 12 + 1 : 0;
       *next_stroke = 0;
       struck[0] = hour_now;
     }
@@ -2521,9 +2278,6 @@ pub fun run_valley(ValleyOptions o) ValleyStats {
   num* drawn = malloc(sizeof(num));
   defer free(drawn);
   *drawn = 0;
-  flag* framed = malloc(sizeof(flag));
-  defer free(framed);
-  *framed = o.framed;
   flag touring = o.stops.len() > 1 && o.frames > 0;
   // Each stop's picture's name, kept till the last is written.
   Vec<str> shot_names;
@@ -2574,8 +2328,8 @@ pub fun run_valley(ValleyOptions o) ValleyStats {
     // The trailer's clock runs by frames when they're counted, so a frame
     // saved is always the same moment.
     *clock += o.frames > 0 && !recorder().on ? 1.0 / 60 : gfx.frame_time();
-    num shot = -1;
-    f32 through = 0;
+    // How far into the trailer it is, -1 out of it.
+    f32 into = -1;
     f32 fov = 0.7;
     if !*framed && o.follow < 0 {
       Cam3DInput input = Cam3DInput{
@@ -2598,63 +2352,46 @@ pub fun run_valley(ValleyOptions o) ValleyStats {
         Vec3 p = cam.position;
         f32 floor = max(land.sample(p.x(), p.z()), 0) + 0.4;
         cam.position = vec3(p.x(), max(p.y(), floor), p.z());
-        r.physical_camera(0, 0.01, 100, 12);
+        r.physical_camera(0, 0, 100, 12);
+        r.wet_lens(0, 0);
       } else {
-        CamPose p = trailer_pose(
-          &shots,
-          *clock,
-          &walkers,
-          &trout,
-          kept,
-          followed,
-          &shot,
-          &through
-        );
-        if shot != *shown_shot {
-          *shown_shot = shot;
-          *followed = -1;
-          p = trailer_pose(
-            &shots,
-            *clock,
-            &walkers,
-            &trout,
-            kept,
-            followed,
-            &shot,
-            &through
-          );
+        into = recorder().on ? min(*clock, FLIGHT_LONG - 0.001) : *clock -
+          FLIGHT_LONG * floor_f32(*clock / FLIGHT_LONG);
+        FlightPose p = flown.pose(into);
+        if !lens.settled {
+          lens.settled = true;
           recorder().settle(SETTLES);
         }
-        f32 hour = p.hour > 0 ? p.hour : o.hour;
-        f32 cover = p.clouds > 0 ? p.clouds : o.clouds;
+        lens.speed = p.speed;
         falling = max(p.rain, o.rain);
         *raining = falling;
         wet = max(p.wet, max(o.wet, o.rain));
-        if hour != lit[0] {
-          r.light(sun_at(hour).scale(-1), vec3(3.6, 3.4, 3.1));
+        f32 hour = p.hour >= 24 ? p.hour - 24 : p.hour;
+        f32 bolt = lightning(into);
+        if hour != lit[0] || bolt > 0 {
+          Vec3 sun = vec3(3.6, 3.4, 3.1);
+          sun = sun + (STORM_LIGHT - sun).scale(smooth_step(min(p.gloom * 1.5, 1)));
+          // Behind a storm's clouds it's their light, from over all of it.
+          Vec3 falls = sun_at(hour).scale(-1);
+          f32 over = smooth_step(clamp(p.gloom * 1.6 - 0.45, 0, 1));
+          falls = (falls + (CLOUDS_SHINE - falls).scale(over)).normalize();
+          r.light(
+            bolt > 0 ? CLOUDS_SHINE.normalize() : falls,
+            sun + (vec3(0.85, 0.94, 1.08).scale(LIGHTNING) - sun).scale(bolt)
+          );
           lit[0] = hour;
         }
-        if cover != lit[1] {
-          r.clouds(cover, vec3(2, 0, 1));
-          lit[1] = cover;
+        if p.clouds != lit[1] {
+          r.clouds(p.clouds, vec3(2, 0, 1));
+          lit[1] = p.clouds;
         }
-        Vec3 look = (p.at - p.eye).normalize();
-        cam = cam3d(p.eye, atan2_f32(look.x(), 0 - look.z()), asin_f32(look.y()));
+        cam = cam3d(p.eye, atan2_f32(p.way.x(), 0 - p.way.z()), asin_f32(p.way.y()));
+        cam.roll = p.roll;
         fov = p.fov;
         r.grade(graded(p.cool));
-        r.lens_flare(shot == shots.len() - 1 ? 0.45 : 0.2);
-        // The shutter makes up for the aperture, so depth of field
-        // doesn't change how bright a shot is.
-        if p.f_number > 0 {
-          r.physical_camera(
-            p.f_number,
-            p.f_number * p.f_number / pow_f32(2, p.ev),
-            100,
-            (p.at - p.eye).length()
-          );
-        } else {
-          r.physical_camera(0, 0.01, 100, 12);
-        }
+        r.lens_flare(into > BURST_AT ? 0.45 : 0.2);
+        r.physical_camera(0, SHUTTER, 100, 12);
+        r.wet_lens(lens.sank ? 0 : lens.wet, *clock);
       }
     }
     // High up, the near plane moves out with the far, keeping depth's
@@ -2687,7 +2424,7 @@ pub fun run_valley(ValleyOptions o) ValleyStats {
       facing.z()
     );
     *heard_at = cam.position;
-    if shot == shots.len() - 1 {
+    if into > PLUNGE_AT {
       for letter : title {
         r.draw_glow(letter.form, letter.at, TITLE_LIGHT);
       }
@@ -2829,34 +2566,43 @@ pub fun run_valley(ValleyOptions o) ValleyStats {
       );
       bk += 1;
     }
-    if shot >= 0 {
-      // Bars to 2.39 to 1, a fade in and out at the trailer's ends, and
-      // the title over its last shot.
+    if into >= 0 {
+      // Bars to 2.39 to 1, and black at the trailer's ends.
       f32 w = gfx.width();
       f32 h = gfx.height();
       f32 bar = max((h - w / 2.39) / 2, 0);
       Color black = rgba(0, 0, 0, 255);
       gfx.rect(Rectangle{x = 0, y = 0, width = w, height = bar}, black);
       gfx.rect(Rectangle{x = 0, y = h - bar, width = w, height = bar}, black);
-      f32 fade = 0;
-      if shot == 0 {
-        fade = 1 - clamp(through * shots.get(0).seconds / 2, 0, 1);
-      }
-      if shot == shots.len() - 1 {
+      f32 fade = max(
+        1 - clamp(into / 2, 0, 1),
+        smooth_step(clamp((into - FLIGHT_LONG + 3.2) / 2.4, 0, 1))
+      );
+      if into > STILL_AT - 1.5 {
         // Under the title standing in the meadow, a line of what it is,
-        // and black over all of it at the end.
+        // over a little shade of its own.
+        f32 shown = smooth_step(clamp((into - STILL_AT + 1.5) / 1.8, 0, 1));
+        f32 size = h * 0.026;
         spread_text(
           gfx,
-          "AN ENGINE WRITTEN IN FUN",
+          LINE,
           w / 2,
-          h * 0.795,
-          h * 0.024,
+          h * 0.8 + size * 0.07,
+          size,
           0.4,
-          rgba(232, 226, 212, (smooth_step(clamp((through - 0.74) * 8, 0, 1)) * 255) as u8)
+          rgba(40, 24, 8, (shown * 170) as u8)
         );
-        fade = smooth_step(clamp((through - 0.89) * 10, 0, 1));
-        gfx.rect(Rectangle{x = 0, y = 0, width = w, height = h}, rgba(0, 0, 0, (fade * 255) as u8));
-      } elif fade > 0 {
+        spread_text(
+          gfx,
+          LINE,
+          w / 2,
+          h * 0.8,
+          size,
+          0.4,
+          rgba(255, 250, 240, (shown * 255) as u8)
+        );
+      }
+      if fade > 0 {
         gfx.rect(Rectangle{x = 0, y = 0, width = w, height = h}, rgba(0, 0, 0, (fade * 255) as u8));
       }
     } else {
