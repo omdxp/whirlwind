@@ -1586,6 +1586,33 @@ impl VkContext {
     ret .Ok(dst);
   }
 
+  // Copies the first `size` bytes of `from` into `dst`, after whatever
+  // used either before and before whatever does after.
+  pub copy_into(GpuBuffer* dst, GpuBuffer* from, u64 size) {
+    raw* cmd = self.frame_open ? self.cmd() : self.run_once_begin();
+    u32 uses = VK_ACCESS_SHADER_READ_BIT | VK_ACCESS_SHADER_WRITE_BIT |
+      VK_ACCESS_TRANSFER_READ_BIT | VK_ACCESS_TRANSFER_WRITE_BIT;
+    self.memory_barrier(
+      cmd,
+      uses,
+      VK_ACCESS_TRANSFER_READ_BIT | VK_ACCESS_TRANSFER_WRITE_BIT,
+      VK_PIPELINE_STAGE_ALL_COMMANDS_BIT,
+      VK_PIPELINE_STAGE_TRANSFER_BIT
+    );
+    VkBufferCopy region = VkBufferCopy{srcOffset = 0, dstOffset = 0, size = size};
+    self.vk.CmdCopyBuffer(cmd, from.buffer, dst.buffer, 1, &region);
+    self.memory_barrier(
+      cmd,
+      VK_ACCESS_TRANSFER_WRITE_BIT,
+      uses,
+      VK_PIPELINE_STAGE_TRANSFER_BIT,
+      VK_PIPELINE_STAGE_ALL_COMMANDS_BIT
+    );
+    if !self.frame_open {
+      self.run_once_end(cmd);
+    }
+  }
+
   // Copies `size` bytes at `data` into `dst` from byte `offset` on, through
   // a staging buffer. While a frame is being recorded the copy goes into
   // that frame, ahead of its drawing, so nothing waits for the GPU;

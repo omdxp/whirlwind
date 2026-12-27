@@ -77,6 +77,9 @@ const f32 SMALLEST_DRAWN = 2.0;
 const f32 DETAIL_ROWS = 1080.0;
 // The same for a mesh whose material alpha cuts.
 const f32 SMALLEST_MASKED = 10.0;
+// How far off someone out of view must be not to be bent: farther than
+// their shadow or reflection reaches into it.
+const f32 BENT_UNSEEN = 30.0;
 // How far off a small mesh out of view must be to be left out.
 const f32 FAR_UNSEEN = 60.0;
 // Light probes: how many along x, y and z, how many are captured a frame,
@@ -284,7 +287,26 @@ impl MotionHistory {
     e.bent = bent;
     self.now.push(e);
     num at = self.next;
-    if bent < 0 {
+    if bent >= 0 {
+      // Someone moving: whoever stood nearest, near by in the order, past
+      // others who've left or come.
+      num best = -1;
+      f32 nearest = MOTION_REACH * MOTION_REACH;
+      num k = at;
+      for k < self.last.len() && k < at + MOTION_SEARCH {
+        f32* was = &self.last.get_ptr(k).model[0];
+        Vec3 went = vec3(model[12] - was[12], model[13] - was[13], model[14] - was[14]);
+        if went.dot(went) < nearest {
+          nearest = went.dot(went);
+          best = k;
+        }
+        k += 1;
+      }
+      if best >= 0 {
+        self.next = best + 1;
+        ret self.last.get(best);
+      }
+    } else {
       num k = at;
       for k < self.last.len() && k < at + MOTION_SEARCH {
         if memcmp(&self.last.get_ptr(k).model[0], model, 64) == 0 {
@@ -299,7 +321,7 @@ impl MotionHistory {
     if at < self.last.len() {
       f32* was = &self.last.get_ptr(at).model[0];
       Vec3 went = vec3(model[12] - was[12], model[13] - was[13], model[14] - was[14]);
-      if bent >= 0 || went.dot(went) < MOTION_REACH * MOTION_REACH {
+      if bent < 0 && went.dot(went) < MOTION_REACH * MOTION_REACH {
         self.next = at + 1;
         ret self.last.get(at);
       }
@@ -318,7 +340,10 @@ compound MotionPush {
 }
 
 // Skinned draws a frame may bend.
-const num MAX_BENT_DRAWS = 2048;
+const num MAX_BENT_DRAWS = MAX_TRACED_BENT;
+// How many of the frame's own pixels a lighter version of a skinned mesh
+// may stray from it by and still be drawn in its place.
+const f32 LIGHTER_PIXELS = 0.8;
 
 // A material's textures, as a descriptor set, as the first of their
 // four in the array path tracing reads, as their views, and for a
@@ -362,6 +387,8 @@ compound GpuVirtualPart {
 // parts.
 pub compound GpuModel {
   Vec<GpuMesh> meshes;
+  // Each mesh's next lighter version, as its model lists them.
+  Vec<Lighter> lighter;
   Vec<GpuImage> images;
   // Where each of `images` is among those shared.
   Vec<num> shared;
@@ -2161,6 +2188,8 @@ impl Render3D {
       }
       g.meshes.push(up.unwrap());
     }
+    g.lighter.init(m.lighter.len());
+    g.lighter.push_many(m.lighter.data, m.lighter.len());
     Vec<num> uploaded;
     uploaded.init(m.images.len() * 2);
     defer uploaded.free();
@@ -2419,6 +2448,7 @@ impl Render3D {
         _ = c.vk.FreeDescriptorSets(c.device, me.material_pool, 1, &set);
       }
       gone.meshes.free();
+      gone.lighter.free();
       gone.images.free();
       gone.shared.free();
       gone.materials.free();
@@ -3825,6 +3855,17 @@ impl Render3D {
   // part bent on the GPU this frame, each rigid one as it is. Past the
   // frame's room for bending, a part is drawn as bound.
   draw_gpu_skinned(GpuModel* g, Mat4 world, Mat4* joints, num count, f32* shapes, num shape_count) {
+    // One wholly out of view and far off isn't bent at all, nor its
+    // shadow and reflection missed.
+    Vec3 middle = world.transform_point(g.middle);
+    f32 radius = g.radius * 1.5 * world.max_scale();
+    f32 away = (middle - vec3(self.block.eye[0], self.block.eye[1], self.block.eye[2])).length() -
+      radius;
+    if self.accel != nil && away > BENT_UNSEEN && !self.view.sees_sphere(middle, radius) {
+      ret;
+    }
+    // How far a surface may stray at its distance, a pixel's width there.
+    f32 stray = max(away, 0) * 2 / (self.focal * max(self.block.screen[1], 1)) * LIGHTER_PIXELS;
     // A shaped model with no joints is moved wholly by one standing where
     // each part's node places it.
     num base = count > 0 ? self.skinning.put_joints(joints, count) : -1;
@@ -3835,7 +3876,12 @@ impl Render3D {
       &weights_used
     ) : 0;
     for part : g.parts {
-      GpuMesh* mesh = g.meshes.get_ptr(part.mesh);
+      num drawn = part.mesh;
+      for drawn < g.lighter.len() && g.lighter.get(drawn).mesh >= 0 &&
+        g.lighter.get(drawn).off < stray {
+        drawn = g.lighter.get(drawn).mesh;
+      }
+      GpuMesh* mesh = g.meshes.get_ptr(drawn);
       MeshDraw d = self.part_draw(g, part);
       num part_base = base;
       if count == 0 {
@@ -3943,15 +3989,11 @@ impl Render3D {
     }
     VkContext* c = self.ctx;
     u64 bent_buffer = self.skinning.bent_buffer().buffer;
-    // Bent copies are queued once each, in the order they were bent, so
-    // their order here is their slot.
-    num bent_slot = 0;
     for d : self.draws {
       GpuMesh* m = d.mesh;
       if m.skin_first >= 0 && m.vertices.buffer == bent_buffer {
         GpuBuffer bent = m.vertices;
         self.accel.instance_skinned(
-          bent_slot,
           m.skin_first,
           BlasInput{
             vertices = c.address(&bent) + m.vertex_offset,
@@ -3963,7 +4005,6 @@ impl Render3D {
           &d.data.model[0],
           trace_surface(&d.data, d.textures, d.mean, d.glow_mean)
         );
-        bent_slot += 1;
       } else {
         self.accel.instance(
           m.blas,

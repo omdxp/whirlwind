@@ -11,6 +11,7 @@ use vmath;
 use mesh;
 use virtual_mesh;
 use virtual_pages;
+use simplify;
 use image;
 use png;
 use jpeg;
@@ -24,9 +25,9 @@ use std.c.mem;
 use std.string;
 use std.path;
 
-// "WWM9", the first four bytes of a cooked model; one cooked before its
-// virtual parts shared clusters with what lies near is made again.
-const u32 COOKED_MAGIC = 0x394D5757;
+// "WWMA", the first four bytes of a cooked model; one cooked before
+// skinned meshes had lighter versions is made again.
+const u32 COOKED_MAGIC = 0x414D5757;
 
 // Triangles from which a model neither skinned nor shaped, its materials
 // plain, is drawn through virtualized geometry, as a scan is.
@@ -129,6 +130,21 @@ pub compound ModelPart {
   Mat4 world;
 }
 
+// The version of a mesh to draw in its place from farther off: an index
+// into the model's meshes, -1 for none, and how far in metres its surface
+// strays from the mesh as it was made.
+pub compound Lighter {
+  num mesh;
+  f32 off;
+}
+
+// How many triangles each lighter version of a skinned mesh keeps, as a
+// share of the one before it, how many versions there are, and how few
+// triangles aren't worth making lighter.
+const f32 LIGHTER_SHARE = 0.25;
+const num LIGHTER_LEVELS = 3;
+const num LIGHTEST = 48;
+
 // Every mesh of a model drawn with one material, placed in the model and
 // cut into clusters at every level of detail, drawn only as finely as
 // it's seen: its material (-1 for the default), its pages, streamed from
@@ -192,6 +208,9 @@ pub compound AnimClip {
 
 pub compound Model {
   Vec<MeshData> meshes;
+  // Each mesh's next lighter version, as `lighten` made them; empty when
+  // none were made.
+  Vec<Lighter> lighter;
   Vec<ModelImage> images;
   Vec<ModelMaterial> materials;
   Vec<ModelPart> parts;
@@ -210,6 +229,7 @@ pub compound Model {
 pub fun model_new() Model {
   Model m;
   m.meshes.init(4);
+  m.lighter.init(0);
   m.images.init(4);
   m.materials.init(4);
   m.parts.init(4);
@@ -489,6 +509,64 @@ impl Model {
     ret true;
   }
 
+  // Makes lighter versions of its skinned meshes, each a quarter of the
+  // one before, for drawing it from farther off: a crowd bends every
+  // vertex of everyone in it each frame. Whether it made any.
+  pub lighten() flag {
+    if self.lighter.len() > 0 {
+      ret false;
+    }
+    num own = self.meshes.len();
+    num i = 0;
+    for i < own {
+      self.lighter.push(Lighter{mesh = -1, off = 0});
+      i += 1;
+    }
+    i = 0;
+    for i < own {
+      MeshData whole = self.meshes.get(i);
+      if whole.skinned() && whole.indices.len() / 3 > LIGHTEST {
+        self.lighten_mesh(i);
+      }
+      i += 1;
+    }
+    ret self.meshes.len() > own;
+  }
+
+  lighten_mesh(num which) {
+    MeshData whole = self.meshes.get(which);
+    Vec<num> weld = mesh_weld(&whole);
+    defer weld.free();
+    Vec<flag> locked;
+    locked.init(0);
+    defer locked.free();
+    Vec<u32> from;
+    from.init(whole.indices.len());
+    from.push_many(whole.indices.data, whole.indices.len());
+    defer from.free();
+    Vec<u32> left;
+    left.init(whole.indices.len());
+    defer left.free();
+    f32 off = 0;
+    num before = which;
+    num level = 0;
+    for level < LIGHTER_LEVELS {
+      num target = max(((from.len() / 3) as f32* LIGHTER_SHARE) as num, LIGHTEST);
+      off += simplify(&whole, &weld, &from, &locked, target, 1, &left, true);
+      // One hardly lighter isn't worth its room.
+      if left.len() < 3 || left.len() * 10 > from.len() * 8 {
+        ret;
+      }
+      self.meshes.push(whole.only(&left));
+      self.lighter.push(Lighter{mesh = -1, off = 0});
+      self.lighter.set(before, Lighter{mesh = self.meshes.len() - 1, off = off});
+      before = self.meshes.len() - 1;
+      from.clear();
+      from.push_many(left.data, left.len());
+      level += 1;
+    }
+  }
+
   // Writes the model as a cooked file at `path`.
   pub save(str path) Result<flag, Error> {
     ByteWriter w = byte_writer(1024);
@@ -543,6 +621,12 @@ impl Model {
       f32[16] world;
       part.world.store(&world[0]);
       w.put_bytes(&world[0] as raw*, 64);
+    }
+    w.put_u32(self.lighter.len());
+    for l : self.lighter {
+      f32 off = l.off;
+      w.put_u32(l.mesh + 1);
+      w.put_bytes(&off as raw*, 4);
     }
     Skeleton* sk = &self.skeleton;
     w.put_u32(sk.parents.len());
@@ -609,6 +693,7 @@ impl Model {
       m.free();
     }
     self.meshes.free();
+    self.lighter.free();
     for img : self.images {
       img.encoded.free();
     }
@@ -805,6 +890,17 @@ pub fun model_load(str path) Result<Model, Error> {
     m.parts.push(
       ModelPart{mesh = mesh_index, material = material, world = mat4_load(&world[0])}
     );
+    i += 1;
+  }
+  num lighter = c.get_u32();
+  i = 0;
+  for i < lighter && c.ok() {
+    Lighter l = Lighter{mesh = get_index(&c), off = 0};
+    _ = c.get_bytes(&l.off as raw*, 4);
+    if l.mesh >= m.meshes.len() {
+      c.failed = true;
+    }
+    m.lighter.push(l);
     i += 1;
   }
   num joint_count = c.get_u32();
@@ -1084,6 +1180,53 @@ test "parts sharing a material merge into one, placed as they were" {
   m.bounds(&lo, &hi);
   assert abs(lo.x() + 4.5) < 0.01 && abs(hi.x() - 4.5) < 0.01, "expected both cubes where they stood";
   assert !m.merge_parts(), "expected nothing left to merge";
+}
+
+test "a skinned mesh gets lighter versions, each a few of its own vertices still on their joints, and they're cooked with it" {
+  MeshData ball = mesh_sphere(0.5, 40, 60);
+  num v = 0;
+  for v < ball.vertex_count() {
+    f32 share = ball.position(v).y() + 0.5;
+    for j : [0, 1, 0, 0] {
+      ball.joints.push(j as u16);
+    }
+    for w : [1 - share, share, 0, 0] {
+      ball.weights.push(w);
+    }
+    v += 1;
+  }
+  Model m = model_new();
+  defer m.free();
+  m.meshes.push(ball);
+  m.parts.push(ModelPart{mesh = 0, material = -1, world = mat4_identity()});
+  assert m.lighten() && !m.lighten(), "expected it made lighter, once";
+  num which = 0;
+  num levels = 0;
+  for m.lighter.get(which).mesh >= 0 {
+    Lighter next = m.lighter.get(which);
+    MeshData light = m.meshes.get(next.mesh);
+    assert light.indices.len() * 3 < m.meshes.get(which).indices.len(), "expected about a quarter of its triangles";
+    assert light.joints.len() == light.vertex_count() * 4, "expected every vertex's joints kept";
+    assert next.off > 0 && next.off < 0.15, "expected how far it strays noted";
+    v = 0;
+    for v < light.vertex_count() {
+      f32 share = light.position(v).y() + 0.5;
+      assert abs(light.weights.get(v * 4 + 1) - share) < 0.0001, "expected each vertex its own weights";
+      v += 1;
+    }
+    which = next.mesh;
+    levels += 1;
+  }
+  assert levels == LIGHTER_LEVELS, "expected every level made";
+  str path = "fun-out/lighter-test.wwm";
+  assert m.save(path).is_ok(), "expected it cooked";
+  let back = model_load(path);
+  _ = remove_file(path);
+  assert back.is_ok(), "expected it loaded";
+  Model b = back.unwrap();
+  defer b.free();
+  assert b.meshes.len() == m.meshes.len() && b.lighter.get(0).mesh == m.lighter.get(0).mesh &&
+    b.lighter.get(0).off == m.lighter.get(0).off, "expected the lighter versions kept";
 }
 
 test "a file that isn't a cooked model is refused" {

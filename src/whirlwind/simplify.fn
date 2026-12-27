@@ -10,7 +10,9 @@
 // split so each has its own texture coordinates, move together, each onto
 // the vertex on its own side. Vertices on an open edge of the surface,
 // and any the caller locks, never move: clusters simplified together keep
-// the borders they share with their neighbours, so no cracks open.
+// the borders they share with their neighbours, so no cracks open. A mesh
+// simplified on its own may let its open edges be shortened instead, a
+// vertex on one only ever sliding along it, as hair's cards need.
 
 use mesh;
 use triangle_set;
@@ -117,6 +119,9 @@ compound Work {
   Vec<Quadric> quadrics;
   // Places that never move: locked by the caller, or on an open edge.
   Vec<flag> fixed;
+  // Whether open edges may be shortened, and which places are on one.
+  flag slides;
+  Vec<flag> rim;
   // Places already part of a fold this pass, left alone till the next.
   Vec<flag> touched;
   Vec<Fold> folds;
@@ -131,6 +136,62 @@ impl Work {
     self.set.rebuild_uses();
     self.touched.clear();
     self.touched.resize(self.quadrics.len(), false);
+  }
+
+  // Lets places on open edges slide along them: each open edge keeps, on
+  // both its ends, the plane standing on it, so what bends its outline
+  // costs as what bends the surface does. A corner of the outline, where
+  // two open edges meet at an angle or more than two meet, never moves.
+  mark_rim() {
+    // The way each place's first open edge goes, and how many it has.
+    Vec<Vec3> ways;
+    ways.init(self.rim.len());
+    ways.resize(self.rim.len(), vec3_splat(0));
+    defer ways.free();
+    Vec<num> many;
+    many.init(self.rim.len());
+    many.resize(self.rim.len(), 0);
+    defer many.free();
+    num t = 0;
+    for t < self.set.triangle_count() {
+      num k = 0;
+      for k < 3 {
+        num v = self.set.corner(t, k);
+        num w = self.set.corner(t, (k + 1) % 3);
+        k += 1;
+        if self.sharing(v, w) != 1 {
+          continue;
+        }
+        self.rim.set(v, true);
+        self.rim.set(w, true);
+        Vec3 way = (self.set.position(self.mesh, w) - self.set.position(self.mesh, v)).normalize();
+        num end = 0;
+        for end < 2 {
+          num at = end == 0 ? v : w;
+          Vec3 off = end == 0 ? way : way.scale(-1);
+          Vec3 first = ways.get(at);
+          many.set(at, many.get(at) + 1);
+          if many.get(at) == 1 {
+            ways.set(at, off);
+          } elif many.get(at) > 2 || first.dot(off) > -0.6 {
+            self.fixed.set(at, true);
+          }
+          end += 1;
+        }
+        Vec3 a = self.set.position(self.mesh, v);
+        Vec3 along = self.set.position(self.mesh, w) - a;
+        Vec3 face = along.cross(self.set.position(self.mesh, self.set.corner(t, (k + 1) % 3)) - a);
+        Vec3 out = along.cross(face);
+        f32 long_way = out.length();
+        if long_way < 1e-12 {
+          continue;
+        }
+        f64 heavy = along.dot(along) as f64;
+        self.quadrics.get_ptr(v).add_plane(out.scale(1 / long_way), a, heavy);
+        self.quadrics.get_ptr(w).add_plane(out.scale(1 / long_way), a, heavy);
+      }
+      t += 1;
+    }
   }
 
   // Marks every vertex on an edge only one triangle has.
@@ -259,7 +320,7 @@ impl Work {
         num k = 0;
         for k < 3 {
           num w = self.set.corner(t, k);
-          if w != v {
+          if w != v && !(self.rim.get(v) && self.sharing(v, w) != 1) {
             Quadric both = q;
             Quadric other = self.quadrics.get(w);
             both.add(&other);
@@ -435,6 +496,7 @@ impl Work {
     self.corners.free();
     self.quadrics.free();
     self.fixed.free();
+    self.rim.free();
     self.touched.free();
     self.folds.free();
     self.moves.free();
@@ -445,8 +507,8 @@ impl Work {
 // toward `target` triangles. `weld` is `mesh_weld(m)`, telling which
 // vertices share a place. Never moves a place `locked` holds true for (at
 // its welded vertex), nor one on an open edge, and never by a fold farther
-// than `max_error` from the surface. Writes the triangles left to `out`
-// and returns how far the surface moved: the largest distance error a fold
+// than `max_error` from the surface; with `slides`, open edges are
+// shortened too. Writes the triangles left to `out` and returns how far the surface moved: the largest distance error a fold
 // made.
 pub fun simplify(
   MeshData* m,
@@ -455,9 +517,11 @@ pub fun simplify(
   Vec<flag>* locked,
   num target,
   f32 max_error,
-  Vec<u32>* out
+  Vec<u32>* out,
+  flag slides = false
 ) f32 {
   Work w;
+  w.slides = slides;
   w.mesh = m;
   // The triangles by place, leaving out those already flat there.
   Vec<u32> placed;
@@ -485,6 +549,8 @@ pub fun simplify(
   w.quadrics.resize(vcount, quadric_zero());
   w.fixed.init(vcount);
   w.touched.init(vcount);
+  w.rim.init(vcount);
+  w.rim.resize(vcount, false);
   num v = 0;
   for v < vcount {
     num g = w.set.global.get(v);
@@ -513,7 +579,11 @@ pub fun simplify(
     t += 1;
   }
   w.begin_pass();
-  w.fix_open_edges();
+  if slides {
+    w.mark_rim();
+  } else {
+    w.fix_open_edges();
+  }
   f64 limit = (max_error as f64) * (max_error as f64);
   f64 worst = 0;
   for w.set.triangle_count() > target {
@@ -558,6 +628,50 @@ fun all_indices(MeshData* m) Vec<u32> {
     v.push(i);
   }
   ret v;
+}
+
+test "a strip open all round is shortened along its edges and keeps its outline" {
+  // A card of hair: two vertices across and forty along, bending slowly.
+  MeshData m = mesh_new();
+  defer m.free();
+  num i = 0;
+  for i < 40 {
+    f32 y = (i as f32) * 0.01;
+    for x : [0.0, 0.02] {
+      _ = m.vertex(vec3(x, y, y * y), vec3(0, 0, 1), x * 50, y);
+    }
+    i += 1;
+  }
+  i = 0;
+  for i < 39 {
+    u32 a = (i * 2) as u32;
+    m.triangle(a, a + 1, a + 2);
+    m.triangle(a + 1, a + 3, a + 2);
+    i += 1;
+  }
+  Vec<num> weld = mesh_weld(&m);
+  defer weld.free();
+  Vec<u32> start = all_indices(&m);
+  defer start.free();
+  Vec<flag> locked;
+  locked.init(0);
+  defer locked.free();
+  Vec<u32> out;
+  out.init(0);
+  defer out.free();
+  _ = simplify(&m, &weld, &start, &locked, 12, 1, &out);
+  assert out.len() == start.len(), "expected open edges kept unless asked";
+  f32 off = simplify(&m, &weld, &start, &locked, 12, 1, &out, true);
+  assert out.len() / 3 <= 14, "expected the strip shortened";
+  assert off < 0.015, "expected it still close to where it was";
+  Vec3 lo = vec3_splat(1);
+  Vec3 hi = vec3_splat(-1);
+  for v : out {
+    Vec3 p = m.position(v as num);
+    lo = vec3(min(lo.x(), p.x()), min(lo.y(), p.y()), 0);
+    hi = vec3(max(hi.x(), p.x()), max(hi.y(), p.y()), 0);
+  }
+  assert lo.x() == 0 && hi.x() > 0.019 && lo.y() == 0 && hi.y() > 0.385, "expected it as wide and as long";
 }
 
 test "a sphere simplifies to a tenth of its triangles, staying close to its surface" {

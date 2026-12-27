@@ -15,14 +15,15 @@
 use vkcontext;
 use ..vulkan.vk;
 use std.vec;
+use std.map;
 use std.result;
 use std.c.mem;
 use std.math;
 
-// Skinned copies a frame may trace: one for every copy it may bend. The
+// Skinned copies a frame may bend, and trace: a part of someone each. The
 // sea's surface takes the slot after theirs, its vertices moving every
 // frame as theirs do, told from them by a source no mesh has.
-pub const num MAX_TRACED_BENT = 512;
+pub const num MAX_TRACED_BENT = 4096;
 const num SEA_SLOT = MAX_TRACED_BENT;
 const num SEA_SOURCE = 1 << 40;
 // Static bottom levels a frame may build, and so query the compacted sizes
@@ -125,9 +126,8 @@ compound StaticBlas {
   BlasState state;
 }
 
-// One skinned copy's bottom level, kept from frame to frame in its slot so
-// a copy of the same mesh in the same place in the draw order is refitted
-// rather than built again.
+// One skinned copy's bottom level, kept from frame to frame so a copy of
+// the same mesh is refitted to its pose rather than built again.
 compound SkinnedBlas {
   Accel accel;
   u64 capacity;
@@ -138,6 +138,10 @@ compound SkinnedBlas {
   num source;
   u32 vertex_count;
   u32 triangle_count;
+  // Whether it's been used this frame, and the next slot last used for the
+  // same mesh, -1 for none.
+  flag used;
+  num next;
 }
 
 // A skinned copy to build or refit this frame.
@@ -160,6 +164,12 @@ pub compound SceneAccel {
   Vec<StaticBlas*> statics;
   Vec<num> waiting;
   SkinnedBlas[MAX_TRACED_BENT + 1] skinned;
+  // For this frame's copies, the first slot left holding each mesh, and
+  // the slots no copy used last frame.
+  Map<num, num> holding;
+  Vec<num> idle;
+  // Whether those are this frame's yet.
+  flag sorted;
   Vec<SkinnedJob> jobs;
   CompactQueries[2] queries;
   // The same for what's built while loading, outside any frame; and what
@@ -352,6 +362,9 @@ pub fun scene_accel_new(VkContext* c) Result<SceneAccel*, str> {
     };
     k += 1;
   }
+  s.holding.init(64);
+  s.idle.init(64);
+  s.sorted = false;
   s.waiting_size = 0;
   s.loading.ids.init(16);
   VkQueryPoolCreateInfo sizes = VkQueryPoolCreateInfo{
@@ -528,15 +541,48 @@ impl SceneAccel {
     self.surfaces.push(surface);
   }
 
-  // Adds a skinned copy in skinned slot `slot`, bent this frame into
-  // `input`'s vertices from the mesh whose rest vertices start at
-  // `source`, placed by `model`. Refitted when the slot held a copy of the
-  // same mesh last frame, built afresh otherwise.
-  pub instance_skinned(num slot, num source, BlasInput input, f32* model, TraceSurface surface) {
-    if slot < 0 || slot >= MAX_TRACED_BENT {
-      ret;
+  // Adds a skinned copy, bent this frame into `input`'s vertices from the
+  // mesh whose rest vertices start at `source`, placed by `model`.
+  // Refitted when a copy of the same mesh was there last frame, built
+  // afresh otherwise.
+  pub instance_skinned(num source, BlasInput input, f32* model, TraceSurface surface) {
+    num slot = self.slot_for(source);
+    if slot >= 0 {
+      self.moving_instance(slot, source, input, model, surface);
     }
-    self.moving_instance(slot, source, input, model, surface);
+  }
+
+  // The slot a copy of the mesh at `source` goes in: one that held that
+  // mesh last frame, so that others coming and going leave it be, or one
+  // nothing used then; -1 when there are none.
+  slot_for(num source) num {
+    if !self.sorted {
+      self.sorted = true;
+      self.holding.clear();
+      self.idle.clear();
+      num k = MAX_TRACED_BENT;
+      for k > 0 {
+        k -= 1;
+        SkinnedBlas* s = &self.skinned[k];
+        if s.used && s.source >= 0 {
+          s.next = self.holding.get_or(s.source, -1);
+          self.holding.put(s.source, k);
+        } else {
+          self.idle.push(k);
+        }
+        s.used = false;
+      }
+    }
+    num slot = self.holding.get_or(source, -1);
+    if slot >= 0 {
+      self.holding.put(source, self.skinned[slot].next);
+    } elif self.idle.len() > 0 {
+      slot = self.idle.pop();
+    } else {
+      ret -1;
+    }
+    self.skinned[slot].used = true;
+    ret slot;
   }
 
   // Adds the sea's surface, its vertices moved this frame into `input`'s,
@@ -951,6 +997,7 @@ impl SceneAccel {
     }
     self.instances.clear();
     self.surfaces.clear();
+    self.sorted = false;
   }
 
   pub free() {
@@ -967,6 +1014,8 @@ impl SceneAccel {
       free_accel_later(c, self.skinned[k].accel);
       k += 1;
     }
+    self.holding.free();
+    self.idle.free();
     free_accel_later(c, self.top);
     free_buffer_later(c, self.scratch);
     num f = 0;

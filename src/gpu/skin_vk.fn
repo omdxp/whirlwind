@@ -18,8 +18,10 @@ use std.vec;
 use std.result;
 use std.c.mem;
 
-// Vertices the shared buffers hold, across every skinned mesh.
-pub const num MAX_SKIN_VERTICES = 524288;
+// Vertices the shared buffers hold to begin with, across every skinned
+// mesh; twice as many each time they fill, up to the most.
+const num SKIN_VERTICES = 262144;
+pub const num MAX_SKIN_VERTICES = 8388608;
 // Vertices a frame may bend, across every skinned draw: a crowd bends the
 // same few meshes over and over.
 pub const num MAX_BENT_VERTICES = 2097152;
@@ -36,6 +38,10 @@ const num WEIGHT_BYTES = 8;
 const num SKIN_VERTEX_BYTES = 32;
 // Four joints and four weights.
 const num INFLUENCE_BYTES = 32;
+
+// What the shared buffers are used for: read by the shader, uploaded into
+// and, outgrown, copied from.
+const u32 ARENA = VK_BUFFER_USAGE_STORAGE_BUFFER_BIT | VK_BUFFER_USAGE_TRANSFER_DST_BIT | VK_BUFFER_USAGE_TRANSFER_SRC_BIT;
 
 // One mesh bent this frame, as the shader's push constants lay it out:
 // its vertices, where they go, its joints, where its shape offsets start
@@ -70,6 +76,8 @@ pub compound GpuSkinning {
   u64 layout;
   u64 pool;
   u64[2] sets;
+  // Which frame slots' sets still name buffers since outgrown.
+  flag[2] outgrown;
   GpuPipeline pipe;
   Vec<SkinJob> jobs;
 }
@@ -118,59 +126,64 @@ fun skin_descriptors(VkContext* c, GpuSkinning* s) flag {
     if c.vk.AllocateDescriptorSets(c.device, &alloc, &s.sets[f]) != 0 {
       ret false;
     }
-    VkDescriptorBufferInfo[6] infos = [
-      VkDescriptorBufferInfo{buffer = s.source.buffer, offset = 0, range = VK_WHOLE_SIZE},
-      VkDescriptorBufferInfo{
-        buffer = s.influences.buffer,
-        offset = 0,
-        range = VK_WHOLE_SIZE
-      },
-      VkDescriptorBufferInfo{
-        buffer = s.joints[f].buffer,
-        offset = 0,
-        range = VK_WHOLE_SIZE
-      },
-      VkDescriptorBufferInfo{
-        buffer = s.bent[f].buffer,
-        offset = 0,
-        range = VK_WHOLE_SIZE
-      },
-      VkDescriptorBufferInfo{buffer = s.offsets.buffer, offset = 0, range = VK_WHOLE_SIZE},
-      VkDescriptorBufferInfo{
-        buffer = s.weights[f].buffer,
-        offset = 0,
-        range = VK_WHOLE_SIZE
-      }
-    ];
-    VkWriteDescriptorSet[6] writes;
-    b = 0;
-    for b < 6 {
-      writes[b] = VkWriteDescriptorSet{
-        sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET,
-        dstSet = s.sets[f],
-        dstBinding = b,
-        descriptorCount = 1,
-        descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER,
-        pBufferInfo = &infos[b],
-      };
-      b += 1;
-    }
-    c.vk.UpdateDescriptorSets(c.device, 6, &writes[0], 0, nil);
+    skin_set(c, s, f);
     f += 1;
   }
   ret true;
+}
+
+// Points frame slot `f`'s set at the buffers as they are now.
+fun skin_set(VkContext* c, GpuSkinning* s, num f) {
+  VkDescriptorBufferInfo[6] infos = [
+    VkDescriptorBufferInfo{buffer = s.source.buffer, offset = 0, range = VK_WHOLE_SIZE},
+    VkDescriptorBufferInfo{
+      buffer = s.influences.buffer,
+      offset = 0,
+      range = VK_WHOLE_SIZE
+    },
+    VkDescriptorBufferInfo{
+      buffer = s.joints[f].buffer,
+      offset = 0,
+      range = VK_WHOLE_SIZE
+    },
+    VkDescriptorBufferInfo{
+      buffer = s.bent[f].buffer,
+      offset = 0,
+      range = VK_WHOLE_SIZE
+    },
+    VkDescriptorBufferInfo{buffer = s.offsets.buffer, offset = 0, range = VK_WHOLE_SIZE},
+    VkDescriptorBufferInfo{
+      buffer = s.weights[f].buffer,
+      offset = 0,
+      range = VK_WHOLE_SIZE
+    }
+  ];
+  VkWriteDescriptorSet[6] writes;
+  u32 b = 0;
+  for b < 6 {
+    writes[b] = VkWriteDescriptorSet{
+      sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET,
+      dstSet = s.sets[f],
+      dstBinding = b,
+      descriptorCount = 1,
+      descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER,
+      pBufferInfo = &infos[b],
+    };
+    b += 1;
+  }
+  c.vk.UpdateDescriptorSets(c.device, 6, &writes[0], 0, nil);
 }
 
 pub fun gpu_skinning_new(VkContext* c) Result<GpuSkinning*, str> {
   GpuSkinning* s = malloc(sizeof(GpuSkinning));
   memset(s, 0, sizeof(GpuSkinning));
   s.ctx = c;
-  s.slots = ranges(MAX_SKIN_VERTICES);
+  s.slots = ranges(SKIN_VERTICES);
   s.offset_slots = ranges(MAX_SHAPE_OFFSETS);
   s.jobs.init(8);
-  u32 arena = VK_BUFFER_USAGE_STORAGE_BUFFER_BIT | VK_BUFFER_USAGE_TRANSFER_DST_BIT;
-  let source = c.device_buffer((MAX_SKIN_VERTICES* SKIN_VERTEX_BYTES) as u64, arena);
-  let influences = c.device_buffer((MAX_SKIN_VERTICES* INFLUENCE_BYTES) as u64, arena);
+  u32 arena = ARENA;
+  let source = c.device_buffer((SKIN_VERTICES* SKIN_VERTEX_BYTES) as u64, arena);
+  let influences = c.device_buffer((SKIN_VERTICES* INFLUENCE_BYTES) as u64, arena);
   let offsets = c.device_buffer((MAX_SHAPE_OFFSETS* OFFSET_BYTES) as u64, arena);
   if source.is_err() || influences.is_err() || offsets.is_err() {
     s.free();
@@ -261,8 +274,11 @@ impl GpuSkinning {
       ret -1;
     }
     num first = self.slots.take(n);
-    if first < 0 {
-      ret -1;
+    for first < 0 {
+      if !self.grow() {
+        ret -1;
+      }
+      first = self.slots.take(n);
     }
     u8* influences = malloc(n * INFLUENCE_BYTES);
     defer free(influences);
@@ -296,6 +312,45 @@ impl GpuSkinning {
       ret -1;
     }
     ret first;
+  }
+
+  // Twice the room for meshes, what's there carried over. False when
+  // there can be no more.
+  grow() flag {
+    VkContext* c = self.ctx;
+    num had = self.slots.capacity;
+    if had * 2 > MAX_SKIN_VERTICES {
+      ret false;
+    }
+    let more = c.device_buffer((had * 2 * SKIN_VERTEX_BYTES) as u64, ARENA);
+    if more.is_err() {
+      ret false;
+    }
+    let weights = c.device_buffer((had * 2 * INFLUENCE_BYTES) as u64, ARENA);
+    if weights.is_err() {
+      GpuBuffer unused = more.unwrap();
+      c.free_buffer(&unused);
+      ret false;
+    }
+    GpuBuffer[2] old = [self.source, self.influences];
+    self.source = more.unwrap();
+    self.influences = weights.unwrap();
+    c.copy_into(&self.source, &old[0], (had * SKIN_VERTEX_BYTES) as u64);
+    c.copy_into(&self.influences, &old[1], (had * INFLUENCE_BYTES) as u64);
+    self.slots.grow(had * 2);
+    num f = 0;
+    for f < FRAMES_IN_FLIGHT {
+      self.outgrown[f] = true;
+      f += 1;
+    }
+    // Frames in flight may still be reading them.
+    c.later(fun() {
+      GpuBuffer a = old[0];
+      GpuBuffer b = old[1];
+      c.free_buffer(&a);
+      c.free_buffer(&b);
+    });
+    ret true;
   }
 
   // Gives back a mesh's run once no frame bends it any more.
@@ -405,6 +460,11 @@ impl GpuSkinning {
     );
     if self.jobs.len() == 0 {
       ret;
+    }
+    // The frame that last used this slot's set is done with it.
+    if self.outgrown[c.slot()] {
+      skin_set(c, self, c.slot());
+      self.outgrown[c.slot()] = false;
     }
     self.pipe.bind(c);
     self.pipe.bind_set(c, self.sets[c.slot()]);
