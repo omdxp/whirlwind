@@ -76,7 +76,7 @@ const f32 SMALLEST_DRAWN = 2.0;
 // The rows a virtual mesh's clusters are chosen to a pixel's error for.
 const f32 DETAIL_ROWS = 1080.0;
 // The same for a mesh whose material alpha cuts.
-const f32 SMALLEST_MASKED = 4.0;
+const f32 SMALLEST_MASKED = 1.5;
 // How far off someone out of view must be not to be bent: farther than
 // their shadow or reflection reaches into it.
 const f32 BENT_UNSEEN = 30.0;
@@ -1273,7 +1273,7 @@ fun trace_surface(InstanceData* data, f32[4] textures, f32[4] mean, f32[4] glow_
   // Flowing water's emission holds its width and speed, not light,
   // and ground's its second surface's tint.
   flag flowing = textures[3] == Look.Water.shader() || textures[3] == Look.Ground.shader() ||
-    textures[3] == Look.Crag.shader();
+    textures[3] == Look.Crag.shader() || textures[3] == Look.Worn.shader();
   ret TraceSurface{
     color = [data.base[0], data.base[1], data.base[2], data.params[0]],
     emissive = [
@@ -3949,12 +3949,16 @@ impl Render3D {
     // than plain its clusters are kept.
     d.data.look = [layer as f32, detail, 0, 0];
     if v.material >= 0 &&
-      (d.data.emissive[3] == Look.Ground.shader() || d.data.emissive[3] == Look.Crag.shader()) {
-      // Ground's second surface: its layer and roughness in the look, and
-      // its tint where a glow would be.
+      look_from(d.data.emissive[3] as num).layered() {
+      // Its second surface: its layer and roughness in the look, and its
+      // tint where a glow would be.
       GpuMaterial over = g.materials.get(max(g.materials.get(v.material).look[0], 0) as num);
       d.data.look = [layer as f32, detail, over.layer as f32, over.params[1]];
       d.data.emissive = [over.base[0], over.base[1], over.base[2], d.data.emissive[3]];
+      if d.data.emissive[3] == Look.Worn.shader() {
+        // How it wears, where metalness would be: none of it's metal.
+        d.data.params[0] = 0 - g.materials.get(v.material).look[1];
+      }
     }
     ret d;
   }

@@ -43,10 +43,11 @@ def load_image(path, colour=True):
     return img
 
 
-def with_alpha(colour_path, opacity_path, name, spread=False):
+def with_alpha(colour_path, opacity_path, name, spread=False, wanted=None):
     """A new image of `colour_path`'s colour with `opacity_path` as its
     alpha, packed so it travels in the glb; `spread` stretches it over the
-    whole of 0 to 1, as heights are wanted."""
+    whole of 0 to 1, as heights are wanted, and `wanted` is the linear
+    colour the whole's brought to have on the average."""
     import numpy as np
     c = load_image(colour_path)
     o = load_image(opacity_path, colour=False)
@@ -60,6 +61,11 @@ def with_alpha(colour_path, opacity_path, name, spread=False):
     if spread:
         lo, hi = np.percentile(px[:, 3], (1, 99))
         px[:, 3] = np.clip((px[:, 3] - lo) / max(hi - lo, 1e-4), 0.0, 1.0)
+    if wanted is not None:
+        c = px[:, :3]
+        light = np.where(c <= 0.04045, c / 12.92, ((c + 0.055) / 1.055) ** 2.4)
+        light = np.clip(light * (np.array(wanted) / light.mean(axis=0)), 0.0, 1.0)
+        px[:, :3] = np.where(light <= 0.0031308, light * 12.92, 1.055 * light ** (1 / 2.4) - 0.055)
     out = bpy.data.images.new(name, w, h, alpha=True)
     out.pixels.foreach_set(px.ravel())
     out.file_format = "PNG"
@@ -141,16 +147,36 @@ def scanned(name, kind, res="1k"):
     return path
 
 
-def ground_material(name, asset, base=(1, 1, 1, 1), roughness=0.9):
+def ground_material(name, asset, base=(1, 1, 1, 1), roughness=0.9, wanted=None):
     """A ground surface of ambientCG surface `asset`, or Poly Haven's where
     its name is in small letters, its height in its colour's alpha for what
-    lies beside it to mix with."""
+    lies beside it to mix with, brought to the colour `wanted` if given."""
     if asset.islower():
         maps = [scanned(asset, kind) for kind in ("diff", "disp", "nor_gl")]
     else:
         maps = [surface_file(asset, kind) for kind in ("Color", "Displacement", "NormalGL")]
-    colour = with_alpha(maps[0], maps[1], name + "_height", spread=True)
+    colour = with_alpha(maps[0], maps[1], name + "_height", spread=True, wanted=wanted)
     return material(name, colour=colour, normal=maps[2], base=base, roughness=roughness, alpha=True)
+
+
+# How what's built wears, added up, as `Look.Worn` in model.fn has it.
+RISES, PATTERNED, LAID, JOINTS = 1, 2, 4, 8
+# Each worn material's name, the material come over it and how it wears.
+WORN = {}
+
+
+def worn_material(name, asset, over, ways, wanted=None, roughness=0.9):
+    """A surface of `asset` that's stood in the weather, brought to the colour
+    `wanted`, material `over` come over it."""
+    m = ground_material(name, asset, roughness=roughness, wanted=wanted)
+    WORN[m.name] = (over, ways)
+    return m
+
+
+def ground_uv(second, dry):
+    """The texture coordinates ground mixing `second` of its other surface
+    in, lying `dry`, is given: the file's v runs down, Blender's up."""
+    return second, 1.0 - dry
 
 
 class MeshBuilder:
@@ -181,6 +207,14 @@ class MeshBuilder:
     def build(self, name, smooth=True):
         """The mesh object `name`; `smooth` says whether its faces are shaded
         round, or takes a material's name and says so for that one."""
+        # A speck, deep in the ground, of each material that's come over
+        # another carries it into the file.
+        for m in list(self.materials):
+            over = WORN.get(m.name, (None,))[0]
+            if over is not None and over not in self.materials:
+                x, y, z = self.verts[0]
+                i = self.add([(x, y, z - 1.0), (x + 0.01, y, z - 1.0), (x, y + 0.01, z - 1.0)])
+                self.face([i, i + 1, i + 2], [(0, 0)] * 3, over)
         me = bpy.data.meshes.new(name)
         me.from_pydata(self.verts, [], self.faces)
         layer = me.uv_layers.new(name="UVMap")
@@ -241,10 +275,11 @@ def export(path, rules, objects=None, ground=None, crags=None):
     bpy.ops.export_scene.gltf(filepath=path, export_format="GLB", use_selection=True,
                               export_apply=True, export_yup=True, export_image_format="AUTO",
                               export_animations=False)
-    glb.patch(path, rules, ground=ground, crags=crags)
+    glb.patch(path, rules, ground=ground, crags=crags, worn={k: (over.name, ways) for k, (over, ways) in WORN.items()})
 
 
 def reset():
+    WORN.clear()
     bpy.ops.wm.read_factory_settings(use_empty=True)
 
 

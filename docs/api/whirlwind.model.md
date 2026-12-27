@@ -35,6 +35,7 @@ pub enum Look {
   Ground,
   Crag,
   Leaf,
+  Worn,
 }
 ```
 
@@ -49,7 +50,13 @@ the size of the rooms behind it; or ground, two surfaces laid over the
 world by where it lies and mixed as its texture coordinates say, the
 index of the material that's its second; or a crag, a mountain painted
 whole with the relief of rock laid over it, the index of the material
-that has the rock; or a leaf, which light on its far side comes through.
+that has the rock; or a leaf, which light on its far side comes through;
+or worn, what's built and has stood in the weather, the index of the
+material that's come over it and how it wears: 1 where its texture's v is 1
+less half its height over the ground, 2 where it's a pattern not to be cut
+into, 4 where it's laid over the world and its texture coordinates
+say how worn it is and how dirty, and 8 where what's come over it keeps
+to its joints and hollows, added up.
 Shaders tell them apart by their number, in this order.
 
 ### Look.layered

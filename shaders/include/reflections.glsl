@@ -83,8 +83,9 @@ bool traced_hit(vec3 origin, vec3 dir, out TracedSurface hit, out vec3 p, out ve
   }
   p = origin + dir * dist;
   // Ground is laid over the world by where it lies, not by its texture
-  // coordinates, which hold how its two surfaces mix.
-  if (abs(hit.material.w - 8.0) < 0.5) {
+  // coordinates, which hold how its two surfaces mix; so is what's worn
+  // where its metalness, below 0, says it's laid.
+  if (abs(hit.material.w - 8.0) < 0.5 || (abs(hit.material.w - 11.0) < 0.5 && (int(0.5 - hit.color.a) & 4) != 0)) {
     uv = p.xz / GROUND_TILE;
     texels = 1.0 / GROUND_TILE;
   }

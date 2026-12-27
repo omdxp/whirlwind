@@ -17,11 +17,13 @@ KINDS = {
 }
 
 
-def patch(path, rules, default="opaque", ground=None, crags=None):
+def patch(path, rules, default="opaque", ground=None, crags=None, worn=None):
     """Applies `rules`, (word, kind) pairs tried in order against each
     material's lower-cased name, to the glb at `path` in place. `ground`
     names, by material, the one its surface mixes into, making it ground;
-    `crags` likewise the rock a mountain's surface has the relief of."""
+    `crags` likewise the rock a mountain's surface has the relief of;
+    `worn` what's come over a surface, and how it wears, as `Look.Worn` in
+    model.fn has it."""
     data = open(path, "rb").read()
     length = struct.unpack("<I", data[12:16])[0]
     doc = json.loads(data[20:20 + length])
@@ -46,6 +48,9 @@ def patch(path, rules, default="opaque", ground=None, crags=None):
             m["extras"] = {"look": "ground", "over": ground[m["name"]]}
         if m.get("name") in (crags or {}):
             m["extras"] = {"look": "crag", "over": crags[m["name"]]}
+        if m.get("name") in (worn or {}):
+            over, ways = worn[m["name"]]
+            m["extras"] = {"look": "worn", "over": over, "look_params": [0, ways, 0, 0]}
     text = json.dumps(doc, separators=(",", ":")).encode()
     text += b" " * ((4 - len(text) % 4) % 4)
     total = 12 + 8 + len(text) + len(rest)

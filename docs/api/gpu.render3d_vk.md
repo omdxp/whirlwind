@@ -1236,6 +1236,18 @@ pub draw_glow(MeshId mesh, Mat4 world, Vec3 color)
 pub draw_model(ModelId model, Mat4 world)
 ```
 
+### Render3D.draw_plant
+
+```fun
+pub draw_plant(ModelId model, Mat4 world, f32 share, f32 give)
+```
+
+### Render3D.wind
+
+```fun
+pub wind(f32 x, f32 z, f32 seconds)
+```
+
 ### Render3D.draw_material
 
 ```fun

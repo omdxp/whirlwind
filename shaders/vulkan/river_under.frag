@@ -55,11 +55,18 @@ vec2 specks(vec3 d, vec2 v) {
     float keep = step(0.45, river_hash(key + 41u));
     sum.x += whole * keep * smoothstep(soft, soft * 0.3, off) * (wide / soft) * step(0.12, along);
     // Now and then a bubble, a bright ring.
-    float bubble = step(0.93, river_hash(key + 53u));
-    float big = 0.002 + 0.005 * pow(river_hash(key + 61u), 2.0);
+    // Few, small, wobbling as they go, no more than a thin bright rim and
+    // a point of light, and out of focus right by the lens.
+    float bubble = step(0.985, river_hash(key + 53u));
+    float big = 0.0009 + 0.0022 * pow(river_hash(key + 61u), 3.0);
     vec2 round_it = vec2(dot(to, normalize(cross(d, vec3(0.0, 1.0, 0.0)))), to.y - d.y * along) / big;
-    float glint = smoothstep(0.35, 0.1, length(round_it - vec2(-0.35, 0.42)));
-    sum.y += whole * bubble * (smoothstep(1.0, 0.85, off / big) * (0.12 + 0.88 * smoothstep(0.55, 0.95, off / big)) + glint) * step(0.25, along);
+    float wobble = 0.18 * sin(river.time.x * (7.0 + 5.0 * river_hash(key + 71u)));
+    round_it *= vec2(1.0 - wobble, 1.0 + wobble);
+    float at_rim = length(round_it);
+    float blur = 0.12 + 0.5 * smoothstep(0.9, 0.3, along);
+    float rim = smoothstep(1.0 + blur, 1.0, at_rim) * smoothstep(0.86 - blur, 1.0, at_rim) * (0.35 + 0.65 * smoothstep(-0.6, 0.9, round_it.y / max(at_rim, 0.1)));
+    float glint = smoothstep(0.3 + blur, 0.05, length(round_it - vec2(-0.32, 0.45)));
+    sum.y += whole * bubble * (0.5 * rim + glint) * smoothstep(0.25, 0.5, along);
   }
   return sum;
 }

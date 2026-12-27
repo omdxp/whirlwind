@@ -427,6 +427,15 @@ A `width` by `height` image in GPU memory holding the RGBA pixels at
 `rgba`, in `format`, sampled by shaders. With `mips`, every smaller
 level down to one pixel is made from the one above by linear blits.
 
+### VkContext.upload_levels
+
+```fun
+pub upload_levels(Vec<u8> chain, num width, num height, u32 format) Result<GpuImage, str>
+```
+
+A `width` by `height` image like `upload_image`'s, with every level
+given: `chain` holds them one after another, each half the one above.
+
 ### VkContext.free_image
 
 ```fun

@@ -19,6 +19,7 @@ const float LOOK_WINDOW = 7.0;
 const float LOOK_GROUND = 8.0;
 const float LOOK_CRAG = 9.0;
 const float LOOK_LEAF = 10.0;
+const float LOOK_WORN = 11.0;
 
 bool look_is(float kind, float look) {
   return abs(kind - look) < 0.5;
@@ -34,7 +35,7 @@ float rain_film(float kind) {
 // What a leaf lets through of the light on its far side, over what it
 // sends back of the light on its near one: yellower, since the blue and
 // some of the red are taken on the way.
-const vec3 LEAF_THROUGH = vec3(1.35, 1.3, 0.5);
+const vec3 LEAF_THROUGH = vec3(1.2, 1.05, 0.45);
 
 // The light through a leaf of colour `base` from `l` behind it toward `v`
 // before it, `face` its own flat side turned toward `v`: spread evenly,

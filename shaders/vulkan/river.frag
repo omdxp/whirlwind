@@ -93,11 +93,17 @@ void main() {
   vec2 uv = river_uv(p);
   bool simulated = all(greaterThan(uv, vec2(0.0))) && all(lessThan(uv, vec2(1.0)));
   bool ribbon = v_uv.x >= 0.0;
+  // A lake the river comes to: still water, deep, that only wind stirs.
+  bool lake = v_uv.x > 1.5;
   if (ribbon && simulated) {
     discard;
   }
   vec4 flow = vec4(0.0, 0.0, 0.0, river.time.z);
   vec4 water = vec4(0.0, 1.2, 0.0, 1.0);
+  if (lake) {
+    flow = vec4(0.0);
+    water.y = 8.0;
+  }
   if (simulated) {
     flow = texture(river_flow, uv);
     water = texture(river_water, uv);
@@ -116,11 +122,28 @@ void main() {
   // Livelier where it runs hard or has just broken, calm in the lee of
   // things.
   float lively = mix(0.22, 1.15, smoothstep(0.3, 2.3, speed)) + 0.5 * clamp(water.z, 0.0, 1.0);
+  // Never the same all over: slack water beside quick, drawn out along the
+  // current; and on a lake, lanes the wind has roughened between calm ones.
+  vec2 down = speed > 0.05 ? v / speed : vec2(0.0, 1.0);
+  vec2 lane = vec2(dot(p, vec2(-down.y, down.x)) / 5.0, dot(p - v * river.time.x * 0.25, down) / 21.0);
+  if (lake) {
+    lane = vec2(p.x * 0.8 + p.y * 0.6, p.y * 0.8 - p.x * 0.6) / vec2(310.0, 90.0);
+  }
+  float varied = 0.6 * river_noise(lane) + 0.4 * river_noise(lane * 2.7 + 5.3);
+  lively *= lake ? mix(0.25, 1.9, smoothstep(0.3, 0.7, varied)) : mix(0.45, 1.5, varied);
   // Drops falling hard beat the small waves down, leaving their rings.
   lively *= 1.0 - 0.55 * clamp(river.patch_at.w, 0.0, 1.0);
   vec4 wide = river_ripples(p, v, 1.0, -1.0);
   vec4 fine = river_ripples(p.yx + 4.1, v.yx, 0.37, -1.0);
   vec2 slope = flow.xy + (wide.xy + fine.yx * 0.55) * lively;
+  // Swells too long for the tile, that show once it's too fine to: turned
+  // from it, so the two never line up.
+  const mat2 TURNED = mat2(0.8253, 0.5646, -0.5646, 0.8253);
+  float broad = smoothstep(20.0, 140.0, away);
+  if (broad > 0.0) {
+    vec2 swell = river_ripples(TURNED * p, TURNED * v, 4.3, -1.0).xy + 0.8 * river_ripples(TURNED * TURNED * p, TURNED * TURNED * v, 15.7, -1.0).xy;
+    slope += swell * TURNED * lively * broad * 0.75;
+  }
   // What the tile's smaller levels have blended away is roughness.
   float lost = 1.0 - exp2(-1.1 * max(textureQueryLod(river_tile, p / RIVER_TILE).y, 0.0));
   float spread = RIVER_SPREAD * lively * lively * lost;

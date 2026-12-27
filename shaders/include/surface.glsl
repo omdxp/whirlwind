@@ -29,6 +29,8 @@
 #include "reflections.glsl"
 // Rays a pixel of what moves sends out each frame for the light round it.
 const int MOVED_RAYS = 6;
+// And those what's pale and still does.
+const int PALE_RAYS = 4;
 // Rays a pixel sends out each frame for what it reflects: more than one,
 // each lit by the probes where it lands, for what no blend of frames can
 // settle, as water never still.
@@ -120,6 +122,7 @@ vec3 mapped_normal(Surface s, vec3 n) {
 #include "brdf.glsl"
 #ifdef LAYERED
 #include "ground.glsl"
+#include "worn.glsl"
 #endif
 
 // A surface's material where it's being shaded: what it is (a `LOOK_`
@@ -336,6 +339,11 @@ vec4 shade_surface(Surface s) {
   if (look_is(kind, LOOK_CRAG)) {
     crag_surface(s, geometric, base.rgb, n);
   }
+  if (look_is(kind, LOOK_WORN)) {
+    worn_surface(s, geometric, base.rgb, n, rough);
+    base.a = 1.0;
+    metallic = 0.0;
+  }
 #endif
   // Cloth's sheen, its color and roughness; none on anything else.
   vec4 sheen = vec4(0.0);
@@ -353,7 +361,9 @@ vec4 shade_surface(Surface s) {
   // Rain wets what isn't water already, as the sea and rivers are.
   if (!look_is(kind, LOOK_SEA) && !look_is(kind, LOOK_WATER)) {
     vec3 wetted = base.rgb;
-    wet_surface(s.world, geometric, n, wetted, rough, metallic, rain_film(kind));
+    // Bark drinks it in: no puddle stands on a bough.
+    bool bark = look_is(kind, LOOK_PLAIN) && s.look.w > 0.0;
+    wet_surface(s.world, geometric, n, wetted, rough, metallic, bark ? 0.3 : rain_film(kind));
     base.rgb = wetted;
   }
   // Seen from the camera, or from the probe a capture is of.
@@ -436,7 +446,8 @@ vec4 shade_surface(Surface s) {
     // lighting what it meets; beyond a few metres, the probes alone.
     // What moves has too little history to settle one ray a frame, and
     // shows it as a sparkle: it takes several, spread evenly.
-    int rays = surface_moved(s.params) ? MOVED_RAYS : 1;
+    // So does what's pale, whose light is mostly this.
+    int rays = surface_moved(s.params) ? MOVED_RAYS : (dot(base.rgb, vec3(0.2126, 0.7152, 0.0722)) > 0.42 ? PALE_RAYS : 1);
     vec2 u = pixel_noise(s.pixel, frame.trace.y, 0);
     around = vec3(0.0);
     for (int i = 0; i < rays; i++) {
@@ -481,7 +492,7 @@ vec4 shade_surface(Surface s) {
   for (uint i = 0u; i < listed; i++) {
     direct += point_light(lights[cluster_lights[cluster * CLUSTER_LIGHTS + i]], s.world, n, v, m);
   }
-  vec3 emitted = look_is(kind, LOOK_WATER) || look_is(kind, LOOK_GROUND) || look_is(kind, LOOK_CRAG) ? vec3(0.0) : SURFACE_SAMPLE_2D(emissive_tex, s).rgb * s.emissive.rgb;
+  vec3 emitted = look_is(kind, LOOK_WATER) || look_is(kind, LOOK_GROUND) || look_is(kind, LOOK_CRAG) || look_is(kind, LOOK_WORN) ? vec3(0.0) : SURFACE_SAMPLE_2D(emissive_tex, s).rgb * s.emissive.rgb;
   // A window shows the room behind it through what its glass doesn't
   // reflect.
   if (look_is(kind, LOOK_WINDOW)) {
