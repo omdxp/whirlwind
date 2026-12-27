@@ -4,6 +4,7 @@
 // -1 to 1, as the matrices here are built.
 
 use vmath;
+use std.math;
 
 pub compound Frustum {
   // Each plane as (a, b, c, d): a point p is inside when
@@ -63,6 +64,52 @@ impl Frustum {
     }
     ret true;
   }
+}
+
+// The box round a set of spheres, grown by one at a time, and the sphere
+// round that box: what holds a thing made of parts, each held by its own.
+pub compound SphereBox {
+  Vec3 lo;
+  Vec3 hi;
+  flag any;
+}
+
+impl SphereBox {
+  // Takes in the sphere at `center` of `radius`.
+  pub hold(Vec3 center, f32 radius) {
+    if !self.any {
+      self.lo = vec3_splat(1e30);
+      self.hi = vec3_splat(-1e30);
+    }
+    self.lo = vec3(
+      min(self.lo.x(), center.x() - radius),
+      min(self.lo.y(), center.y() - radius),
+      min(self.lo.z(), center.z() - radius)
+    );
+    self.hi = vec3(
+      max(self.hi.x(), center.x() + radius),
+      max(self.hi.y(), center.y() + radius),
+      max(self.hi.z(), center.z() + radius)
+    );
+    self.any = true;
+  }
+
+  pub center() Vec3 {
+    ret self.any ? (self.lo + self.hi).scale(0.5) : vec3_splat(0);
+  }
+
+  pub radius() f32 {
+    ret self.any ? (self.hi - self.lo).length() * 0.5 : 0;
+  }
+}
+
+test "a box round spheres holds every one of them" {
+  SphereBox b;
+  assert b.radius() == 0, "expected nothing held";
+  b.hold(vec3(10, 0, 0), 1);
+  b.hold(vec3(-300, 5, 40), 60);
+  assert (b.center() - vec3(10, 0, 0)).length() + 1 <= b.radius(), "expected the small one held";
+  assert (b.center() - vec3(-300, 5, 40)).length() + 60 <= b.radius(), "expected the large one held";
 }
 
 test "a camera sees what is in front of it and not what is behind" {

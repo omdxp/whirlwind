@@ -2334,26 +2334,22 @@ impl Render3D {
     for part : m.parts {
       g.parts.push(part);
     }
-    // Round the box holding every part's own sphere.
-    Vec3 lo = vec3_splat(1e30);
-    Vec3 hi = vec3_splat(-1e30);
+    // Round every part, the virtual ones too: a model that's all virtual
+    // would otherwise count as a point, and be left out as unseen while
+    // it fills the frame.
+    SphereBox whole;
     for part : g.parts {
       f32[4] b = g.meshes.get(part.mesh).bounds;
-      Vec3 at = part.world.transform_point(vec3(b[0], b[1], b[2]));
-      f32 reach = b[3] * part.world.max_scale();
-      lo = vec3(
-        min(lo.x(), at.x() - reach),
-        min(lo.y(), at.y() - reach),
-        min(lo.z(), at.z() - reach)
-      );
-      hi = vec3(
-        max(hi.x(), at.x() + reach),
-        max(hi.y(), at.y() + reach),
-        max(hi.z(), at.z() + reach)
+      whole.hold(
+        part.world.transform_point(vec3(b[0], b[1], b[2])),
+        b[3] * part.world.max_scale()
       );
     }
-    g.middle = g.parts.len() > 0 ? (lo + hi).scale(0.5) : vec3_splat(0);
-    g.radius = g.parts.len() > 0 ? (hi - lo).length() * 0.5 : 0;
+    for v : m.virtuals {
+      whole.hold(v.pages.center, v.pages.radius);
+    }
+    g.middle = whole.center();
+    g.radius = whole.radius();
     // The model can go once it's uploaded, so each virtual part streams
     // from pages of its own.
     for v : m.virtuals {
