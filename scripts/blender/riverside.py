@@ -90,6 +90,8 @@ def write(b, name, out_dir, moss=None, rules=(), ground=None, grown=False):
 
 
 MOSSED = {"stone": "moss", "moss": "moss"}
+# What light comes through.
+BLADES = [("grass", "blade"), ("straw", "blade"), ("rush", "blade"), ("weed", "blade")]
 
 
 def cobbles(seed, out_dir):
@@ -197,7 +199,7 @@ def rushes(seed, out_dir):
         common.cylinder(b, (x, y, -0.15), tall, 0.004, leaf, sides=5, axis=tip)
         common.cylinder(b, tuple(Vector((x, y, -0.15)) + tip * tall), 0.15, 0.012, head, sides=8, axis=tip)
         common.cylinder(b, tuple(Vector((x, y, -0.15)) + tip * (tall + 0.15)), 0.07, 0.003, leaf, sides=4, axis=tip)
-    write(b, "rushes_%s" % "ab"[seed % 2], out_dir, grown=True)
+    write(b, "rushes_%s" % "ab"[seed % 2], out_dir, rules=[("bulrush", "opaque")] + BLADES, grown=True)
 
 
 def long_grass(seed, out_dir):
@@ -226,7 +228,7 @@ def long_grass(seed, out_dir):
                                              math.cos(lean * 0.45))) * tall
         for k in range(9):
             blade(b, rng, tuple(tip - UP * (0.012 * k)), 0.035, 0.0035, rng.uniform(0.3, 0.9), rng.uniform(0, math.tau), straw, segments=2)
-    write(b, "long_grass_%s" % "ab"[seed % 2], out_dir, grown=True)
+    write(b, "long_grass_%s" % "ab"[seed % 2], out_dir, rules=BLADES, grown=True)
 
 
 def weed(seed, out_dir):
@@ -240,7 +242,7 @@ def weed(seed, out_dir):
         x, y = rng.gauss(0, 0.16), rng.gauss(0, 0.1)
         blade(b, rng, (x, y, -0.03), rng.uniform(0.5, 1.35), rng.uniform(0.005, 0.012), rng.uniform(1.25, 1.6),
               -math.pi / 2 + rng.gauss(0, 0.2), leaf, segments=9, twist=2.4, curl=-0.9, folded=0.15)
-    write(b, "weed_%s" % "ab"[seed % 2], out_dir, grown=True)
+    write(b, "weed_%s" % "ab"[seed % 2], out_dir, rules=BLADES, grown=True)
 
 
 def main():

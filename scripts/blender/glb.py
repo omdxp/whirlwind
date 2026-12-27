@@ -11,7 +11,8 @@ KINDS = {
     "mask": (0.5, True, None),
     "hair": (0.5, True, "hair"),
     "skin": (None, False, "skin"),
-    "leaf": (0.4, True, None),
+    "leaf": (0.4, True, "leaf"),
+    "blade": (None, False, "leaf"),
     "window": (None, False, "window"),
 }
 

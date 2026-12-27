@@ -60,6 +60,8 @@ fun apply_named_look(ModelMaterial* mat, JsonValue extras) {
   } elif equals(name, "hair") {
     mat.look = .Hair;
     mat.look_params = [HAIR_HIGHLIGHT[0], HAIR_HIGHLIGHT[1], 0, 0];
+  } elif equals(name, "leaf") {
+    mat.look = .Leaf;
   } elif equals(name, "window") {
     // Rooms behind it as wide and high as a facade's bay, and so deep.
     mat.look = .Window;
@@ -827,7 +829,7 @@ impl Gltf {
         str over = list_of(list_of(item(list, i), "extras"), "over").as_str().unwrap_or("");
         ground.look_params[0] = i as f32;
         num k = 0;
-        for k < list.len() {
+        for len(over) > 0 && k < list.len() {
           if equals(list_of(item(list, k), "name").as_str().unwrap_or(""), over) {
             ground.look_params[0] = k as f32;
           }
@@ -1339,7 +1341,7 @@ test "alpha masks, both sides and named looks load from a material" {
   str path = "fun-out/mask-test.gltf";
   _ = write_string(
     path,
-    `{"scene":0,"scenes":[{"nodes":[0]}],"nodes":[{"mesh":0}],"meshes":[{"primitives":[{"attributes":{"POSITION":1,"NORMAL":2,"TEXCOORD_0":3},"indices":0,"material":0}]}],"buffers":[{"uri":"data:application/octet-stream;base64,AAABAAIAAAAAAAAAAAAAAAAAAAAAAIA/AAAAAAAAAAAAAAAAAACAPwAAAAAAAAAAAAAAAAAAgD8AAAAAAAAAAAAAgD8AAAAAAAAAAAAAgD8=","byteLength":80}],"bufferViews":[{"buffer":0,"byteOffset":0,"byteLength":6,"target":34963},{"buffer":0,"byteOffset":8,"byteLength":72,"byteStride":12,"target":34962}],"accessors":[{"bufferView":0,"byteOffset":0,"componentType":5123,"count":3,"type":"SCALAR","max":[2],"min":[0]},{"bufferView":1,"byteOffset":0,"componentType":5126,"count":3,"type":"VEC3","max":[1.0,1.0,0.0],"min":[0.0,0.0,0.0]},{"bufferView":1,"byteOffset":36,"componentType":5126,"count":3,"type":"VEC3","max":[0.0,0.0,1.0],"min":[0.0,0.0,1.0]},{"bufferView":1,"byteOffset":0,"componentType":5126,"count":3,"type":"VEC2"}],"asset":{"version":"2.0"},"materials":[{"pbrMetallicRoughness":{"baseColorTexture":{"index":0}},"alphaMode":"MASK","alphaCutoff":0.3,"doubleSided":true,"extras":{"look":"skin"},"emissiveFactor":[1,0.5,0],"extensions":{"KHR_materials_emissive_strength":{"emissiveStrength":4}}},{"alphaMode":"BLEND","extras":{"look":"hair","look_params":[0.25,0.5,0,0]},"extensions":{"KHR_materials_transmission":{"transmissionFactor":1}}},{"name":"bank","extras":{"look":"ground","over":"turf"}},{"name":"turf"},{"extras":{"look":"crag"}}],"textures":[{"source":0}],"images":[{"uri":"data:image/png;base64,iVBORw0KGgo="}]}`
+    `{"scene":0,"scenes":[{"nodes":[0]}],"nodes":[{"mesh":0}],"meshes":[{"primitives":[{"attributes":{"POSITION":1,"NORMAL":2,"TEXCOORD_0":3},"indices":0,"material":0}]}],"buffers":[{"uri":"data:application/octet-stream;base64,AAABAAIAAAAAAAAAAAAAAAAAAAAAAIA/AAAAAAAAAAAAAAAAAACAPwAAAAAAAAAAAAAAAAAAgD8AAAAAAAAAAAAAgD8AAAAAAAAAAAAAgD8=","byteLength":80}],"bufferViews":[{"buffer":0,"byteOffset":0,"byteLength":6,"target":34963},{"buffer":0,"byteOffset":8,"byteLength":72,"byteStride":12,"target":34962}],"accessors":[{"bufferView":0,"byteOffset":0,"componentType":5123,"count":3,"type":"SCALAR","max":[2],"min":[0]},{"bufferView":1,"byteOffset":0,"componentType":5126,"count":3,"type":"VEC3","max":[1.0,1.0,0.0],"min":[0.0,0.0,0.0]},{"bufferView":1,"byteOffset":36,"componentType":5126,"count":3,"type":"VEC3","max":[0.0,0.0,1.0],"min":[0.0,0.0,1.0]},{"bufferView":1,"byteOffset":0,"componentType":5126,"count":3,"type":"VEC2"}],"asset":{"version":"2.0"},"materials":[{"pbrMetallicRoughness":{"baseColorTexture":{"index":0}},"alphaMode":"MASK","alphaCutoff":0.3,"doubleSided":true,"extras":{"look":"skin"},"emissiveFactor":[1,0.5,0],"extensions":{"KHR_materials_emissive_strength":{"emissiveStrength":4}}},{"alphaMode":"BLEND","extras":{"look":"hair","look_params":[0.25,0.5,0,0]},"extensions":{"KHR_materials_transmission":{"transmissionFactor":1}}},{"name":"bank","extras":{"look":"ground","over":"turf"}},{"name":"turf"},{"extras":{"look":"crag"}},{"extras":{"look":"leaf"}}],"textures":[{"source":0}],"images":[{"uri":"data:image/png;base64,iVBORw0KGgo="}]}`
   );
   let loaded = gltf_load(path);
   _ = remove_file(path);
@@ -1358,6 +1360,7 @@ test "alpha masks, both sides and named looks load from a material" {
   assert bank.look == .Ground && bank.look_params[0] == 3, "expected ground to know the surface over it";
   ModelMaterial crag = m.materials.get(4);
   assert crag.look == .Crag && crag.look_params[0] == 4, "expected a crag over itself, naming no other";
+  assert m.materials.get(5).look == .Leaf, "expected a leaf, which light comes through";
 }
 
 test "a sheen material loads as cloth with its textures' transform in the coordinates" {

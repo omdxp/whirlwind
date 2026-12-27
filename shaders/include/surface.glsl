@@ -125,7 +125,8 @@ vec3 mapped_normal(Surface s, vec3 n) {
 // A surface's material where it's being shaded: what it is (a `LOOK_`
 // kind), its colour, metallic, roughness and normal reflectance, cloth's
 // sheen, the parameters of its kind, the normal before its normal map
-// for skin's light to bleed along, and the way a hair strand runs.
+// for skin's light to bleed along, and the way a hair strand runs or a
+// leaf's own face, toward the eye.
 struct Material {
   float kind;
   vec3 base;
@@ -154,7 +155,8 @@ vec3 material_light(Material m, vec3 n, vec3 v, vec3 l) {
   if (look_is(m.kind, LOOK_SKIN)) {
     return specular * nl + diffuse * skin_wrap(n, m.smooth_n, l, m.look.rgb);
   }
-  return ((diffuse + specular) * sheen_scaling(m.sheen, nv, nl) + sheen_lobe(m.sheen, n, v, l)) * nl;
+  vec3 through = look_is(m.kind, LOOK_LEAF) ? leaf_through(m.base, m.strand, v, l) : vec3(0.0);
+  return ((diffuse + specular) * sheen_scaling(m.sheen, nv, nl) + sheen_lobe(m.sheen, n, v, l)) * nl + through;
 }
 
 // The light of one point light reaching `world` on `m`, facing `n`, seen
@@ -373,13 +375,17 @@ vec4 shade_surface(Surface s) {
       metallic = 0.0;
     }
   }
+  if (look_is(kind, LOOK_LEAF)) {
+    strand = dot(face, v) < 0.0 ? -face : face;
+  }
   float nl = max(dot(n, l), 0.0);
   float nv = max(dot(n, v), 1e-4);
   vec3 f0 = mix(vec3(0.04), base.rgb, metallic);
   Material m = Material(kind, base.rgb, metallic, rough, f0, sheen, s.look, geometric, strand);
-  // Hair and skin pass light through where a plain surface turns away;
+  // Hair, skin and leaves pass light through where a plain surface turns
+  // away;
   // their shadows are looked up as though they faced the sun.
-  float shadow_nl = look_is(kind, LOOK_HAIR) || look_is(kind, LOOK_SKIN) ? 1.0 : nl;
+  float shadow_nl = look_is(kind, LOOK_HAIR) || look_is(kind, LOOK_SKIN) || look_is(kind, LOOK_LEAF) ? 1.0 : nl;
   vec3 direct = material_light(m, n, v, l) * frame.light_color.rgb * sunlight(s.world, geometric, shadow_nl);
   // Karis's fit of the split-sum environment BRDF.
   vec4 rr = rough * vec4(-1.0, -0.0275, -0.572, 0.022) + vec4(1.0, 0.0425, 1.04, -0.04);
