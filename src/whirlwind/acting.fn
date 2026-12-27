@@ -229,14 +229,47 @@ fun take_of(
           out.turns.push((rests[k].conjugate() * local).normalize());
           k += 1;
         }
-        out.hips.push(here.joints.get(pelvis).t);
+        out.hips.push((straight * above).rotate(here.joints.get(pelvis).t));
       }
       f += 1;
     }
     straight = quat_axis_angle(vec3(0, 1, 0), 0 - atan2_f32(facing.x(), facing.z()));
     pass += 1;
   }
+  centre(&out.hips);
+  num h = 0;
+  for h < out.hips.len() {
+    out.hips.set(h, above.conjugate().rotate(out.hips.get(h)));
+    h += 1;
+  }
   ret out;
+}
+
+// Moves `hips` over the origin, on the whole, at their own heights: where
+// a performer sat in the studio is no matter of the seat's, only how they
+// shifted there.
+fun centre(Vec<Vec3>* hips) {
+  Vec3 middle = vec3(0, 0, 0);
+  for h : *hips {
+    middle = middle + h.scale(1 / hips.len() as f32);
+  }
+  num i = 0;
+  for i < hips.len() {
+    hips.set(i, hips.get(i) - vec3(middle.x(), 0, middle.z()));
+    i += 1;
+  }
+}
+
+test "someone sits over their seat wherever the performer's stood in the studio" {
+  Vec<Vec3> hips;
+  hips.init(2);
+  defer hips.free();
+  hips.push(vec3(0.4, 0.5, 2));
+  hips.push(vec3(0.6, 0.52, 2.2));
+  centre(&hips);
+  Vec3 first = hips.get(0) - vec3(-0.1, 0.5, -0.1);
+  Vec3 last = hips.get(1) - vec3(0.1, 0.52, 0.1);
+  assert first.length() < 0.0001 && last.length() < 0.0001, "expected the hips about the seat, shifting as they did";
 }
 
 impl Takes {
@@ -284,6 +317,9 @@ pub compound Actor {
   // started, and that.
   f32 faded;
   Quat[JOINTS] before;
+  // Where the hips last sat, once they have.
+  flag sat;
+  Vec3 sat_at;
   // Where each joint is in the body's skeleton, and its rest.
   num[JOINTS] joints;
   Quat[JOINTS] rests;
@@ -293,7 +329,15 @@ pub compound Actor {
 }
 
 pub fun actor_new(Takes* takes, Model* body, num seed) Actor {
-  Actor a = Actor{takes = takes, doing = .Nothing, take = -1, at = 0, faded = 1, share = 1};
+  Actor a = Actor{
+    takes = takes,
+    doing = .Nothing,
+    take = -1,
+    at = 0,
+    faded = 1,
+    share = 1,
+    sat = false
+  };
   a.rng = rand_init(seed);
   num k = 0;
   for k < JOINTS {
@@ -377,7 +421,16 @@ impl Actor {
       local.r = (self.rests[k] * turn).normalize();
       if k == PELVIS && seated {
         // Over the seat, as low as its own legs fold.
-        local.t = vec3(local.t.x(), t.hips.get(f).y(), local.t.z());
+        Vec3 hips = t.hips.get(f);
+        hips = hips + (t.hips.get(f + 1) - hips).scale(toward);
+        if in < 1 && self.sat {
+          hips = self.sat_at + (hips - self.sat_at).scale(in);
+        }
+        if self.faded >= 1 {
+          self.sat = true;
+          self.sat_at = hips;
+        }
+        local.t = hips;
       }
       body.joints.set(j, local);
       k += 1;
