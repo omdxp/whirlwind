@@ -24,6 +24,13 @@ bool look_is(float kind, float look) {
   return abs(kind - look) < 0.5;
 }
 
+// How much of a film rain leaves on a surface of `kind`, a `LOOK_`: all
+// over what's hard and shut, little on grass, soil, leaves and cloth, where
+// it runs in or beads and doesn't shine.
+float rain_film(float kind) {
+  return look_is(kind, LOOK_GROUND) || look_is(kind, LOOK_CRAG) || look_is(kind, LOOK_LEAF) || look_is(kind, LOOK_CLOTH) ? 0.3 : 1.0;
+}
+
 // What a leaf lets through of the light on its far side, over what it
 // sends back of the light on its near one: yellower, since the blue and
 // some of the red are taken on the way.

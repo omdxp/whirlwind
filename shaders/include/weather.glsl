@@ -42,21 +42,22 @@ vec2 ripples(vec2 p, float t) {
   return slope;
 }
 
-// `n` and `geometric`, `base`, `rough` and `metallic` at `world`, wetted:
-// unchanged when it's dry.
-void wet_surface(vec3 world, vec3 geometric, inout vec3 n, inout vec3 base, inout float rough, float metallic) {
+// `n` and `geometric`, `base`, `rough` and `metallic` at `world`, wetted,
+// as much of a film on it as `film`: unchanged when it's dry.
+void wet_surface(vec3 world, vec3 geometric, inout vec3 n, inout vec3 base, inout float rough, float metallic, float film) {
   float wet = frame.weather.y;
   if (wet <= 0.0) {
     return;
   }
   float porous = 1.0 - metallic;
   base *= mix(1.0, 0.45, wet * porous);
-  rough = mix(rough, min(rough, 0.15), wet);
+  rough = mix(rough, min(rough, 0.15), wet * film);
   // Puddles on what faces up, deepest where the noise dips, spreading as
   // it gets wetter.
   float up = smoothstep(0.85, 0.97, geometric.y);
   float dip = weather_noise(world.xz * 0.35) * 0.65 + weather_noise(world.xz * 1.3) * 0.35;
   float puddle = up * smoothstep(1.0 - wet * 0.45, 1.05 - wet * 0.45, 1.0 - dip);
+  puddle *= film * film;
   // None in a river, whose water stands over them.
   puddle *= smoothstep(-0.05, 0.05, world.y - frame.weather.w);
   if (puddle > 0.0) {

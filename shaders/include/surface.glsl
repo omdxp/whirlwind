@@ -353,7 +353,7 @@ vec4 shade_surface(Surface s) {
   // Rain wets what isn't water already, as the sea and rivers are.
   if (!look_is(kind, LOOK_SEA) && !look_is(kind, LOOK_WATER)) {
     vec3 wetted = base.rgb;
-    wet_surface(s.world, geometric, n, wetted, rough, metallic);
+    wet_surface(s.world, geometric, n, wetted, rough, metallic, rain_film(kind));
     base.rgb = wetted;
   }
   // Seen from the camera, or from the probe a capture is of.
