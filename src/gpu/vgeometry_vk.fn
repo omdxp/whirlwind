@@ -69,7 +69,7 @@ use std.c.mem;
 // vertices, across every virtual mesh uploaded.
 pub const num MAX_VIRTUAL_CLUSTERS = 1 << 21;
 pub const num MAX_VIRTUAL_CORNERS = 1 << 24;
-pub const num MAX_VIRTUAL_VERTICES = 1 << 22;
+pub const num MAX_VIRTUAL_VERTICES = 1 << 23;
 // The lists clusters are picked into: the camera's two phases, then one
 // a shadow cascade.
 const num PHASES = 2 + CASCADES;
@@ -95,6 +95,8 @@ const u32 NO_PAGE = 0xFFFFFFFF;
 // Bytes a frame can load, and pages.
 const num STAGING_BYTES = 16 << 20;
 const num MAX_LOADS = 256;
+// Pages dropped a frame while one read has nowhere to go.
+const num MAKE_WAY = 16;
 // Staging kept free for a frame's page table changes, 24 bytes at most
 // each.
 const num TABLE_ROOM = 256 << 10;
@@ -367,6 +369,8 @@ pub compound GpuVirtualGeometry {
   Ranges page_slots;
   Vec<PageData> pages;
   Residency residency;
+  // Whether a page read had no run of free room long enough this frame.
+  flag cramped;
   num frame;
   // Each frame slot's staging buffer, and this frame's copies out of it
   // into the corners, the vertices and the page table.
@@ -974,7 +978,12 @@ impl GpuVirtualGeometry {
       for q : info.parents {
         parents.push(out.first_page + q);
       }
-      self.residency.add(out.first_page + p, &parents, info.bytes(), p == source.root_page());
+      self.residency.add(
+        out.first_page + p,
+        &parents,
+        self.page_cost(info),
+        p == source.root_page()
+      );
       self.residency.weigh(out.first_page + p, missing.get(p));
       p += 1;
     }
@@ -1013,6 +1022,16 @@ impl GpuVirtualGeometry {
       me.cluster_slots.give(held.first_cluster, held.cluster_count);
       me.page_slots.give(held.first_page, held.page_count);
     });
+  }
+
+  // What `page` costs of the budget: corners and vertices each have their
+  // own room, so by whichever it takes the larger share of, or one would
+  // run out with the budget unspent and nothing ever make way.
+  page_cost(PageInfo page) num {
+    num room = self.corner_room * 4 + self.vertex_room * VERTEX_BYTES;
+    num by_corners = page.corner_count * room / self.corner_room;
+    num by_vertices = page.vertex_count * room / self.vertex_room;
+    ret max(max(by_corners, by_vertices), page.bytes());
   }
 
   // The most bytes of pages kept loaded.
@@ -1131,6 +1150,7 @@ impl GpuVirtualGeometry {
       if vertices >= 0 {
         self.vertex_slots.give(vertices, vertex_count);
       }
+      self.cramped = true;
       ret false;
     }
     _ = self.stage(read.bytes.data as raw*, corner_count * 4, &self.to_corners, corners * 4);
@@ -1152,6 +1172,7 @@ impl GpuVirtualGeometry {
   // fit then, as far as this frame has room.
   place_reads() {
     self.placed = 0;
+    self.cramped = false;
     _ = self.shared.lock.lock();
     for d : self.shared.done {
       self.waiting.push(d);
@@ -1222,6 +1243,9 @@ impl GpuVirtualGeometry {
     evictions.init(16);
     defer evictions.free();
     self.place_reads();
+    if self.cramped {
+      self.residency.make_way(self.frame, MAKE_WAY, &evictions);
+    }
     self.residency.plan(self.frame, MAX_LOADS, &loads, &evictions);
     for e : evictions {
       self.drop_page(e);

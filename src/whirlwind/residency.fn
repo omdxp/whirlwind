@@ -41,6 +41,11 @@ pub compound Residency {
   // first, while more than a quarter of the budget would stay free: so
   // what comes into view is mostly there already.
   flag fills;
+  // The pages that may make room at frame `gathered`, unused longest first,
+  // and how many of them have been looked at.
+  Vec<num> oldest;
+  num looked;
+  num gathered;
 }
 
 pub fun residency_new(num budget) Residency {
@@ -49,6 +54,9 @@ pub fun residency_new(num budget) Residency {
   r.budget = budget;
   r.used = 0;
   r.fills = false;
+  r.oldest.init(64);
+  r.looked = 0;
+  r.gathered = -1;
   ret r;
 }
 
@@ -156,22 +164,48 @@ impl Residency {
     }
   }
 
-  // The loaded page to make room by at `frame`: not pinned, nothing
-  // loaded needing it, not used lately, and unused the longest. -1 when
-  // there's none.
+  // Whether page `id` may make room at `frame`: loaded, not pinned,
+  // nothing loaded needing it, and not used lately.
+  may_go(num id, num frame) flag {
+    PageState* p = self.pages.get_ptr(id);
+    ret p.loaded && !p.pinned && p.loaded_children == 0 && frame - p.last_used > RECENT_FRAMES;
+  }
+
+  // The loaded page to make room by at `frame`, the one unused longest of
+  // those that may go. -1 when there's none. They're gathered once and
+  // gone through, and again for those whose children have gone since.
   victim(num frame) num {
-    num best = -1;
-    num i = 0;
-    for i < self.pages.len() {
-      PageState p = self.pages.get(i);
-      if p.loaded && !p.pinned && p.loaded_children == 0 &&
-        frame - p.last_used > RECENT_FRAMES &&
-        (best < 0 || p.last_used < self.pages.get(best).last_used) {
-        best = i;
-      }
-      i += 1;
+    if self.gathered != frame {
+      self.oldest.clear();
+      self.looked = 0;
+      self.gathered = frame;
     }
-    ret best;
+    for true {
+      for self.looked < self.oldest.len() {
+        num id = self.oldest.get(self.looked);
+        self.looked += 1;
+        if self.may_go(id, frame) {
+          ret id;
+        }
+      }
+      self.oldest.clear();
+      self.looked = 0;
+      num i = 0;
+      for i < self.pages.len() {
+        if self.may_go(i, frame) {
+          self.oldest.push(i);
+        }
+        i += 1;
+      }
+      if self.oldest.len() == 0 {
+        ret -1;
+      }
+      PageState* all = self.pages.data;
+      self.oldest.sort_by(fun(num a, num b) num {
+        ret all[a].last_used != all[b].last_used ? all[a].last_used - all[b].last_used : a - b;
+      });
+    }
+    ret -1;
   }
 
   // Whether `cost` more would leave a quarter of the budget free.
@@ -213,6 +247,8 @@ impl Residency {
       f32 mb = all[b].missing;
       ret ma > mb ? -1 : (ma < mb ? 1 : a - b);
     });
+    // Whether nothing more can make room this frame.
+    flag full = false;
     for id : due {
       if loads.len() >= max_loads {
         break;
@@ -225,8 +261,9 @@ impl Residency {
         break;
       }
       for self.used + cost > self.budget {
-        num v = self.victim(frame);
+        num v = full ? -1 : self.victim(frame);
         if v < 0 {
+          full = true;
           room = false;
           break;
         }
@@ -237,6 +274,22 @@ impl Residency {
         self.load(id);
         loads.push(id);
       }
+    }
+  }
+
+  // Drops up to `count` of the pages unused longest, whatever the budget
+  // has left, for when there's no room in one piece; appends them to
+  // `evictions`.
+  pub make_way(num frame, num count, Vec<num>* evictions) {
+    num gone = 0;
+    for gone < count {
+      gone += 1;
+      num v = self.victim(frame);
+      if v < 0 {
+        ret;
+      }
+      self.unload(v);
+      evictions.push(v);
     }
   }
 
@@ -253,6 +306,7 @@ impl Residency {
     for p : self.pages {
       p.parents.free();
     }
+    self.oldest.free();
     self.pages.free();
   }
 }
@@ -347,6 +401,33 @@ test "the budget evicts the page unused longest, children before parents" {
   assert gone.len() == 1 && gone.get(0) == 2, "expected the child evicted, not its parent";
   assert loads.len() == 1 && loads.get(0) == 3, "expected the wanted page loaded";
   assert r.is_loaded(1) && !r.is_loaded(2), "expected the parent kept";
+}
+
+test "with nowhere to put a page, those unused longest go though the budget has room" {
+  Residency r = residency_new(1000);
+  defer r.free();
+  chain(&r);
+  Vec<num> loads;
+  loads.init(4);
+  defer loads.free();
+  Vec<num> gone;
+  gone.init(4);
+  defer gone.free();
+  num frame = 1;
+  for frame < 4 {
+    r.wanted(1, frame);
+    r.wanted(2, frame);
+    loads.clear();
+    r.plan(frame, 8, &loads, &gone);
+    arrive_all(&r, &loads);
+    frame += 1;
+  }
+  assert r.used == 30 && gone.len() == 0, "expected all three loaded with room to spare";
+  r.used_at(2, 19);
+  r.make_way(20, 8, &gone);
+  assert gone.len() == 0, "expected a page in use kept, and the one it needs";
+  r.make_way(30, 8, &gone);
+  assert gone.len() == 2 && gone.get(0) == 2 && gone.get(1) == 1, "expected the child gone, then its parent, but never the root";
 }
 
 test "nothing used lately is evicted, so a full budget waits instead" {

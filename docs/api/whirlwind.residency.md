@@ -54,6 +54,11 @@ pub compound Residency {
   // first, while more than a quarter of the budget would stay free: so
   // what comes into view is mostly there already.
   flag fills;
+  // The pages that may make room at frame `gathered`, unused longest first,
+  // and how many of them have been looked at.
+  Vec<num> oldest;
+  num looked;
+  num gathered;
 }
 ```
 
@@ -128,6 +133,16 @@ are loaded, at most `max_loads` of them, parents before children and
 those missing most before the rest,
 pages unused the longest evicted to keep within the budget. Appends
 what to load to `loads` and what to drop to `evictions`.
+
+### Residency.make_way
+
+```fun
+pub make_way(num frame, num count, Vec<num>* evictions)
+```
+
+Drops up to `count` of the pages unused longest, whatever the budget
+has left, for when there's no room in one piece; appends them to
+`evictions`.
 
 ### Residency.undo_load
 

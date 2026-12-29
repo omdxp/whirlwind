@@ -63,7 +63,7 @@ pub const num MAX_VIRTUAL_CORNERS = 1 << 24;
 ## MAX_VIRTUAL_VERTICES
 
 ```fun
-pub const num MAX_VIRTUAL_VERTICES = 1 << 22;
+pub const num MAX_VIRTUAL_VERTICES = 1 << 23;
 ```
 
 ## MAX_PICKED
@@ -240,6 +240,8 @@ pub compound GpuVirtualGeometry {
   Ranges page_slots;
   Vec<PageData> pages;
   Residency residency;
+  // Whether a page read had no run of free room long enough this frame.
+  flag cramped;
   num frame;
   // Each frame slot's staging buffer, and this frame's copies out of it
   // into the corners, the vertices and the page table.
