@@ -934,6 +934,12 @@ test "a camera goes into the river once and comes out of it once" {
 const num SETTLES = 48;
 // The line under the title.
 const str LINE = "AN ENGINE WRITTEN IN FUN";
+// How deep in winter season `s` is, 0 to 1: all of it with snow lying down
+// to the valley's floor and well under.
+fun winter_in(Season* s) f32 {
+  ret clamp((0 - s.snow_line) / 200, 0, 1);
+}
+
 // How long the shutter's open for each picture of the trailer, seconds.
 const f32 SHUTTER = 1.0 / 120;
 
@@ -2124,6 +2130,10 @@ pub fun run_valley(ValleyOptions o) ValleyStats {
   f32* raining = malloc(sizeof(f32));
   defer free(raining);
   *raining = o.rain;
+  // How deep in winter it is, 0 to 1, for few birds to sing in.
+  f32* wintry = malloc(sizeof(f32));
+  defer free(wintry);
+  *wintry = winter_in(&o.season);
   // The last hour struck and strokes yet to come, seconds to the next.
   num* struck = malloc(2 * sizeof(num));
   defer free(struck);
@@ -2251,7 +2261,7 @@ pub fun run_valley(ValleyOptions o) ValleyStats {
     trout.step(dt, vec3(0, 0, TROUT_CURRENT), RIVER_LEVEL, river_floor);
     num fl = 0;
     for fl < flocks.len() {
-      flocks.get_ptr(fl).step(dt);
+      flocks.get_ptr(fl).step(dt, *heard_at);
       fl += 1;
     }
     swimming.end();
@@ -2280,7 +2290,7 @@ pub fun run_valley(ValleyOptions o) ValleyStats {
         ((*chance / 13) % 100) as f32 * 0.05;
     }
     f32 dark = clamp((abs(lit[0] - 13) - 6.5) * 0.8, 0, 1);
-    singers.step(au, dt, *heard_at, max(dark, clamp(*raining * 1.6, 0, 1)));
+    singers.step(au, dt, *heard_at, max(max(dark, *wintry), clamp(*raining * 1.6, 0, 1)));
     // Wind is heard up where nothing breaks it, rushing past in the
     // clouds; down in the streets, only now and then a light breeze.
     f32 up_there = clamp((heard_at.y() - 20) / 500, 0, 1);
@@ -2450,6 +2460,7 @@ pub fun run_valley(ValleyOptions o) ValleyStats {
         lens.speed = p.speed;
         falling = max(p.rain, o.rain);
         now = p.season;
+        *wintry = winter_in(&now);
         *raining = falling;
         wet = max(p.wet, max(o.wet, o.rain));
         f32 hour = p.hour >= 24 ? p.hour - 24 : p.hour;

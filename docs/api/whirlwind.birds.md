@@ -36,10 +36,11 @@ pub compound Flock {
 ### Flock.step
 
 ```fun
-pub step(f32 dt)
+pub step(f32 dt, Vec3 watched)
 ```
 
-Flies the flock `dt` seconds on.
+Flies the flock `dt` seconds on, clear of what watches it from
+`watched`.
 
 ### Flock.draw
 
@@ -78,7 +79,8 @@ A flock of `count` birds over `home`, wheeling `reach` metres round it
 pub fun bird_body() MeshData
 ```
 
-A bird's body, a small streamlined shape along +z.
+A bird's body along +z, as a crow's is: a strong beak, the head, a deep
+breast drawn out to the tail, and the tail's fan.
 
 ## bird_wing
 
@@ -86,4 +88,5 @@ A bird's body, a small streamlined shape along +z.
 pub fun bird_wing() MeshData
 ```
 
-One wing, out along +x from the body, swept back to its tip.
+One wing, out along +x from the body: arched, broad to its wrist, and
+parted into feathers at its tip.

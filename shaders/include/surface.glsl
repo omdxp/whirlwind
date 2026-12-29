@@ -324,7 +324,11 @@ float under_sky(vec3 world, vec3 face, vec2 pixel) {
   vec3 way = normalize(vec3(cos(turn) * lean, 1.0, sin(turn) * lean));
   // Leaves and needles let it by, some of it now and all of it in the end.
   rayQueryEXT q;
-  rayQueryInitializeEXT(q, scene, gl_RayFlagsTerminateOnFirstHitEXT | gl_RayFlagsCullNoOpaqueEXT, 0xFF, off_surface(world, face), 0.02, way, 60.0);
+  // Seen from afar it may be drawn a little under the full detail traced:
+  // the ray leaves from over that, or ground would shelter itself.
+  float away = length(world - frame.eye.xyz);
+  vec3 from = off_surface(world, face) + vec3(0.0, min(0.007 * away, 2.0), 0.0);
+  rayQueryInitializeEXT(q, scene, gl_RayFlagsTerminateOnFirstHitEXT | gl_RayFlagsCullNoOpaqueEXT, 0xFF, from, 0.02, way, 60.0);
   while (rayQueryProceedEXT(q)) {
   }
   return rayQueryGetIntersectionTypeEXT(q, true) == gl_RayQueryCommittedIntersectionNoneEXT ? 1.0 : 0.0;
@@ -406,6 +410,8 @@ vec4 shade_surface(Surface s) {
     bool laid = look_is(kind, LOOK_WORN) && (int(0.5 - s.params.x) & 4) != 0;
     if (ground && geometric.y > 0.8) {
       vec4 leaves = litter(s.world.xz, away, laid ? 0.9 * clamp(s.uv.y, 0.0, 1.0) : 0.0);
+      // Wheels and feet sweep them to the edges.
+      leaves.a *= laid ? mix(0.16, 1.0, clamp(s.uv.y, 0.0, 1.0)) : 1.0;
       leaves.a *= smoothstep(0.8, 0.95, geometric.y) * step(frame.weather.w + 0.15, s.world.y);
       base.rgb = mix(base.rgb, leaves.rgb, leaves.a);
       rough = mix(rough, 0.8, leaves.a);
