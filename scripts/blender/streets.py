@@ -293,6 +293,9 @@ def lay(town, b, mats, bounds):
         return tops[key]
 
     def lay_poly(poly, lift, mat, uv):
+        # A cut passing right through a corner leaves it there twice, and a
+        # face with a corner twice isn't drawn.
+        poly = [p for i, p in enumerate(poly) if math.dist(p, poly[i - 1]) > 1e-3]
         if len(poly) < 3:
             return
         area = sum(poly[i][0] * poly[(i + 1) % len(poly)][1] - poly[(i + 1) % len(poly)][0] * poly[i][1]
@@ -361,7 +364,7 @@ def lay(town, b, mats, bounds):
                 lay_poly(setts, 0.02, "cobbles", used)
             else:
                 lay_poly(road, 0.02, s.road if s is not None else "asphalt", used)
-            if len(rest) < 3 or (s is not None and s.pave == 0 and f[3] == "street"):
+            if len(rest) < 3:
                 continue
             if kerb is not None:
                 stand(kerb, 0.0, KERB, "kerb")
@@ -374,14 +377,15 @@ def lay(town, b, mats, bounds):
                     lay_poly(on, KERB, mat, used)
             if len(paving) < 3 or s is None:
                 continue
+            # A road with no paving of its own is met by its neighbours'.
             kinds = town.zones(centre)["paving"]
-            beside = sorted(kinds, key=kinds.get)[:2]
+            beside = [k for k in sorted(kinds, key=kinds.get) if k in mats][:2]
             if kinds[beside[1]] < kinds[beside[0]] + 3.0:
                 first, second, _ = split(paving, [town.zones(p)["paving"][beside[0]] - town.zones(p)["paving"][beside[1]] for p in paving])
                 lay_poly(first, KERB, beside[0], used)
                 lay_poly(second, KERB, beside[1], used)
             else:
-                lay_poly(paving, KERB, s.paving, used)
+                lay_poly(paving, KERB, beside[0], used)
 
 
 def strip(b, curve, s0, s1, side, half, lift, mat, scale=1.0):

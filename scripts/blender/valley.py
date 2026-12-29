@@ -112,7 +112,9 @@ def cut(poly, field):
             m = (p[0] + (q[0] - p[0]) * t, p[1] + (q[1] - p[1]) * t)
             above.append(m)
             below.append(m)
-    return above, below
+    # A cut right through a corner leaves it there twice, and a face with a
+    # corner twice isn't drawn.
+    return [[p for i, p in enumerate(part) if math.dist(p[:2], part[i - 1][:2]) > 1e-4] for part in (above, below)]
 
 
 def by_the_river(x, y):
@@ -180,6 +182,14 @@ def build_land(m, out_dir):
 
     def unpaved(px, py):
         return town.paved((px, py)) if town.near(px, py) else 1.0
+
+    def tucked(px, py):
+        """The same, but running in under raised paving: the land's cut in
+        far longer pieces than the paving's edge curves in, and would
+        leave gaps inside its bends."""
+        _, off, near, what = town.fields((px, py))
+        raised = what != "street" or near[1] is None or near[1].pave > 0
+        return off + (1.35 if raised else 0.3)
 
     # Heights: the land's own at the corners, and between them, where it's
     # fine, its own too with the lumps and hollows of a worn bank, meeting
@@ -250,7 +260,7 @@ def build_land(m, out_dir):
             if town.near(x + step / 2, y + step / 2):
                 # What the town paves is its own ground.
                 square = [(x, y), (x + step, y), (x + step, y + step), (x, y + step)]
-                left = cut(square, unpaved)[0]
+                left = cut(square, tucked)[0]
                 if len(left) < 3:
                     continue
                 if left != square:
@@ -258,7 +268,8 @@ def build_land(m, out_dir):
                         fx, fy = (px - x) / step, (py - y) / step
                         return ((coarse(i, j) * (1 - fx) + coarse(i + 1, j) * fx) * (1 - fy) +
                                 (coarse(i, j + 1) * (1 - fx) + coarse(i + 1, j + 1) * fx) * fy)
-                    face([b.add([(px, py, on(px, py))]) for px, py in left])
+                    # Lower where it runs in under, so it can't come through.
+                    face([b.add([(px, py, on(px, py) - (0.0 if (px, py) in square else 0.08))]) for px, py in left])
                     continue
             if not is_fine(i, j):
                 # A plain square, but with its edges cut wherever a fine one
