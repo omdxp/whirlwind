@@ -284,6 +284,23 @@ def build_land(m, out_dir):
             for q in range(FINE):
                 for p in range(FINE):
                     face([spot(k + p, l + q), spot(k + p + 1, l + q), spot(k + p + 1, l + q + 1), spot(k + p, l + q + 1)])
+
+    # Round its edge it runs on out and down into the wider land's own
+    # surface, which is cut coarser and would leave a slit between them.
+    APRON = 5.0
+    hem = {}
+
+    def edge(i, j):
+        if 0 <= i <= nx and 0 <= j <= ny:
+            return spot(i * FINE, j * FINE)
+        if (i, j) not in hem:
+            x = x0 + min(max(i, 0), nx) * step + (APRON if i > nx else -APRON if i < 0 else 0.0)
+            y = y0 + min(max(j, 0), ny) * step + (APRON if j > ny else -APRON if j < 0 else 0.0)
+            hem[(i, j)] = b.add([(x, y, land_height(x, y) - 0.8)])
+        return hem[(i, j)]
+    for j in range(-1, ny + 1):
+        for i in range(-1, nx + 1) if j in (-1, ny) else (-1, nx):
+            face([edge(i, j), edge(i + 1, j), edge(i + 1, j + 1), edge(i, j + 1)])
     ob = b.build("land")
     # Lit by the slope of the ground round each point, not of its own piece.
     normals = []
@@ -294,7 +311,7 @@ def build_land(m, out_dir):
             e = step / FINE
             normals.append(Vector((worn(x - e, y) - worn(x + e, y), worn(x, y - e) - worn(x, y + e), 2 * e)).normalized())
             continue
-        fx, fy = (x - x0) / step - i, (y - y0) / step - j
+        fx, fy = min(max((x - x0) / step - i, 0.0), 1.0), min(max((y - y0) / step - j, 0.0), 1.0)
         n = Vector((0, 0, 0))
         for di, dj, k in ((0, 0, (1 - fx) * (1 - fy)), (1, 0, fx * (1 - fy)), (0, 1, (1 - fx) * fy), (1, 1, fx * fy)):
             gi, gj = i + di, j + dj
