@@ -12,9 +12,15 @@ KINDS = {
     "hair": (0.5, True, "hair"),
     "skin": (None, False, "skin"),
     "leaf": (0.4, True, "leaf"),
+    "broad": (0.4, True, "leaf"),
     "blade": (None, False, "leaf"),
     "window": (None, False, "window"),
 }
+
+
+# What kind of leaf each is, as `LEAF_BROAD` and `LEAF_BLADE` in model.fn
+# have it.
+LEAVES = {"broad": 1, "blade": 2}
 
 
 def patch(path, rules, default="opaque", ground=None, crags=None, worn=None):
@@ -44,6 +50,8 @@ def patch(path, rules, default="opaque", ground=None, crags=None, worn=None):
             m["alphaCutoff"] = cutoff
         if look is not None:
             m.setdefault("extras", {})["look"] = look
+            if kind in LEAVES:
+                m["extras"]["look_params"] = [LEAVES[kind], 0, 0, 0]
         if m.get("name") in (ground or {}):
             m["extras"] = {"look": "ground", "over": ground[m["name"]]}
         if m.get("name") in (crags or {}):

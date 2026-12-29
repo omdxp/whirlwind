@@ -186,6 +186,11 @@ def tube(builder, b, sides, bark, bark_scale):
                           (u1, vs[i + 1] * bark_scale), (u0, vs[i + 1] * bark_scale)], bark)
 
 
+# How many kinds of leaf the shaders tell apart, as `LEAF_KINDS` in
+# season.glsl has it.
+LEAF_KINDS = 16
+
+
 def leaf_card(builder, at, along, out, size, cell, leaf_mat, rng, fold=0.25, aspect=0.6):
     """A leaf card from `at` pointing along `along`, its face toward
     `out`, folded along its midrib, showing atlas cell `cell` (u0, v0, u1,
@@ -199,6 +204,11 @@ def leaf_card(builder, at, along, out, size, cell, leaf_mat, rng, fold=0.25, asp
     pts = [base, at + along * size * 0.3 - side * w + lift, at + along * size * 0.75 - side * w * 0.8 + lift,
            tip, at + along * size * 0.75 + side * w * 0.8 + lift, at + along * size * 0.3 + side * w + lift]
     u0, v0, u1, v1 = cell
+    # The whole part of its u, which repeats, tells it from other leaves:
+    # each turns and falls in its own time.
+    # By where it grows, so a tree's lighter models agree on it.
+    own = int(abs(at.x * 7919.3 + at.y * 5171.9 + at.z * 3301.7) * 10) % LEAF_KINDS
+    u0, u1 = u0 + own, u1 + own
     um = (u0 + u1) / 2
     uvs = [(um, v0), (u0, v0 + (v1 - v0) * 0.3), (u0, v0 + (v1 - v0) * 0.75), (um, v1),
            (u1, v0 + (v1 - v0) * 0.75), (u1, v0 + (v1 - v0) * 0.3)]
@@ -377,7 +387,7 @@ def broadleaf(seed, height, out_path, spec=BROADLEAF, trunk=0.62, keep=1, bark_n
                         leaf_card(b, p, d, out, size * math.sqrt(keep) * (1.0 if keep == 1 else 1.12), cell, leaf, rng)
                         leaves += 1
     ob = b.build("broadleaf")
-    common.export(out_path, [("leaf", "leaf")], [ob])
+    common.export(out_path, [("leaf", "broad")], [ob])
     print("TREE", os.path.basename(out_path), len(branches), "branches", leaves, "leaves")
 
 
