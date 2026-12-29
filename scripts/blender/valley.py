@@ -774,8 +774,11 @@ def scatter(layout, rng):
     """The forest past the river, and what grows along the banks and in the
     meadow between town and river."""
     def put(path, x, y, yaw=None, scale=1.0, sink=0.0):
-        layout["props"].append((path, engine((x, y, land_height(x, y) - sink)),
-                                rng.uniform(0, 360) if yaw is None else yaw, scale))
+        yaw = rng.uniform(0, 360) if yaw is None else yaw
+        # Only what belongs by the river stands in it, wherever it winds.
+        if not path.startswith("assets/models/valley/riverside/") and worn(x, y) < WATER + 0.8:
+            return
+        layout["props"].append((path, engine((x, y, land_height(x, y) - sink)), yaw, scale))
 
     def ph(name):
         if name not in fetched:
