@@ -12,7 +12,7 @@ Clusters are kept in order of their parents' errors, least first: a
 copy seen from far enough that parents up to some error are fine
 enough draws none of those, and they all come first.
 
-Saved to a `.wwv` file, a cooked virtual mesh: "WWV4" and how long the
+Saved to a `.wwv` file, a cooked virtual mesh: "WWV5" and how long the
 header is, then the header (the clusters and the page table), then the
 pages one after another. Opened, only the header is read; each page is
 read from the file when it's wanted.

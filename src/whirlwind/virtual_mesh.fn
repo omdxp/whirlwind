@@ -407,6 +407,7 @@ impl Builder {
     ClusterSet* set = &self.out.set;
     self.tris.clear();
     f32 child_error = 0;
+    f32 child_off = 0;
     // One above the highest child, carried clusters being from lower down.
     num level = 0;
     Cluster* first_child = set.clusters.get_ptr(self.members.get(from));
@@ -423,6 +424,7 @@ impl Builder {
         t += 1;
       }
       child_error = max(child_error, c.error);
+      child_off = max(child_off, c.off);
       level = max(level, c.level + 1);
       sphere_around(center, radius, c.error_center, c.error_radius, &center, &radius);
       at += 1;
@@ -453,6 +455,7 @@ impl Builder {
     for i < set.clusters.len() {
       Cluster* c = set.clusters.get_ptr(i);
       c.error = error;
+      c.off = child_off + err;
       c.error_center = center;
       c.error_radius = radius;
       c.level = level;
@@ -738,6 +741,7 @@ test "every page's clusters come from one group, made into its parents' clusters
     for d : vm.set.clusters {
       if d.page == c.child_page {
         assert d.parent_error == c.error, "expected the child page made into this cluster";
+        assert c.off >= d.off && c.off >= c.error, "expected it at least as far off as its children, and as its error";
       }
     }
   }

@@ -129,7 +129,7 @@ void main() {
   s.look = inst.look;
   s.pixel = gl_FragCoord.xy;
 #ifdef RAY_QUERY
-  drawn_off = clusters[pick.y].errors.x * max(length(inst.model[0].xyz), max(length(inst.model[1].xyz), length(inst.model[2].xyz)));
+  drawn_off = clusters[pick.y].errors.z * max(length(inst.model[0].xyz), max(length(inst.model[1].xyz), length(inst.model[2].xyz)));
 #endif
   frag = shade_surface(s);
   gl_FragDepth = uintBitsToFloat(word.y);

@@ -61,6 +61,9 @@ pub compound Cluster {
   f32 parent_radius;
   // How many times simplified: 0 at full detail.
   num level;
+  // The most its surface may be from the full-detail mesh: `error` is the
+  // largest any one level moved it, this what all of them may add up to.
+  f32 off;
   // The page it's loaded in, and the page of the clusters it was made
   // from, -1 when it's at full detail; see `virtual_mesh`.
   num page;
