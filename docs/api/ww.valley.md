@@ -57,6 +57,8 @@ pub compound ValleyOptions {
   // Which of the trailer's scores plays, by what's after `score_` in its
   // file's name; the band's when "".
   str score;
+  // The season where the camera's held or flown by hand.
+  Season season;
   // The places to see it from, each for `frames` frames, the last of them
   // saved beside `shot` under the stop's number; none for one run as the
   // rest says.
@@ -69,6 +71,14 @@ when 0; `shot` saves the last frame; `uncapped` turns vsync off;
 `profile` prints each render pass's time on the GPU; the sun where it
 stands at `hour` on midsummer's day; and, when `framed`, the camera at
 `eye` looking at `at` rather than flying the valley.
+
+## season_named
+
+```fun
+pub fun season_named(str name) Season
+```
+
+The season called `name`, at its height; summer for any other.
 
 ## valley_stops
 

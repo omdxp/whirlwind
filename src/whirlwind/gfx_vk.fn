@@ -767,8 +767,26 @@ impl VkGfx {
           // lens exposes the frame.
           f32 frame_dt = self.last_frame > 0.1 ? 0.1 : self.last_frame;
           CameraLens camera = self.world.camera_lens(frame_dt);
+          flag after = false;
           if camera.blurs() {
+            num drawn = shown;
             shown = self.record_camera(shown, depth, camera, shown_w, shown_h);
+            // What falls goes over that, smeared by itself already, where
+            // it's as large as the depth that hides it.
+            after = shown != drawn && shown_w == render_w && shown_h == render_h &&
+              self.world.falling();
+          }
+          self.world.falls_after(after);
+          if after {
+            let draw_falling = fun() {
+              me.world.record_falling();
+            };
+            num falling_pass = self.graph.pass("falling", draw_falling);
+            self.lit_by_sun(falling_pass, shadow, kept, scene_structure, false);
+            self.graph.draws_from(falling_pass, counts);
+            self.graph.draws_from(falling_pass, lists);
+            self.graph.writes(falling_pass, shown, false, 0, 0, 0, 0);
+            self.graph.writes_depth(falling_pass, depth, false);
           }
           num flare = self.record_flare(shown, depth, shown_w, shown_h);
           self.record_lens(shown, shown_w, shown_h, scene, camera, flare);

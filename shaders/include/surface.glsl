@@ -24,6 +24,7 @@
 #define SUN_SHADOW_SURFACES
 #include "sun_shadow.glsl"
 #include "weather.glsl"
+#include "season.glsl"
 #include "water_flow.glsl"
 #ifdef RAY_QUERY
 #include "reflections.glsl"
@@ -311,6 +312,27 @@ vec3 probed_reflection(vec3 world, vec3 reflected, float rough, float nv) {
   return env;
 }
 
+// Whether what falls from the sky reaches `world`, on a surface facing
+// `face`, 0 or 1 this frame: a ray up, within what wind drives snow and
+// rain aslant, a different one each frame and pixel. Always where no rays
+// are traced.
+float under_sky(vec3 world, vec3 face, vec2 pixel) {
+#ifdef RAY_QUERY
+  vec2 u = pixel_noise(pixel, frame.trace.y, 1);
+  float turn = 6.2831853 * u.x;
+  float lean = 0.42 * sqrt(u.y);
+  vec3 way = normalize(vec3(cos(turn) * lean, 1.0, sin(turn) * lean));
+  // Leaves and needles let it by, some of it now and all of it in the end.
+  rayQueryEXT q;
+  rayQueryInitializeEXT(q, scene, gl_RayFlagsTerminateOnFirstHitEXT | gl_RayFlagsCullNoOpaqueEXT, 0xFF, off_surface(world, face), 0.02, way, 60.0);
+  while (rayQueryProceedEXT(q)) {
+  }
+  return rayQueryGetIntersectionTypeEXT(q, true) == gl_RayQueryCommittedIntersectionNoneEXT ? 1.0 : 0.0;
+#else
+  return 1.0;
+#endif
+}
+
 // The light leaving `s` toward the eye, fogged, with its base color's
 // alpha.
 vec4 shade_surface(Surface s) {
@@ -330,14 +352,19 @@ vec4 shade_surface(Surface s) {
     n = mapped_normal(s, n);
   }
   float kind = s.emissive.w;
+  if (look_is(kind, LOOK_LEAF)) {
+    base.rgb = leaf_season(base.rgb, s.look, s.uv, s.world);
+  }
 #ifdef LAYERED
   if (look_is(kind, LOOK_GROUND)) {
     ground_surface(s, geometric, base.rgb, n, rough);
+    base.rgb = green_season(base.rgb, s.world);
     base.a = 1.0;
     metallic = 0.0;
   }
   if (look_is(kind, LOOK_CRAG)) {
     crag_surface(s, geometric, base.rgb, n);
+    base.rgb = green_season(base.rgb, s.world);
   }
   if (look_is(kind, LOOK_WORN)) {
     worn_surface(s, geometric, base.rgb, n, rough);
@@ -360,11 +387,57 @@ vec4 shade_surface(Surface s) {
   }
   // Rain wets what isn't water already, as the sea and rivers are.
   if (!look_is(kind, LOOK_SEA) && !look_is(kind, LOOK_WATER)) {
-    vec3 wetted = base.rgb;
     // Bark drinks it in: no puddle stands on a bough.
     bool bark = look_is(kind, LOOK_PLAIN) && s.look.w > 0.0;
-    wet_surface(s.world, geometric, n, wetted, rough, metallic, bark ? 0.3 : rain_film(kind));
+    bool ground = look_is(kind, LOOK_GROUND) || look_is(kind, LOOK_WORN);
+    float away = length(s.world - frame.eye.xyz);
+    // Leaves, whichever side is seen, hold what falls on them.
+    bool leafy = look_is(kind, LOOK_LEAF);
+    bool fallen = leafy && leaf_fallen(s.look, s.uv);
+    float up = fallen ? 0.06 + 0.52 * abs(geometric.y) : (leafy ? 0.27 + 0.66 * abs(geometric.y) : geometric.y);
+    // Driven snow sticks to the side of a trunk the wind's on.
+    if (bark) {
+      up += 0.55 * max(-dot(geometric.xz, normalize(frame.wind.xy + vec2(1e-4))), 0.0) * weather_noise(vec2(s.world.x + s.world.z, s.world.y) * 1.3);
+    }
+    // Nothing falls on what's under a roof or a bridge.
+    float open = !leafy && up > 0.4 && (frame.weather.y > 0.0 || snow_lies(s.world) > 0.0) ? under_sky(s.world, face, s.pixel) : 1.0;
+    // Ground laid over the world holds how much has gathered on it in its
+    // second coordinate, at the edges of roads.
+    bool laid = look_is(kind, LOOK_WORN) && (int(0.5 - s.params.x) & 4) != 0;
+    if (ground && geometric.y > 0.8) {
+      vec4 leaves = litter(s.world.xz, away, laid ? 0.9 * clamp(s.uv.y, 0.0, 1.0) : 0.0);
+      leaves.a *= smoothstep(0.8, 0.95, geometric.y) * step(frame.weather.w + 0.15, s.world.y);
+      base.rgb = mix(base.rgb, leaves.rgb, leaves.a);
+      rough = mix(rough, 0.8, leaves.a);
+      if (look_is(kind, LOOK_GROUND)) {
+        base.rgb = flowers(base.rgb, s.world.xz, away);
+      }
+    }
+    vec3 wetted = base.rgb;
+    wet_surface(s.world, geometric, n, wetted, rough, metallic, (bark ? 0.3 : rain_film(kind)) * mix(0.45, 1.0, open));
     base.rgb = wetted;
+    // Wheels and feet leave little of it on roads and paving, but at their
+    // edges; it slides off glass, and nobody stands still long enough.
+    float clings = fallen ? 0.6 : 1.0;
+    if (look_is(kind, LOOK_WORN) && !laid && geometric.y < 0.5 && (int(0.5 - s.params.x) & 1) != 0) {
+      // It drifts up against the foot of a wall.
+      float over_ground = (1.0 - s.uv.y) * 2.0;
+      float along = dot(s.world, normalize(vec3(-geometric.z, 0.0, geometric.x) + vec3(1e-5)));
+      float drifted = 0.04 + 0.34 * weather_noise(vec2(along * 0.7, 3.0)) * weather_noise(vec2(along * 2.3, 9.0));
+      up = max(up, smoothstep(drifted + 0.02, drifted - 0.03, over_ground));
+    }
+    if (laid) {
+      bool paved = (int(0.5 - s.params.x) & 8) != 0;
+      float trodden = weather_noise(s.world.xz * 0.9 + 77.0) * 0.6 + weather_noise(s.world.xz * 4.3) * 0.4;
+      clings = mix(paved ? 0.62 : 0.34, 1.0, clamp(s.uv.y * 1.1, 0.0, 1.0)) * (0.7 + 0.5 * trodden);
+    } else if (look_is(kind, LOOK_CLOTH)) {
+      clings = 0.3;
+    } else if (look_is(kind, LOOK_SKIN) || look_is(kind, LOOK_HAIR) || look_is(kind, LOOK_EYE) || look_is(kind, LOOK_WINDOW)) {
+      clings = 0.0;
+    }
+    if (step(frame.weather.w + 0.05, s.world.y) > 0.0) {
+      snow_surface(s.world, geometric, up, open, clings, n, base.rgb, rough, metallic);
+    }
   }
   // Seen from the camera, or from the probe a capture is of.
   vec3 seen_from = frame.light_info.y != 0u ? frame.gi_params.yzw : frame.eye.xyz;

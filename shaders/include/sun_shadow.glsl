@@ -67,6 +67,8 @@ vec3 off_surface(vec3 p, vec3 n) {
 #ifdef SUN_SHADOW_SURFACES
 
 #include "traced_bindings.glsl"
+#include "weather.glsl"
+#include "season.glsl"
 
 // Whether the triangle a ray query is weighing, of a copy whose material
 // alpha cuts, is there where the ray meets it: its base colour texture's
@@ -83,6 +85,10 @@ bool traced_alpha_holds(rayQueryEXT q) {
   vec2 bary = rayQueryGetIntersectionBarycentricsEXT(q, false);
   vec2 uv = ta * (1.0 - bary.x - bary.y) + tb * bary.x + tc * bary.y;
   uint slot = min(uint(hit.material.x), TRACED_TEXTURES - 1u);
+  // A leaf that's down leaves its twig.
+  if (abs(hit.material.w - 10.0) < 0.5 && leaf_fallen(hit.look, uv)) {
+    return twig_there(uv, 0.0) > 0.5;
+  }
   return textureLod(ray_textures[nonuniformEXT(slot)], uv, 0.0).a >= mod(hit.glow.w, 2.0);
 }
 

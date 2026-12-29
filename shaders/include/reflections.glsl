@@ -119,6 +119,9 @@ vec3 hit_light(TracedSurface hit, vec3 p, vec3 nrm, vec3 dir, float dist, vec2 u
     metallic = clamp(hit.color.a * ray_texture(first, 1u, uv, dist, texels).b, 0.0, 1.0);
     glow = hit.emissive.rgb * ray_texture(first, 3u, uv, dist, texels).rgb;
   }
+  if (abs(hit.material.w - 1.0) > 0.5 && abs(hit.material.w - 2.0) > 0.5) {
+    color = season_met(color, p, nrm, hit.material.w, hit.look, uv);
+  }
   vec3 diffuse = color * (1.0 - metallic);
   vec3 sun = toward_sun();
   float nl = max(dot(nrm, sun), 0.0);

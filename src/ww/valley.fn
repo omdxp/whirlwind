@@ -102,10 +102,33 @@ pub compound ValleyOptions {
   // Which of the trailer's scores plays, by what's after `score_` in its
   // file's name; the band's when "".
   str score;
+  // The season where the camera's held or flown by hand.
+  Season season;
   // The places to see it from, each for `frames` frames, the last of them
   // saved beside `shot` under the stop's number; none for one run as the
   // rest says.
   Vec<ValleyStop> stops;
+}
+
+// The season called `name`, at its height; summer for any other.
+pub fun season_named(str name) Season {
+  Season s = season_summer();
+  if equals(name, "autumn") {
+    s.snow_line = 1000;
+    s.turned = 1;
+    s.bare = 0.25;
+    s.litter = 0.8;
+    s.shedding = 0.8;
+  } elif equals(name, "winter") {
+    s.snow_line = 0 - 700;
+    s.bare = 1;
+    s.snowing = 0.9;
+  } elif equals(name, "spring") {
+    s.snow_line = 520;
+    s.bloom = 1;
+    s.petals = 0.8;
+  }
+  ret s;
 }
 
 // The stops `moments`, or `eyes` and `ats` with `hours`, give: each a list
@@ -171,7 +194,8 @@ pub fun valley_options() ValleyOptions {
     haze = HAZE,
     wet = 0,
     moment = 0,
-    score = ""
+    score = "",
+    season = season_summer()
   };
 }
 
@@ -2002,6 +2026,7 @@ pub fun run_valley(ValleyOptions o) ValleyStats {
   r.atmosphere(true, vec3(0.2, 0.19, 0.16));
   r.clouds(o.clouds, vec3(2, 0, 1));
   f32 falling = o.rain;
+  Season now = o.season;
   f32 wet = max(o.wet, o.rain);
   r.fog(o.haze, HAZE_FALLOFF);
   r.grade(graded(0));
@@ -2424,6 +2449,7 @@ pub fun run_valley(ValleyOptions o) ValleyStats {
         }
         lens.speed = p.speed;
         falling = max(p.rain, o.rain);
+        now = p.season;
         *raining = falling;
         wet = max(p.wet, max(o.wet, o.rain));
         f32 hour = p.hour >= 24 ? p.hour - 24 : p.hour;
@@ -2548,6 +2574,7 @@ pub fun run_valley(ValleyOptions o) ValleyStats {
       k += 1;
     }
     r.rain(falling, wet, *clock);
+    r.season(now);
     f32 blows = WIND_FAIR + (WIND_STORM - WIND_FAIR) * falling;
     r.wind(blows * 0.8, blows * 0.6, *clock);
     if has_river {
@@ -2565,7 +2592,7 @@ pub fun run_valley(ValleyOptions o) ValleyStats {
       }
       w.draw(looks.data, r);
       num coat = coat_at.get(w.look);
-      if falling > PUTS_UP && coat >= 0 {
+      if max(falling, now.snowing) > PUTS_UP && coat >= 0 {
         w.draw_worn(ids.get(which.get(coat)), r);
       }
       if w.lifted > 0 && umbrella_of.get(whose) >= 0 {

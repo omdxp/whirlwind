@@ -309,6 +309,70 @@ pub const num EXPOSURE_COMP_SPV_WORDS = len(EXPOSURE_COMP_SPV_BYTES) / 4;
 
 How many words EXPOSURE_COMP_SPV holds.
 
+## FALL_FRAG_SPV
+
+```fun
+pub const u32* FALL_FRAG_SPV = FALL_FRAG_SPV_BYTES as u32*;
+```
+
+fall.frag for Vulkan, as SPIR-V words.
+
+## FALL_FRAG_SPV_WORDS
+
+```fun
+pub const num FALL_FRAG_SPV_WORDS = len(FALL_FRAG_SPV_BYTES) / 4;
+```
+
+How many words FALL_FRAG_SPV holds.
+
+## FALL_FRAG_RQ_SPV
+
+```fun
+pub const u32* FALL_FRAG_RQ_SPV = FALL_FRAG_RQ_SPV_BYTES as u32*;
+```
+
+fall.frag for Vulkan with ray queries, as SPIR-V words.
+
+## FALL_FRAG_RQ_SPV_WORDS
+
+```fun
+pub const num FALL_FRAG_RQ_SPV_WORDS = len(FALL_FRAG_RQ_SPV_BYTES) / 4;
+```
+
+How many words FALL_FRAG_RQ_SPV holds.
+
+## FALL_VERT_SPV
+
+```fun
+pub const u32* FALL_VERT_SPV = FALL_VERT_SPV_BYTES as u32*;
+```
+
+fall.vert for Vulkan, as SPIR-V words.
+
+## FALL_VERT_SPV_WORDS
+
+```fun
+pub const num FALL_VERT_SPV_WORDS = len(FALL_VERT_SPV_BYTES) / 4;
+```
+
+How many words FALL_VERT_SPV holds.
+
+## FALL_VERT_RQ_SPV
+
+```fun
+pub const u32* FALL_VERT_RQ_SPV = FALL_VERT_RQ_SPV_BYTES as u32*;
+```
+
+fall.vert for Vulkan with ray queries, as SPIR-V words.
+
+## FALL_VERT_RQ_SPV_WORDS
+
+```fun
+pub const num FALL_VERT_RQ_SPV_WORDS = len(FALL_VERT_RQ_SPV_BYTES) / 4;
+```
+
+How many words FALL_VERT_RQ_SPV holds.
+
 ## FLARE_FRAG_SPV
 
 ```fun
@@ -804,38 +868,6 @@ pub const num PYRAMID_VIS_COMP_SPV_WORDS = len(PYRAMID_VIS_COMP_SPV_BYTES) / 4;
 ```
 
 How many words PYRAMID_VIS_COMP_SPV holds.
-
-## RAIN_FRAG_SPV
-
-```fun
-pub const u32* RAIN_FRAG_SPV = RAIN_FRAG_SPV_BYTES as u32*;
-```
-
-rain.frag for Vulkan, as SPIR-V words.
-
-## RAIN_FRAG_SPV_WORDS
-
-```fun
-pub const num RAIN_FRAG_SPV_WORDS = len(RAIN_FRAG_SPV_BYTES) / 4;
-```
-
-How many words RAIN_FRAG_SPV holds.
-
-## RAIN_VERT_SPV
-
-```fun
-pub const u32* RAIN_VERT_SPV = RAIN_VERT_SPV_BYTES as u32*;
-```
-
-rain.vert for Vulkan, as SPIR-V words.
-
-## RAIN_VERT_SPV_WORDS
-
-```fun
-pub const num RAIN_VERT_SPV_WORDS = len(RAIN_VERT_SPV_BYTES) / 4;
-```
-
-How many words RAIN_VERT_SPV holds.
 
 ## REFERENCE_FRAG_SPV
 

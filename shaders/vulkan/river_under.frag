@@ -95,6 +95,27 @@ vec2 bent(vec2 at, float dist) {
   return (slow * 0.021 + fine * 0.0105) * (1.0 - exp(-0.38 * dist));
 }
 
+// Steps of the shafts' march to a look at the sun, and how wide, as the
+// sine of its angular radius, what's under water sees it.
+const int SUN_EVERY = 4;
+const float SUN_WIDE = 0.12;
+
+// How much of the sun is seen from `p` on the water, the `k`th look of a
+// pixel's, all of them spread evenly over its disc from `start` round it.
+float sun_over(vec3 p, int k, float start) {
+  vec3 sun = -normalize(frame.light_dir.xyz);
+#ifdef RAY_QUERY
+  float r = SUN_WIDE * sqrt((float(k) + 0.5) / 7.0);
+  float a = 2.3999632 * float(k) + 6.2831853 * start;
+  vec3 side = normalize(abs(sun.y) < 0.99 ? cross(sun, vec3(0.0, 1.0, 0.0)) : cross(sun, vec3(1.0, 0.0, 0.0)));
+  vec3 way = normalize(sun + side * (r * cos(a)) + cross(side, sun) * (r * sin(a)));
+  way.y = max(way.y, 0.001);
+  return sky_visible(p, normalize(way), 0.0) * cloud_shadow(p);
+#else
+  return sunlight(p, vec3(0.0, 1.0, 0.0), 1.0);
+#endif
+}
+
 void main() {
   vec2 size = vec2(textureSize(river_behind, 0));
   vec2 uv = gl_FragCoord.xy / size;
@@ -140,7 +161,13 @@ void main() {
   float reach = min(dist, 14.0);
   float start = fract(52.9829189 * fract(dot(gl_FragCoord.xy + 5.588238 * mod(frame.trace.y, 64.0), vec2(0.06711056, 0.00583715))));
   vec3 gathered = vec3(0.0);
-  float open = sunlight(vec3(frame.eye.x, river.region.w + 0.05, frame.eye.z), vec3(0.0, 1.0, 0.0), 1.0);
+  // Whether the sun gets to the water, asked anew every few steps, about
+  // where that step's light came in: a bridge's shade lies in the shafts
+  // as a dark gap. The surface scatters it, so it's as if from a wide sun,
+  // and comes and goes softly.
+  float open = 0.0;
+  float all_open = 0.0;
+  float asked = 0.0;
   for (int i = 0; i < STEPS; i++) {
     float t = reach * (float(i) + start) / float(STEPS);
     vec3 q = frame.eye.xyz + d * t;
@@ -151,6 +178,11 @@ void main() {
     // Shafts: the same gathering the bed shows, broader, all the way down
     // the light's own path.
     vec2 top = q.xz - down.xz * below / max(-down.y, 0.3);
+    if (i % SUN_EVERY == 0) {
+      open = sun_over(vec3(top.x, river.region.w + 0.05, top.y), i / SUN_EVERY, start);
+      all_open += open;
+      asked += 1.0;
+    }
     float bend = river_ripples(top, flow, 1.7, 3.0).w;
     float shaft = clamp(1.0 - bend * 3.4, 0.05, 5.0);
     shaft *= shaft;
@@ -159,6 +191,7 @@ void main() {
   }
   vec3 murk = gathered * vec3(0.0064, 0.0102, 0.0090);
   c = c * exp(-dim * dist) + murk;
+  open = all_open / max(asked, 1.0);
   vec2 s = specks(d, flow);
   c += (sun * open * 0.14 * forward + around * 0.35) * (s.x * 0.5 + s.y * 0.8);
   // The water climbs the lens a little where it meets it, a dark line.

@@ -74,7 +74,8 @@ void main() {
 #endif
   s.pixel = gl_FragCoord.xy;
 #ifdef MASKED
-  if (dissolved(s.base.a, s.pixel) || SURFACE_SAMPLE(base_tex, s).a < surface_cutoff(s.params)) {
+  float there = solid_there(SURFACE_SAMPLE(base_tex, s).a, look_is(s.emissive.w, LOOK_LEAF), s.look, s.uv, vec2(s.uv_dx.x, s.uv_dy.x));
+  if (dissolved(s.base.a, s.pixel) || there < surface_cutoff(s.params)) {
     discard;
   }
   s.base.a = 1.0;

@@ -76,6 +76,21 @@ pub shader() f32
 
 The number shaders know the look by.
 
+## LEAF_BROAD
+
+```fun
+pub const f32 LEAF_BROAD = 1;
+```
+
+What a leaf's look says it is in its first parameter: needles where it's
+0, a broad leaf that turns with the season and falls, or grass.
+
+## LEAF_BLADE
+
+```fun
+pub const f32 LEAF_BLADE = 2;
+```
+
 ## look_from
 
 ```fun

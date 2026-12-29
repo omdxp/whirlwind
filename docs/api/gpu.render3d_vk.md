@@ -342,8 +342,10 @@ pub compound Render3D {
   GpuPipeline shadow_masked_pipe;
   // Draws the sky behind everything else.
   GpuPipeline sky_pipe;
-  // Streaks of falling rain, added over the frame.
-  GpuPipeline rain_pipe;
+  // What comes down from the sky, mixed over the frame, and whether that's
+  // left for after this frame's anti-aliasing.
+  GpuPipeline fall_pipe;
+  flag falls_last;
   // Whether it's said a skinned part was drawn unposed for want of room.
   flag told_unbent;
   // Whether it's said a virtual mesh's material found no texture layer.
@@ -963,6 +965,32 @@ occlusion test, the virtual meshes' clusters found only by that, then
 the sky; or, when they're drawn into the visibility buffer, only the
 clusters, `record_shading` drawing the rest.
 
+### Render3D.falling
+
+```fun
+pub falling() flag
+```
+
+Whether anything comes down from the sky where the camera is.
+
+### Render3D.falls_after
+
+```fun
+pub falls_after(flag after)
+```
+
+Says whether this frame's falling things are drawn on their own, by
+`record_falling`, once anti-aliasing is done: each is somewhere else
+every frame, and blended into the frames before it would be gone.
+
+### Render3D.record_falling
+
+```fun
+pub record_falling()
+```
+
+Records, in the pass being recorded, what comes down from the sky.
+
 ### Render3D.visibility
 
 ```fun
@@ -1078,6 +1106,12 @@ pub light(Vec3 dir, Vec3 color)
 
 ```fun
 pub atmosphere(flag on, Vec3 land)
+```
+
+### Render3D.season
+
+```fun
+pub season(Season now)
 ```
 
 ### Render3D.rain

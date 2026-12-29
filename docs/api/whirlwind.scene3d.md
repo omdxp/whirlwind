@@ -67,6 +67,43 @@ pub fun grade_none() Grade
 
 A grade that changes nothing.
 
+## Season
+
+```fun
+pub compound Season {
+  f32 snow_line;
+  f32 turned;
+  f32 bare;
+  f32 litter;
+  f32 bloom;
+  f32 snowing;
+  f32 shedding;
+  f32 petals;
+}
+```
+
+The time of year, on what it changes. Snow lies on what's open to the
+sky, down to `snow_line` metres up; broad leaves have turned by `turned`
+and that share `bare` of them is down, `litter` of them lying about;
+blossom and new grass are out by `bloom`. `snowing` snow, `shedding`
+leaves and `petals` come down. Each but the first is from 0 to 1.
+
+## NO_SNOW
+
+```fun
+pub const f32 NO_SNOW = 1000000;
+```
+
+How high snow lies down to where there's none.
+
+## season_summer
+
+```fun
+pub fun season_summer() Season
+```
+
+High summer: everything green, and nothing coming down.
+
 ## Scene3D
 
 ```fun
@@ -154,6 +191,9 @@ pub shape Scene3D {
   // ground dips; `seconds` it has fallen, moving the drops and the rings
   // where they land.
   rain(f32 falling, f32 wet, f32 seconds);
+  // Makes it the season `now`, high summer to begin with; what comes down
+  // moves by the seconds `rain` was last given.
+  season(Season now);
   // Clouds in the atmosphere's sky, covering `coverage` of it, from 0,
   // clear as to begin with, to 1, overcast, `drift` metres from where they
   // started: moved on with time, it's the wind. They shade what's under

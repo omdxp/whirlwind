@@ -5,6 +5,9 @@
 // ground dips, as noise has it, flat dark mirrors stirred by rings where
 // drops land. How wet is in `frame.weather`.
 
+#ifndef WEATHER_GLSL
+#define WEATHER_GLSL
+
 float weather_hash(vec2 p) {
   return fract(sin(dot(p, vec2(127.1, 311.7))) * 43758.5453);
 }
@@ -91,3 +94,5 @@ void wet_surface(vec3 world, vec3 geometric, inout vec3 n, inout vec3 base, inou
     n = normalize(mix(n, normalize(vec3(-slope.x, 1.0, -slope.y)), puddle));
   }
 }
+
+#endif

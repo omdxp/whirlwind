@@ -58,6 +58,16 @@ layout(set = 0, binding = 0) uniform Frame {
   vec4 reflect_hi[4];
   vec4 reflect_at[4];
   // The wind over the ground, metres a second along x and z over ten, and
-  // the seconds it has blown.
+  // the seconds it has blown and those since last frame.
   vec4 wind;
+  // The season: the height, in metres, snow lies down to, far over all
+  // there is where there's none; how far broad leaves have turned, how
+  // many are down, and how far spring is out, 0 to 1 each.
+  vec4 season;
+  // What's coming down but rain, 0 to 1 each: snow, leaves and petals; and
+  // how many fallen leaves lie about.
+  vec4 falls;
+  // How far the camera has come since last frame, and the share of the time
+  // between them the shutter's open.
+  vec4 passing;
 } frame;

@@ -13,6 +13,11 @@ layout(location = 1) flat out vec2 v_cut;
 #endif
 
 #include "instances.glsl"
+#ifdef MASKED
+#include "frame.glsl"
+#include "weather.glsl"
+#include "season.glsl"
+#endif
 
 layout(push_constant) uniform Push {
   mat4 light_vp;
@@ -29,4 +34,9 @@ void main() {
   // a caster between the light and the cascade's near plane still casts
   // rather than being clipped. Shading reads it back the same way.
   gl_Position.z = 0.5 * (gl_Position.z + gl_Position.w);
+#ifdef MASKED
+  if (abs(instances[gl_InstanceIndex].emissive.w - 10.0) < 0.5 && leaf_fallen(instances[gl_InstanceIndex].look, uv)) {
+    gl_Position = vec4(2.0, 2.0, 2.0, 1.0);
+  }
+#endif
 }

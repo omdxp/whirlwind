@@ -46,8 +46,19 @@ use std.result;
 use std.vec;
 use std.sys;
 
-// Drops of rain drawn when it pours.
-const num MAX_RAIN_DROPS = 24000;
+// What's drawn of each kind of thing that comes down when there's as much
+// of it as there can be, in the order `fall.vert` numbers them: rain near
+// and far, the droplets it splashes, snow near and far, leaves and petals.
+const num FALL_KINDS = 7;
+const num[FALL_KINDS] MOST_FALLING = [42000, 60000, 15000, 30000, 60000, 2600, 5200];
+// How far a kind's number is moved up in an instance's, as `fall.vert` has
+// it.
+const num FALL_KIND_AT = 16777216;
+// The camera going further than this in a frame, in metres, is a cut, and
+// nothing's streaked by it.
+const f32 CAMERA_CUTS = 9;
+// The share of a plant's leaves down past which rays meet none of them.
+const f32 ALL_BARE = 0.97;
 
 // Material descriptor sets alive at once.
 const num MAX_MATERIALS = 1024;
@@ -164,9 +175,17 @@ compound FrameBlock {
   f32[16] reflect_lo;
   f32[16] reflect_hi;
   f32[16] reflect_at;
-  // The wind along x and z, tenths of metres a second, and the seconds
-  // it has blown.
+  // The wind along x and z, tenths of metres a second, the seconds it has
+  // blown and those since last frame.
   f32[4] wind;
+  // The height snow lies down to, how far leaves have turned, how many are
+  // down, and how far spring's out.
+  f32[4] season;
+  // How much snow, leaves and petals come down, and leaves lie about.
+  f32[4] falls;
+  // How far the camera came since last frame, and the share of the time
+  // between them the shutter's open.
+  f32[4] passing;
 }
 
 // A reflection probe: the box what's in it reflects, where it's captured
@@ -698,8 +717,10 @@ pub compound Render3D {
   GpuPipeline shadow_masked_pipe;
   // Draws the sky behind everything else.
   GpuPipeline sky_pipe;
-  // Streaks of falling rain, added over the frame.
-  GpuPipeline rain_pipe;
+  // What comes down from the sky, mixed over the frame, and whether that's
+  // left for after this frame's anti-aliasing.
+  GpuPipeline fall_pipe;
+  flag falls_last;
   // Whether it's said a skinned part was drawn unposed for want of room.
   flag told_unbent;
   // Whether it's said a virtual mesh's material found no texture layer.
@@ -805,7 +826,8 @@ fun frame_descriptors(VkContext* c, Render3D* r) flag {
     lit,
     lit,
     lit,
-    lit,
+    // What falls looks up through the scene for a roof.
+    VK_SHADER_STAGE_VERTEX_BIT | lit,
     lit,
     lit,
     lit,
@@ -1732,23 +1754,23 @@ pub fun render3d_new(VkContext* c) Result<Render3D*, str> {
     ret .Err(sky_pipe.unwrap_err());
   }
   r.sky_pipe = sky_pipe.unwrap();
-  PipelineDesc raind = PipelineDesc{
-    vert = &RAIN_VERT_SPV[0],
-    vert_words = RAIN_VERT_SPV_WORDS,
-    frag = &RAIN_FRAG_SPV[0],
-    frag_words = RAIN_FRAG_SPV_WORDS,
+  PipelineDesc falld = PipelineDesc{
+    vert = r.accel != nil ? &FALL_VERT_RQ_SPV[0] : &FALL_VERT_SPV[0],
+    vert_words = r.accel != nil ? FALL_VERT_RQ_SPV_WORDS : FALL_VERT_SPV_WORDS,
+    frag = r.accel != nil ? &FALL_FRAG_RQ_SPV[0] : &FALL_FRAG_SPV[0],
+    frag_words = r.accel != nil ? FALL_FRAG_RQ_SPV_WORDS : FALL_FRAG_SPV_WORDS,
     set_layout = r.frame_layout,
-    additive = true,
+    transmit = true,
     depth = true,
     depth_behind = true,
     color_format = HDR_FORMAT,
   };
-  let rain_pipe = gpu_pipeline_build(c, &raind);
-  if rain_pipe.is_err() {
+  let fall_pipe = gpu_pipeline_build(c, &falld);
+  if fall_pipe.is_err() {
     r.free();
-    ret .Err(rain_pipe.unwrap_err());
+    ret .Err(fall_pipe.unwrap_err());
   }
-  r.rain_pipe = rain_pipe.unwrap();
+  r.fall_pipe = fall_pipe.unwrap();
   PipelineDesc overd = PipelineDesc{
     vert = &SKY_VERT_SPV[0],
     vert_words = SKY_VERT_SPV_WORDS,
@@ -1815,6 +1837,7 @@ pub fun render3d_new(VkContext* c) Result<Render3D*, str> {
   }
   r.camera(mat4_identity(), vec3(0, 0, 0));
   r.light(vec3(-0.4, -1, -0.3), vec3(3, 2.85, 2.6));
+  r.season(season_summer());
   r.sky(
     vec3(0.12, 0.27, 0.72),
     vec3(0.42, 0.58, 0.85),
@@ -2566,6 +2589,13 @@ impl Render3D {
     self.block.screen[2] = near;
     self.block.screen[3] = far;
     self.use_view_proj(proj * view);
+    Vec3 came = eye - vec3(self.block.eye[0], self.block.eye[1], self.block.eye[2]);
+    if came.length() > CAMERA_CUTS {
+      came = vec3(0, 0, 0);
+    }
+    f32 between = self.block.wind[3];
+    f32 share = between > 0 ? clamp(self.shutter / between, 0, 1) : 0;
+    self.block.passing = [came.x(), came.y(), came.z(), share];
     self.block.eye = [eye.x(), eye.y(), eye.z(), 1.0];
     // The view matrix's third row, negated, is the way the camera looks.
     Mat4 to_world = view.inverse();
@@ -4104,6 +4134,12 @@ impl Render3D {
     u64 bent_buffer = self.skinning.bent_buffer().buffer;
     for d : self.draws {
       GpuMesh* m = d.mesh;
+      // Once broad leaves are all down, most rays would still meet them
+      // whole, as they weigh nothing alpha cuts: none do.
+      if self.block.season[2] > ALL_BARE && d.data.look[0] == LEAF_BROAD &&
+        d.data.emissive[3] == Look.Leaf.shader() {
+        continue;
+      }
       if m.skin_first >= 0 && m.vertices.buffer == bent_buffer {
         GpuBuffer bent = m.vertices;
         self.accel.instance_skinned(
@@ -4440,20 +4476,61 @@ impl Render3D {
     }
   }
 
-  // Streaks of falling rain over what's drawn, when it rains.
+  // Whether anything comes down from the sky where the camera is.
+  pub falling() flag {
+    f32[4] f = self.block.falls;
+    ret self.block.weather[0] + f[0] + f[1] + f[2] > 0 && !self.river_sees_through();
+  }
+
+  // Says whether this frame's falling things are drawn on their own, by
+  // `record_falling`, once anti-aliasing is done: each is somewhere else
+  // every frame, and blended into the frames before it would be gone.
+  pub falls_after(flag after) {
+    self.falls_last = after;
+  }
+
+  // Records, in the pass being recorded, what comes down from the sky.
+  pub record_falling() {
+    self.record_kinds_falling();
+  }
+
+  // What comes down from the sky over what's drawn, when anything does.
   // A river drawn over it afterward would cover it, so that draws it then.
   record_rain(flag after_river) {
-    if self.river_drawn != after_river {
+    if self.falls_last || self.river_drawn != after_river {
       ret;
     }
-    num drops = (self.block.weather[0] * (MAX_RAIN_DROPS as f32)) as num;
-    if drops <= 0 {
-      ret;
-    }
+    self.record_kinds_falling();
+  }
+
+  record_kinds_falling() {
+    f32 rains = self.block.weather[0];
+    f32 snows = self.block.falls[0];
+    // Splashes stand where rays find the ground.
+    f32[FALL_KINDS] much = [
+      rains,
+      rains,
+      self.accel != nil ? rains : 0,
+      snows,
+      snows,
+      self.block.falls[1],
+      self.block.falls[2]
+    ];
     VkContext* c = self.ctx;
-    self.rain_pipe.bind(c);
-    self.rain_pipe.bind_set_at(c, 0, self.frame_sets[c.slot()]);
-    c.vk.CmdDraw(c.cmd(), 6, drops as u32, 0, 0);
+    flag bound = false;
+    num kind = 0;
+    for kind < FALL_KINDS {
+      num n = (much[kind] * (MOST_FALLING[kind] as f32)) as num;
+      if n > 0 {
+        if !bound {
+          self.fall_pipe.bind(c);
+          self.fall_pipe.bind_set_at(c, 0, self.frame_sets[c.slot()]);
+          bound = true;
+        }
+        c.vk.CmdDraw(c.cmd(), 6, n as u32, 0, (kind * FALL_KIND_AT) as u32);
+      }
+      kind += 1;
+    }
   }
 
   // Whether virtual meshes are drawn into a visibility buffer and shaded
@@ -4613,8 +4690,8 @@ impl Render3D {
     if self.clouds_over_pipe.pipeline != 0 {
       self.clouds_over_pipe.free(c);
     }
-    if self.rain_pipe.pipeline != 0 {
-      self.rain_pipe.free(c);
+    if self.fall_pipe.pipeline != 0 {
+      self.fall_pipe.free(c);
     }
     if self.sky_pipe.pipeline != 0 {
       self.sky_pipe.free(c);
@@ -4810,7 +4887,25 @@ impl Render3D as Scene3D {
     self.sun_light(self.sun, self.sun_color);
   }
 
+  pub season(Season now) {
+    self.block.season = [
+      now.snow_line,
+      clamp(now.turned, 0, 1),
+      clamp(now.bare, 0, 1),
+      clamp(now.bloom, 0, 1)
+    ];
+    self.block.falls = [
+      clamp(now.snowing, 0, 1),
+      clamp(now.shedding, 0, 1),
+      clamp(now.petals, 0, 1),
+      clamp(now.litter, 0, 1)
+    ];
+  }
+
   pub rain(f32 falling, f32 wet, f32 seconds) {
+    // The seconds between frames, none where the clock was set back or on.
+    f32 between = seconds - self.block.weather[2];
+    self.block.wind[3] = between > 0 && between < 0.25 ? between : 0;
     self.block.weather = [clamp(falling, 0, 1), clamp(wet, 0, 1), seconds, self.river != nil ? self.river.block.region[3] : -1000000];
   }
 
@@ -4985,7 +5080,7 @@ impl Render3D as Scene3D {
   }
 
   pub wind(f32 x, f32 z, f32 seconds) {
-    self.block.wind = [x / 10, z / 10, seconds, 0];
+    self.block.wind = [x / 10, z / 10, seconds, self.block.wind[3]];
   }
 
   pub draw_material(MeshId mesh, ModelId model, num material, Mat4 world) {

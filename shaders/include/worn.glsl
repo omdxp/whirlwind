@@ -83,7 +83,7 @@ void worn_surface(Surface s, vec3 geometric, out vec3 color, out vec3 n, inout f
     w = smoothstep(0.42, 0.58, clamp(s.uv.x, 0.0, 1.0) + (marks - 0.5) * 0.9);
   } else if (upright > 0.5) {
     float damp = exp(-max(over_ground, 0.0) / 0.55);
-    w = smoothstep(0.64, 0.72, marks + 0.16 * (kept - 0.5) + 0.34 * damp);
+    w = smoothstep(0.66, 0.8, marks + 0.16 * (kept - 0.5) + 0.34 * damp);
   } else {
     w = smoothstep(0.6, 0.74, marks + 0.2 * (kept - 0.5));
   }

@@ -90,6 +90,7 @@ pub compound FlightPose {
   f32 rain;
   f32 wet;
   f32 cool;
+  Season season;
 }
 ```
 
@@ -101,6 +102,7 @@ Where the camera is in a moment of the flight, and what it's in.
 pub compound Flight {
   Vec<Waypoint> course;
   Vec<Sky> skies;
+  Vec<YearMark> year;
 }
 ```
 
@@ -133,6 +135,14 @@ pub pose(f32 t) FlightPose
 ```
 
 All there is to know of the flight `t` seconds in.
+
+## season_between
+
+```fun
+pub fun season_between(Season a, Season b, f32 u) Season
+```
+
+The season a share `u` of the way from `a` to `b`.
 
 ## flight
 
