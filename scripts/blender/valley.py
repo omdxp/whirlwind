@@ -672,6 +672,20 @@ def build_bridge(m, out_dir):
         # Wedge stones round each face, standing a little proud of it and
         # none quite like the next, the middle one taller.
         inner = arch_ring(arch, -0.015)
+        middle = (arch[0] + arch[1]) / 2
+        # The mortar they're bedded in, a little back from their faces, so
+        # no light comes through a joint.
+        bed, head = arch_ring(arch, -0.004), arch_ring(arch, 0.52)
+        for i in range(len(bed) - 1):
+            p, q, r0, r1 = bed[i], bed[i + 1], head[i], head[i + 1]
+            u0, u1 = i * 0.12, (i + 1) * 0.12
+            for side in (1, -1):
+                y0, y1 = side * (width - 0.05), side * (width + 0.035)
+                quad([(p[0], y1, p[1]), (q[0], y1, q[1]), (r1[0], y1, r1[1]), (r0[0], y1, r0[1])],
+                     [(u0, 0), (u1, 0), (u1, 0.17), (u0, 0.17)], "stone", (0, side, 0))
+                quad([(p[0], y0, p[1]), (q[0], y0, q[1]), (q[0], y1, q[1]), (p[0], y1, p[1])],
+                     [(u0, 0), (u1, 0), (u1, 0.03), (u0, 0.03)], "stone",
+                     (middle - (p[0] + q[0]) / 2, 0, SPRING - 1 - (p[1] + q[1]) / 2))
         for k in range(ARCH_STONES):
             r = random.Random(int(arch[0] * 7) * 100 + k)
             key = k == ARCH_STONES // 2
@@ -684,12 +698,16 @@ def build_bridge(m, out_dir):
             lo[1], hi[1] = inner[i + 1], outer[i + 1]
             u, v = r.random(), r.random()
             for side in (1, -1):
-                back, front = side * (width - 0.02), side * proud
+                # Each goes some way back under the vault, and is closed there.
+                back, front = side * (width - (0.42 if k % 2 else 0.27)), side * proud
                 for j in (0, 1):
                     quad([(lo[j][0], front, lo[j][1]), (lo[j + 1][0], front, lo[j + 1][1]),
                           (hi[j + 1][0], front, hi[j + 1][1]), (hi[j][0], front, hi[j][1])],
                          [(u + 0.1 * j, v), (u + 0.1 + 0.1 * j, v), (u + 0.1 + 0.1 * j, v + 0.35), (u + 0.1 * j, v + 0.35)],
                          "dressed", (0, side, 0))
+                    up = [(x + (x - middle) * 0.004, z + 0.03) for x, z in (lo[j], lo[j + 1])]
+                    quad([(lo[j][0], back, lo[j][1]), (lo[j + 1][0], back, lo[j + 1][1]), (up[1][0], back, up[1][1]), (up[0][0], back, up[0][1])],
+                         [(u, v), (u + 0.1, v), (u + 0.1, v + 0.01), (u, v + 0.01)], "dressed", (0, -side, 0))
                     for row, sign in ((lo, -1), (hi, 1)):
                         p, q = row[j], row[j + 1]
                         mx, mz = (p[0] + q[0]) / 2 - (arch[0] + arch[1]) / 2, (p[1] + q[1]) / 2 - SPRING + 0.5
