@@ -42,6 +42,18 @@ float sun_reaches(vec3 world) {
   return sky_visible(world, toward_sun(), 0.0) * cloud_shadow(world);
 }
 
+// How far what's drawn here may be from the full detail rays meet, metres,
+// where that's known: more than a pixel's width where a virtual mesh's
+// finer clusters aren't loaded.
+float drawn_off = 0.0;
+
+// How far off a surface at `world` rays leave it: clear of the full detail
+// traced, which may lie either side of what's drawn.
+float clear_of_detail(vec3 world) {
+  float pixel_size = length(world - frame.eye.xyz) * 2.0 * frame.inv_proj[1][1] / frame.screen.y;
+  return max(pixel_size * 2.0, drawn_off * 1.5);
+}
+
 // `p` moved off a surface with normal `n` by a few units in the last place
 // of its own coordinates, so a ray leaving it can't meet the surface it
 // leaves however far from the origin it is, with a fixed step near the
@@ -143,15 +155,12 @@ float sunlight(vec3 world, vec3 n, float nl) {
   vec3 side = normalize(abs(sun.y) < 0.99 ? cross(sun, vec3(0.0, 1.0, 0.0)) : cross(sun, vec3(1.0, 0.0, 0.0)));
   vec3 up = cross(side, sun);
   vec3 toward = normalize(sun + side * (r * cos(a)) + up * (r * sin(a)));
-  // A pixel's width at this distance: the projection's vertical scale
-  // over the frame's height in pixels.
-  float pixel_size = length(world - frame.eye.xyz) * 2.0 * frame.inv_proj[1][1] / frame.screen.y;
   vec3 facing = dot(n, toward) >= 0.0 ? n : -n;
   // The detail drawn may lie that far either side of what's traced; a ray
   // leaving at a grazing angle, as the low sun's does, runs that close to
   // the surface for a long way, so what it meets near its start is the
   // surface's own detail, not something in the way.
-  float error = pixel_size * 2.0;
+  float error = clear_of_detail(world);
   vec3 origin = off_surface(world + facing * error, facing);
   float grazing = max(dot(facing, toward), 0.08);
   return sky_visible_cut(origin, toward, error / grazing) * cloud_shadow(world);

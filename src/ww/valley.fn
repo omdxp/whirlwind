@@ -319,6 +319,8 @@ const str[6] GROUNDS = ["land", "mountains", "town", "quay", "bridge", "track"];
 const f32 MOST_ROWS = 1080;
 // How far the scene's sound is turned up: as loud as films are mixed.
 const f32 LOUDNESS = 2.4;
+// Seconds the valley's sound takes to come up once there's a picture.
+const f32 HEARD_IN = 1.2;
 // Past these distances a tree is drawn with its lighter models.
 const num TREE_MODELS = 4;
 const f32[TREE_MODELS - 1] TREE_LIGHTER = [30, 90, 420];
@@ -1712,7 +1714,9 @@ pub fun run_valley(ValleyOptions o) ValleyStats {
   Audio* au = malloc(sizeof(Audio));
   defer free(au);
   audio_open(au);
-  au.loudness(LOUDNESS);
+  // Silent till the first picture: what's loaded plays at once, all of it
+  // where the camera isn't yet.
+  au.loudness(0);
   Vec<Sound> steps;
   steps.init(4);
   defer steps.free();
@@ -2373,6 +2377,8 @@ pub fun run_valley(ValleyOptions o) ValleyStats {
   num* drawn = malloc(sizeof(num));
   defer free(drawn);
   *drawn = 0;
+  // How far the sound has come up, 0 to 1.
+  f32 heard_in = 0;
   flag touring = o.stops.len() > 1 && o.frames > 0;
   // Each stop's picture's name, kept till the last is written.
   Vec<str> shot_names;
@@ -2521,6 +2527,10 @@ pub fun run_valley(ValleyOptions o) ValleyStats {
       facing.z()
     );
     *heard_at = cam.position;
+    if heard_in < 1 {
+      heard_in = min(heard_in + min(frame, 0.05) / HEARD_IN, 1);
+      au.loudness(LOUDNESS * heard_in * heard_in);
+    }
     if into > PLUNGE_AT {
       for letter : title {
         r.draw_glow(letter.form, letter.at, TITLE_LIGHT);

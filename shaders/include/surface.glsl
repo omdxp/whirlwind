@@ -326,8 +326,7 @@ float under_sky(vec3 world, vec3 face, vec2 pixel) {
   rayQueryEXT q;
   // Seen from afar it may be drawn a little under the full detail traced:
   // the ray leaves from over that, or ground would shelter itself.
-  float away = length(world - frame.eye.xyz);
-  vec3 from = off_surface(world, face) + vec3(0.0, min(0.007 * away, 2.0), 0.0);
+  vec3 from = off_surface(world, face) + vec3(0.0, clear_of_detail(world), 0.0);
   rayQueryInitializeEXT(q, scene, gl_RayFlagsTerminateOnFirstHitEXT | gl_RayFlagsCullNoOpaqueEXT, 0xFF, from, 0.02, way, 60.0);
   while (rayQueryProceedEXT(q)) {
   }
@@ -500,8 +499,7 @@ vec4 shade_surface(Surface s) {
   // What's drawn of a virtual mesh may lie a pixel or so either side of the
   // full detail traced: rays leave from that far out, as the sun's do, or
   // those from a wall drawn just behind itself would all meet its back.
-  float pixel_size = length(s.world - frame.eye.xyz) * 2.0 * frame.inv_proj[1][1] / frame.screen.y;
-  vec3 leaves = s.world + face * pixel_size * 2.0;
+  vec3 leaves = s.world + face * clear_of_detail(s.world);
   vec3 env;
   traced_moved = false;
   if (surface_moved(s.params) && rough > 0.2) {
