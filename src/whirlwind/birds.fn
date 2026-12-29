@@ -16,6 +16,8 @@ const f32 CROWDED = 1.6;
 const f32 SEES = 9.0;
 const f32 SLOWEST = 8.5;
 const f32 FASTEST = 13.0;
+// How near whoever watches it a bird keeps from, metres.
+const f32 SHY = 16.0;
 
 pub compound Bird {
   Vec3 at;
@@ -72,8 +74,9 @@ pub fun flock_new(Vec3 home, f32 reach, f32 height, num count, u32 seed) Flock {
 }
 
 impl Flock {
-  // Flies the flock `dt` seconds on.
-  pub step(f32 dt) {
+  // Flies the flock `dt` seconds on, clear of what watches it from
+  // `watched`.
+  pub step(f32 dt, Vec3 watched) {
     self.time += dt;
     // Where the flock is drawn toward: round its roost, wandering.
     f32 a = self.time * 0.11;
@@ -112,6 +115,11 @@ impl Flock {
         steer = steer + (heading.scale(1 / (seen as f32)) - b.going).scale(0.6) +
           (middle.scale(1 / (seen as f32)) - b.at).scale(0.25);
       }
+      Vec3 near = b.at - watched;
+      f32 far = near.length();
+      if far < SHY && far > 0.001 {
+        steer = steer + near.scale(26 * (1 - far / SHY) / far);
+      }
       b.going = b.going + steer.scale(dt * 2.0);
       f32 speed = clamp(b.going.length(), SLOWEST, FASTEST);
       b.going = b.going.normalize().scale(speed);
@@ -143,7 +151,11 @@ impl Flock {
       f32 lift = b.glide > 0 ? 0.08 : sin_f32(b.beat * 6.2832) * 0.85;
       for side : [1.0, -1.0] {
         Quat flap = quat_axis_angle(vec3(0, 0, 1), lift * side);
-        Mat4 w = place * mat4_trs(vec3(side * 0.04, 0.02, 0), flap, vec3(side, 1, 1));
+        Mat4 w = place * mat4_trs(
+          vec3(side * 0.03, 0.018, 0.02),
+          flap,
+          vec3(side, 1, 1)
+        );
         r.draw_surface(wing, w, colour, 0, 0.8);
       }
     }
@@ -162,19 +174,132 @@ impl Flock {
   }
 }
 
-// A bird's body, a small streamlined shape along +z.
+// How many rings a bird's body is made of from the end of its beak to its
+// tail, how many corners round each, and across how many places its wing
+// and tail are.
+const num BODY_RINGS = 10;
+const num BODY_SIDES = 10;
+const num WING_PLACES = 7;
+const num TAIL_PLACES = 5;
+// The long feathers that part at a wing's tip.
+const num WING_FINGERS = 4;
+
+// A sheet of feathers from the points of `front` to those of `back`, `count`
+// of each, seen from over it and from under.
+fun feathers(MeshData* m, Vec3* front, Vec3* back, num count) {
+  num i = 0;
+  for i < count - 1 {
+    Vec3 a = front[i];
+    Vec3 b = front[i + 1];
+    Vec3 c = back[i + 1];
+    Vec3 d = back[i];
+    Vec3 n = (b - a).cross(d - a).normalize();
+    if n.y() < 0 {
+      n = n.scale(-1);
+    }
+    for up : [1.0, -1.0] {
+      Vec3 face = n.scale(up);
+      Vec3 off = face.scale(0.0015);
+      u32 ia = m.vertex(a + off, face, 0, 0);
+      u32 ib = m.vertex(b + off, face, 1, 0);
+      u32 ic = m.vertex(c + off, face, 1, 1);
+      u32 id = m.vertex(d + off, face, 0, 1);
+      if (b - a).cross(d - a).dot(face) > 0 {
+        m.triangle(ia, ib, ic);
+        m.triangle(ia, ic, id);
+      } else {
+        m.triangle(ia, ic, ib);
+        m.triangle(ia, id, ic);
+      }
+    }
+    i += 1;
+  }
+}
+
+// A bird's body along +z, as a crow's is: a strong beak, the head, a deep
+// breast drawn out to the tail, and the tail's fan.
 pub fun bird_body() MeshData {
-  MeshData round = mesh_sphere(1, 6, 8);
-  defer round.free();
   MeshData m = mesh_new();
-  m.append(&round, mat4_trs(vec3(0, 0, 0), quat_identity(), vec3(0.06, 0.05, 0.16)));
+  f32[BODY_RINGS] along = [0.262, 0.238, 0.212, 0.19, 0.16, 0.125, 0.07, 0, -0.08, -0.17];
+  f32[BODY_RINGS] wide = [0.001, 0.008, 0.013, 0.027, 0.034, 0.033, 0.05, 0.056, 0.04, 0.012];
+  f32[BODY_RINGS] over = [-0.004, 0.001, 0.003, 0.006, 0.009, 0.005, -0.002, -0.006, 0, 0.008];
+  num k = 0;
+  for k < BODY_RINGS {
+    num s = 0;
+    for s <= BODY_SIDES {
+      f32 a = 6.2831853 * (s as f32) / (BODY_SIDES as f32);
+      Vec3 out_of = vec3(cos_f32(a), sin_f32(a), 0);
+      _ = m.vertex(
+        vec3(out_of.x() * wide[k], over[k] + out_of.y() * wide[k] * 0.94, along[k]),
+        out_of,
+        (s as f32) / (BODY_SIDES as f32),
+        (k as f32) / (BODY_RINGS as f32)
+      );
+      s += 1;
+    }
+    k += 1;
+  }
+  k = 0;
+  for k < BODY_RINGS - 1 {
+    num s = 0;
+    for s < BODY_SIDES {
+      u32 a = (k * (BODY_SIDES + 1) + s) as u32;
+      u32 b = a + BODY_SIDES as u32 + 1;
+      m.triangle(a, b, a + 1);
+      m.triangle(a + 1, b, b + 1);
+      s += 1;
+    }
+    k += 1;
+  }
+  mesh_smooth_normals(&m);
+  Vec3[TAIL_PLACES] root;
+  Vec3[TAIL_PLACES] tip;
+  k = 0;
+  for k < TAIL_PLACES {
+    f32 u = (k as f32) / ((TAIL_PLACES - 1) as f32) * 2 - 1;
+    root[k] = vec3(u * 0.024, 0.006, -0.12);
+    tip[k] = vec3(u * 0.078, 0.004 + 0.008 * (1 - u * u), -0.325 + 0.035 * u * u);
+    k += 1;
+  }
+  feathers(&m, &root[0], &tip[0], TAIL_PLACES);
   ret m;
 }
 
-// One wing, out along +x from the body, swept back to its tip.
+// One wing, out along +x from the body: arched, broad to its wrist, and
+// parted into feathers at its tip.
 pub fun bird_wing() MeshData {
   MeshData m = mesh_new();
-  m.box(vec3(0, -0.004, -0.06), vec3(0.32, 0.004, 0.08), 1);
+  f32[WING_PLACES] span = [0, 0.07, 0.14, 0.21, 0.27, 0.32, 0.36];
+  f32[WING_PLACES] lead = [0.055, 0.078, 0.095, 0.1, 0.088, 0.066, 0.042];
+  f32[WING_PLACES] trail = [-0.085, -0.105, -0.11, -0.108, -0.112, -0.108, -0.09];
+  f32[WING_PLACES] curve = [0, 0.012, 0.021, 0.024, 0.021, 0.014, 0.006];
+  Vec3[WING_PLACES] front;
+  Vec3[WING_PLACES] back;
+  num k = 0;
+  for k < WING_PLACES {
+    front[k] = vec3(span[k], curve[k], lead[k]);
+    back[k] = vec3(span[k], curve[k] - 0.008, trail[k]);
+    k += 1;
+  }
+  feathers(&m, &front[0], &back[0], WING_PLACES);
+  num last = WING_PLACES - 1;
+  k = 0;
+  for k < WING_FINGERS {
+    f32 from = (k as f32) / (WING_FINGERS as f32);
+    f32 to = ((k + 1) as f32) / (WING_FINGERS as f32);
+    f32 z0 = lead[last] + (trail[last] - lead[last]) * from;
+    f32 z1 = lead[last] + (trail[last] - lead[last]) * to;
+    // Each lies further back than the one before it, and is shorter.
+    f32 reach = 0.125 - 0.022 * (k as f32);
+    f32 lean = 0.03 + 0.024 * (k as f32);
+    Vec3[2] root = [vec3(span[last], curve[last], z0), vec3(span[last], curve[last], z1)];
+    Vec3[2] tip = [
+      vec3(span[last] + reach, curve[last] + 0.012, z0 - lean - 0.004),
+      vec3(span[last] + reach * 0.9, curve[last] + 0.01, z0 - lean - 0.02)
+    ];
+    feathers(&m, &root[0], &tip[0], 2);
+    k += 1;
+  }
   ret m;
 }
 
@@ -183,7 +308,7 @@ test "a flock stays together, keeps its birds apart and flies at a bird's speed"
   defer f.free();
   num t = 0;
   for t < 600 {
-    f.step(1.0 / 60);
+    f.step(1.0 / 60, vec3(0, -500, 0));
     t += 1;
   }
   Vec3 middle = vec3(0, 0, 0);
@@ -201,4 +326,18 @@ test "a flock stays together, keeps its birds apart and flies at a bird's speed"
   }
   assert close > 18, "expected the flock to hold together";
   assert middle.y() > 10, "expected it up in the air";
+}
+
+test "a flock keeps clear of whoever watches it" {
+  Flock f = flock_new(vec3(0, 0, 0), 40, 25, 12, 5);
+  defer f.free();
+  Vec3 watched = vec3(12, 26, 0);
+  num t = 0;
+  for t < 600 {
+    f.step(1.0 / 60, watched);
+    t += 1;
+  }
+  for b : f.birds {
+    assert (b.at - watched).length() > 12, "expected no bird near the watcher";
+  }
 }
