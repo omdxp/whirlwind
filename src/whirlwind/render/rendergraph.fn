@@ -226,7 +226,8 @@ impl RenderGraph {
       }
       if needed.get(p) {
         for u : pass.uses {
-          if !rg_is_write(u.access) {
+          // Depth that isn't cleared is tested against what's there.
+          if !rg_is_write(u.access) || (u.access == .DepthWrite && !u.clear) {
             wanted.set(u.image, true);
           }
         }
@@ -290,6 +291,20 @@ test "a pass nothing shown depends on is left out" {
   g.plan();
   assert g.order.len() == 2, "expected the stray pass culled";
   assert g.order.get(0) == draw && g.order.get(1) == post, "expected scene then post";
+}
+
+test "a pass drawing the depth a later one tests against is kept" {
+  RenderGraph g = render_graph_new();
+  defer g.free();
+  num back = g.image("backbuffer", true);
+  num depth = g.image("depth", false);
+  num first = g.pass("depth");
+  g.writes_depth(first, depth, true);
+  num over = g.pass("over");
+  g.writes(over, back, false, 0, 0, 0, 1);
+  g.writes_depth(over, depth, false);
+  g.plan();
+  assert g.order.len() == 2 && g.order.get(0) == first, "expected the depth drawn first";
 }
 
 test "each change of use is a transition, and the last use carries to the next frame" {
