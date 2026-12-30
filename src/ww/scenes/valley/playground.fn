@@ -10,6 +10,7 @@ use water;
 use weather;
 use deps.whirlwind.core.color;
 use deps.whirlwind.core.types;
+use deps.whirlwind.game.autosave;
 use deps.whirlwind.game.drone;
 use deps.whirlwind.game.haptics;
 use deps.whirlwind.game.map;
@@ -21,6 +22,7 @@ use deps.whirlwind.movie.recorder;
 use deps.whirlwind.platform.input;
 use deps.whirlwind.render.camera3d;
 use deps.whirlwind.render.gfx;
+use deps.whirlwind.render.gfx_dry;
 use deps.whirlwind.render.scene3d;
 use deps.whirlwind.render.scene3d_host;
 use deps.whirlwind.ui.prompts;
@@ -301,6 +303,49 @@ impl Playground {
     gfx.hold_mouse(self.steered_by_hand());
   }
 
+  // Has `kept` be how the flight is now, for another day to go on from.
+  pub keep_in(Autosave* kept) {
+    Drone* d = &self.drone;
+    kept.put("x", d.at.x());
+    kept.put("y", d.at.y());
+    kept.put("z", d.at.z());
+    kept.put("yaw", d.yaw);
+    kept.put("pitch", d.pitch);
+    kept.put("zoom", self.zoom);
+    kept.put("season", self.season as f32);
+    kept.put("falling", self.falling ? 1 : 0);
+    kept.put("hour", self.now.hour);
+    kept.put("wet", self.now.wet);
+    kept.put("shows", self.shows ? 1 : 0);
+  }
+
+  // Goes on from where `kept` says it was left, once it's taken off, in the
+  // season, the weather and the hour it was but for those `o` asks for. Out
+  // of the valley or under the ground, it begins as it would.
+  pub go_on(Autosave* kept, ValleyOptions* o) {
+    Vec3 at = vec3(kept.number("x", 0), kept.number("y", 0), kept.number("z", 0));
+    f32 floor = self.ground(at.x(), at.z());
+    if kept.has("x") && AREA.past(at) <= 0 && at.y() < AREA.ceiling && at.y() > floor - 1 {
+      at = vec3(at.x(), max(at.y(), floor + 1), at.z());
+      self.drone = drone_new(at, kept.number("yaw", 0), kept.number("pitch", 0));
+      self.zoom = clamp(kept.number("zoom", 1), NARROWEST, WIDEST);
+    }
+    if !o.season_asked {
+      self.season = clamp(kept.number("season", self.season as f32) as num, 0, SEASONS - 1);
+    }
+    if !o.rain_asked {
+      self.falling = kept.number("falling", self.falling ? 1 : 0) > 0.5;
+    }
+    if !o.hour_asked {
+      self.now.hour = clamp(kept.number("hour", self.now.hour), 0, 23.99);
+    }
+    self.shows = kept.number("shows", 1) > 0.5;
+    self.turn_sky(1, 1);
+    if !o.rain_asked {
+      self.now.wet = clamp(kept.number("wet", self.now.wet), 0, 1);
+    }
+  }
+
   // What the player asks of the drone this frame.
   wishes(f32 dt) DroneInput {
     Input* in = &self.input;
@@ -444,7 +489,8 @@ impl Playground {
     self.fov = self.wide * self.zoom;
   }
 
-  // The weather and the year going over to what's asked for.
+  // The weather and the year going over to what's asked for: wet as soon
+  // as it rains, and a while drying.
   step_sky(f32 dt) {
     Input* in = &self.input;
     for k : 0..SEASONS {
@@ -462,19 +508,32 @@ impl Playground {
       s.hour += dt * WINDS;
       s.hour -= s.hour >= 24 ? 24 : 0;
     }
+    self.turn_sky(
+      1 - exp_f32(0 - dt * 0.9),
+      1 - exp_f32(0 - dt * (self.rains() > s.wet ? 0.6 : 0.05))
+    );
+  }
+
+  // How hard it rains once it does as it's asked to.
+  rains() f32 {
+    ret self.falling && self.season != SEASONS - 1 ? 0.8 : 0;
+  }
+
+  // Goes `soon` of the way over to the weather and the season asked for, 1
+  // all of it, and `soaks` of the way to as wet as that leaves it.
+  turn_sky(f32 soon, f32 soaks) {
+    FlightPose* s = &self.now;
     flag winter = self.season == SEASONS - 1;
     Season to = season_named(SEASON_NAMES[self.season]);
     to.snow_line = min(to.snow_line, NO_SNOW_HERE);
     to.snowing = winter && self.falling ? 1 : 0;
-    f32 rains = self.falling && !winter ? 0.8 : 0;
-    f32 soon = 1 - exp_f32(0 - dt * 0.9);
+    f32 rains = self.rains();
     s.season = season_between(s.season, to, soon);
     s.rain += (rains - s.rain) * soon;
     s.gloom += ((self.falling ? 1 : 0) - s.gloom) * soon;
     s.clouds += ((self.falling ? 0.86 : 0.3) - s.clouds) * soon;
     s.cool += ((self.falling ? 0.5 : 0) - s.cool) * soon;
-    // Wet as soon as it rains, and a while drying.
-    s.wet += (rains - s.wet) * (1 - exp_f32(0 - dt * (rains > s.wet ? 0.6 : 0.05)));
+    s.wet += (rains - s.wet) * soaks;
   }
 
   // How high it is over what's under it, the river's own top where that's
@@ -485,7 +544,7 @@ impl Playground {
     ret max(at.y() - self.solids.below(at, land), 0);
   }
 
-  // The drone's display over the picture.
+  // The drone's display over the picture,
   // `beside` leaves room for the map in its corner.
   pub draw_over(Gfx gfx, f32 beside) {
     if !self.shows {
@@ -677,4 +736,44 @@ test "a season is known by its name's place again" {
     Season s = season_named(SEASON_NAMES[k]);
     assert nearest_season(&s) == k, SEASON_NAMES[k];
   }
+}
+
+test "a flight goes on from where it was kept, unless that's nowhere to fly" {
+  LandHeights land = LandHeights{x0 = -1000, z0 = -1000, step = 1000, nx = 3, nz = 3};
+  land.at.init(9);
+  defer land.free();
+  for _ : 0..9 {
+    land.at.push(5);
+  }
+  DryGfx dry = dry_gfx(1280, 720);
+  defer dry.free();
+  ValleyOptions o = valley_options();
+  FlightPose evening = FlightPose{hour = 18, season = season_summer()};
+  Autosave kept = autosave("Whirlwind tests");
+  defer kept.free();
+  Playground was = playground(&o, &land);
+  defer was.free();
+  was.take_off(&dry, cam3d(vec3(60, 40, -30), 1.2, -0.3), &evening);
+  was.season = 3;
+  was.falling = true;
+  was.now.hour = 7.5;
+  was.now.wet = 0.4;
+  was.shows = false;
+  was.keep_in(&kept);
+  Playground now = playground(&o, &land);
+  defer now.free();
+  now.take_off(&dry, cam3d(vec3(0, 20, 0), 0, 0), &evening);
+  now.go_on(&kept, &o);
+  assert (now.drone.at - vec3(60, 40, -30)).length() < 0.01, "expected it where it was";
+  assert abs(now.drone.yaw - 1.2) < 0.01 && now.season == 3 && now.falling, "expected it as it was";
+  assert abs(now.now.wet - 0.4) < 0.001 && !now.shows, "expected it still drying, the display hidden";
+  assert now.now.hour == 7.5 && now.now.season.snow_line < 0, "expected the same winter's morning";
+  // Kept under the ground, by a valley that's been changed since.
+  kept.put("y", -50);
+  o.season_asked = true;
+  Playground other = playground(&o, &land);
+  defer other.free();
+  other.take_off(&dry, cam3d(vec3(0, 20, 0), 0, 0), &evening);
+  other.go_on(&kept, &o);
+  assert other.drone.at.y() == 20 && other.season == 1, "expected it to begin as it was asked to";
 }

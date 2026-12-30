@@ -20,6 +20,7 @@ use wildlife;
 use deps.whirlwind.core.app;
 use deps.whirlwind.core.color;
 use deps.whirlwind.core.profiler;
+use deps.whirlwind.game.autosave;
 use deps.whirlwind.game.bindings;
 use deps.whirlwind.game.options;
 use deps.whirlwind.game.map;
@@ -32,12 +33,14 @@ use deps.whirlwind.render.gfx_host;
 use deps.whirlwind.render.scene3d;
 use deps.whirlwind.render.scene3d_host;
 use deps.whirlwind.ui.loading;
+use deps.whirlwind.ui.saving;
 use deps.whirlwind.ui.hud;
 use deps.whirlwind.world.heights;
 use flight;
 use std.c.mem;
 use std.io;
 use std.math;
+use std.option;
 use std.path;
 use std.result;
 use std.string;
@@ -45,6 +48,10 @@ use std.vec;
 
 // What its settings are kept under.
 const str    SAVED_AS     = "Whirlwind Valley";
+// Which seconds of the emblem's line show that it's being kept: fewer than
+// all, for it to be followed as it's drawn.
+const f32    SAVING_FROM  = 24.25;
+const f32    SAVING_TO    = 32.25;
 // How loud it's left while it's paused, and how near lighter trees come
 // at each setting of the detail there is.
 const f32    PAUSED_SOUND = 0.25;
@@ -72,8 +79,13 @@ compound Valley {
   Options        options;
   PauseMenu      pause;
   GameMap        map;
+  // The flight as it was left, and what shows that it's being kept.
+  Autosave       kept;
+  SavingMark     saving;
   // Whether the map was opened from the menu, which it then goes back to.
   flag           from_menu;
+  // Whether it stood still the frame before.
+  flag           stood;
   // Whether there's somebody to play it, who may pause it.
   flag           played;
   // Whether there's a window.
@@ -159,30 +171,29 @@ impl Valley {
     self.map = valley_map(self.gfx, &self.layout, &self.models, &self.land, AREA);
     self.from_menu = false;
     self.pause.add("Map", "The whole valley in relief, to look round and mark where to go.");
+    self.pause.add("Start afresh", "The drone back where it began.");
     self.pause.add("Watch the trailer", "The valley in one take, from its start.");
+    self.kept = autosave(SAVED_AS);
+    self.saving = saving_mark(self.gfx, butterfly(SAVING_FROM, SAVING_TO));
+    self.stood = false;
+    flag goes_on = (self.played && !o.placed || o.resumes) && self.kept.load();
     if len(o.menu) > 0 && !equals(o.menu, "map") {
       self.pause.show_page(self.gfx, o.menu);
     }
-    if o.flown {
-      FlightPose begins = self.view.flight.pose(o.moment > 0 ? o.moment : BEGINS_AT);
-      if o.season_asked {
-        begins.season = o.season;
+    if o.flown || goes_on {
+      self.take_off();
+      if goes_on {
+        self.play.go_on(&self.kept, o);
+        self.map.mark = self.kept.has("mark_x")
+        ? .Some(
+          vec3(
+            self.kept.number("mark_x", 0),
+            self.kept.number("mark_y", 0),
+            self.kept.number("mark_z", 0)
+          )
+        )
+        : .None;
       }
-      if o.hour_asked {
-        begins.hour = o.hour;
-      }
-      if o.rain_asked {
-        begins.rain = o.rain;
-        begins.wet = o.rain;
-      }
-      // From here on it's the player's.
-      self.weather.least_rain = 0;
-      self.weather.least_wet = 0;
-      Cam3D from = o.framed
-      ? self.view.cam
-      : cam3d(begins.eye, atan2_f32(begins.way.x(), 0 - begins.way.z()), 0);
-      self.view.framed = false;
-      self.play.take_off(self.gfx, from, &begins);
     }
     if equals(o.menu, "map") {
       self.map.show(self.gfx, self.focus());
@@ -190,6 +201,59 @@ impl Valley {
     self.sounds = sounds(&self.layout, &self.cars, &self.people, o.score, o.hour);
     _ = screen.step(1, "");
     ret "";
+  }
+
+  // Begins the drone's flight, where the trailer's best left for one or
+  // where it was asked to.
+  take_off() {
+    ValleyOptions* o = &self.asked;
+    FlightPose begins = self.view.flight.pose(o.moment > 0 ? o.moment : BEGINS_AT);
+    if o.season_asked {
+      begins.season = o.season;
+    }
+    if o.hour_asked {
+      begins.hour = o.hour;
+    }
+    if o.rain_asked {
+      begins.rain = o.rain;
+      begins.wet = o.rain;
+    }
+    // From here on it's the player's.
+    self.weather.least_rain = 0;
+    self.weather.least_wet = 0;
+    Cam3D from = o.framed
+    ? self.view.cam
+    : cam3d(begins.eye, atan2_f32(begins.way.x(), 0 - begins.way.z()), 0);
+    self.view.framed = false;
+    self.view.flying = true;
+    self.play.take_off(self.gfx, from, &begins);
+  }
+
+  // Keeps the flight as it is, if any of it's changed, showing that it is
+  // where `shows`.
+  keep(flag shows) {
+    if !self.played || !self.view.flying {
+      ret;
+    }
+    self.play.keep_in(&self.kept);
+    if self.map.mark.is_some() {
+      Vec3 mark = self.map.mark.unwrap();
+      self.kept.put("mark_x", mark.x());
+      self.kept.put("mark_y", mark.y());
+      self.kept.put("mark_z", mark.z());
+    } else {
+      for id : ["mark_x", "mark_y", "mark_z"] {
+        self.kept.drop(id);
+      }
+    }
+    flag fresh = self.kept.changed;
+    str why = self.kept.save();
+    if len(why) > 0 {
+      println_fmt("ww: {str}", why);
+      free(why);
+    } elif fresh && shows {
+      self.saving.show();
+    }
   }
 
   // Whether the world stands still behind the menu or the map.
@@ -288,6 +352,21 @@ impl Valley {
     self.cars.draw(r, self.weather.hour);
     self.water.draw_boats(r, &self.models, clock, eye);
     self.map.sky = map_sky(&self.weather, clock);
+    self.draw_shown(into);
+    f32 dt = self.gfx.frame_time();
+    // Every so often as it's flown, and as the player stops to rest.
+    flag stands = self.still();
+    if stands ? !self.stood : self.kept.due(dt) {
+      self.keep(true);
+    }
+    self.stood = stands;
+    f32 h = self.gfx.height();
+    self.saving.draw(self.gfx, self.gfx.width() - h * 0.07, h * 0.865, dt);
+  }
+
+  // What's over the picture, `into` seconds into the trailer or less than
+  // 0 out of it.
+  draw_shown(f32 into) {
     if self.still() {
       self.step_menu();
       ret;
@@ -357,6 +436,8 @@ impl Valley {
           if which == 0 {
             self.from_menu = true;
             self.map.show(g, self.focus());
+          } elif which == 1 {
+            self.take_off();
           } else {
             self.view.start_over(g, self.r);
           }
@@ -367,6 +448,9 @@ impl Valley {
   }
 
   free() {
+    self.keep(false);
+    self.kept.free();
+    self.saving.free(self.gfx);
     self.pause.free();
     self.map.free(self.gfx);
     self.options.free();
