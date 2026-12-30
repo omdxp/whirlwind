@@ -2,6 +2,7 @@
 // one take as the day, the weather and the year go by. Needs
 // `scripts/fetch-assets.sh` run first.
 
+use chart;
 use cars;
 use layout;
 use ....lorenz;
@@ -21,6 +22,7 @@ use deps.whirlwind.core.color;
 use deps.whirlwind.core.profiler;
 use deps.whirlwind.game.bindings;
 use deps.whirlwind.game.options;
+use deps.whirlwind.game.map;
 use deps.whirlwind.game.pause;
 use deps.whirlwind.math.vmath;
 use deps.whirlwind.movie.recorder;
@@ -69,6 +71,9 @@ compound Valley {
   Sounds         sounds;
   Options        options;
   PauseMenu      pause;
+  GameMap        map;
+  // Whether the map was opened from the menu, which it then goes back to.
+  flag           from_menu;
   // Whether there's somebody to play it, who may pause it.
   flag           played;
   // Whether there's a window.
@@ -95,6 +100,13 @@ impl Valley {
     self.gfx = host.gfx();
     self.played = o.frames == 0 && !recorder().on;
     self.options = options_new(SAVED_AS, self.gfx, AS_FLOWN);
+    self.options.settings.switch_on(
+      "Display",
+      "minimap",
+      "Minimap",
+      "The valley in relief in a corner, turning with the drone.",
+      true
+    );
     if self.played {
       self.options.suit(self.gfx);
       self.options.load();
@@ -143,8 +155,12 @@ impl Valley {
       load_bindings(&self.play.input, &self.options.settings);
     }
     self.pause = pause_menu(self.gfx, &self.options, &self.play.input);
+    _ = screen.step(0.97, "Drawing the map");
+    self.map = valley_map(self.gfx, &self.layout, &self.models, &self.land, AREA);
+    self.from_menu = false;
+    self.pause.add("Map", "The whole valley in relief, to look round and mark where to go.");
     self.pause.add("Watch the trailer", "The valley in one take, from its start.");
-    if len(o.menu) > 0 {
+    if len(o.menu) > 0 && !equals(o.menu, "map") {
       self.pause.show_page(self.gfx, o.menu);
     }
     if o.flown {
@@ -168,13 +184,28 @@ impl Valley {
       self.view.framed = false;
       self.play.take_off(self.gfx, from, &begins);
     }
+    if equals(o.menu, "map") {
+      self.map.show(self.gfx, self.focus());
+    }
     self.sounds = sounds(&self.layout, &self.cars, &self.people, o.score, o.hour);
     _ = screen.step(1, "");
     ret "";
   }
 
+  // Whether the world stands still behind the menu or the map.
+  still() flag {
+    ret self.pause.open || self.map.open;
+  }
+
+  // Where the map's of: the drone while it's flown, else the camera.
+  focus() MapFocus {
+    ret self.view.flying
+    ? self.play.focus()
+    : MapFocus{at = self.view.cam.position, yaw = self.view.cam.yaw};
+  }
+
   step(f32 dt) {
-    if self.pause.open {
+    if self.still() {
       ret;
     }
     self.seconds += dt;
@@ -233,9 +264,9 @@ impl Valley {
     f32 counted = o.frames > 0 && !recorder().on ? 1.0 / 60 : 0;
     f32 into = 0;
     // It's flown to where it is once, even where the menu's up from the start.
-    if self.pause.open && self.drawn > 1 {
+    if self.still() && self.drawn > 1 {
       self.play.wait(self.gfx);
-      self.sounds.wait(&self.view, &self.play, 1 - self.pause.up);
+      self.sounds.wait(&self.view, &self.play, self.map.open ? 0 : 1 - self.pause.up);
       into = self.view.wait(self.gfx, r, &self.play);
     } else {
       into = self.view.draw(self.gfx, r, counted, &self.play, &self.weather);
@@ -256,14 +287,15 @@ impl Valley {
     self.wildlife.draw(r);
     self.cars.draw(r, self.weather.hour);
     self.water.draw_boats(r, &self.models, clock, eye);
-    if self.pause.open {
+    self.map.sky = map_sky(&self.weather, clock);
+    if self.still() {
       self.step_menu();
       ret;
     }
     if into >= 0 {
       draw_over(self.gfx, into);
     } elif self.view.flying {
-      self.play.draw_over(self.gfx);
+      self.draw_drone_display();
     } else {
       str line = format("{num} fps on {str}", self.gfx.fps(), self.gfx.name());
       defer free(line);
@@ -272,9 +304,48 @@ impl Valley {
     self.step_menu();
   }
 
+  // What the drone's flown by, the map in its corner where the player has
+  // it.
+  draw_drone_display() {
+    Gfx g = self.gfx;
+    f32 h = g.height();
+    flag shows = self.play.shows && self.options.settings.on("minimap");
+    f32 across = h * SMALL;
+    f32 edge = h * SMALL_EDGE;
+    if self.play.shows {
+      draw_mark(g, &self.map, self.view.cam, self.view.fov);
+    }
+    if shows {
+      self.map.draw_small(
+        g,
+        Rectangle{
+          x      = edge * 1.3,
+          y      = h - edge * 1.3 - across,
+          width  = across,
+          height = across
+        },
+        self.focus(),
+        g.frame_time()
+      );
+    }
+    self.play.draw_over(g, shows ? across + edge * 2.6 : 0);
+  }
+
   // The pause menu over it all, and what the player asks of it. It comes
   // up by itself when they turn to another window while flying.
   step_menu() {
+    if self.map.open {
+      self.pause.wait(self.gfx, self.gfx.frame_time());
+      if self.map.step(self.gfx, self.focus(), self.gfx.frame_time()) && self.from_menu {
+        self.pause.show(self.gfx);
+      }
+      ret;
+    }
+    if self.view.flying && !self.pause.open && self.play.input.pressed("map") {
+      self.from_menu = false;
+      self.map.show(self.gfx, self.focus());
+      ret;
+    }
     if self.pause.open || self.played {
       Gfx g = self.gfx;
       if self.view.flying && !self.pause.open && !g.focused() {
@@ -282,7 +353,14 @@ impl Valley {
       }
       fit self.pause.step(g, g.frame_time()) {
         .Quit -> { g.quit(); }
-        .Added(_) -> { self.view.start_over(g, self.r); }
+        .Added(which) -> {
+          if which == 0 {
+            self.from_menu = true;
+            self.map.show(g, self.focus());
+          } else {
+            self.view.start_over(g, self.r);
+          }
+        }
         _ -> {}
       }
     }
@@ -290,6 +368,7 @@ impl Valley {
 
   free() {
     self.pause.free();
+    self.map.free(self.gfx);
     self.options.free();
     self.sounds.free();
     self.view.free();

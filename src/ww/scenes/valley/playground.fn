@@ -12,6 +12,7 @@ use deps.whirlwind.core.color;
 use deps.whirlwind.core.types;
 use deps.whirlwind.game.drone;
 use deps.whirlwind.game.haptics;
+use deps.whirlwind.game.map;
 use deps.whirlwind.game.play_area;
 use deps.whirlwind.game.settings;
 use deps.whirlwind.geometry.solids;
@@ -31,7 +32,7 @@ use std.string;
 use std.vec;
 
 // What's flown over, well inside what's modelled up close, and how high.
-const PlayArea AREA = PlayArea{
+pub const PlayArea AREA = PlayArea{
   middle  = vec3(90, 0, 0),
   half_x  = 430,
   half_z  = 400,
@@ -66,11 +67,11 @@ const f32     WINDS        = 1.6;
 const f32     TOLD_FOR     = 14;
 // What's told of the controls, as an action and what to call it, the first
 // few beside how to fly and the rest under them.
-const num     TOLD         = 8;
+const num     TOLD         = 9;
 const num     TOLD_ABOVE   = 3;
 const str[TOLD][2] TOLD_OF = [
   ["up", "up"], ["down", "down"], ["fast", "faster"],
-  ["next season", "season"], ["rain", "rain or snow"], ["later", "time"], ["hide", "hide this"],
+  ["next season", "season"], ["rain", "rain or snow"], ["later", "time"], ["map", "map"], ["hide", "hide this"],
   ["pause", "menu"]
 ];
 // How hard the triggers push back as the drone climbs and drops, hanging
@@ -210,6 +211,9 @@ fun bind_controls(Input* in) {
   in.bind("rain", .Pad(.X));
   in.bind_key("later", .T);
   in.bind("later", .Pad(.Y));
+  in.bind_key("map", .M);
+  in.bind("map", .Pad(.Touchpad));
+  in.bind("map", .Pad(.Back));
   in.bind_key("hide", .H);
   in.bind("hide", .Pad(.RightThumb));
   // The menu's own, bound here only to be written among the rest.
@@ -228,6 +232,7 @@ fun bind_controls(Input* in) {
   in.tell("last season", "Season before");
   in.tell("rain", "Rain or snow");
   in.tell("later", "Let time run on");
+  in.tell("map", "Map");
   in.tell("hide", "Hide the display");
   in.keep_as_usual();
 }
@@ -309,6 +314,11 @@ impl Playground {
     d.tilt = d.tilt * dt + (in.axis("tilt") + in.axis("tilt_keys") * 1.2 * dt) * fine;
     d.fast = d.fast || in.down("fast");
     ret d;
+  }
+
+  // Where the drone is and which way it faces, for a map.
+  pub focus() MapFocus {
+    ret MapFocus{at = self.drone.at, yaw = self.drone.yaw};
   }
 
   // The way back in, flown for the player: over the roofs, and turning to
@@ -476,7 +486,8 @@ impl Playground {
   }
 
   // The drone's display over the picture.
-  pub draw_over(Gfx gfx) {
+  // `beside` leaves room for the map in its corner.
+  pub draw_over(Gfx gfx, f32 beside) {
     if !self.shows {
       ret;
     }
@@ -487,14 +498,22 @@ impl Playground {
     Drone* d = &self.drone;
     f32 lost = self.bounds.lost;
     self.brackets(gfx, w, h);
+    f32 left_edge = max(edge, beside);
 
     str line = format("{num} m", round_f32(self.height()) as num);
-    write(gfx, "HEIGHT", edge, h - edge - size * 2.75, size * 0.78, 0.85);
-    write(gfx, line, edge, h - edge - size * 1.9, size * 1.5, 1);
+    write(gfx, "HEIGHT", left_edge, h - edge - size * 2.75, size * 0.78, 0.85);
+    write(gfx, line, left_edge, h - edge - size * 1.9, size * 1.5, 1);
     free(line);
     line = format("{num} km/h", round_f32(d.velocity.length() * 3.6) as num);
-    write(gfx, "SPEED", edge + size * 7, h - edge - size * 2.75, size * 0.78, 0.85);
-    write(gfx, line, edge + size * 7, h - edge - size * 1.9, size * 1.5, 1);
+    write(
+      gfx,
+      "SPEED",
+      left_edge + size * 7,
+      h - edge - size * 2.75,
+      size * 0.78,
+      0.85
+    );
+    write(gfx, line, left_edge + size * 7, h - edge - size * 1.9, size * 1.5, 1);
     free(line);
 
     num minutes = floor_f32(self.now.hour * 60) as num % 1440;

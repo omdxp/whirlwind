@@ -1,0 +1,166 @@
+// The valley's map: the land, the town, the river and the woods in relief,
+// made from the models once and kept beside the build, small in a corner
+// while the drone's flown and a page of its own to look round.
+
+use layout;
+use models;
+use weather;
+use deps.whirlwind.assets.image;
+use deps.whirlwind.assets.model;
+use deps.whirlwind.assets.png;
+use deps.whirlwind.core.files;
+use deps.whirlwind.core.types;
+use deps.whirlwind.core.color;
+use deps.whirlwind.game.map;
+use deps.whirlwind.game.play_area;
+use deps.whirlwind.math.vmath;
+use deps.whirlwind.render.camera3d;
+use deps.whirlwind.render.gfx;
+use deps.whirlwind.render.relief;
+use deps.whirlwind.world.heights;
+use deps.whirlwind.world.relief;
+use std.fs;
+use std.io;
+use std.math;
+use std.option;
+use std.path;
+use std.range;
+use std.string;
+use std.vec;
+
+// What of the land it covers, a metre to a cell, and the height it starts
+// from.
+const f32     WEST       = -456;
+const f32     NORTH      = -516;
+const num     ACROSS     = 1092;
+const num     DOWN       = 1034;
+const f32     LOWEST     = -20;
+const str     KEPT       = "fun-out/cooked/valley-map.png";
+// How wide trees grow for how tall they are.
+const f32     PINE_WIDE  = 0.17;
+const f32     BEECH_WIDE = 0.34;
+// The small one's height and how far it's in from the window's corner, in
+// window heights.
+pub const f32 SMALL      = 0.27;
+pub const f32 SMALL_EDGE = 0.035;
+
+// Lays out the map from everything in the valley.
+fun laid_out(Layout* layout, Models* models, LandHeights* land) ReliefMap {
+  ReliefMap m = relief_map(WEST, NORTH, 1, ACROSS, DOWN, LOWEST);
+  m.lay(land, RIVER_LEVEL);
+  for g : 0..len(GROUNDS) {
+    if !equals(GROUNDS[g], "land") && !equals(GROUNDS[g], "mountains") {
+      m.build(models.model(models.first_ground + g), mat4_identity());
+    }
+  }
+  for i : 0..layout.scene.props.len() {
+    let pr = layout.scene.props.get_ptr(i);
+    if !contains(pr.model, "trees/") {
+      continue;
+    }
+    Vec3 lo = vec3_splat(0);
+    Vec3 hi = vec3_splat(0);
+    models.model(models.first_prop + i).bounds(&lo, &hi);
+    f32 tall = hi.y() * pr.scale;
+    flag needles = contains(pr.model, "pine");
+    m.grow(pr.at, tall, tall * (needles ? PINE_WIDE : BEECH_WIDE), needles);
+  }
+  ret m;
+}
+
+// Whether what's kept was made since everything it's made of was.
+fun still_right() flag {
+  let kept = modified_time(KEPT);
+  if kept.is_err() {
+    ret false;
+  }
+  flag right = true;
+  for name : ["valley.toml", "town.toml", "land.glb", "mountains.glb", "town.glb", "quay.glb", "bridge.glb", "track.glb"] {
+    str path = format("{str}{str}", VALLEY_DIR, name);
+    str file = shipped_file(path);
+    let made = modified_time(file);
+    right = right && (made.is_err() || made.unwrap() <= kept.unwrap());
+    free(path);
+  }
+  ret right;
+}
+
+// The valley's map, made or read back, `area` where it's flown over.
+pub fun valley_map(Gfx g, Layout* layout, Models* models, LandHeights* land, PlayArea area) GameMap {
+  ReliefMap m = relief_map(WEST, NORTH, 1, 1, 1, LOWEST);
+  m.nx = ACROSS;
+  m.nz = DOWN;
+  Vec<u8> pixels;
+  Option<Image> kept = still_right() ? relief_read(KEPT, ACROSS, DOWN) : .None;
+  if kept.is_some() {
+    pixels = kept.unwrap().rgba;
+  } else {
+    m.free();
+    m = laid_out(layout, models, land);
+    pixels = m.pixels();
+    str folder = dirname(KEPT);
+    _ = make_dir_all(folder);
+    free(folder);
+    // Without it, it's only made again next time.
+    _ = png_write(KEPT, pixels.data, relief_across(ACROSS), relief_down(DOWN), 1);
+  }
+  GameMap map = game_map(g, &m, pixels, area);
+  m.free();
+  map.add_place("The market", vec3(49, 0, -14));
+  map.add_place("The old bridge", vec3(108, 0, 0));
+  map.add_place("Hillside", vec3(-122, 0, 0));
+  map.add_place("Town hall", vec3(27, 0, -21));
+  map.add_place("The quay", vec3(99, 0, -52));
+  ret map;
+}
+
+// The light and season `weather` has it in, `clock` seconds on.
+pub fun map_sky(Weather* weather, f32 clock) MapSky {
+  ret MapSky{
+    sun       = weather.shines(),
+    night     = weather.dark(),
+    snow_line = weather.season.snow_line,
+    turned    = weather.season.turned,
+    seconds   = clock
+  };
+}
+
+// The mark on `map` as it's seen from `cam`, `fov` tall, over the picture:
+// how far off it is, and which side it's on when it's out of sight.
+pub fun draw_mark(Gfx g, GameMap* map, Cam3D cam, f32 fov) {
+  if map.mark.is_none() {
+    ret;
+  }
+  f32 w = g.width();
+  f32 h = g.height();
+  ReliefView v = ReliefView{
+    at = Rectangle{x = 0, y = 0, width = w, height = h},
+    eye  = cam.position,
+    yaw  = cam.yaw,
+    tilt = 0 - cam.pitch,
+    fov  = fov,
+    sun  = vec3(0, 1, 0)
+  };
+  Vec3 to = map.mark.unwrap();
+  OnMap m = v.place(to + vec3(0, 2, 0));
+  f32 edge = h * 0.07;
+  f32 x = m.x;
+  f32 y = m.y;
+  if m.away <= 0 {
+    x = m.x < w / 2 ? w : 0;
+    y = h / 2;
+  }
+  OnMap at = OnMap{
+    x    = clamp(x, edge, w - edge),
+    y    = clamp(y, edge * 1.4, h * 0.7),
+    away = 1
+  };
+  f32 size = h * 0.026;
+  map.pin(g, at, size);
+  str far = far_off(to, cam.position);
+  f32 words = size * 0.72;
+  f32 left = at.x - g.text_width(far, words) / 2;
+  g.text(far, left + 1, at.y - size * 2.45 + 1, words, rgba(0, 0, 0, 170));
+  g.text(far, left, at.y - size * 2.45, words, rgba(255, 255, 255, 240));
+  free(far);
+}
