@@ -26,7 +26,7 @@ import streets
 from common import MeshBuilder, box
 from terrain import (BANK, BED, BRIDGE, CUT_MOST, FOREST_X, LAND, QUAY, QUAY_REACH, RIVER_X, ROAD_HALF, TOWN, WATER, land_height,
                      on_quay, river_middle, river_off, worn)
-from mathutils import Vector, noise
+from mathutils import Matrix, Vector, noise
 
 def engine(p):
     return (round(p[0], 3), round(p[2], 3), round(-p[1], 3))
@@ -816,6 +816,29 @@ def build_track(m, out_dir):
     return pts
 
 
+def lying(x, y, across, yaw):
+    """How something `across` from its middle to its edge lies on the ground
+    at (x, y), turned `yaw` degrees: along the slope there, let into it far
+    enough that nothing at its edge hangs over a hollow. Where it stands and
+    how it's turned about the engine's axes, x first."""
+    round_it = [(across * r * math.cos(k * math.pi / 6), across * r * math.sin(k * math.pi / 6)) for r in (0.5, 0.95) for k in range(12)]
+    here = worn(x, y)
+    heights = [worn(x + u, y + v) for u, v in round_it]
+    # The plane nearest those heights.
+    spread = sum(u * u for u, _ in round_it)
+    sx = sum(u * h for (u, _), h in zip(round_it, heights)) / spread
+    sy = sum(v * h for (_, v), h in zip(round_it, heights)) / spread
+    middle = (here + sum(heights)) / (1 + len(heights))
+    under = min([here - middle] + [h - middle - u * sx - v * sy for (u, v), h in zip(round_it, heights)])
+    up = Vector((-sx, 1.0, sy)).normalized()
+    turn = Vector((0, 1, 0)).rotation_difference(up).to_matrix() @ Matrix.Rotation(math.radians(yaw), 3, "Y")
+    return (x, y, middle + 0.7 * under), tuple(round(math.degrees(a), 2) for a in turn.to_euler("XYZ"))
+
+
+# How far stones and beds of them reach from their middles, as made.
+STONES_REACH = {"stones": 1.3, "cobbles": 1.6}
+
+
 def scatter(layout, rng):
     """The forest past the river, and what grows along the banks and in the
     meadow between town and river."""
@@ -824,7 +847,10 @@ def scatter(layout, rng):
         # Only what belongs by the river stands in it, wherever it winds.
         if not path.startswith("assets/models/valley/riverside/") and worn(x, y) < WATER + 0.8:
             return
-        layout["props"].append((path, engine((x, y, land_height(x, y) - sink)), yaw, scale))
+        at, turned = (x, y, land_height(x, y) - sink), (0.0, yaw, 0.0)
+        if "/stones_" in path:
+            at, turned = lying(x, y, STONES_REACH["stones"] * scale, yaw)
+        layout["props"].append((path, engine(at), turned, scale))
 
     def ph(name):
         if name not in fetched:
@@ -836,7 +862,11 @@ def scatter(layout, rng):
 
     def stand(path, x, y, scale, yaw=None):
         """Puts a model on the ground as it lies up close."""
-        layout["props"].append((path, engine((x, y, worn(x, y))), rng.uniform(0, 360) if yaw is None else yaw, scale))
+        yaw = rng.uniform(0, 360) if yaw is None else yaw
+        at, turned = (x, y, worn(x, y)), (0.0, yaw, 0.0)
+        if "/cobbles_" in path:
+            at, turned = lying(x, y, STONES_REACH["cobbles"] * scale, yaw)
+        layout["props"].append((path, engine(at), turned, scale))
 
     def on_the_quay(x, y):
         return x < river_middle(y) and on_quay(y)
@@ -897,7 +927,7 @@ def scatter(layout, rng):
         cells.setdefault((int(x // 6), int(y // 6)), []).append((x, y, 2.6))
         climbing += 1
         layout["props"].append((trees % (rng.choice(["pine_a", "pine_b"]) if rng.random() < 0.95 else "beech_a"),
-                                engine((x, y, z - 0.35)), rng.uniform(0, 360), rng.uniform(0.75, 1.25)))
+                                engine((x, y, z - 0.35)), (0.0, rng.uniform(0, 360), 0.0), rng.uniform(0.75, 1.25)))
     for _ in range(420):
         put(ph("fern_02"), rng.uniform(FOREST_X, 480), rng.uniform(-300, 300), scale=rng.uniform(0.8, 1.4))
     for _ in range(90):
@@ -1003,9 +1033,9 @@ def scatter(layout, rng):
 def write_layout(out_dir, layout):
     lines = ["# Where `ww valley` places what scripts/blender/valley.py made.",
              'name = "valley"', "spawn = [0.0, 0.0, 0.0]", ""]
-    for model, at, yaw, scale in layout["props"]:
+    for model, at, turned, scale in layout["props"]:
         lines += ["[[prop]]", 'model = "%s"' % model, "at = [%s, %s, %s]" % at,
-                  "turn = [0.0, %s, 0.0]" % round(yaw, 2), "scale = %s" % round(scale, 3), "solid = false", ""]
+                  "turn = [%s, %s, %s]" % tuple(round(a, 2) for a in turned), "scale = %s" % round(scale, 3), "solid = false", ""]
     pts = ", ".join("[%s, %s, %s]" % p for p in layout["river"])
     lines += ["[river]", "width = %s" % layout["river_width"], "course = [%s]" % pts, ""]
     open(os.path.join(out_dir, "valley.toml"), "w", newline="\n").write("\n".join(lines))
