@@ -45,6 +45,8 @@ pub compound GpuCaps {
   // Shaders index arrays of textures by values that differ between
   // invocations, as path tracing reads each hit's material.
   flag texture_arrays;
+  // Shaders read images packed into BC7 blocks.
+  flag packed_textures;
 }
 
 // The features with a fast path on some GPUs and a fallback every GPU runs.
@@ -54,9 +56,10 @@ pub enum GpuFeature {
   ComputeRaster,
   RayQuery,
   MeshShaders,
+  PackedTextures,
 }
 
-pub const num GPU_FEATURE_COUNT = 5;
+pub const num GPU_FEATURE_COUNT = 6;
 
 // The `i`th feature, in the order `ww caps` lists them.
 pub fun gpu_feature(num i) GpuFeature {
@@ -68,6 +71,8 @@ pub fun gpu_feature(num i) GpuFeature {
     ret .RayQuery;
   } elif i == 4 {
     ret .MeshShaders;
+  } elif i == 5 {
+    ret .PackedTextures;
   }
   ret .DrawCount;
 }
@@ -123,6 +128,14 @@ pub fun gpu_feature_info(GpuFeature f) FeatureInfo {
         fallback = "clusters expanded into one index list, drawn at once"
       };
     }
+    .PackedTextures -> {
+      info = FeatureInfo{
+        name     = "packed-textures",
+        needs    = "BC7 images",
+        fast     = "models' images packed into BC7 blocks as they load, a quarter the size",
+        fallback = "images kept as they are, four bytes a texel"
+      };
+    }
   }
   ret info;
 }
@@ -136,6 +149,7 @@ fun gpu_feature_built(GpuFeature f) flag {
     .ComputeRaster    -> { built = true; }
     .RayQuery         -> { built = true; }
     .MeshShaders      -> { built = true; }
+    .PackedTextures   -> { built = true; }
   }
   ret built;
 }
@@ -148,7 +162,7 @@ pub enum PathChoice {
 }
 
 // The path forced for each feature, read only once `paths_set` is.
-PathChoice[5] forced_paths;
+PathChoice[GPU_FEATURE_COUNT] forced_paths;
 flag paths_set;
 
 fun feature_index(GpuFeature f) num {
@@ -159,6 +173,7 @@ fun feature_index(GpuFeature f) num {
     .ComputeRaster    -> { i = 2; }
     .RayQuery         -> { i = 3; }
     .MeshShaders      -> { i = 4; }
+    .PackedTextures   -> { i = 5; }
   }
   ret i;
 }
@@ -221,7 +236,7 @@ fun force_one(str entry) str {
     i += 1;
   }
   ret format(
-    "unknown feature '{str}' (draw-count, visibility-buffer, compute-raster, ray-query or mesh-shaders)",
+    "unknown feature '{str}' (draw-count, visibility-buffer, compute-raster, ray-query, mesh-shaders or packed-textures)",
     name
   );
 }
@@ -247,6 +262,7 @@ impl GpuCaps {
       .ComputeRaster    -> { yes = self.path(.VisibilityBuffer).fast; }
       .RayQuery         -> { yes = self.ray_query; }
       .MeshShaders      -> { yes = self.mesh_shader; }
+      .PackedTextures   -> { yes = self.packed_textures; }
     }
     ret yes;
   }
@@ -325,6 +341,7 @@ impl GpuCaps {
     append_offer(&sb, "fragment barycentrics", self.barycentrics);
     append_offer(&sb, "ray queries", self.ray_query);
     append_offer(&sb, "mesh shaders", self.mesh_shader);
+    append_offer(&sb, "BC7 images", self.packed_textures);
     sb.append("\npaths\n");
     num i = 0;
     for i < GPU_FEATURE_COUNT {

@@ -1,0 +1,216 @@
+#version 450
+// Packs one level of an image into BC7 blocks, sixteen texels in sixteen
+// bytes, all in the format's mode 6: one line through the block's colours
+// and alpha, each texel one of sixteen steps along it. The line is laid
+// along the way the block varies most, then fitted to its texels twice.
+
+layout(local_size_x = 8, local_size_y = 8) in;
+
+layout(set = 0, binding = 0) uniform sampler2D image;
+layout(std430, set = 0, binding = 1) writeonly buffer Blocks { uvec4 blocks[]; };
+
+layout(push_constant) uniform Push {
+    ivec2 size;    // the level's, in texels
+    int level;
+    uint first;    // the level's first block in the buffer
+    uint srgb;     // 1 for an sRGB image, whose texels are read linear
+} pc;
+
+const float WEIGHTS[16] = float[16](0, 4, 9, 13, 17, 21, 26, 30, 34, 38, 43, 47, 51, 55, 60, 64);
+const int FITS = 2;
+
+// The block's texels as they're kept, 0 to 255.
+vec4 texels[16];
+
+// What a line's ends and the texels' steps along it come to, and how far
+// from the texels that is.
+struct Line {
+    uvec4 q0;
+    uvec4 q1;
+    uint p0;
+    uint p1;
+    uint steps[16];
+    float off;
+};
+
+vec3 to_srgb(vec3 c) {
+    return mix(c * 12.92, 1.055 * pow(max(c, 1e-6), vec3(1.0 / 2.4)) - 0.055,
+        step(vec3(0.0031308), c));
+}
+
+// The nearest to `e` of ends with their lowest bit `p`.
+uvec4 nearest(vec4 e, uint p) {
+    return uvec4(clamp(round((e - float(p)) * 0.5), 0.0, 127.0));
+}
+
+float off_by(vec4 e, uvec4 q, uint p) {
+    vec4 d = e - vec4(q * 2u + p);
+    return dot(d, d);
+}
+
+// The line from `e0` to `e1` as BC7 keeps it, and each texel's step on it.
+Line laid(vec4 e0, vec4 e1, bool opaque) {
+    Line l;
+    // What's opaque stays so: only an odd end can be 255.
+    l.p0 = 1u;
+    l.p1 = 1u;
+    l.q0 = nearest(e0, 1u);
+    l.q1 = nearest(e1, 1u);
+    if (!opaque) {
+        uvec4 even0 = nearest(e0, 0u);
+        uvec4 even1 = nearest(e1, 0u);
+        if (off_by(e0, even0, 0u) < off_by(e0, l.q0, 1u)) {
+            l.p0 = 0u;
+            l.q0 = even0;
+        }
+        if (off_by(e1, even1, 0u) < off_by(e1, l.q1, 1u)) {
+            l.p1 = 0u;
+            l.q1 = even1;
+        }
+    }
+    vec4 from = vec4(l.q0 * 2u + l.p0);
+    vec4 way = vec4(l.q1 * 2u + l.p1) - from;
+    float along = dot(way, way);
+    l.off = 0.0;
+    for (int i = 0; i < 16; i++) {
+        float t = along > 0.0 ? clamp(dot(texels[i] - from, way) / along, 0.0, 1.0) : 0.0;
+        int guess = int(t * 15.0 + 0.5);
+        float best = 1e30;
+        for (int s = max(guess - 1, 0); s <= min(guess + 1, 15); s++) {
+            vec4 d = texels[i] - floor(from + way * (WEIGHTS[s] / 64.0) + 0.5);
+            float off = dot(d, d);
+            if (off < best) {
+                best = off;
+                l.steps[i] = uint(s);
+            }
+        }
+        l.off += best;
+    }
+    return l;
+}
+
+// The ends that come nearest the texels with the steps `l` gave them.
+void fit(Line l, inout vec4 e0, inout vec4 e1) {
+    float aa = 0.0, ab = 0.0, bb = 0.0;
+    vec4 at = vec4(0.0), bt = vec4(0.0);
+    for (int i = 0; i < 16; i++) {
+        float b = WEIGHTS[l.steps[i]] / 64.0;
+        float a = 1.0 - b;
+        aa += a * a;
+        ab += a * b;
+        bb += b * b;
+        at += a * texels[i];
+        bt += b * texels[i];
+    }
+    float det = aa * bb - ab * ab;
+    if (abs(det) < 1e-4) {
+        return;
+    }
+    e0 = clamp((at * bb - bt * ab) / det, 0.0, 255.0);
+    e1 = clamp((bt * aa - at * ab) / det, 0.0, 255.0);
+}
+
+uvec4 packed_bits;
+
+void put(uint value, uint bits, inout uint at) {
+    uint word = at >> 5, shift = at & 31u;
+    packed_bits[word] |= value << shift;
+    if (shift + bits > 32u) {
+        packed_bits[word + 1u] |= value >> (32u - shift);
+    }
+    at += bits;
+}
+
+void main() {
+    ivec2 block = ivec2(gl_GlobalInvocationID.xy);
+    ivec2 across = (pc.size + 3) / 4;
+    if (any(greaterThanEqual(block, across))) {
+        return;
+    }
+    vec4 mean = vec4(0.0);
+    vec4 lo = vec4(255.0), hi = vec4(0.0);
+    for (int i = 0; i < 16; i++) {
+        // Past the edge, the edge again.
+        ivec2 at = min(block * 4 + ivec2(i & 3, i >> 2), pc.size - 1);
+        vec4 c = texelFetch(image, at, pc.level);
+        if (pc.srgb != 0u) {
+            c.rgb = to_srgb(c.rgb);
+        }
+        c = floor(clamp(c, 0.0, 1.0) * 255.0 + 0.5);
+        texels[i] = c;
+        mean += c;
+        lo = min(lo, c);
+        hi = max(hi, c);
+    }
+    mean /= 16.0;
+    bool opaque = lo.a >= 255.0;
+
+    mat4 spread = mat4(0.0);
+    for (int i = 0; i < 16; i++) {
+        vec4 d = texels[i] - mean;
+        spread += outerProduct(d, d);
+    }
+    // The way it varies most: from the way its most varied channel goes
+    // with the rest, turned towards it a few times over.
+    vec4 range = hi - lo;
+    int most = 0;
+    for (int k = 1; k < 4; k++) {
+        if (range[k] > range[most]) {
+            most = k;
+        }
+    }
+    vec4 axis = spread[most];
+    for (int k = 0; k < 6; k++) {
+        float size = max(max(abs(axis.x), abs(axis.y)), max(abs(axis.z), abs(axis.w)));
+        if (size < 1e-6) {
+            break;
+        }
+        axis = spread * (axis / size);
+    }
+    float len = length(axis);
+    axis = len > 1e-6 ? axis / len : vec4(0.0);
+    float least = 0.0, greatest = 0.0;
+    for (int i = 0; i < 16; i++) {
+        float t = dot(texels[i] - mean, axis);
+        least = min(least, t);
+        greatest = max(greatest, t);
+    }
+    vec4 e0 = clamp(mean + axis * least, 0.0, 255.0);
+    vec4 e1 = clamp(mean + axis * greatest, 0.0, 255.0);
+    Line best = laid(e0, e1, opaque);
+    Line held = best;
+    for (int k = 0; k < FITS && best.off > 0.0; k++) {
+        fit(held, e0, e1);
+        held = laid(e0, e1, opaque);
+        if (held.off < best.off) {
+            best = held;
+        }
+    }
+    // The first texel's step is kept in three bits, so it's in the first
+    // half of the line, turned round if it has to be.
+    if (best.steps[0] > 7u) {
+        uvec4 q = best.q0;
+        best.q0 = best.q1;
+        best.q1 = q;
+        uint p = best.p0;
+        best.p0 = best.p1;
+        best.p1 = p;
+        for (int i = 0; i < 16; i++) {
+            best.steps[i] = 15u - best.steps[i];
+        }
+    }
+    packed_bits = uvec4(0u);
+    uint at = 0u;
+    put(64u, 7u, at);
+    for (int k = 0; k < 4; k++) {
+        put(best.q0[k], 7u, at);
+        put(best.q1[k], 7u, at);
+    }
+    put(best.p0, 1u, at);
+    put(best.p1, 1u, at);
+    put(best.steps[0], 3u, at);
+    for (int i = 1; i < 16; i++) {
+        put(best.steps[i], 4u, at);
+    }
+    blocks[pc.first + uint(block.y * across.x + block.x)] = packed_bits;
+}

@@ -590,18 +590,19 @@ context, with the loader already in `c.vk`.
 
 ```fun
 pub compound GpuImage {
-  u64 image;
-  u64 memory;
-  u64 view;
-  u32 width;
-  u32 height;
-  u32 levels;
-  u64 taken;
+  u64  image;
+  u64  memory;
+  u64  view;
+  u32  width;
+  u32  height;
+  u32  levels;
+  u64  taken;
+  flag packed;
 }
 ```
 
 An image in GPU memory, the view shaders sample it through, its size,
-and how many mip levels it has.
+how many mip levels it has, and whether it's packed into blocks.
 
 ## GpuBuffer
 

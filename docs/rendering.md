@@ -52,6 +52,7 @@ line as it starts.
 | `mesh-shaders` | Mesh shaders | Each picked cluster of virtual geometry drawn whole by one workgroup | Picked clusters expanded into one index list, drawn indexed |
 | `visibility-buffer` | 64-bit atomics | Virtual geometry drawn into a visibility buffer and shaded once a pixel | Drawn and shaded as it rasterizes |
 | `compute-raster` | 64-bit atomics | Clusters a few pixels across rasterized by a compute shader | The hardware rasterizer |
+| `packed-textures` | BC7 images | Models' images packed into blocks as they load, a quarter the memory | Images kept as they are |
 | `draw-count` | Draw-indirect count | Set aside: no faster on the GPUs measured | One indirect draw |
 
 Any command takes `-paths` to force paths, to compare them:

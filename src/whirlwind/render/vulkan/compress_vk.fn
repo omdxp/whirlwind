@@ -1,0 +1,360 @@
+// Packing images into BC7 blocks on the GPU as they're loaded, which hold
+// what they did in a quarter of the memory, and are read from it as much
+// faster. Where the GPU can't read them, images stay as they are.
+
+use vkcontext;
+use vkpipeline;
+use ..shaders;
+use vk;
+use std.c.mem;
+use std.math;
+use std.result;
+
+// A block's texels across, and its bytes.
+const u32 BLOCK       = 4;
+const u32 BLOCK_BYTES = 16;
+// An image smaller than this either way isn't worth packing.
+const u32 LEAST       = 16;
+
+// The packing shader's push constants.
+compound PackPush {
+  i32[2] size;
+  i32    level;
+  u32    first;
+  u32    srgb;
+}
+
+pub compound ImagePacker {
+  VkContext*  ctx;
+  u64         layout;
+  u64         pool;
+  u64         set;
+  u64         sampler;
+  GpuPipeline pipe;
+  // What's packed, on its way into its image; as large as the largest yet.
+  GpuBuffer   blocks;
+  u64         room;
+}
+
+// The packed format for what's in `format`.
+pub fun packed_format(u32 format) u32 {
+  ret format == VK_FORMAT_R8G8B8A8_SRGB ? VK_FORMAT_BC7_SRGB_BLOCK : VK_FORMAT_BC7_UNORM_BLOCK;
+}
+
+fun blocks_across(u32 texels) u32 {
+  ret (texels + BLOCK - 1) / BLOCK;
+}
+
+// Whether an image `width` by `height` is worth packing.
+pub fun worth_packing(u32 width, u32 height) flag {
+  ret min(width, height) >= LEAST;
+}
+
+// A packer on `c`, or nil where its GPU reads no packed images, or was
+// told not to.
+pub fun image_packer_new(VkContext* c) Result<ImagePacker*, str> {
+  if !c.caps.path(.PackedTextures).fast {
+    ret .Ok(nil);
+  }
+  ImagePacker* p = malloc(sizeof(ImagePacker));
+  memset(p, 0, sizeof(ImagePacker));
+  p.ctx = c;
+  if !p.make_descriptors() {
+    p.free();
+    ret .Err("could not set up what packs images");
+  }
+  let pipe = gpu_compute_new(
+    c,
+    &BLOCKS_COMP_SPV[0],
+    BLOCKS_COMP_SPV_WORDS,
+    sizeof(PackPush) as u32,
+    &p.layout,
+    1
+  );
+  if pipe.is_err() {
+    p.free();
+    ret .Err(pipe.unwrap_err());
+  }
+  p.pipe = pipe.unwrap();
+  ret .Ok(p);
+}
+
+impl ImagePacker {
+  make_descriptors() flag {
+    VkContext* c = self.ctx;
+    VkDescriptorSetLayoutBinding[2] bindings = [
+      VkDescriptorSetLayoutBinding{
+        binding         = 0,
+        descriptorType  = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER,
+        descriptorCount = 1,
+        stageFlags      = VK_SHADER_STAGE_COMPUTE_BIT,
+      },
+      VkDescriptorSetLayoutBinding{
+        binding         = 1,
+        descriptorType  = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER,
+        descriptorCount = 1,
+        stageFlags      = VK_SHADER_STAGE_COMPUTE_BIT,
+      }
+    ];
+    VkDescriptorSetLayoutCreateInfo layout = VkDescriptorSetLayoutCreateInfo{
+      sType        = VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO,
+      bindingCount = len(bindings) as u32,
+      pBindings    = &bindings[0],
+    };
+    if c.vk.CreateDescriptorSetLayout(c.device, &layout, nil, &self.layout) != 0 {
+      ret false;
+    }
+    VkDescriptorPoolSize[2] sizes = [
+      VkDescriptorPoolSize{kind = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, descriptorCount = 1},
+      VkDescriptorPoolSize{kind = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, descriptorCount = 1}
+    ];
+    VkDescriptorPoolCreateInfo pool = VkDescriptorPoolCreateInfo{
+      sType         = VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO,
+      maxSets       = 1,
+      poolSizeCount = len(sizes) as u32,
+      pPoolSizes    = &sizes[0],
+    };
+    if c.vk.CreateDescriptorPool(c.device, &pool, nil, &self.pool) != 0 {
+      ret false;
+    }
+    VkDescriptorSetAllocateInfo alloc = VkDescriptorSetAllocateInfo{
+      sType              = VK_STRUCTURE_TYPE_DESCRIPTOR_SET_ALLOCATE_INFO,
+      descriptorPool     = self.pool,
+      descriptorSetCount = 1,
+      pSetLayouts        = &self.layout,
+    };
+    VkSamplerCreateInfo sampler = VkSamplerCreateInfo{
+      sType         = VK_STRUCTURE_TYPE_SAMPLER_CREATE_INFO,
+      magFilter     = VK_FILTER_NEAREST,
+      minFilter     = VK_FILTER_NEAREST,
+      mipmapMode    = VK_SAMPLER_MIPMAP_MODE_NEAREST,
+      maxAnisotropy = 1,
+      maxLod        = 32,
+    };
+    ret c.vk.AllocateDescriptorSets(c.device, &alloc, &self.set) == 0 &&
+      c.vk.CreateSampler(c.device, &sampler, nil, &self.sampler) == 0;
+  }
+
+  // Makes room for `bytes` of blocks; false when there's no memory for it.
+  hold(u64 bytes) flag {
+    if bytes <= self.room {
+      ret true;
+    }
+    VkContext* c = self.ctx;
+    c.free_buffer(&self.blocks);
+    self.room = 0;
+    let made = c.device_buffer(
+      bytes,
+      VK_BUFFER_USAGE_STORAGE_BUFFER_BIT | VK_BUFFER_USAGE_TRANSFER_SRC_BIT
+    );
+    if made.is_err() {
+      ret false;
+    }
+    self.blocks = made.unwrap();
+    self.room = bytes;
+    ret true;
+  }
+
+  // Packs every level of `from`, which shaders read and is `srgb` or
+  // isn't, into layer `layer` of `to`, a packed image of its size and
+  // levels: one new when `fresh`, else one shaders read. It's done when
+  // this returns; false when there's no memory to do it in.
+  pub pack_into(GpuImage* from, flag srgb, GpuImage* to, num layer, flag fresh) flag {
+    VkContext* c = self.ctx;
+    u64 bytes = 0;
+    for level : 0..from.levels {
+      bytes += ((blocks_across(level_of(from.width, level)) as u64) *
+        (blocks_across(level_of(from.height, level)) as u64)) * BLOCK_BYTES as u64;
+    }
+    if !self.hold(bytes) {
+      ret false;
+    }
+    VkDescriptorImageInfo image = VkDescriptorImageInfo{
+      sampler     = self.sampler,
+      imageView   = from.view,
+      imageLayout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL,
+    };
+    VkDescriptorBufferInfo buffer = VkDescriptorBufferInfo{
+      buffer = self.blocks.buffer,
+      offset = 0,
+      range  = VK_WHOLE_SIZE,
+    };
+    VkWriteDescriptorSet[2] writes = [
+      VkWriteDescriptorSet{
+        sType           = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET,
+        dstSet          = self.set,
+        dstBinding      = 0,
+        descriptorCount = 1,
+        descriptorType  = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER,
+        pImageInfo      = &image,
+      },
+      VkWriteDescriptorSet{
+        sType           = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET,
+        dstSet          = self.set,
+        dstBinding      = 1,
+        descriptorCount = 1,
+        descriptorType  = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER,
+        pBufferInfo     = &buffer,
+      }
+    ];
+    c.vk.UpdateDescriptorSets(c.device, len(writes) as u32, &writes[0], 0, nil);
+    raw* cmd = c.run_once_begin();
+    c.vk.CmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, self.pipe.pipeline);
+    c.vk.CmdBindDescriptorSets(
+      cmd,
+      VK_PIPELINE_BIND_POINT_COMPUTE,
+      self.pipe.layout,
+      0,
+      1,
+      &self.set,
+      0,
+      nil
+    );
+    // What made the image's levels has been waited for only by fragments.
+    c.memory_barrier(
+      cmd,
+      VK_ACCESS_TRANSFER_WRITE_BIT,
+      VK_ACCESS_SHADER_READ_BIT,
+      VK_PIPELINE_STAGE_ALL_COMMANDS_BIT,
+      VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT
+    );
+    u32 first = 0;
+    for level : 0..from.levels {
+      u32 w = level_of(from.width, level);
+      u32 h = level_of(from.height, level);
+      PackPush push = PackPush{
+        size  = [w as i32, h as i32],
+        level = level as i32,
+        first = first,
+        srgb  = srgb ? 1 : 0,
+      };
+      c.vk.CmdPushConstants(
+        cmd,
+        self.pipe.layout,
+        VK_SHADER_STAGE_COMPUTE_BIT,
+        0,
+        sizeof(PackPush) as u32,
+        &push as raw*
+      );
+      c.vk.CmdDispatch(cmd, (blocks_across(w) + 7) / 8, (blocks_across(h) + 7) / 8, 1);
+      first += blocks_across(w) * blocks_across(h);
+    }
+    c.memory_barrier(
+      cmd,
+      VK_ACCESS_SHADER_WRITE_BIT,
+      VK_ACCESS_TRANSFER_READ_BIT,
+      VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,
+      VK_PIPELINE_STAGE_TRANSFER_BIT
+    );
+    VkImageSubresourceRange all = color_range();
+    all.levelCount = to.levels;
+    all.baseArrayLayer = layer as u32;
+    c.image_barrier(
+      cmd,
+      to.image,
+      all,
+      fresh ? VK_IMAGE_LAYOUT_UNDEFINED : VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL,
+      VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,
+      0,
+      VK_ACCESS_TRANSFER_WRITE_BIT,
+      VK_PIPELINE_STAGE_ALL_COMMANDS_BIT,
+      VK_PIPELINE_STAGE_TRANSFER_BIT
+    );
+    first = 0;
+    for level : 0..from.levels {
+      u32 w = level_of(from.width, level);
+      u32 h = level_of(from.height, level);
+      VkBufferImageCopy region = VkBufferImageCopy{
+        bufferOffset = first as u64 * BLOCK_BYTES as u64,
+        imageSubresource = VkImageSubresourceLayers{
+          aspectMask     = VK_IMAGE_ASPECT_COLOR_BIT,
+          mipLevel       = level,
+          baseArrayLayer = layer as u32,
+          layerCount     = 1,
+        },
+        imageExtent = VkExtent3D{width = w, height = h, depth = 1},
+      };
+      c.vk.CmdCopyBufferToImage(
+        cmd,
+        self.blocks.buffer,
+        to.image,
+        VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,
+        1,
+        &region
+      );
+      first += blocks_across(w) * blocks_across(h);
+    }
+    c.image_barrier(
+      cmd,
+      to.image,
+      all,
+      VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,
+      VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL,
+      VK_ACCESS_TRANSFER_WRITE_BIT,
+      VK_ACCESS_SHADER_READ_BIT,
+      VK_PIPELINE_STAGE_TRANSFER_BIT,
+      VK_PIPELINE_STAGE_ALL_COMMANDS_BIT
+    );
+    c.run_once_end(cmd);
+    ret true;
+  }
+
+  // `from`, an image in `format` that shaders read, packed, and freed for
+  // it; or as it was, where it's too small to be worth it or there's no
+  // memory for both at once.
+  pub pack(GpuImage from, u32 format) GpuImage {
+    if !worth_packing(from.width, from.height) {
+      ret from;
+    }
+    VkContext* c = self.ctx;
+    let made = c.create_image(
+      from.width,
+      from.height,
+      packed_format(format),
+      from.levels,
+      VK_IMAGE_USAGE_TRANSFER_SRC_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT |
+        VK_IMAGE_USAGE_SAMPLED_BIT,
+      VK_IMAGE_ASPECT_COLOR_BIT
+    );
+    if made.is_err() {
+      ret from;
+    }
+    GpuImage packed = made.unwrap();
+    packed.packed = true;
+    GpuImage plain = from;
+    if !self.pack_into(&plain, format == VK_FORMAT_R8G8B8A8_SRGB, &packed, 0, true) {
+      c.free_image(&packed);
+      ret from;
+    }
+    c.free_image(&plain);
+    ret packed;
+  }
+
+  pub free() {
+    VkContext* c = self.ctx;
+    if self.pipe.pipeline != 0 {
+      self.pipe.free(c);
+    }
+    if self.pool != 0 {
+      c.vk.DestroyDescriptorPool(c.device, self.pool, nil);
+    }
+    if self.layout != 0 {
+      c.vk.DestroyDescriptorSetLayout(c.device, self.layout, nil);
+    }
+    if self.sampler != 0 {
+      c.vk.DestroySampler(c.device, self.sampler, nil);
+    }
+    c.free_buffer(&self.blocks);
+    free(self);
+  }
+}
+
+// How many texels level `level` of an image has where its first has `side`.
+fun level_of(u32 side, u32 level) u32 {
+  ret max(side >> level, 1);
+}
+
+test "a level's blocks cover its last texels too" {
+  assert blocks_across(1) == 1 && blocks_across(4) == 1 && blocks_across(5) == 2;
+  assert level_of(1024, 3) == 128 && level_of(5, 1) == 2 && level_of(5, 6) == 1;
+}

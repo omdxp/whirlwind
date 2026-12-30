@@ -5,8 +5,9 @@
 Virtual meshes' textures: base colour, metal and roughness, and normal,
 each a layer of an array every virtual mesh shares, since one indirect
 draw draws them all. A layer is `VIRTUAL_TEXTURE_SIZE` square with
-every mip level, blitted from a material's own images, and the arrays
-grow, copied over, as more layers are wanted.
+every mip level, blitted from a material's own images, packed into
+blocks where the GPU reads them, and the arrays grow, copied over, as
+more layers are wanted.
 
 ## VIRTUAL_TEXTURE_SIZE
 
@@ -21,6 +22,10 @@ pub compound VirtualTextures {
   VkContext*    ctx;
   // Base colour in sRGB, then metal-roughness and normal.
   GpuImage[3]   arrays;
+  // What packs the layers, or nil where they're left as they are, and,
+  // sRGB then plain, an image of one layer's size each is made in first.
+  ImagePacker*  packer;
+  GpuImage[2]   bench;
   num           capacity;
   // What each layer holds and how many materials read it.
   Vec<LayerUse> used;
@@ -65,7 +70,8 @@ pub free()
 ## virtual_textures_new
 
 ```fun
-pub fun virtual_textures_new(VkContext* c) Result<VirtualTextures*, str>
+pub fun virtual_textures_new(VkContext* c, ImagePacker* packer) Result<VirtualTextures*, str>
 ```
 
-Sets up arrays of one layer on `c`.
+Sets up arrays of one layer on `c`, packed by `packer` where that isn't
+nil.

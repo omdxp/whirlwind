@@ -197,6 +197,22 @@ pub const num  TRIANGLE_FRAG_SPV_WORDS = len(TRIANGLE_FRAG_SPV_BYTES) / 4;
 
 How many words TRIANGLE_FRAG_SPV holds.
 
+## BLOCKS_COMP_SPV
+
+```fun
+pub const u32* BLOCKS_COMP_SPV = BLOCKS_COMP_SPV_BYTES as u32*;
+```
+
+blocks.comp for Vulkan, as SPIR-V words.
+
+## BLOCKS_COMP_SPV_WORDS
+
+```fun
+pub const num  BLOCKS_COMP_SPV_WORDS = len(BLOCKS_COMP_SPV_BYTES) / 4;
+```
+
+How many words BLOCKS_COMP_SPV holds.
+
 ## BLOOM_DOWN_FRAG_SPV
 
 ```fun

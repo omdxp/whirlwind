@@ -18,7 +18,7 @@ part="${1:-all}"
 ww="./fun-out/bin/ww"
 [ -x "$ww.exe" ] && ww="$ww.exe"
 scene() { bash scripts/run-scene.sh "$@" -size 320x180 -no-hud; }
-fallbacks="-paths draw-count=fallback,visibility-buffer=fallback,compute-raster=fallback,ray-query=fallback,mesh-shaders=fallback"
+fallbacks="-paths draw-count=fallback,visibility-buffer=fallback,compute-raster=fallback,ray-query=fallback,mesh-shaders=fallback,packed-textures=fallback"
 
 # `same A B WITHIN`: A and B agree within WITHIN, skipped with a notice
 # when a scene was skipped because the GPU lacks what it needs.

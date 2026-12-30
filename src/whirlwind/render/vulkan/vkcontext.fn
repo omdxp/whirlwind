@@ -321,6 +321,7 @@ fun query_caps(VkContext* c) {
   c.caps.atomics64 = features.features[VK_FEATURE_SHADER_INT64] == VK_TRUE &&
     v12.features[VK12_FEATURE_SHADER_BUFFER_INT64_ATOMICS] == VK_TRUE &&
     features.features[VK_FEATURE_FRAGMENT_STORES_AND_ATOMICS] == VK_TRUE;
+  c.caps.packed_textures = features.features[VK_FEATURE_TEXTURE_COMPRESSION_BC] == VK_TRUE;
   c.caps.barycentrics = has_bary && bary.fragmentShaderBarycentric == VK_TRUE;
   // Builds read their vertices, indices and instances by device address.
   c.caps.ray_query = has_ray && ray.rayQuery == VK_TRUE && accel.accelerationStructure == VK_TRUE &&
@@ -470,6 +471,9 @@ fun create_device(VkContext* c) Result<flag, str> {
     sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_SUBGROUP_SIZE_CONTROL_FEATURES,
   };
   enable_for_upscalers(c, &features, &v12, &sizes);
+  if c.caps.path(.PackedTextures).fast {
+    features.features[VK_FEATURE_TEXTURE_COMPRESSION_BC] = VK_TRUE;
+  }
   if c.caps.path(.VisibilityBuffer).fast {
     features.features[VK_FEATURE_SHADER_INT64] = VK_TRUE;
     features.features[VK_FEATURE_FRAGMENT_STORES_AND_ATOMICS] = VK_TRUE;
@@ -2058,15 +2062,16 @@ impl VkContext {
 }
 
 // An image in GPU memory, the view shaders sample it through, its size,
-// and how many mip levels it has.
+// how many mip levels it has, and whether it's packed into blocks.
 pub compound GpuImage {
-  u64 image;
-  u64 memory;
-  u64 view;
-  u32 width;
-  u32 height;
-  u32 levels;
-  u64 taken;
+  u64  image;
+  u64  memory;
+  u64  view;
+  u32  width;
+  u32  height;
+  u32  levels;
+  u64  taken;
+  flag packed;
 }
 
 // A Vulkan buffer and its memory, mapped at `mapped` when the CPU can

@@ -409,6 +409,9 @@ pub compound Render3D {
   Vec<GpuVirtualMesh*>    virtual_meshes;
   // Virtual meshes' textures, and the material set reading them.
   VirtualTextures*        virtual_textures;
+  // What packs images as they're loaded, or nil where they're left as
+  // they are.
+  ImagePacker*            packer;
   u64                     virtual_set;
   // One over the tangent of half the vertical field of view.
   f32                     focal;

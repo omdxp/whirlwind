@@ -18,6 +18,7 @@ use ..shaders;
 use skin_vk;
 use vgeometry_vk;
 use virtual_textures_vk;
+use compress_vk;
 use fog_vk;
 use sky_vk;
 use accel_vk;
@@ -888,6 +889,9 @@ pub compound Render3D {
   Vec<GpuVirtualMesh*>    virtual_meshes;
   // Virtual meshes' textures, and the material set reading them.
   VirtualTextures*        virtual_textures;
+  // What packs images as they're loaded, or nil where they're left as
+  // they are.
+  ImagePacker*            packer;
   u64                     virtual_set;
   // One over the tangent of half the vertical field of view.
   f32                     focal;
@@ -1721,7 +1725,13 @@ pub fun render3d_new(VkContext* c) Result<Render3D*, str> {
     r.free();
     ret .Err("could not make the plain material");
   }
-  let layers = virtual_textures_new(c);
+  let packer = image_packer_new(c);
+  if packer.is_err() {
+    r.free();
+    ret .Err(packer.unwrap_err());
+  }
+  r.packer = packer.unwrap();
+  let layers = virtual_textures_new(c, r.packer);
   if layers.is_err() {
     r.free();
     ret .Err(layers.unwrap_err());
@@ -2227,7 +2237,7 @@ impl Render3D {
       key    = keys[index],
       length = m.images.get(index).encoded.len(),
       format = format,
-      image  = made.unwrap(),
+      image  = self.packer != nil ? self.packer.pack(made.unwrap(), format) : made.unwrap(),
       mean   = [means.get(index * 3), means.get(index * 3 + 1), means.get(index * 3 + 2)],
       users  = 1,
     };
@@ -4859,6 +4869,9 @@ impl Render3D {
     if self.virtual_textures != nil {
       self.virtual_textures.free();
       free(self.virtual_textures);
+    }
+    if self.packer != nil {
+      self.packer.free();
     }
     if self.skinning != nil {
       self.skinning.free();

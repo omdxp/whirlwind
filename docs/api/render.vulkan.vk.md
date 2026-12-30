@@ -385,6 +385,12 @@ pub const num VK_FEATURE_MULTI_DRAW_INDIRECT = 9;
 Where features Whirlwind reads sit among the flags of
 `VkPhysicalDeviceFeatures` and `VkPhysicalDeviceVulkan12Features`.
 
+## VK_FEATURE_TEXTURE_COMPRESSION_BC
+
+```fun
+pub const num VK_FEATURE_TEXTURE_COMPRESSION_BC = 22;
+```
+
 ## VK_FEATURE_FRAGMENT_STORES_AND_ATOMICS
 
 ```fun
@@ -977,6 +983,18 @@ pub const u32 VK_FORMAT_R8G8B8A8_UNORM = 37;
 
 ```fun
 pub const u32 VK_FORMAT_R8G8B8A8_SRGB = 43;
+```
+
+## VK_FORMAT_BC7_UNORM_BLOCK
+
+```fun
+pub const u32 VK_FORMAT_BC7_UNORM_BLOCK = 145;
+```
+
+## VK_FORMAT_BC7_SRGB_BLOCK
+
+```fun
+pub const u32 VK_FORMAT_BC7_SRGB_BLOCK = 146;
 ```
 
 ## VK_FORMAT_B8G8R8A8_UNORM
@@ -1697,6 +1715,18 @@ pub compound VkImageBlit {
 ```
 
 A region of one image scaled into another, as two corners each.
+
+## VkImageCopy
+
+```fun
+pub compound VkImageCopy {
+  VkImageSubresourceLayers srcSubresource;
+  VkOffset3D               srcOffset;
+  VkImageSubresourceLayers dstSubresource;
+  VkOffset3D               dstOffset;
+  VkExtent3D               extent;
+}
+```
 
 ## VkImageViewCreateInfo
 
@@ -2971,6 +3001,7 @@ pub compound Vk {
   fun(raw*, u64, u64, u64) i32    BindImageMemory;
   fun(raw*, u64, u64, u32, u32, VkBufferImageCopy*) void CmdCopyBufferToImage;
   fun(raw*, u64, u32, u64, u32, u32, VkImageBlit*, u32) void CmdBlitImage;
+  fun(raw*, u64, u32, u64, u32, u32, VkImageCopy*) void CmdCopyImage;
   fun(raw*, VkSamplerCreateInfo*, raw*, u64*) i32 CreateSampler;
   fun(raw*, u64, raw*) void       DestroySampler;
   fun(raw*, VkDescriptorSetLayoutCreateInfo*, raw*, u64*) i32 CreateDescriptorSetLayout;

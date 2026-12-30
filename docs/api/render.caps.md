@@ -57,6 +57,8 @@ pub compound GpuCaps {
   // Shaders index arrays of textures by values that differ between
   // invocations, as path tracing reads each hit's material.
   flag texture_arrays;
+  // Shaders read images packed into BC7 blocks.
+  flag packed_textures;
 }
 ```
 
@@ -109,6 +111,7 @@ pub enum GpuFeature {
   ComputeRaster,
   RayQuery,
   MeshShaders,
+  PackedTextures,
 }
 ```
 
@@ -117,7 +120,7 @@ The features with a fast path on some GPUs and a fallback every GPU runs.
 ## GPU_FEATURE_COUNT
 
 ```fun
-pub const num GPU_FEATURE_COUNT = 5;
+pub const num GPU_FEATURE_COUNT = 6;
 ```
 
 ## gpu_feature
