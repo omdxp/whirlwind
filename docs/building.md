@@ -14,8 +14,8 @@ fun build
 ./fun-out/bin/ww demo
 ```
 
-- `fetch-glfw.sh` builds GLFW, the window and input library, as a static
-  library in `vendor/glfw`.
+- `fetch-glfw.sh` puts GLFW, the window and input library, in
+  `vendor/glfw`.
 - `fetch-jolt.sh` builds joltc, the C interface to Jolt Physics, as a
   shared library in `vendor/joltc`. It needs git, cmake and a C++
   compiler, and takes a few minutes. Jolt is built deterministic with
@@ -49,8 +49,8 @@ The scripts are safe to run again; they skip what's already there.
   scripts. For sound, OpenAL Soft's `soft_oal.dll` or `OpenAL32.dll` next
   to `ww.exe` or on `PATH`.
 
-OpenGL, Vulkan, OpenAL, joltc and WAMR are loaded while `ww` runs rather
-than linked, so it starts on any machine: without OpenAL it plays
+GLFW, OpenGL, Vulkan, OpenAL, joltc and WAMR are loaded while `ww` runs
+rather than linked, so it starts on any machine: without OpenAL it plays
 silently, without joltc only the scenes with physics can't run, and
 without WAMR mods don't load.
 
@@ -89,8 +89,8 @@ offer what `X` needs.
 `docs/api/` is written from the source by `fun doc`:
 
 ```sh
-fun doc src -out docs/api
+fun doc src/whirlwind -out docs/api
 ```
 
-CI runs `fun doc src -out docs/api -check`, which fails when a page is out
+CI runs `fun doc src/whirlwind -out docs/api -check`, which fails when a page is out
 of date, so run it after changing anything public or its doc comment.

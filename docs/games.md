@@ -11,8 +11,16 @@ joined. The game says what makes it itself, in its gameplay. The
 
 `ww new NAME [-in DIR]` makes one in `DIR/NAME`:
 
-- `fun.toml`, with the engine as a path dependency and two programs: the
-  game, and its dedicated server.
+- `fun.toml`, with two programs, the game and its dedicated server, and
+  one dependency, the engine:
+
+  ```toml
+  [deps]
+  whirlwind = { git = "https://github.com/omdxp/whirlwind", path = "src/whirlwind", tag = "v0.1.0" }
+  ```
+
+  Made by a `ww` built in a checkout, it's the `path` of that checkout's
+  `src/whirlwind` instead, so a change to the engine shows in the game.
 - `src/main.fn`, which describes the game and hands it to the runtime:
 
   ```fun
