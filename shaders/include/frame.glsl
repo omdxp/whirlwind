@@ -74,4 +74,8 @@ layout(set = 0, binding = 0) uniform Frame {
   // How far, in metres along x and z, the wind has carried what drifts in
   // it: what it blows is moved by this, for how hard it blows changes.
   vec4 blown;
+  // A whirlpool in the sea: its middle along x and z, its radius and how
+  // strong it is, 0 for none; and in `whirling` how far round it's turned.
+  vec4 whirl;
+  vec4 whirling;
 } frame;

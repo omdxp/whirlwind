@@ -14,7 +14,8 @@ const float OCEAN_PI = 3.14159265;
 // the spectrum's own, how fast foam fades, a share a second, and which
 // way an FFT pass runs, 0 along rows and 1 down columns; and in `extra`,
 // the frame's seconds since the last, for the foam, and the stretching
-// below which crests break, set by the wind.
+// below which crests break, set by the wind, how far round the whirlpool
+// has turned, and 1 where the grid is centred on that.
 struct OceanPush {
   vec4 wind;
   vec4 params;
