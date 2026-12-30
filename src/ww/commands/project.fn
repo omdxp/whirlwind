@@ -13,6 +13,7 @@ use deps.whirlwind.platform.exe_icon;
 use deps.whirlwind.assets.image;
 use deps.whirlwind.physics.physics_jolt;
 use deps.whirlwind.mods.mods_wamr;
+use deps.whirlwind.render.vulkan.fsr_vk;
 use std.fs;
 use std.path;
 use std.toml;
@@ -606,7 +607,8 @@ fun copy_if_newer(str from, str to) str {
 }
 
 // The engine's libraries a game ships, relative to the engine: GLFW, SDL
-// and Jolt, and WAMR too for a game with mods. Why one is missing, or "".
+// and Jolt, WAMR too for a game with mods, and FSR where the engine has
+// it, which it only does on Windows. Why one is missing, or "".
 fun engine_libraries(str root, flag mods, Vec<str>* out) str {
   out.push(glfw_library());
   out.push(sdl_library());
@@ -623,18 +625,24 @@ fun engine_libraries(str root, flag mods, Vec<str>* out) str {
       );
     }
   }
+  if exists(path_join(root, fsr_library())) {
+    out.push(fsr_library());
+  }
   ret "";
 }
 
-// The licences of the engine's libraries a game ships, relative to the
-// engine.
-fun engine_library_licences(flag mods, Vec<str>* out) {
+// The licences of the libraries a game ships from the engine at `root`,
+// relative to it.
+fun engine_library_licences(str root, flag mods, Vec<str>* out) {
   out.push("vendor/glfw/LICENSE.glfw");
   out.push("vendor/sdl/LICENSE.sdl");
   out.push("vendor/joltc/LICENSE.jolt");
   out.push("vendor/joltc/LICENSE.joltc");
   if mods {
     out.push("vendor/wamr/LICENSE.wamr");
+  }
+  if exists(path_join(root, fsr_library())) {
+    out.push("vendor/fsr/LICENSE.fsr");
   }
 }
 
@@ -955,7 +963,7 @@ fun add_package_files(
   Vec<str> licences;
   licences.init(4);
   defer licences.free();
-  engine_library_licences(mods.len() > 0, &licences);
+  engine_library_licences(root, mods.len() > 0, &licences);
   for licence : licences {
     str failed8 = why_not(
       z.add_file(format("{str}/licences/{str}", top, basename(licence)), path_join(root, licence))

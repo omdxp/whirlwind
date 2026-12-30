@@ -26,6 +26,7 @@ bash scripts/fetch-glfw.sh
 bash scripts/fetch-sdl.sh
 bash scripts/fetch-jolt.sh
 bash scripts/fetch-wamr.sh
+bash scripts/fetch-fsr.sh
 bash scripts/fetch-assets.sh
 fun build
 ./fun-out/bin/ww world

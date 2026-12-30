@@ -10,6 +10,7 @@ bash scripts/fetch-sdl.sh
 bash scripts/fetch-jolt.sh
 bash scripts/fetch-wamr.sh
 bash scripts/fetch-wasi-sdk.sh
+bash scripts/fetch-fsr.sh
 bash scripts/fetch-assets.sh
 fun build
 ./fun-out/bin/ww demo
@@ -31,6 +32,9 @@ fun build
 - `fetch-wasi-sdk.sh` downloads wasi-sdk into `vendor/wasi-sdk`, which
   `fun build` compiles mods to WebAssembly with; point `WASI_SDK_PATH` at
   it. Only mods need it, and only to build them.
+- `fetch-fsr.sh` puts AMD's own build of FidelityFX Super Resolution 3.1
+  in `vendor/fsr`, on Windows; elsewhere it does nothing. Without it the
+  engine's own upscaling does its work.
 - `fetch-assets.sh` downloads the sample models, textures and motion
   capture too large to keep in the repository, each checked against its
   SHA-256. Scenes that draw them say so when they're missing.

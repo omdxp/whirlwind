@@ -12,7 +12,7 @@ folder holding:
 - the game and its server, `NAME` and `NAME_server`;
 - Jolt's library beside them, WAMR's too when the game has
   [mods](mods.md), and on Windows the Visual C++ runtime they were built
-  against;
+  against, and FSR when the engine has it;
 - the game's mods, built, in `mods/`;
 - the engine's font, the game's scenes, its cooked models and its
   [icon](games.md#the-icon), which on Windows is put into the programs too;

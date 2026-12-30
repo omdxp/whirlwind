@@ -129,6 +129,9 @@ copy each one's license next to it under `vendor/`.
   the WebAssembly Micro Runtime that runs mods, by `scripts/fetch-wamr.sh`:
   the Apache License 2.0 with LLVM Exceptions, Copyright (C) 2019 Intel
   Corporation.
+- [AMD FidelityFX SDK](https://github.com/GPUOpen-LibrariesAndSDKs/FidelityFX-SDK)
+  1.1.4, for FidelityFX Super Resolution 3.1, by `scripts/fetch-fsr.sh`:
+  the MIT License, Copyright (C) 2024 Advanced Micro Devices, Inc.
 - [wasi-sdk](https://github.com/WebAssembly/wasi-sdk) 35, which compiles
   mods to WebAssembly, by `scripts/fetch-wasi-sdk.sh`: the Apache License
   2.0 with LLVM Exceptions. A mod's module carries the parts of
