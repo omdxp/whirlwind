@@ -19,6 +19,8 @@ const f32 GIMBAL        = 22;
 // radians.
 const f32 LEANS_ASIDE   = 0.075;
 const f32 LEANS_TURNING = 0.045;
+// How far the picture's thrown about by hitting something, in radians.
+const f32 JOLTS         = 0.03;
 // How fast it goes up and down for how fast it goes along.
 const f32 CLIMBS        = 0.55;
 // How much of the speed it hits something with it's thrown back by.
@@ -61,6 +63,9 @@ pub compound Drone {
   f32  power;
   // How hard it last hit something, 0 to 1, dying away.
   f32  hit;
+  // How much of its leaning, hanging and being knocked its camera shows,
+  // from 0, held level and still.
+  f32  shakes;
   // The seconds it's flown.
   f32  flown;
 }
@@ -81,6 +86,7 @@ pub fun drone_new(Vec3 at, f32 yaw, f32 pitch) Drone {
     radius      = 0.32,
     power       = 1,
     hit         = 0,
+    shakes      = 1,
     flown       = 0
   };
 }
@@ -88,8 +94,14 @@ pub fun drone_new(Vec3 at, f32 yaw, f32 pitch) Drone {
 impl Drone {
   // Its camera.
   pub camera() Cam3D {
-    Cam3D c = cam3d(self.at + self.hangs(), self.looks_yaw, self.looks_pitch);
-    c.roll = self.roll;
+    f32 t = self.flown;
+    f32 jolt = JOLTS * self.hit * self.hit * self.shakes;
+    Cam3D c = cam3d(
+      self.at + self.hangs().scale(self.shakes),
+      self.looks_yaw + jolt * sin_f32(t * 61),
+      self.looks_pitch + jolt * sin_f32(t * 47 + 1)
+    );
+    c.roll = self.roll * self.shakes + jolt * sin_f32(t * 53 + 2);
     ret c;
   }
 
