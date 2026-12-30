@@ -15,7 +15,14 @@ use std.string;
 use std.math;
 use std.result;
 use std.option;
+use std.range;
 use std.c.mem;
+
+// Where the pictures of controls the engine's own typeface has begin, and
+// how many places they take: a gamepad's buttons and the rest, drawn by
+// `scripts/font/icons.py` and named by `ui.prompts`.
+pub const num FIRST_ICON = 0xE000;
+pub const num ICONS      = 0x36;
 
 // The codepoints baked: printable ASCII, Latin-1, and the punctuation
 // text most often reaches for beyond them.
@@ -32,6 +39,9 @@ fun baked_codepoints(Vec<num>* out) {
   }
   for extra : [0x2013, 0x2014, 0x2018, 0x2019, 0x201C, 0x201D, 0x2022, 0x2026, 0x20AC, 0x2122, 0x2190, 0x2191, 0x2192, 0x2193, 0x2212] {
     out.push(extra);
+  }
+  for icon : 0..ICONS {
+    out.push(FIRST_ICON + icon);
   }
 }
 
@@ -67,16 +77,17 @@ pub compound BakedFont {
 
 const num ATLAS_WIDTH = 512;
 
-// Bakes `font` at an em size of `size` pixels.
-pub fun font_bake(TtfFont* font, f32 size) BakedFont {
+// Bakes `font` at an em size of `size` pixels, the pictures of controls it
+// hasn't taken from `icons`, which may be nil.
+pub fun font_bake(TtfFont* font, f32 size, TtfFont* icons) BakedFont {
   BakedFont b;
   b.size = size;
   b.glyphs.init(256);
   b.kern_keys.init(0);
   b.kern_values.init(0);
-  f32 scale = size / (font.units_per_em as f32);
-  b.line_height = ((font.ascent - font.descent + font.line_gap) as f32) * scale;
-  f32 baseline = (font.ascent as f32) * scale;
+  f32 own_scale = size / (font.units_per_em as f32);
+  b.line_height = ((font.ascent - font.descent + font.line_gap) as f32) * own_scale;
+  f32 baseline = (font.ascent as f32) * own_scale;
   Vec<num> codes;
   codes.init(256);
   defer codes.free();
@@ -92,10 +103,16 @@ pub fun font_bake(TtfFont* font, f32 size) BakedFont {
   segs.init(256);
   defer segs.free();
   for code : codes {
+    TtfFont* from = font;
     num g = font.glyph_index(code);
+    if g == 0 && code >= FIRST_ICON && icons != nil {
+      from = icons;
+      g = icons.glyph_index(code);
+    }
     if g == 0 && code != 32 {
       continue;
     }
+    f32 scale = size / (from.units_per_em as f32);
     BakedGlyph glyph = BakedGlyph{
       code    = code,
       ax      = 0,
@@ -104,14 +121,14 @@ pub fun font_bake(TtfFont* font, f32 size) BakedFont {
       h       = 0,
       ox      = 0,
       oy      = 0,
-      advance = (font.advance(g) as f32) * scale
+      advance = (from.advance(g) as f32) * scale
     };
     u8* bits = nil;
     num x0 = 0;
     num y0 = 0;
     num x1 = 0;
     num y1 = 0;
-    if font.bounds(g, &x0, &y0, &x1, &y1) {
+    if from.bounds(g, &x0, &y0, &x1, &y1) {
       // The box in pixels, y down from the baseline, a pixel of room
       // either side for the anti-aliased edge.
       num left = (floor(((x0 as f32) * scale) as f64) as num) - 1;
@@ -123,7 +140,7 @@ pub fun font_bake(TtfFont* font, f32 size) BakedFont {
       glyph.ox = left as f32;
       glyph.oy = baseline + (top as f32);
       segs.clear();
-      font.outline(g, scale, 0 - (left as f32), 0 - (top as f32), &segs);
+      from.outline(g, scale, 0 - (left as f32), 0 - (top as f32), &segs);
       Raster r = raster_new(glyph.w, glyph.h);
       r.fill(&segs);
       bits = malloc(glyph.w * glyph.h);
@@ -147,13 +164,13 @@ pub fun font_bake(TtfFont* font, f32 size) BakedFont {
   for li < b.glyphs.len() {
     num lc = b.glyphs.get(li).code;
     num lg = font.glyph_index(lc);
-    num ri = 0;
-    for ri < b.glyphs.len() {
+    num ri = lc >= FIRST_ICON ? b.glyphs.len() : 0;
+    for ri < b.glyphs.len() && b.glyphs.get(ri).code < FIRST_ICON {
       num rc = b.glyphs.get(ri).code;
       num k = font.kerning(lg, font.glyph_index(rc));
       if k != 0 {
         b.kern_keys.push(lc * 65536 + rc);
-        b.kern_values.push((k as f32) * scale);
+        b.kern_values.push((k as f32) * own_scale);
       }
       ri += 1;
     }
@@ -200,7 +217,7 @@ pub fun font_load(str path, f32 size) Result<BakedFont, str> {
   }
   TtfFont f = loaded.unwrap();
   defer f.free();
-  ret .Ok(font_bake(&f, size));
+  ret .Ok(font_bake(&f, size, nil));
 }
 
 impl BakedFont {

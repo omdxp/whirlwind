@@ -62,6 +62,9 @@ pub compound SpriteBatch {
   // The TrueType face text is drawn in, or nil for the built-in 8 by 8
   // glyphs, and the sizes it has been baked at so far.
   TtfFont*      face;
+  // The face the pictures of controls come from while `face` has none, or
+  // nil.
+  TtfFont*      icons;
   Vec<FaceSize> sizes;
   // Physical pixels to a screen unit: 2 on most high-density displays.
   // Faces bake at their size times this, so text stays sharp.
@@ -137,9 +140,21 @@ pub fun sprite_batch_new(
   };
   b.verts = malloc(capacity * 4 * BYTES_PER_VERTEX);
   b.face = nil;
+  b.icons = nil;
   b.sizes.init(FACE_SIZES);
   b.pixel_scale = 1;
   ret b;
+}
+
+fun has_icons(TtfFont* face) flag {
+  ret face != nil && face.glyph_index(FIRST_ICON) != 0;
+}
+
+fun drop_face(TtfFont* face) {
+  if face != nil {
+    face.free();
+    free(face);
+  }
 }
 
 impl SpriteBatch {
@@ -230,6 +245,19 @@ impl SpriteBatch {
     self.quads += 1;
   }
 
+  // A rectangle with its top-left corner at `x, y`, going evenly over from
+  // `from` at its left to `to` at its right.
+  pub fade(f32 x, f32 y, f32 w, f32 h, Color from, Color to) {
+    self.rect(x, y, w, h, from);
+    for k : [1, 2] {
+      f32* p = &self.verts[((self.count - 1) * 4 + k) * FLOATS_PER_VERTEX];
+      p[4] = (to.r as f32) / 255;
+      p[5] = (to.g as f32) / 255;
+      p[6] = (to.b as f32) / 255;
+      p[7] = (to.a as f32) / 255;
+    }
+  }
+
   // A filled rectangle with its top-left corner at `x, y`.
   pub rect(f32 x, f32 y, f32 w, f32 h, Color color) {
     self.sprite(
@@ -253,11 +281,15 @@ impl SpriteBatch {
   pub set_face(TtfFont* face) {
     self.flush();
     self.drop_sizes();
-    if self.face != nil {
-      self.face.free();
-      free(self.face);
-    }
+    TtfFont* was = self.face;
     self.face = face;
+    // One that has pictures of controls stays for one that hasn't.
+    if has_icons(was) && !has_icons(face) {
+      drop_face(self.icons);
+      self.icons = was;
+    } else {
+      drop_face(was);
+    }
   }
 
   drop_sizes() {
@@ -292,7 +324,7 @@ impl SpriteBatch {
       old.baked.free();
       _ = self.sizes.remove_at(0);
     }
-    BakedFont baked = font_bake(self.face, px as f32);
+    BakedFont baked = font_bake(self.face, px as f32, self.icons);
     GpuTexture tex = self.sink.upload_texture(
       baked.rgba,
       baked.atlas_width as i32,
@@ -397,10 +429,8 @@ impl SpriteBatch {
   pub free() {
     self.drop_sizes();
     self.sizes.free();
-    if self.face != nil {
-      self.face.free();
-      free(self.face);
-    }
+    drop_face(self.icons);
+    drop_face(self.face);
     self.sink.release();
     if self.sink_memory != nil {
       free(self.sink_memory);

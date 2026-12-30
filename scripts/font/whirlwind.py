@@ -13,6 +13,7 @@ import os
 import sys
 
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "..", "vendor", "python"))
+import icons
 import pathops
 from fontTools.feaLib.builder import addOpenTypeFeaturesFromString
 from fontTools.fontBuilder import FontBuilder
@@ -1477,6 +1478,7 @@ def main():
     out = sys.argv[1] if len(sys.argv) > 1 else "assets/fonts/whirlwind"
     os.makedirs(out, exist_ok=True)
     accented()
+    icons.register(GLYPHS, outline, CAP)
     build(os.path.join(out, "Whirlwind-Regular.ttf"), "Regular", 84)
     build(os.path.join(out, "Whirlwind-Bold.ttf"), "Bold", 134)
 
