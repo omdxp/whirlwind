@@ -1,0 +1,240 @@
+// Where the valley's seen and heard from: the trailer's camera on its
+// flight, one flown by hand, one held at a place, or one kept beside
+// somebody walking.
+
+use flight;
+use options;
+use water;
+use weather;
+use deps.whirlwind.life.walkers;
+use deps.whirlwind.math.vmath;
+use deps.whirlwind.movie.recorder;
+use deps.whirlwind.platform.input;
+use deps.whirlwind.platform.keys;
+use deps.whirlwind.render.camera3d;
+use deps.whirlwind.render.gfx;
+use deps.whirlwind.render.scene3d;
+use deps.whirlwind.render.scene3d_host;
+use deps.whirlwind.world.heights;
+use std.math;
+use std.vec;
+
+// Metres off the furthest mountains are still drawn, past the lake's far
+// end.
+const f32 SEEN_TO = 18000;
+// Seconds the lens takes to dry out of the water, how much rain leaves on
+// it, and the seconds the music's hushed for as the camera goes under.
+const f32 DRIES_IN = 4.5;
+const f32 RAIN_ON_LENS = 0.24;
+const f32 HUSHED_FOR = 3;
+// Frames drawn before the first that's recorded, their light settling.
+const num SETTLES = 48;
+// How long the shutter's open for each picture of the trailer, seconds.
+const f32 SHUTTER = 1.0 / 120;
+
+// How wide it sees, in radians, but where the trailer says.
+const f32 FOV = 0.7;
+
+pub compound Viewpoint {
+  Cam3D cam;
+  f32 fov;
+  Flight flight;
+  // The trailer's clock, which goes on whoever flies.
+  f32 clock;
+  // Held where it was put; flown by hand; or beside this walker, -1 for
+  // none. The trailer's own when none of them.
+  flag framed;
+  flag flying;
+  num follow;
+  // Where it was drawn from last, and how fast it was going there, metres
+  // a second.
+  Vec3 at;
+  Vec3 moving;
+  // How fast the trailer's flying, for the wind it hears.
+  f32 speed;
+  // How much water's on its lens, 0 to 1.
+  f32 wet;
+  // How hushed the music still is after it went into the river, 1 to 0.
+  f32 hush;
+  // Whether it's in the river, and how high it was over it last.
+  flag sank;
+  f32 was_over;
+  // Whether its light has settled at the start of a recording.
+  flag settled;
+}
+
+pub fun viewpoint(ValleyOptions* o) Viewpoint {
+  ret Viewpoint{
+    cam = looking(o.eye, o.at),
+    fov = FOV,
+    flight = flight(),
+    clock = o.moment,
+    framed = o.framed,
+    flying = false,
+    follow = o.follow,
+    at = o.eye,
+    moving = vec3_splat(0),
+    speed = 0
+  };
+}
+
+// A camera at `eye` looking at `at`.
+fun looking(Vec3 eye, Vec3 at) Cam3D {
+  ret facing(eye, (at - eye).normalize());
+}
+
+fun facing(Vec3 eye, Vec3 way) Cam3D {
+  ret cam3d(eye, atan2_f32(way.x(), 0 - way.z()), asin_f32(way.y()));
+}
+
+impl Viewpoint {
+  // Whether the trailer's playing.
+  pub playing() flag {
+    ret !self.framed && !self.flying && self.follow < 0;
+  }
+
+  // How far into the trailer its clock is, which starts over at its end.
+  pub into() f32 {
+    ret self.clock - FLIGHT_LONG * floor_f32(self.clock / FLIGHT_LONG);
+  }
+
+  // Goes to `stop`.
+  pub go(ValleyStop stop) {
+    self.framed = stop.framed;
+    self.clock = stop.moment;
+    self.cam = looking(stop.eye, stop.at);
+  }
+
+  // Square on to the side of `w`, the whole body in view.
+  pub beside(RouteWalker* w) {
+    Vec3 forward = vec3(sin_f32(w.facing), 0, cos_f32(w.facing));
+    Vec3 side = vec3(forward.z(), 0, 0 - forward.x());
+    Vec3 middle = w.at + vec3(0, 0.95, 0);
+    self.cam = looking(
+      middle + side.scale(3.4) + forward.scale(0.6) + vec3(0, 0.1, 0),
+      middle
+    );
+  }
+
+  // Moves on a frame, the clock by `counted` seconds where frames are, 0
+  // to go by how long the last took, the weather going with the trailer.
+  // Returns how far into it that is, -1 out of it.
+  pub draw(Gfx gfx, SceneRenderer* r, f32 counted, LandHeights* land, Weather* weather) f32 {
+    self.clock += counted > 0 ? counted : gfx.frame_time();
+    self.fov = FOV;
+    f32 into = -1;
+    if !self.framed && self.follow < 0 {
+      Cam3DInput input = Cam3DInput{
+        forward = key_axis(gfx, .W, .S),
+        right = key_axis(gfx, .D, .A),
+        up = key_axis(gfx, .E, .Q),
+        turn_right = key_axis(gfx, .Right, .Left),
+        turn_up = key_axis(gfx, .Up, .Down),
+        boost = gfx.key_down(.LeftShift) ? 4 : 1
+      };
+      // Flying takes over from the trailer where it is.
+      self.flying = self.flying || input.forward != 0 || input.right != 0 || input.up != 0 ||
+        input.turn_right != 0 || input.turn_up != 0;
+      if self.flying {
+        self.fly(input, gfx.frame_time(), land);
+        r.physical_camera(0, 0, 100, 12);
+        r.wet_lens(0, 0);
+      } else {
+        into = recorder().on ? min(self.clock, FLIGHT_LONG - 0.001) : self.into();
+        self.follow_flight(r, into, weather);
+      }
+    }
+    self.look(gfx, r);
+    ret into;
+  }
+
+  // Moves as `input` asks, keeping above `land`.
+  fly(Cam3DInput input, f32 dt, LandHeights* land) {
+    self.cam.update(input, dt);
+    Vec3 p = self.cam.position;
+    f32 floor = max(land.sample(p.x(), p.z()), 0) + 0.4;
+    self.cam.position = vec3(p.x(), max(p.y(), floor), p.z());
+  }
+
+  follow_flight(SceneRenderer* r, f32 into, Weather* weather) {
+    FlightPose p = self.flight.pose(into);
+    if !self.settled {
+      self.settled = true;
+      recorder().settle(SETTLES);
+    }
+    self.speed = p.speed;
+    self.cam = facing(p.eye, p.way);
+    self.cam.roll = p.roll;
+    self.fov = p.fov;
+    weather.follow(r, &p, into);
+    r.lens_flare(into > BURST_AT ? 0.45 : 0.2);
+    r.physical_camera(0, SHUTTER, 100, 12);
+    r.wet_lens(self.sank ? 0 : self.wet, self.clock);
+  }
+
+  look(Gfx gfx, SceneRenderer* r) {
+    // High up, the near plane moves out with the far, keeping depth's
+    // precision for the land below.
+    f32 up = max(self.cam.position.y(), 0);
+    r.look(
+      self.cam.view(),
+      self.fov,
+      gfx.width() / gfx.height(),
+      clamp(up / 40, 0.05, 20),
+      SEEN_TO,
+      self.cam.position
+    );
+    self.moving = (self.cam.position - self.at).scale(1 / max(gfx.frame_time(), 0.001));
+    if self.moving.length() > 80 {
+      self.moving = vec3_splat(0);
+    }
+    self.at = self.cam.position;
+  }
+
+  // Whether it's just gone into the river, or come out of it, the lens
+  // wetted by that and by `rain`, and drying for `dt` seconds.
+  pub get_wet(f32 dt, f32 rain) flag {
+    f32 over = self.at.y() - RIVER_LEVEL;
+    flag under = crosses(self.sank, over, self.was_over);
+    flag crossed = under != self.sank;
+    self.was_over = over;
+    self.sank = under;
+    if crossed {
+      self.hush = under ? 1 : 0;
+    }
+    self.wet = under ? 1 : max(self.wet - dt / DRIES_IN, rain * RAIN_ON_LENS);
+    self.hush = max(self.hush - dt / HUSHED_FOR, 0);
+    ret crossed;
+  }
+
+  pub free() {
+    self.flight.free();
+  }
+}
+
+// Whether a camera `over` metres over the river, `was_over` it a moment
+// before, is in it, or as good as, `sank` whether it was: it goes in as it
+// nears the water falling, and is out only once it's risen from it.
+fun crosses(flag sank, f32 over, f32 was_over) flag {
+  if sank {
+    ret over < 0.05 || over <= was_over;
+  }
+  ret over < 0.6 && over < was_over;
+}
+
+test "a camera goes into the river once and comes out of it once" {
+  flag sank = false;
+  f32 was = 3;
+  num changes = 0;
+  num i = 0;
+  for i < 400 {
+    // Down from 3 m over to 1 under and up again, held still now and then.
+    f32 over = abs(((i / 2) - 100) as f32) * 0.04 - 1;
+    flag now = crosses(sank, over, was);
+    changes += now != sank ? 1 : 0;
+    sank = now;
+    was = over;
+    i += 1;
+  }
+  assert changes == 2 && !sank, "expected one splash going in and one coming out";
+}

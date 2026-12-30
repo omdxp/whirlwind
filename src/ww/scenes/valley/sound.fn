@@ -1,0 +1,568 @@
+// The valley's sound: wind, birds and rain all round, the river along its
+// banks, each car's engine and tyres, footsteps where feet land, people
+// talking, the bell in the town hall's tower, and the trailer's music over
+// it. Recorded where scripts/blender/sounds.py has made them, else made in
+// code as it plays, with a town's hum and birds calling.
+
+use cars;
+use flight;
+use layout;
+use people;
+use title;
+use viewpoint;
+use water;
+use weather;
+use wildlife;
+use deps.whirlwind.audio.audio;
+use deps.whirlwind.audio.rainfall;
+use deps.whirlwind.audio.singers;
+use deps.whirlwind.audio.soundscape;
+use deps.whirlwind.audio.wav;
+use deps.whirlwind.city.traffic;
+use deps.whirlwind.core.files;
+use deps.whirlwind.life.acting;
+use deps.whirlwind.life.birds;
+use deps.whirlwind.life.walkers;
+use deps.whirlwind.math.vmath;
+use deps.whirlwind.world.scene;
+use std.c.mem;
+use std.fs;
+use std.io;
+use std.math;
+use std.range;
+use std.result;
+use std.string;
+use std.vec;
+
+// The recordings scripts/blender/sounds.py makes.
+const str SOUNDS_DIR = "assets/sounds/valley/";
+// How loud the trailer's music plays, over what's heard in the valley.
+const f32 SCORE_LOUD = 0.66;
+// How far under water it's heard from when the camera is, 1 being as far
+// as everything else.
+const f32 SCORE_SINKS = 0.5;
+// How loud the wind roars past the camera at its fastest.
+const f32 WIND_LOUD = 0.7;
+// How far the scene's sound is turned up: as loud as films are mixed.
+const f32 LOUDNESS = 2.4;
+// Seconds the valley's sound takes to come up once there's a picture.
+const f32 HEARD_IN = 1.2;
+// Seconds from one stroke of the hour to the next.
+const f32 STROKES_APART = 3.2;
+
+// A car's voices: its engine and its tyres.
+compound CarVoices {
+  num engine;
+  num tyres;
+}
+
+pub compound Sounds {
+  Audio* au;
+  // How far it's come up, 0 to 1.
+  f32 up;
+  num wind;
+  num deep;
+  Vec<CarVoices> cars;
+  Vec<Sound> steps;
+  Vec<Sound> splashes;
+  Vec<Sound> thunders;
+  Singers singers;
+  RainHeard rain;
+  // The flocks' calls, whether they're recorded, and the seconds to the
+  // next.
+  Vec<Sound> calls;
+  flag recorded;
+  f32 next_call;
+  // The bell, where it hangs and how near it's heard; the last hour it
+  // struck, the strokes yet to come, and the seconds to the next.
+  Sound bell;
+  Vec3 tower;
+  f32 tower_near;
+  num struck;
+  num strokes;
+  f32 next_stroke;
+  // The music, and where in it that's got to.
+  num score;
+  f32 scored;
+  num chance;
+}
+
+// Everything heard in the valley, the trailer's score called `score`.
+pub fun sounds(Layout* layout, Cars* cars, People* people, str score, f32 hour) Sounds {
+  Sounds s = Sounds{
+    au = malloc(sizeof(Audio)),
+    up = 0,
+    deep = -1,
+    rain = rain_heard(),
+    next_call = 1.5,
+    bell = Sound{buffer = 0},
+    tower = vec3_splat(0),
+    tower_near = 1,
+    struck = floor_f32(hour) as num,
+    strokes = 0,
+    next_stroke = 0,
+    scored = -1,
+    chance = 1
+  };
+  Audio* au = s.au;
+  audio_open(au);
+  // Silent till the first picture: what's loaded plays at once, all of it
+  // where the camera isn't yet.
+  au.loudness(0);
+  s.load_birds(layout);
+  s.load_places(layout);
+  s.load_rain(layout);
+  // The river from inside it, heard only there.
+  Sound deep;
+  if recording(au, "underwater", &deep) {
+    s.deep = au.hold(deep, 0, 0, 0, 0, 0);
+    au.keep_clear(s.deep);
+  }
+  s.score = held_score(au, score);
+  s.splashes = recordings(au, "splash");
+  s.thunders = recordings(au, "thunder");
+  s.steps = recordings(au, "step");
+  if s.steps.len() == 0 {
+    for v : 0..4 {
+      Vec<i16> made = footstep(v as u32);
+      s.steps.push(au.load_samples(made.data, made.len(), TONE_RATE));
+      made.free();
+    }
+  }
+  s.wind = au.hold(recorded_or(au, "wind", fun() Vec<i16> {
+    ret wind_loop(12);
+  }), 0, 0, 0, 0, 0);
+  s.load_cars(cars);
+  s.load_talk(people);
+  ret s;
+}
+
+impl Sounds {
+  // Birds sing from the trees, one by one; where none are recorded the
+  // flocks' birds call instead, over a town's hum.
+  load_birds(Layout* layout) {
+    Audio* au = self.au;
+    Vec<Vec3> perches;
+    perches.init(64);
+    for pr : layout.scene.props {
+      if contains(pr.model, "/trees/") {
+        perches.push(pr.at + vec3(0, 4.5 * pr.scale, 0));
+      }
+    }
+    self.singers = singers_new(&perches, 3, 11);
+    perches.free();
+    for kind : [["robin", "0.34", "7"], ["blackbird", "0.4", "9"], ["blackcap", "0.32", "11"]] {
+      Vec<Sound> of_kind = recordings(au, kind[0]);
+      self.singers.add(&of_kind, parse_dec(kind[1]) as f32, parse_dec(kind[2]) as f32, 5);
+      of_kind.free();
+    }
+    self.recorded = self.singers.calls.len() > 0;
+    if self.recorded {
+      // The flocks over the town are crows, and call seldom.
+      self.calls = recordings(au, "crow");
+      ret;
+    }
+    self.calls.init(6);
+    Vec<i16> made = hum_loop(8);
+    Sound hum = au.load_samples(made.data, made.len(), TONE_RATE);
+    made.free();
+    _ = au.hold(hum, 0.12, 0, 0, 0, 0);
+    for v : 0..6 {
+      made = birdsong(v as u32);
+      self.calls.push(au.load_samples(made.data, made.len(), TONE_RATE));
+      made.free();
+    }
+  }
+
+  // What has a place of its own: the market's hum, the fountain, the bell,
+  // which strikes only the hours, and the river near the bridge.
+  load_places(Layout* layout) {
+    Audio* au = self.au;
+    for h : layout.sounds {
+      Sound s;
+      if !recording(au, h.name, &s) {
+        continue;
+      }
+      if equals(h.name, "bell") {
+        self.bell = s;
+        self.tower = h.at;
+        self.tower_near = h.near;
+      } else {
+        num v = au.hold(s, h.volume, h.at.x(), h.at.y(), h.at.z(), h.near);
+        au.falloff(v, 1.6);
+      }
+    }
+    Sound river = recorded_or(au, "stream", fun() Vec<i16> {
+      ret river_loop(6);
+    });
+    for p : layout.course {
+      if abs(p.z()) < 60 && ((p.z() as num) % 24 == 0 || abs(p.z()) < 5) {
+        num water = au.hold(river, 0.9, p.x(), p.y(), p.z(), 5);
+        // Heard by the water and soon lost beyond its banks.
+        au.falloff(water, 3.5);
+      }
+    }
+  }
+
+  // Rain, heard by what near by it falls on.
+  load_rain(Layout* layout) {
+    Sound s;
+    if recording(self.au, "rain_water", &s) {
+      self.rain.sounds(self.au, .Water, s);
+    }
+    if recording(self.au, "rain_paving", &s) {
+      self.rain.sounds(self.au, .Paving, s);
+    }
+    if recording(self.au, "rain_leaves", &s) {
+      self.rain.sounds(self.au, .Leaves, s);
+    }
+    if recording(self.au, "rain_canvas", &s) {
+      self.rain.sounds(self.au, .Canvas, s);
+    }
+    if recording(self.au, "rain_far", &s) {
+      self.rain.sounds_far(self.au, s);
+    }
+    rained_on(&self.rain, layout);
+  }
+
+  load_cars(Cars* cars) {
+    Audio* au = self.au;
+    Sound engine = recorded_or(au, "engine", fun() Vec<i16> {
+      ret engine_loop(36, 1);
+    });
+    Sound road = recorded_or(au, "road", fun() Vec<i16> {
+      ret tyre_loop(3);
+    });
+    self.cars.init(cars.count());
+    for _ : 0..cars.count() {
+      CarVoices v = CarVoices{
+        engine = au.hold(engine, 0.5, 0, 0, 0, 4),
+        tyres = au.hold(road, 0.35, 0, 0, 0, 4)
+      };
+      // Lost sooner than open air alone would, among the houses: two dozen
+      // cars heard from everywhere are a roar.
+      au.falloff(v.engine, 1.8);
+      au.falloff(v.tyres, 1.8);
+      self.cars.push(v);
+    }
+  }
+
+  // Everyone together is heard talking, from where they are, too low and
+  // too mixed to make out: no two groups the same people, nor in step.
+  load_talk(People* people) {
+    Audio* au = self.au;
+    Vec<Sound> voices = recordings(au, "talk");
+    defer voices.free();
+    if voices.len() == 0 {
+      ret;
+    }
+    for g : 0..people.companies.len() {
+      Company* c = people.companies.get_ptr(g);
+      if c.who.len() < 2 {
+        continue;
+      }
+      Vec3 at = people.middle_of(c);
+      num v = au.hold(
+        voices.get((g * 3) % voices.len()),
+        0.5,
+        at.x(),
+        at.y(),
+        at.z(),
+        1.4
+      );
+      au.falloff(v, 1.25);
+      au.seek(v, ((g * 37) % 90) as f32 / 10);
+      f32 pitch = 0.95 + ((g * 29) % 10) as f32 * 0.01;
+      au.move(v, at.x(), at.y(), at.z(), 0, 0, 0, 0.5, pitch);
+    }
+  }
+
+  // The next of a run of numbers with no pattern to it.
+  any() num {
+    self.chance = (self.chance * 1103515245 + 12345) % 2147483648;
+    ret self.chance;
+  }
+
+  // Everything heard over the next `dt` seconds.
+  pub step(
+    f32 dt,
+    Viewpoint* view,
+    Weather* weather,
+    Cars* cars,
+    People* people,
+    Wildlife* wildlife
+  ) {
+    f32 sunk = clamp((RIVER_LEVEL - view.at.y()) / 0.3 + 0.5, 0, 1);
+    self.step_cars(cars);
+    self.step_feet(people);
+    self.step_birds(dt, view.at, wildlife);
+    f32 quiet = max(max(weather.dark(), weather.winter()), clamp(weather.rain * 1.6, 0, 1));
+    self.singers.step(self.au, dt, view.at, quiet);
+    self.step_wind(view, sunk);
+    // Under water the world above is muffled and the river's all round.
+    self.au.muffle(sunk);
+    self.au.move(self.deep, 0, 0, 0, 0, 0, 0, sunk * 0.6, 1);
+    // Going in is heard just before the water closes over it, coming out as
+    // it opens, and the lens streams for a while after.
+    if view.get_wet(dt, weather.rain) && self.splashes.len() > 1 {
+      self.au.play(self.splashes.get(view.sank ? 0 : 1), 1);
+    }
+    self.rain.step(self.au, dt, weather.rain, view.at, sunk);
+    self.step_score(dt, view, weather.rain, sunk);
+    self.step_bell(dt, weather.hour);
+  }
+
+  // Each car's engine and tyres where it is, the engine revving with its
+  // speed, both carried by it so they pass with a fall in pitch.
+  step_cars(Cars* cars) {
+    Audio* au = self.au;
+    for i : 0..cars.count() {
+      CarVoices v = self.cars.get(i);
+      f32 speed = cars.speed(i);
+      Mat4 at = cars.place(i, cars.going.get(i).pitch);
+      Vec3 p = at.transform_point(vec3(0, 0.5, 0));
+      Vec3 going = at.transform_dir(vec3(0, 0, speed));
+      f32 revs = 0.75 + speed / 14 * 1.1;
+      au.move(v.engine, p.x(), p.y(), p.z(), going.x(), going.y(), going.z(), 0.45, revs);
+      au.move(
+        v.tyres,
+        p.x(),
+        p.y() - 0.3,
+        p.z(),
+        going.x(),
+        going.y(),
+        going.z(),
+        min(speed / 12, 1) * 0.4,
+        0.8 + speed / 30
+      );
+    }
+  }
+
+  // Footsteps where each foot lands.
+  step_feet(People* people) {
+    for w : people.all {
+      if w.stepped {
+        num any = self.any();
+        Sound s = self.steps.get(any % self.steps.len());
+        f32 pitch = 0.92 + ((any / 7) % 100) as f32 * 0.0016;
+        self.au.play_at(s, 0.55, pitch, w.step_at.x(), w.step_at.y(), w.step_at.z(), 1.5);
+      }
+    }
+  }
+
+  // Now and then a call from a bird of the flock nearest `ear`.
+  step_birds(f32 dt, Vec3 ear, Wildlife* wildlife) {
+    self.next_call -= dt;
+    if self.next_call > 0 || self.calls.len() == 0 {
+      ret;
+    }
+    num any = self.any();
+    Vec3 bird = wildlife.nearest_flock(ear).bird_at(any);
+    if (bird - ear).length() <= 140 {
+      Sound call = self.calls.get((any / 3) % self.calls.len());
+      f32 pitch = 0.9 + ((any / 11) % 20) as f32 * 0.01;
+      self.au.play_at(call, 0.55, pitch, bird.x(), bird.y(), bird.z(), 12);
+    }
+    f32 wait = ((any / 13) % 100) as f32;
+    self.next_call = self.recorded ? 9 + wait * 0.2 : 1.2 + wait * 0.05;
+  }
+
+  // Wind is heard up where nothing breaks it, rushing past in the clouds;
+  // down in the streets, only now and then a light breeze. Flying fast it
+  // roars whatever the height, and the gust the emblem's wings stir is
+  // heard as it comes by.
+  step_wind(Viewpoint* view, f32 sunk) {
+    f32 t = view.clock;
+    f32 high = clamp((view.at.y() - 20) / 500, 0, 1);
+    f32 breeze = max(sin_f32(t * 0.31) * sin_f32(t * 0.117 + 2), 0);
+    f32 gust = view.playing() ? stirred(view.into()) : 0;
+    f32 roar = roaring(view);
+    f32 blowing = 0.85 + 0.15 * sin_f32(t * 1.7) * sin_f32(t * 0.9 + 1);
+    self.au.move(
+      self.wind,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      max(sqrt_f32(high) * 0.55, sqrt_f32(roar) * WIND_LOUD * blowing) * (1 - sunk) +
+      breeze * breeze * 0.07 * (1 - high) + gust * 0.22,
+      0.9 + max(high * 0.2, roar * 0.35)
+    );
+  }
+
+  // The music keeps to the trailer's clock, taken to its place again only
+  // when it's gone from it. It gives way to the rain and to the crowd
+  // below, all but stops as the camera goes into the river, and is heard
+  // through the water till it's out again.
+  step_score(f32 dt, Viewpoint* view, f32 rain, f32 sunk) {
+    flag plays = view.playing();
+    f32 into = view.into();
+    self.scored += dt;
+    if plays && abs(self.scored - into) > 0.15 {
+      self.au.seek(self.score, into);
+      self.scored = into;
+    }
+    f32 below = clamp((26 - view.at.y()) / 16, 0, 1) * (1 - roaring(view)) * (1 - sunk);
+    f32 loud = SCORE_LOUD * (1 - 0.4 * rain) * (1 - 0.35 * below) * (1 - 0.85 * view.hush);
+    self.au.move(self.score, 0, 0, 0, 0, 0, 0, plays ? loud : 0, 1);
+    self.au.muffle_voice(self.score, sunk * SCORE_SINKS);
+    for i : 0..min(THUNDERS, self.thunders.len()) {
+      if plays && into >= THUNDER_AT[i] && into - dt < THUNDER_AT[i] {
+        self.au.play(self.thunders.get(i), THUNDER_LOUD[i]);
+      }
+    }
+  }
+
+  // The hour struck as it comes round, each stroke let ring before the
+  // next.
+  step_bell(f32 dt, f32 hour) {
+    num now = floor_f32(hour) as num;
+    if now != self.struck {
+      // Not where the clock was only set to another hour, or hours are
+      // rushing by.
+      self.strokes = hour - (now as f32) < 0.002 ? (now + 11) % 12 + 1 : 0;
+      self.next_stroke = 0;
+      self.struck = now;
+    }
+    self.next_stroke -= dt;
+    if self.strokes > 0 && self.next_stroke <= 0 {
+      Vec3 at = self.tower;
+      self.au.play_at(self.bell, 0.8, 1, at.x(), at.y(), at.z(), self.tower_near);
+      self.strokes -= 1;
+      self.next_stroke = STROKES_APART;
+    }
+  }
+
+  // Hears it all from `view` for the `frame` seconds a picture's up,
+  // coming up from silence at the first.
+  pub listen(Viewpoint* view, f32 frame) {
+    Vec3 at = view.at;
+    Vec3 to = view.moving;
+    Vec3 way = view.cam.forward();
+    self.au.listen(at.x(), at.y(), at.z(), to.x(), to.y(), to.z(), way.x(), way.y(), way.z());
+    if self.up < 1 {
+      self.up = min(self.up + clamp(frame, 0.001, 0.05) / HEARD_IN, 1);
+      self.au.loudness(LOUDNESS * self.up * self.up);
+    }
+  }
+
+  pub free() {
+    self.cars.free();
+    self.steps.free();
+    self.splashes.free();
+    self.thunders.free();
+    self.singers.free();
+    self.rain.free();
+    self.calls.free();
+    self.au.close();
+    free(self.au);
+  }
+}
+
+// How hard the wind roars past the camera for how fast it's flying, 0 to 1.
+fun roaring(Viewpoint* view) f32 {
+  ret clamp((view.speed - 7) / 40, 0, 1);
+}
+
+// Tells `rain` where in the valley it falls on what: the river all along
+// its course, the streets, every tree, and the market's awnings.
+fun rained_on(RainHeard* rain, Layout* layout) {
+  const f32 APART = 6;
+  Vec<Vec3>* course = &layout.course;
+  for i : 1..course.len() {
+    Vec3 a = course.get(i - 1);
+    Vec3 b = course.get(i);
+    num steps = ((b - a).length() / APART) as num + 1;
+    for k : 0..steps {
+      Vec3 at = a.lerp(b, k as f32 / (steps as f32));
+      rain.falls_on(.Water, vec3(at.x(), RIVER_LEVEL, at.z()), QUAY - 2);
+    }
+  }
+  for lane : layout.lanes {
+    // Its pavements too, either side.
+    for p : lane.points {
+      rain.falls_on(.Paving, p, 6);
+    }
+  }
+  for pr : layout.scene.props {
+    if contains(pr.model, "trees/") {
+      rain.falls_on(.Leaves, pr.at + vec3(0, 4 * pr.scale, 0), 2.5 * pr.scale);
+    }
+  }
+  for h : layout.sounds {
+    if equals(h.name, "market") {
+      rain.falls_on(.Canvas, h.at + vec3(0, 1, 0), 9);
+    }
+  }
+}
+
+// The recordings `name`_0, `name`_1 and on, as many as were made.
+fun recordings(Audio* au, str name) Vec<Sound> {
+  Vec<Sound> out;
+  out.init(8);
+  Sound s;
+  for recording(au, format("{str}_{num}", name, out.len()), &s) {
+    out.push(s);
+  }
+  ret out;
+}
+
+// Loads the recording `name` scripts/blender/sounds.py made into `au`, as
+// `out`; false where it hasn't been made, or doesn't read.
+fun recording(Audio* au, str name, Sound* out) flag {
+  str path = shipped_file(format("{str}{str}.wav", SOUNDS_DIR, name));
+  if !exists(path) {
+    ret false;
+  }
+  let read = wav_read(path);
+  if read.is_err() {
+    ret false;
+  }
+  Wav wav = read.unwrap();
+  *out = au.load_samples(wav.samples.data, wav.samples.len(), wav.rate);
+  wav.free();
+  ret true;
+}
+
+// The trailer's music, the score called `name`, both its channels, held
+// ready in `au` and unheard; -1 where there's none.
+fun held_score(Audio* au, str name) num {
+  str path = shipped_file(
+    format("{str}score{str}{str}.wav", SOUNDS_DIR, equals(name, "") ? "" : "_", name)
+  );
+  if !exists(path) {
+    ret -1;
+  }
+  let read = wav_read(path, true);
+  if read.is_err() {
+    ret -1;
+  }
+  Wav wav = read.unwrap();
+  defer wav.free();
+  num v = au.hold(
+    au.load_stereo(wav.samples.data, wav.samples.len() / 2, wav.rate),
+    0,
+    0,
+    0,
+    0,
+    0
+  );
+  au.keep_clear(v);
+  ret v;
+}
+
+// The recording `name` loaded into `au`, or, where there's none, the sound
+// `made` builds in code instead. Frees `made`.
+fun recorded_or(Audio* au, str name, closure() Vec<i16> made) Sound {
+  defer made.free();
+  Sound s;
+  if recording(au, name, &s) {
+    ret s;
+  }
+  Vec<i16> samples = made();
+  s = au.load_samples(samples.data, samples.len(), TONE_RATE);
+  samples.free();
+  ret s;
+}

@@ -1,0 +1,167 @@
+// How `ww valley` is asked to run, and what it reports back.
+
+use deps.whirlwind.math.vmath;
+use deps.whirlwind.render.scene3d;
+use std.math;
+use std.string;
+use std.vec;
+
+// The haze over the valley: the share of light it stops each metre at the
+// river's height.
+const f32 HAZE = 0.0006;
+
+// One of several places a single run is seen from in turn: `eye` looking at
+// `at` when `framed`, else the trailer `moment` seconds in.
+pub compound ValleyStop {
+  flag framed;
+  Vec3 eye;
+  Vec3 at;
+  f32 hour;
+  f32 moment;
+}
+
+// How the scene runs: for `frames` frames, or until the window closes
+// when 0; `shot` saves the last frame; `uncapped` turns vsync off;
+// `profile` prints each render pass's time on the GPU; the sun where it
+// stands at `hour` on midsummer's day; and, when `framed`, the camera at
+// `eye` looking at `at` rather than flying the valley.
+pub compound ValleyOptions {
+  num frames;
+  str shot;
+  flag uncapped;
+  flag profile;
+  f32 hour;
+  flag framed;
+  Vec3 eye;
+  Vec3 at;
+  // The walker the camera keeps beside, or -1.
+  num follow;
+  // How much of the sky is cloud, 0 to 1.
+  f32 clouds;
+  // How hard it rains, 0 to 1, and how wet it's left everything.
+  f32 rain;
+  f32 wet;
+  // How thick the haze is at the river, the share of light it stops each
+  // metre.
+  f32 haze;
+  // Seconds into the trailer to start.
+  f32 moment;
+  // Which of the trailer's scores plays, by what's after `score_` in its
+  // file's name; the band's when "".
+  str score;
+  // The season where the camera's held or flown by hand.
+  Season season;
+  // The places to see it from, each for `frames` frames, the last of them
+  // saved beside `shot` under the stop's number; none for one run as the
+  // rest says.
+  Vec<ValleyStop> stops;
+}
+
+// The season called `name`, at its height; summer for any other.
+pub fun season_named(str name) Season {
+  Season s = season_summer();
+  if equals(name, "autumn") {
+    s.snow_line = 1000;
+    s.turned = 1;
+    s.bare = 0.25;
+    s.litter = 0.8;
+    s.shedding = 0.8;
+  } elif equals(name, "winter") {
+    s.snow_line = 0 - 700;
+    s.bare = 1;
+    s.snowing = 0.9;
+  } elif equals(name, "spring") {
+    s.snow_line = 520;
+    s.bloom = 1;
+    s.petals = 0.8;
+  }
+  ret s;
+}
+
+// The stops `moments`, or `eyes` and `ats` with `hours`, give: each a list
+// parted by semicolons, moments by commas, the last hour standing for any
+// missing.
+pub fun valley_stops(str moments, str eyes, str ats, str hours) Vec<ValleyStop> {
+  Vec<ValleyStop> stops;
+  stops.init(4);
+  Vec<str> hour = split(hours, ';');
+  defer hour.free();
+  if len(eyes) > 0 {
+    Vec<str> eye = split(eyes, ';');
+    defer eye.free();
+    Vec<str> at = split(ats, ';');
+    defer at.free();
+    num i = 0;
+    for i < min(eye.len(), at.len()) {
+      stops.push(
+        ValleyStop{
+          framed = true,
+          eye = parse_vec3(eye.get(i)),
+          at = parse_vec3(at.get(i)),
+          hour = parse_dec(hour.get(min(i, hour.len() - 1))) as f32,
+          moment = 0
+        }
+      );
+      i += 1;
+    }
+    ret stops;
+  }
+  Vec<str> moment = split(moments, ',');
+  defer moment.free();
+  for m : moment {
+    stops.push(
+      ValleyStop{
+        framed = false,
+        eye = vec3(0, 1.6, 4),
+        at = vec3(0, 1.2, 0),
+        hour = parse_dec(hour.get(0)) as f32,
+        moment = parse_dec(m) as f32
+      }
+    );
+  }
+  ret stops;
+}
+
+pub fun valley_options() ValleyOptions {
+  Vec<ValleyStop> none;
+  none.init(0);
+  ret ValleyOptions{
+    stops = none,
+    frames = 0,
+    shot = "",
+    uncapped = false,
+    profile = false,
+    hour = 19.5,
+    framed = false,
+    eye = vec3(0, 1.6, 4),
+    at = vec3(0, 1.2, 0),
+    follow = -1,
+    clouds = 0.25,
+    rain = 0,
+    haze = HAZE,
+    wet = 0,
+    moment = 0,
+    score = "",
+    season = season_summer()
+  };
+}
+
+// What `run_valley` reports back: frames drawn, or `NO_WINDOW` and why.
+pub compound ValleyStats {
+  num frames;
+  f64 seconds;
+  str error;
+}
+
+// A point written "x,y,z", missing parts 0.
+pub fun parse_vec3(str text) Vec3 {
+  Vec<str> parts = split(text, ',');
+  defer parts.free();
+  f32[3] v = [0, 0, 0];
+  num i = 0;
+  for i < 3 && i < parts.len() {
+    v[i] = parse_dec(parts.get(i)) as f32;
+    i += 1;
+  }
+  ret vec3(v[0], v[1], v[2]);
+}

@@ -1,0 +1,152 @@
+// The valley's sky and what falls out of it: the sun through the day, cloud,
+// rain and snow, the storm's lightning, and the wind.
+
+use flight;
+use options;
+use title;
+use deps.whirlwind.math.vmath;
+use deps.whirlwind.render.atmosphere;
+use deps.whirlwind.render.scene3d;
+use deps.whirlwind.render.scene3d_host;
+use std.math;
+
+// How fast the haze thins going up, per metre.
+const f32 HAZE_FALLOFF = 0.012;
+// The hour the sun is over the far end of the river, and its bearing
+// there, radians round from +x toward +z.
+const f32 SETS_AT = 18.4;
+const f32 SETS_TOWARD = 1.35;
+
+// The valley's day of the year and its degrees north.
+const num DAY = 172;
+const f32 NORTH = 40;
+const Vec3 SUNLIGHT = vec3(3.6, 3.4, 3.1);
+// The sun's light once a storm's clouds are before it.
+const Vec3 STORM_LIGHT = vec3(0.62, 0.75, 0.92);
+// Which way it comes down from them.
+const Vec3 CLOUDS_SHINE = vec3(0.35, -0.85, 0.4);
+// How bright lightning is over the sun's own light.
+const f32 LIGHTNING = 4;
+// How hard the wind blows, metres a second, in fair weather and in the
+// storm.
+const f32 WIND_FAIR = 3.5;
+const f32 WIND_STORM = 11;
+// The trailer's grade: shadows a little cool, light a little gold.
+const f32 GRADE_CONTRAST = 1.12;
+const f32 GRADE_SATURATION = 1.1;
+
+pub compound Weather {
+  // How far round the sky is turned.
+  f32 bearing;
+  f32 hour;
+  // How much of the sky is cloud, how hard it rains, and how wet that's
+  // left everything, each 0 to 1.
+  f32 clouds;
+  f32 rain;
+  f32 wet;
+  Season season;
+  // The least rain and wet there is, as the scene was asked to run.
+  f32 least_rain;
+  f32 least_wet;
+}
+
+// The weather `o` asks for, given to `r`.
+pub fun weather(ValleyOptions* o, SceneRenderer* r) Weather {
+  // The sun is turned to set where the valley opens, down the river along
+  // +z, so it rakes the town till it's gone rather than going behind the
+  // mountains long before; the same as turning the valley.
+  Vec3 toward = sun_toward(SETS_AT, DAY, NORTH);
+  Weather w = Weather{
+    bearing = atan2_f32(0 - toward.z(), toward.x()) + SETS_TOWARD,
+    hour = o.hour,
+    clouds = o.clouds,
+    rain = o.rain,
+    wet = max(o.wet, o.rain),
+    season = o.season,
+    least_rain = o.rain,
+    least_wet = max(o.wet, o.rain)
+  };
+  w.shine(r, o.hour);
+  r.atmosphere(true, vec3(0.2, 0.19, 0.16));
+  r.clouds(o.clouds, vec3(2, 0, 1));
+  r.fog(o.haze, HAZE_FALLOFF);
+  r.grade(graded(0));
+  ret w;
+}
+
+impl Weather {
+  // Which way the sun is at `hour`.
+  sun_at(f32 hour) Vec3 {
+    ret mat4_trs(
+      vec3(0, 0, 0),
+      quat_axis_angle(vec3(0, 1, 0), 0 - self.bearing),
+      vec3_splat(1)
+    ).transform_dir(sun_toward(hour, DAY, NORTH));
+  }
+
+  // Sets the sun where it is at `hour`, in a clear sky.
+  pub shine(SceneRenderer* r, f32 hour) {
+    r.light(self.sun_at(hour).scale(-1), SUNLIGHT);
+    self.hour = hour;
+  }
+
+  // The weather in moment `p` of the trailer, `into` it.
+  pub follow(SceneRenderer* r, FlightPose* p, f32 into) {
+    self.rain = max(p.rain, self.least_rain);
+    self.wet = max(p.wet, self.least_wet);
+    self.season = p.season;
+    f32 hour = p.hour >= 24 ? p.hour - 24 : p.hour;
+    f32 bolt = lightning(into);
+    if hour != self.hour || bolt > 0 {
+      Vec3 sun = SUNLIGHT +
+        (STORM_LIGHT - SUNLIGHT).scale(smooth_step(min(p.gloom * 1.5, 1)));
+      // Behind a storm's clouds it's their light, from over all of it.
+      Vec3 falls = self.sun_at(hour).scale(-1);
+      f32 over = smooth_step(clamp(p.gloom * 1.6 - 0.45, 0, 1));
+      falls = (falls + (CLOUDS_SHINE - falls).scale(over)).normalize();
+      r.light(
+        bolt > 0 ? CLOUDS_SHINE.normalize() : falls,
+        sun + (vec3(0.85, 0.94, 1.08).scale(LIGHTNING) - sun).scale(bolt)
+      );
+      self.hour = hour;
+    }
+    if p.clouds != self.clouds {
+      r.clouds(p.clouds, vec3(2, 0, 1));
+      self.clouds = p.clouds;
+    }
+    r.grade(graded(p.cool));
+  }
+
+  // How deep in winter it is, 0 to 1: all of it with snow lying down to
+  // the valley's floor and well under.
+  pub winter() f32 {
+    ret clamp((0 - self.season.snow_line) / 200, 0, 1);
+  }
+
+  // How far night has come, 0 to 1.
+  pub dark() f32 {
+    ret clamp((abs(self.hour - 13) - 6.5) * 0.8, 0, 1);
+  }
+
+  // `into` the trailer, -1 out of it.
+  pub draw(SceneRenderer* r, f32 into, f32 clock) {
+    r.rain(self.rain, self.wet, clock);
+    r.season(self.season);
+    f32 blows = (WIND_FAIR + (WIND_STORM - WIND_FAIR) * self.rain) *
+      (1 + BEAT_STIRS * (into >= 0 ? stirred(into) : 0));
+    r.wind(blows * 0.8, blows * 0.6, clock);
+  }
+}
+
+// The trailer's grade, its light gold, or `cool`, from 0 to 1, as under
+// rain.
+fun graded(f32 cool) Grade {
+  Vec3 gold = vec3(1.07, 1.0, 0.9);
+  Vec3 grey = vec3(0.86, 0.98, 1.12);
+  ret Grade{
+    shadows = vec3(0.93, 0.99, 1.08),
+    highlights = gold + (grey - gold).scale(cool),
+    contrast = GRADE_CONTRAST,
+    saturation = GRADE_SATURATION - 0.2 * cool
+  };
+}

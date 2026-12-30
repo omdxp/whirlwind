@@ -1,0 +1,148 @@
+// The valley's cars: those driving round the town and out over the bridge,
+// each at its own speed, choosing its way at every junction, and those
+// parked.
+
+use layout;
+use models;
+use deps.whirlwind.city.drivers;
+use deps.whirlwind.city.traffic;
+use deps.whirlwind.math.vmath;
+use deps.whirlwind.render.scene3d;
+use deps.whirlwind.render.scene3d_host;
+use std.math;
+use std.range;
+use std.vec;
+
+// How many drive the town's streets and the road out over the bridge.
+const num CARS_ON_ROAD = 22;
+// The hour their headlamps come on.
+const f32 LAMPS_ON = 18.8;
+
+// How a car on the road is moving.
+pub compound Going {
+  // The ground it's covered, which turns its wheels.
+  f32 covered;
+  // Its body's pitch on its springs, and how fast that's changing.
+  f32 pitch;
+  f32 pitch_rate;
+  // Metres a second, a step before.
+  f32 was;
+}
+
+pub compound Cars {
+  Traffic traffic;
+  Vec<LaneCarLook> looks;
+  Vec<Going> going;
+  Vec<Standing> parked;
+  // Who's in the road, and where the cars are seen from, both filled in
+  // every step.
+  Vec<Obstacle> in_road;
+  Vec<Vec3> viewers;
+}
+
+pub fun cars(Layout* layout, Models* models) Cars {
+  Cars c = Cars{
+    traffic = traffic_of(road_net_laid(layout.lanes), CARS_ON_ROAD, 17),
+    parked = layout.parked
+  };
+  c.looks.init(models.kinds.len());
+  for i : 0..models.kinds.len() {
+    CarKind k = models.kinds.get(i);
+    c.looks.push(
+      LaneCarLook{
+        wheel = models.id(models.first_car + i * 2),
+        body = models.id(models.first_car + i * 2 + 1),
+        corners = k.corners,
+        radius = k.radius
+      }
+    );
+  }
+  c.going.init(c.traffic.cars.len());
+  for car : c.traffic.cars {
+    c.going.push(Going{covered = 0, pitch = 0, pitch_rate = 0, was = car.v});
+  }
+  c.in_road.init(16);
+  c.viewers.init(1);
+  ret c;
+}
+
+impl Cars {
+  pub count() num {
+    ret self.traffic.cars.len();
+  }
+
+  // How fast car `i` is going, metres a second.
+  pub speed(num i) f32 {
+    ret self.traffic.cars.get(i).v;
+  }
+
+  // Where car `i` is and which way it faces, bodies facing +z as built.
+  pub place(num i, f32 pitch = 0) Mat4 {
+    Vec3 at = vec3_splat(0);
+    Vec3 facing = vec3_splat(0);
+    self.traffic.pose(self.traffic.cars.get_ptr(i), &at, &facing);
+    ret car_on_road(at, facing, pitch);
+  }
+
+  // Whether one's coming to where someone's about to cross: near, moving
+  // and heading that way.
+  pub coming_to(Vec3 at) flag {
+    for i : 0..self.count() {
+      Vec3 p = vec3_splat(0);
+      Vec3 way = vec3_splat(0);
+      self.traffic.pose(self.traffic.cars.get_ptr(i), &p, &way);
+      Vec3 to = vec3(at.x() - p.x(), 0, at.z() - p.z());
+      f32 pace = self.speed(i);
+      if pace > 0.5 && to.length() < 4 + pace * 2.6 && to.dot(way) > -2 {
+        ret true;
+      }
+    }
+    ret false;
+  }
+
+  // Drives on for `dt` seconds, stopping for whoever's `in_road`.
+  pub step(f32 dt, Vec3 eye) {
+    self.viewers.clear();
+    self.viewers.push(eye);
+    self.traffic.step(dt, &self.viewers, &self.in_road);
+    for i : 0..self.count() {
+      Going* g = self.going.get_ptr(i);
+      f32 speed = self.speed(i);
+      g.covered += speed * dt;
+      spring_pitch(&g.pitch, &g.pitch_rate, (speed - g.was) / max(dt, 0.0001), dt);
+      g.was = speed;
+    }
+  }
+
+  pub draw(SceneRenderer* r, f32 hour) {
+    for i : 0..self.count() {
+      Going* g = self.going.get_ptr(i);
+      Mat4 at = self.place(i, g.pitch);
+      draw_car_at(r, self.looks.get_ptr(i % self.looks.len()), at, g.covered);
+      if hour > LAMPS_ON {
+        r.point_light(
+          at.transform_point(vec3(0, 0.6, 5.5)),
+          vec3(9, 8.4, 7.2),
+          18
+        );
+      }
+    }
+    for i : 0..self.parked.len() {
+      Standing p = self.parked.get(i);
+      draw_car_at(
+        r,
+        self.looks.get_ptr((i * 5 + 2) % self.looks.len()),
+        car_on_road(p.at, p.facing, 0),
+        0
+      );
+    }
+  }
+
+  pub free() {
+    self.traffic.free();
+    self.looks.free();
+    self.going.free();
+    self.in_road.free();
+    self.viewers.free();
+  }
+}

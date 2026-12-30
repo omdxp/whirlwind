@@ -1,0 +1,141 @@
+// What's placed in the valley and stays there: trees, drawn lighter the
+// further off they are, what grows low, only near by, and everything else.
+
+use layout;
+use models;
+use deps.whirlwind.core.files;
+use deps.whirlwind.math.vmath;
+use deps.whirlwind.render.scene3d;
+use deps.whirlwind.render.scene3d_host;
+use deps.whirlwind.world.scene;
+use std.c.mem;
+use std.fs;
+use std.io;
+use std.math;
+use std.range;
+use std.string;
+use std.vec;
+
+// Past these distances a tree is drawn with its lighter models.
+const num TREE_MODELS = 4;
+const f32[TREE_MODELS - 1] TREE_LIGHTER = [30, 90, 420];
+// What share of those distances one dissolves into the next over.
+const f32 TREE_DISSOLVES = 0.25;
+// How far trees and what grows low lean before the wind, metres a metre
+// up.
+const f32 TREE_GIVES = 0.0045;
+const f32 PLANT_GIVES = 0.16;
+// Undergrowth is drawn only as near as this many times its size.
+const f32 UNDERGROWTH_REACH = 55;
+// And those of it no wind moves.
+const str[4] STANDS_STILL = ["cobbles", "tree_stump", "dry_branches", "weed_"];
+
+// Something placed.
+compound Placed {
+  Vec3 at;
+  Mat4 place;
+  // Which of the valley's things it is.
+  num thing;
+  // A tree's models from its own to the lightest, -1 for none lighter.
+  num[TREE_MODELS - 1] lighter;
+  // How far off it's drawn, 0 for any distance, and how far it leans.
+  f32 reach;
+  f32 gives;
+}
+
+pub compound Scenery {
+  Vec<Placed> placed;
+}
+
+// Everything `layout` places, a tree's lighter models loaded into `models`
+// where its script made them: fewer, larger leaves.
+pub fun scenery(Layout* layout, Models* models) Scenery {
+  Scenery s = Scenery{};
+  s.placed.init(layout.scene.props.len());
+  for i : 0..layout.scene.props.len() {
+    let pr = layout.scene.props.get_ptr(i);
+    Placed p = Placed{
+      at = pr.at,
+      place = pr.placement(),
+      thing = models.first_prop + i,
+      reach = 0,
+      gives = names_any(pr.model, STANDS_STILL, len(STANDS_STILL)) ? 0 : PLANT_GIVES
+    };
+    flag tree = contains(pr.model, "trees/") && len(pr.model) > 4;
+    num last = -1;
+    for k : 1..TREE_MODELS {
+      if tree {
+        str stem = substr(pr.model, 0, len(pr.model) - 4);
+        str lod = format("{str}_lod{num}.glb", stem, k);
+        if exists(shipped_file(lod)) {
+          last = models.load_once(lod, false);
+        }
+        free(stem);
+      }
+      p.lighter[k - 1] = last;
+    }
+    if names_any(pr.model, UNDERGROWTH, len(UNDERGROWTH)) {
+      Vec3 lo = vec3_splat(0);
+      Vec3 hi = vec3_splat(0);
+      models.model(p.thing).bounds(&lo, &hi);
+      p.reach = clamp((hi - lo).length() * pr.scale * UNDERGROWTH_REACH, 32, 110);
+    }
+    s.placed.push(p);
+  }
+  ret s;
+}
+
+impl Scenery {
+  // Draws what's in sight of `eye`.
+  pub draw(SceneRenderer* r, Models* models, Vec3 eye) {
+    for i : 0..self.placed.len() {
+      Placed* p = self.placed.get_ptr(i);
+      f32 away = (p.at - eye).length();
+      if p.lighter[0] >= 0 {
+        p.draw_tree(r, models, away);
+      } elif p.reach > 0 {
+        // It grows up out of the ground as it comes into reach, so none
+        // pops into sight.
+        f32 left = 1 - away / p.reach;
+        if left > 0 {
+          f32 grown = min(left * 5, 1);
+          r.draw_plant(
+            models.id(p.thing),
+            grown < 1 ? p.place * mat4_scaling(vec3_splat(grown)) : p.place,
+            1,
+            p.gives
+          );
+        }
+      } else {
+        r.draw_model(models.id(p.thing), p.place);
+      }
+    }
+  }
+
+  pub free() {
+    self.placed.free();
+  }
+}
+
+impl Placed {
+  // Draws a tree `away` metres off: its model for that far, dissolving
+  // into the next near where they change over.
+  draw_tree(SceneRenderer* r, Models* models, f32 away) {
+    num at = 0;
+    f32 over = 0;
+    for at < TREE_MODELS - 1 {
+      f32 from = TREE_LIGHTER[at] * (1 - TREE_DISSOLVES / 2);
+      over = clamp((away - from) / (TREE_LIGHTER[at] * TREE_DISSOLVES), 0, 1);
+      if over < 1 {
+        break;
+      }
+      over = 0;
+      at += 1;
+    }
+    ModelId id = at > 0 ? models.ids.get(self.lighter[at - 1]) : models.id(self.thing);
+    r.draw_plant(id, self.place, 1 - over, TREE_GIVES);
+    if over > 0 {
+      r.draw_plant(models.ids.get(self.lighter[at]), self.place, 0 - over, TREE_GIVES);
+    }
+  }
+}

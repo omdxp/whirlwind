@@ -1,0 +1,363 @@
+// The valley's people: those walking the town by motion matching over the
+// 100STYLE capture, and those standing about in it, selling, talking and
+// sitting, each doing something of their own.
+
+use cars;
+use layout;
+use models;
+use deps.whirlwind.animation.animation;
+use deps.whirlwind.animation.motion;
+use deps.whirlwind.animation.retarget;
+use deps.whirlwind.assets.model;
+use deps.whirlwind.city.traffic;
+use deps.whirlwind.core.files;
+use deps.whirlwind.core.jobs;
+use deps.whirlwind.geometry.mesh;
+use deps.whirlwind.life.acting;
+use deps.whirlwind.life.clearance;
+use deps.whirlwind.life.walkers;
+use deps.whirlwind.math.vmath;
+use deps.whirlwind.render.scene3d;
+use deps.whirlwind.render.scene3d_host;
+use std.c.mem;
+use std.math;
+use std.range;
+use std.result;
+use std.string;
+use std.sys;
+use std.vec;
+
+// How many people walk the town, at most.
+const num WALKERS = 44;
+// How hard it rains before umbrellas are put up, a shower being 1.
+const f32 PUTS_UP = 0.02;
+// Past this many metres from the camera what someone holds isn't drawn.
+const f32 HELD_WITHIN = 50;
+
+pub compound People {
+  MotionDatabase* motion;
+  Vec<Retarget> retargets;
+  Vec<WalkerLook> looks;
+  // What they do besides, played over how each stands or sits.
+  Takes* takes;
+  Vec<Company> companies;
+  // Everyone, the first `walking` of them out for a walk.
+  Vec<RouteWalker> all;
+  num walking;
+  // The umbrella each would put up, -1 for those in a coat or in under an
+  // awning.
+  Vec<num> umbrellas;
+  // What stands in their way for good, and with whoever's about just now.
+  Vec<Vec3> blocks;
+  Vec<Vec3> avoid;
+  JobSystem* hands;
+  // What they have in their hands: a phone, and a paper cup and its lid.
+  MeshId phone;
+  MeshId cup;
+  MeshId lid;
+}
+
+// Everyone in `layout`, dressed as the cast in `models`.
+pub fun people(Layout* layout, Models* models, SceneRenderer* r) Result<People, str> {
+  People p = People{
+    motion = malloc(sizeof(MotionDatabase)),
+    takes = malloc(sizeof(Takes)),
+    walking = 0,
+    blocks = layout.blocks,
+    hands = job_system_new(clamp(cpu_count() - 1, 0, 11))
+  };
+  // Townspeople walk forward, turn and stand: the captures of walking
+  // backwards, sidestepping and running are left out, or the matcher
+  // reaches for them.
+  Vec<str> styles;
+  styles.init(3);
+  defer styles.free();
+  for name : ["FW", "ID", "TR1"] {
+    styles.push(name);
+  }
+  let captures = load_captures_of(shipped_file("assets/mocap/100style"), &styles);
+  if captures.is_err() {
+    ret .Err(captures.unwrap_err());
+  }
+  let built = motion_database(captures.unwrap());
+  if built.is_err() {
+    ret .Err(built.unwrap_err());
+  }
+  *p.motion = built.unwrap();
+  let acted = takes_load(shipped_file("assets/mocap/cmu"), models.model(0));
+  if acted.is_err() {
+    ret .Err(acted.unwrap_err());
+  }
+  *p.takes = acted.unwrap();
+  p.dress(models);
+  p.all.init(WALKERS + layout.stands.len());
+  num person = p.set_walking(layout);
+  p.set_standing(layout, person);
+  p.hand_out_umbrellas(models);
+  p.avoid.init(256);
+  MeshData slab = mesh_cube(1);
+  p.phone = r.upload_mesh(&slab).unwrap();
+  slab.free();
+  p.cup = turned(r, [0, 0, 0.028, 0, 0.0385, 0.105, 0, 0.105]);
+  p.lid = turned(r, [0.041, 0.1, 0.041, 0.108, 0.037, 0.116, 0, 0.116]);
+  ret .Ok(p);
+}
+
+impl People {
+  // Carries the captures' poses onto each of the cast's bodies.
+  dress(Models* models) {
+    // The performer standing at rest, from the idle capture, which the
+    // retargeting is calibrated against.
+    Capture* idle = self.motion.captures.get_ptr(1);
+    Pose stance = pose_rest(&idle.skeleton);
+    defer stance.free();
+    f32 at_rest = (most_at_rest(idle, 1800) as f32) * idle.frame_time;
+    clip_sample(&idle.clip, &idle.skeleton, at_rest, &stance);
+    self.retargets.init(models.people);
+    for i : 0..models.people {
+      self.retargets.push(
+        makehuman_retarget(self.motion.captures.get_ptr(0), &stance, models.model(i))
+      );
+    }
+    self.looks.init(models.people);
+    for i : 0..models.people {
+      self.looks.push(
+        WalkerLook{
+          model = models.model(i),
+          id = models.id(i),
+          // How briskly each walks, within the capture's walking paces.
+          walk_speed = 0.82 + ((i * 37) % 17) as f32 * 0.01,
+          motion = self.motion,
+          retarget = self.retargets.get_ptr(i)
+        }
+      );
+    }
+  }
+
+  // Sets as many walking on each line as its length has room for, spread
+  // along it, one after another through the cast, so no two alike walk
+  // together. Returns whose turn it is next.
+  set_walking(Layout* layout) num {
+    f32 whole = 0;
+    for l : layout.walks {
+      whole += l.length;
+    }
+    num person = 0;
+    for l : layout.walks {
+      num many = max(round_f32((WALKERS as f32) * l.length / max(whole, 1)) as num, 1);
+      for n : 0..many {
+        RouteWalker w = route_walker_new(
+          self.looks.data,
+          person % self.looks.len(),
+          &l.points,
+          17 + person * 31
+        );
+        w.crosses.push_many(l.crosses.data, l.crosses.len());
+        w.begin(l.length * ((n as f32) + ((person * 37) % 100) as f32 / 140) / (many as f32));
+        if layout.mapped {
+          w.ground = layout.clear;
+        }
+        self.all.push(w);
+        person += 7;
+      }
+    }
+    self.walking = self.all.len();
+    ret person;
+  }
+
+  set_standing(Layout* layout, num from) {
+    self.companies.init(48);
+    num person = from;
+    for s : layout.stands {
+      Vec<Vec3> spot;
+      spot.init(1);
+      spot.push(s.at);
+      RouteWalker w = route_walker_new(
+        self.looks.data,
+        person % self.looks.len(),
+        &spot,
+        17 + person * 31
+      );
+      spot.free();
+      Model* body = self.looks.get_ptr(w.look).model;
+      w.facing = atan2_f32(s.facing.x(), s.facing.z());
+      if w.matched != nil {
+        w.matched.stand_from(((person * 53) % 97) as f32 / 97);
+      }
+      w.actor = malloc(sizeof(Actor));
+      *w.actor = actor_new(self.takes, body, 91 + person * 13);
+      w.sits = s.doing == .Sit;
+      w.actor.play(s.doing, true);
+      if s.doing == .Phone || s.doing == .Drink {
+        w.grip(body, s.doing == .Phone ? "l" : "r", 0.35);
+      }
+      if s.company >= 0 {
+        for self.companies.len() <= s.company {
+          self.companies.push(company_new(false, 7 + self.companies.len() * 5));
+        }
+        Company* c = self.companies.get_ptr(s.company);
+        c.trading = s.doing == .Sell || s.doing == .Buy;
+        c.who.push(self.all.len());
+      }
+      self.all.push(w);
+      person += 5;
+    }
+  }
+
+  hand_out_umbrellas(Models* models) {
+    self.umbrellas.init(self.all.len());
+    for i : 0..self.all.len() {
+      RouteWalker* w = self.all.get_ptr(i);
+      flag under = w.actor != nil && (w.actor.doing == .Sell || w.actor.doing == .Work);
+      self.umbrellas.push(
+        models.coats.get(w.look) >= 0 || under
+        ? -1
+        : models.umbrellas[(i * 5 + i / 8) % UMBRELLAS]
+      );
+      // The hand that's free, and each a little otherwise.
+      w.lifts_in = (w.actor != nil && w.actor.doing == .Drink) || i % 5 == 0 ? "l" : "r";
+      w.leans = 0.1 + ((i * 29) % 11) as f32 * 0.014;
+    }
+  }
+
+  // The middle of company `c`, at the height of their heads.
+  pub middle_of(Company* c) Vec3 {
+    Vec3 middle = vec3(0, 1.5, 0);
+    for k : c.who {
+      middle = middle + self.all.get_ptr(k).at.scale(1 / c.who.len() as f32);
+    }
+    ret middle;
+  }
+
+  // Moves everyone on by `dt` seconds, heard and seen from `eye`, in
+  // `wind` and under rain as hard as `rain`.
+  pub step(f32 dt, Cars* cars, Vec3 eye, Vec3 wind, f32 rain) {
+    self.avoid.clear();
+    self.avoid.push_many(self.blocks.data, self.blocks.len());
+    for w : self.all {
+      self.avoid.push(vec3(w.at.x(), 0.3, w.at.z()));
+    }
+    // Cars are solid to walk round, along their length.
+    for i : 0..cars.count() {
+      Mat4 at = cars.place(i);
+      for along : [-1.6, 0, 1.6] {
+        Vec3 p = at.transform_point(vec3(0, 0, along));
+        self.avoid.push(vec3(p.x(), 1.1, p.z()));
+      }
+    }
+    for i : 0..self.companies.len() {
+      self.companies.get_ptr(i).step(dt, self.all.data);
+    }
+    let busy = fun(Vec3 at) flag {
+      ret cars.coming_to(at);
+    };
+    defer busy.free();
+    // Each minds only itself and where the others were, so they're moved on
+    // several threads at once.
+    People* us = self;
+    let some = fun(num from, num to) {
+      for k : from..to {
+        RouteWalker* w = us.all.get_ptr(k);
+        w.away = (w.at - eye).length();
+        w.lifts = rain > PUTS_UP && us.umbrellas.get(k) >= 0;
+        w.step(us.looks.data, dt, busy, wind, &us.avoid);
+      }
+    };
+    defer some.free();
+    self.hands.parallel_for(self.all.len(), 4, some);
+    // Only those crossing are ever in the road.
+    cars.in_road.clear();
+    for i : 0..self.walking {
+      RouteWalker* w = self.all.get_ptr(i);
+      if w.crosses.len() > 0 {
+        cars.in_road.push(Obstacle{at = w.at, radius = 0.4});
+      }
+    }
+  }
+
+  // Draws everyone, under rain as hard as `rain` and `snow`. Nobody sits
+  // out in the rain.
+  pub draw(SceneRenderer* r, Models* models, f32 rain, f32 snow) {
+    for i : 0..self.all.len() {
+      RouteWalker* w = self.all.get_ptr(i);
+      if w.sits && rain > PUTS_UP {
+        continue;
+      }
+      Model* body = self.looks.get_ptr(w.look).model;
+      w.draw(self.looks.data, r);
+      num coat = models.coats.get(w.look);
+      if max(rain, snow) > PUTS_UP && coat >= 0 {
+        w.draw_worn(models.id(coat), r);
+      }
+      num umbrella = self.umbrellas.get(i);
+      if w.lifted > 0 && umbrella >= 0 {
+        // Opened as it's brought up.
+        r.draw_model(
+          models.id(umbrella),
+          w.overhead(body) * mat4_scaling(vec3(w.lifted, 1, w.lifted))
+        );
+      }
+      if w.actor == nil || w.away > HELD_WITHIN {
+        continue;
+      }
+      if w.actor.doing == .Phone {
+        // Along the cheek, aslant in the hand.
+        Mat4 slant = mat4_trs(
+          vec3(0.01, 0.01, 0.012),
+          quat_axis_angle(vec3(0, 0, 1), -0.6),
+          vec3(0.072, 0.15, 0.009)
+        );
+        r.draw_surface(
+          self.phone,
+          w.held(body, "l") * slant,
+          vec3(0.012, 0.012, 0.014),
+          0,
+          0.18
+        );
+      } elif w.actor.doing == .Drink {
+        Mat4 hand = w.held(body, "r") * mat4_translation(vec3(0, -0.045, 0.034));
+        r.draw_surface(self.cup, hand, vec3(0.62, 0.55, 0.45), 0, 0.75);
+        r.draw_surface(self.lid, hand, vec3(0.03, 0.027, 0.025), 0, 0.4);
+      }
+    }
+  }
+
+  pub free(SceneRenderer* r) {
+    for w : self.all {
+      w.free();
+    }
+    self.all.free();
+    for rt : self.retargets {
+      rt.free();
+    }
+    self.retargets.free();
+    self.looks.free();
+    self.motion.free();
+    free(self.motion);
+    self.takes.free();
+    free(self.takes);
+    for c : self.companies {
+      c.free();
+    }
+    self.companies.free();
+    self.umbrellas.free();
+    self.avoid.free();
+    self.hands.free();
+    r.unload_mesh(self.phone);
+    r.unload_mesh(self.cup);
+    r.unload_mesh(self.lid);
+  }
+}
+
+// A mesh turned about y from `outline`, a radius and a height each step.
+fun turned(SceneRenderer* r, f32[8] outline) MeshId {
+  Vec<f32> steps;
+  steps.init(len(outline));
+  defer steps.free();
+  for f : outline {
+    steps.push(f);
+  }
+  MeshData m = mesh_turned(&steps, 24);
+  defer m.free();
+  ret r.upload_mesh(&m).unwrap();
+}

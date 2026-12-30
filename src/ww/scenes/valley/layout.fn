@@ -1,0 +1,359 @@
+// Where everything in the valley goes, as the scripts that built it wrote
+// it down: valley.toml for the land and what grows on it, town.toml for
+// the town.
+
+use deps.whirlwind.city.traffic;
+use deps.whirlwind.core.files;
+use deps.whirlwind.life.acting;
+use deps.whirlwind.life.clearance;
+use deps.whirlwind.math.vmath;
+use deps.whirlwind.render.scene3d;
+use deps.whirlwind.world.scene;
+use std.c.mem;
+use std.fs;
+use std.io;
+use std.math;
+use std.result;
+use std.string;
+use std.toml;
+use std.vec;
+
+pub const str VALLEY_DIR = "assets/models/valley/";
+
+// A line people walk along the pavements: its points, round and back to
+// the first, how long it is, and which of them a road's crossed from.
+pub compound WalkLine {
+  Vec<Vec3> points;
+  Vec<num> crosses;
+  f32 length;
+}
+
+// Where something stands and which way it faces: people, parked cars.
+pub compound Standing {
+  Vec3 at;
+  Vec3 facing;
+  // What someone there does, and which company they're of, or -1.
+  Doing doing;
+  num company;
+}
+
+// A boat at its mooring, turned `yaw` radians. Its outline at the water
+// runs from its stern to its bow, half its width at even steps between.
+pub compound Boat {
+  str model;
+  Vec3 at;
+  f32 yaw;
+  f32 stern;
+  f32 bow;
+  f32[HULL_WIDTHS] widths;
+}
+
+// A lamp's light.
+pub compound Lamp {
+  Vec3 at;
+  Vec3 color;
+  f32 range;
+}
+
+// Something heard from a place of its own: a recording's name, where it
+// is, and how near it's heard at `volume`.
+pub compound Heard {
+  str name;
+  Vec3 at;
+  f32 near;
+  f32 volume;
+}
+
+pub compound Layout {
+  // Every model placed, the town's own among them.
+  Scene scene;
+  // The river's course, downstream, and its width.
+  Vec<Vec3> course;
+  f32 river_width;
+  Vec<Lamp> lamps;
+  Vec<WalkLine> walks;
+  Vec<Standing> stands;
+  Vec<Standing> parked;
+  Vec<Boat> boats;
+  // Handed on to the traffic that drives them, which frees them.
+  Vec<RoadLane> lanes;
+  Vec<Heard> sounds;
+  // What stands in the way of anyone walking: points with the room each
+  // takes for its y, and a map of the ground where there's one.
+  Vec<Vec3> blocks;
+  Clearance* clear;
+  flag mapped;
+}
+
+impl Layout {
+  pub free() {
+    self.scene.free();
+    self.course.free();
+    self.lamps.free();
+    for w : self.walks {
+      w.points.free();
+      w.crosses.free();
+    }
+    self.walks.free();
+    self.stands.free();
+    self.parked.free();
+    for b : self.boats {
+      free(b.model);
+    }
+    self.boats.free();
+    for s : self.sounds {
+      free(s.name);
+    }
+    self.sounds.free();
+    self.blocks.free();
+    self.clear.free();
+    free(self.clear);
+  }
+}
+
+// Reads the valley's layout, and the town's where it's been built.
+pub fun layout_read() Result<Layout, str> {
+  str path = shipped_file(format("{str}valley.toml", VALLEY_DIR));
+  if !exists(path) {
+    ret .Err(format("could not read {str}; run scripts/fetch-assets.sh", path));
+  }
+  str text = read_to_string(path);
+  defer free(text);
+  let parsed = scene_parse(text, path);
+  if parsed.is_err() {
+    ret .Err(parsed.unwrap_err());
+  }
+  Layout l = Layout{
+    scene = parsed.unwrap(),
+    river_width = 0,
+    clear = malloc(sizeof(Clearance)),
+    mapped = false
+  };
+  *l.clear = clearance_new(0, 0, 1, 2, 2);
+  l.course.init(160);
+  l.lamps.init(16);
+  l.walks.init(16);
+  l.stands.init(64);
+  l.parked.init(16);
+  l.boats.init(8);
+  l.lanes.init(64);
+  l.sounds.init(8);
+  l.blocks.init(64);
+
+  TomlDoc doc = parse_document(text);
+  let river = doc.table("river");
+  if river.is_some() {
+    points_of(river.unwrap(), "course", &l.course);
+    l.river_width = number_of(river.unwrap(), "width", 0);
+  }
+  doc.free();
+
+  str town_path = shipped_file(format("{str}town.toml", VALLEY_DIR));
+  if exists(town_path) {
+    str town_text = read_to_string(town_path);
+    defer free(town_text);
+    TomlDoc town = parse_document(town_text);
+    read_town(&l, &town);
+    town.free();
+    let furniture = scene_parse(town_text, town_path);
+    if furniture.is_err() {
+      ret .Err(furniture.unwrap_err());
+    }
+    Scene placed = furniture.unwrap();
+    for pr : placed.props {
+      l.scene.props.push(pr);
+    }
+    placed.props.init(0);
+    placed.free();
+  }
+  for pr : l.scene.props {
+    f32 room = room_taken(pr.model);
+    if room > 0 {
+      l.blocks.push(vec3(pr.at.x(), room, pr.at.z()));
+    }
+  }
+  ret .Ok(l);
+}
+
+fun read_town(Layout* l, TomlDoc* doc) {
+  read_walks(doc, &l.walks);
+  read_standing(doc, "stand", &l.stands);
+  read_standing(doc, "parked", &l.parked);
+  read_lanes(doc, &l.lanes);
+  Vec<TomlTable> tables = doc.array("sound");
+  for t : tables {
+    Vec3 at = vec3_splat(0);
+    if point_of(t, "at", &at) {
+      l.sounds.push(
+        Heard{
+          name = copied(t.get_str("name")),
+          at = at,
+          near = number_of(t, "near", 4),
+          volume = number_of(t, "volume", 1)
+        }
+      );
+    }
+  }
+  tables.free();
+  tables = doc.array("boat");
+  for t : tables {
+    Vec3 at = vec3_splat(0);
+    if point_of(t, "at", &at) {
+      Boat b = Boat{
+        model = copied(t.get_str("model")),
+        at = at,
+        yaw = number_of(t, "turn", 0) * (PI as f32) / 180,
+        stern = number_of(t, "stern", -2),
+        bow = number_of(t, "bow", 2)
+      };
+      num k = 0;
+      for width : items_of(t, "widths") {
+        if k < HULL_WIDTHS {
+          b.widths[k] = width.as_num().unwrap_or(0) as f32;
+        }
+        k += 1;
+      }
+      l.boats.push(b);
+    }
+  }
+  tables.free();
+  tables = doc.array("light");
+  for t : tables {
+    Lamp lamp = Lamp{
+      at = vec3_splat(0),
+      color = vec3_splat(1),
+      range = number_of(t, "range", 10)
+    };
+    if point_of(t, "at", &lamp.at) {
+      _ = point_of(t, "color", &lamp.color);
+      l.lamps.push(lamp);
+    }
+  }
+  tables.free();
+  tables = doc.array("block");
+  for t : tables {
+    Vec3 at = vec3_splat(0);
+    if point_of(t, "at", &at) {
+      l.blocks.push(vec3(at.x(), number_of(t, "radius", 0.5), at.z()));
+    }
+  }
+  tables.free();
+  let map = doc.table("clear");
+  if map.is_some() {
+    TomlTable t = map.unwrap();
+    Vec<TomlValue> corner = items_of(t, "corner");
+    if corner.len() == 2 {
+      let read = clearance_load(
+        shipped_file(format("{str}{str}", VALLEY_DIR, t.get_str("map"))),
+        corner.get(0).as_num().unwrap_or(0) as f32,
+        corner.get(1).as_num().unwrap_or(0) as f32,
+        number_of(t, "cell", 1)
+      );
+      if read.is_ok() {
+        l.clear.free();
+        *l.clear = read.unwrap();
+        l.mapped = true;
+      }
+    }
+  }
+}
+
+fun read_walks(TomlDoc* doc, Vec<WalkLine>* out) {
+  Vec<TomlTable> tables = doc.array("walk");
+  defer tables.free();
+  for t : tables {
+    WalkLine w = WalkLine{length = number_of(t, "length", 0)};
+    w.points.init(128);
+    w.crosses.init(2);
+    points_of(t, "points", &w.points);
+    for c : items_of(t, "crosses") {
+      w.crosses.push(c.as_num().unwrap_or(0) as num);
+    }
+    out.push(w);
+  }
+}
+
+fun read_standing(TomlDoc* doc, str name, Vec<Standing>* out) {
+  Vec<TomlTable> tables = doc.array(name);
+  defer tables.free();
+  for t : tables {
+    Standing s = Standing{
+      at = vec3_splat(0),
+      facing = vec3(0, 0, 1),
+      doing = doing_of(t.get_str("does")),
+      company = number_of(t, "company", -1) as num
+    };
+    if point_of(t, "at", &s.at) && point_of(t, "facing", &s.facing) {
+      out.push(s);
+    }
+  }
+}
+
+// The lanes cars drive, each along its street's curve.
+fun read_lanes(TomlDoc* doc, Vec<RoadLane>* out) {
+  Vec<TomlTable> tables = doc.array("lane");
+  defer tables.free();
+  Vec<Vec3> points;
+  points.init(64);
+  defer points.free();
+  for t : tables {
+    points.clear();
+    points_of(t, "points", &points);
+    if points.len() > 1 {
+      out.push(
+        road_lane(number_of(t, "from", 0) as num, number_of(t, "to", 0) as num, &points)
+      );
+    }
+  }
+}
+
+// How much room what's drawn as `model` takes on a pavement, in metres
+// from its middle; 0 for what's no matter to anyone walking.
+fun room_taken(str model) f32 {
+  if contains(model, "street_lamp") || contains(model, "fire_hydrant") {
+    ret 0.3;
+  }
+  if contains(model, "street_a") || contains(model, "street_b") {
+    ret 0.75;
+  }
+  if contains(model, "trash_can") || contains(model, "utility_box") {
+    ret 0.55;
+  }
+  ret contains(model, "street_seating") ? 1.2 : 0;
+}
+
+// The number under `key` of `t`, or `missing`.
+pub fun number_of(TomlTable t, str key, f32 missing) f32 {
+  let value = t.get(key);
+  ret value.is_some() ? value.unwrap().as_num().unwrap_or(missing as f64) as f32 : missing;
+}
+
+// The list under `key` of `t`, empty where there's none. It's the
+// document's own.
+pub fun items_of(TomlTable t, str key) Vec<TomlValue> {
+  Vec<TomlValue> none;
+  none.init(0);
+  let value = t.get(key);
+  ret value.is_some() ? value.unwrap().as_array().unwrap_or(none) : none;
+}
+
+// Reads the point under `key` of `t` into `out`; false where there's none.
+fun point_of(TomlTable t, str key, Vec3* out) flag {
+  let value = t.get(key);
+  ret value.is_some() && vec3_of(value.unwrap(), out);
+}
+
+// The points listed under `key` of `t`, onto the end of `out`.
+fun points_of(TomlTable t, str key, Vec<Vec3>* out) {
+  for p : items_of(t, key) {
+    Vec3 at = vec3_splat(0);
+    if vec3_of(p, &at) {
+      out.push(at);
+    }
+  }
+}
+
+// `text` on its own, past the document it was read from.
+pub fun copied(str text) str {
+  ret substr(text, 0, len(text));
+}
