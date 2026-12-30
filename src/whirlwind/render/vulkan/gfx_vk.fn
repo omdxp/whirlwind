@@ -65,7 +65,6 @@ pub compound VkGfx {
   num           cloud_view;
   u32           taa_width;
   u32           taa_height;
-  u32           taa_render_w;
   // Particles living on the GPU, or nil.
   GpuParticles* particles;
   // Lit 3D meshes, or nil.
@@ -164,7 +163,6 @@ pub fun vk_gfx_open(i32 width, i32 height, str title, flag vsync, VkGfx* out) st
   out.cloud_view = -1;
   out.taa_width = 0;
   out.taa_height = 0;
-  out.taa_render_w = 0;
   out.particles = nil;
   out.world = nil;
   out.live = false;
@@ -341,13 +339,13 @@ impl VkGfx {
       if !traced {
         let shadow_made = self.graph.depth_target_sized(
           "shadow",
-          (SHADOW_SIZE* CASCADES) as u32,
+          (SHADOW_SIZE * CASCADES) as u32,
           SHADOW_SIZE as u32
         );
         // The shadows of what doesn't move, kept from frame to frame.
         let kept_made = self.graph.depth_target_sized(
           "kept shadow",
-          (SHADOW_SIZE* CASCADES) as u32,
+          (SHADOW_SIZE * CASCADES) as u32,
           SHADOW_SIZE as u32
         );
         maps_ready = shadow_made.is_ok() && kept_made.is_ok();
@@ -531,7 +529,7 @@ impl VkGfx {
           num reflection_depth = -1;
           if scene_structure < 0 && self.world.reflections_on() {
             u32 atlas_w = (REFLECTION_FACE * 6) as u32;
-            u32 atlas_h = (REFLECTION_FACE* MAX_REFLECTIONS) as u32;
+            u32 atlas_h = (REFLECTION_FACE * MAX_REFLECTIONS) as u32;
             let atlas_made = self.graph.color_target_sized(
               "reflection faces",
               HDR_FORMAT,
@@ -1086,11 +1084,7 @@ impl VkGfx {
       ret -1;
     }
     VkContext* c = &self.ctx;
-    u32 render_w = 0;
-    u32 render_h = 0;
-    self.world.render_size(&render_w, &render_h);
-    if c.extent.width != self.taa_width || c.extent.height != self.taa_height ||
-      render_w != self.taa_render_w {
+    if c.extent.width != self.taa_width || c.extent.height != self.taa_height {
       ret -1;
     }
     let a = self.graph.color_target("history a", HDR_FORMAT);
@@ -1115,14 +1109,12 @@ impl VkGfx {
     u32 render_w = 0;
     u32 render_h = 0;
     self.world.render_size(&render_w, &render_h);
-    // A new size, of the window or of what's drawn, starts the history
-    // over.
-    if c.extent.width != self.taa_width || c.extent.height != self.taa_height ||
-      render_w != self.taa_render_w {
+    // A new size of the window starts the history over; a new size of what's
+    // drawn goes on into the same one, which is the window's.
+    if c.extent.width != self.taa_width || c.extent.height != self.taa_height {
       self.taa_history = false;
       self.taa_width = c.extent.width;
       self.taa_height = c.extent.height;
-      self.taa_render_w = render_w;
     }
     flag upscaled = render_w != c.extent.width || render_h != c.extent.height;
     let motion_made = self.graph.color_target_sized("motion", HDR_FORMAT, render_w, render_h);
@@ -1281,6 +1273,10 @@ impl VkGfx as Gfx {
     );
   }
 
+  pub fade(Rectangle r, Color from, Color to) {
+    self.batch.fade(r.x, r.y, r.width, r.height, from, to);
+  }
+
   pub rect(Rectangle r, Color color) {
     self.batch.rect(r.x, r.y, r.width, r.height, color);
   }
@@ -1378,6 +1374,14 @@ impl VkGfx as Gfx {
 
   pub fps() num {
     ret self.shown_fps;
+  }
+
+  pub gpu_time() f32 {
+    ret self.ctx.gpu_seconds;
+  }
+
+  pub gpu() Gpu {
+    ret self.ctx.gpu();
   }
 
   pub screenshot(str path) {
