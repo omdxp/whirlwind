@@ -12,6 +12,22 @@ Sizes are em sizes, as type is usually measured: at `size` pixels a
 capital letter stands about two thirds of that tall, and a line of text
 needs a little more than `size` (`line_height` says how much).
 
+## FIRST_ICON
+
+```fun
+pub const num FIRST_ICON = 0xE000;
+```
+
+Where the pictures of controls the engine's own typeface has begin, and
+how many places they take: a gamepad's buttons and the rest, drawn by
+`scripts/font/icons.py` and named by `ui.prompts`.
+
+## ICONS
+
+```fun
+pub const num ICONS      = 0x36;
+```
+
 ## BakedGlyph
 
 ```fun
@@ -83,10 +99,11 @@ pub free()
 ## font_bake
 
 ```fun
-pub fun font_bake(TtfFont* font, f32 size) BakedFont
+pub fun font_bake(TtfFont* font, f32 size, TtfFont* icons) BakedFont
 ```
 
-Bakes `font` at an em size of `size` pixels.
+Bakes `font` at an em size of `size` pixels, the pictures of controls it
+hasn't taken from `icons`, which may be nil.
 
 ## font_load
 

@@ -63,6 +63,9 @@ pub compound SpriteBatch {
   // The TrueType face text is drawn in, or nil for the built-in 8 by 8
   // glyphs, and the sizes it has been baked at so far.
   TtfFont*      face;
+  // The face the pictures of controls come from while `face` has none, or
+  // nil.
+  TtfFont*      icons;
   Vec<FaceSize> sizes;
   // Physical pixels to a screen unit: 2 on most high-density displays.
   // Faces bake at their size times this, so text stays sharp.
@@ -123,6 +126,15 @@ pub sprite(
 
 Draws the `sw` by `sh` pixel region of `tex` at `sx, sy` as a `w` by
 `h` quad centered on `x, y`, turned by `degrees`.
+
+### SpriteBatch.fade
+
+```fun
+pub fade(f32 x, f32 y, f32 w, f32 h, Color from, Color to)
+```
+
+A rectangle with its top-left corner at `x, y`, going evenly over from
+`from` at its left to `to` at its right.
 
 ### SpriteBatch.rect
 

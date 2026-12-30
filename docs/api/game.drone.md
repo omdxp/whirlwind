@@ -49,6 +49,9 @@ pub compound Drone {
   f32  power;
   // How hard it last hit something, 0 to 1, dying away.
   f32  hit;
+  // How much of its leaning, hanging and being knocked its camera shows,
+  // from 0, held level and still.
+  f32  shakes;
   // The seconds it's flown.
   f32  flown;
 }

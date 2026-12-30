@@ -226,6 +226,9 @@ pub shape Scene3D {
   // picture back up over frames: far fewer pixels shaded for about the
   // same look.
   render_scale(f32 scale);
+  // Gives the picture as much as `q` says from the next frame on, all
+  // there is to begin with.
+  quality(Quality q);
   // Path traces the world rather than drawing it: one path a pixel each
   // frame, gathered while nothing changes, converging on the light the
   // scene really gives, to check the drawn picture against. False where

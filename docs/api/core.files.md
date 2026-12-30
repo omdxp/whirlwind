@@ -38,6 +38,16 @@ are, is: beside the executable if it's there, else `rel` itself from the
 working directory if it's there, else under the engine's checkout when
 one was given; `rel` when it's nowhere.
 
+## player_dir
+
+```fun
+pub fun player_dir(str game) str
+```
+
+Where the player's own files of a game called `game` go, as their
+settings: where each system keeps programs' own for the user, or beside
+the program where it won't say.
+
 ## library_file
 
 ```fun

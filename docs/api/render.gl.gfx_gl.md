@@ -42,6 +42,24 @@ pub end_frame()
 pub should_close() flag
 ```
 
+### GlGfx.show_as
+
+```fun
+pub show_as(Showing d)
+```
+
+### GlGfx.focused
+
+```fun
+pub focused() flag
+```
+
+### GlGfx.quit
+
+```fun
+pub quit()
+```
+
 ### GlGfx.width
 
 ```fun
@@ -79,6 +97,12 @@ pub sprite(
   f32       degrees,
   Color     tint
 )
+```
+
+### GlGfx.fade
+
+```fun
+pub fade(Rectangle r, Color from, Color to)
 ```
 
 ### GlGfx.rect
@@ -183,16 +207,10 @@ pub mouse_moved_y() f32
 pub wheel() f32
 ```
 
-### GlGfx.pad_down
+### GlGfx.pads
 
 ```fun
-pub pad_down(i32 pad, PadButton button) flag
-```
-
-### GlGfx.pad_axis
-
-```fun
-pub pad_axis(i32 pad, PadAxis axis) f32
+pub pads() Pads
 ```
 
 ### GlGfx.time
@@ -213,6 +231,18 @@ pub frame_time() f32
 
 ```fun
 pub fps() num
+```
+
+### GlGfx.gpu_time
+
+```fun
+pub gpu_time() f32
+```
+
+### GlGfx.gpu
+
+```fun
+pub gpu() Gpu
 ```
 
 ### GlGfx.screenshot

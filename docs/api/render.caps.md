@@ -7,6 +7,35 @@ the path each feature with a faster way takes on it. A fast path is taken
 where the GPU offers what it needs and the path is built; `-paths` forces
 either one, to compare them.
 
+## GpuKind
+
+```fun
+pub enum GpuKind {
+  // None at all: the processor draws.
+  Software,
+  // One sharing the processor's chip and memory.
+  Integrated,
+  // One of its own.
+  Discrete,
+}
+```
+
+What sort of GPU a machine has.
+
+## Gpu
+
+```fun
+pub compound Gpu {
+  str     name;
+  GpuKind kind;
+  // The memory of its own, in megabytes, 0 where that isn't known.
+  num     megabytes;
+  flag    traces_rays;
+}
+```
+
+The GPU a game runs on, for choosing what it's given to draw.
+
 ## GpuCaps
 
 ```fun

@@ -5,19 +5,34 @@
 Input actions: game code asks about "jump" or "move_x", and bindings map
 those names to keys, mouse buttons and gamepad controls. Each frame takes
 one snapshot of the hardware, so `pressed` and `released` see the same
-state everywhere in that frame.
+state everywhere in that frame. The player can be given other controls
+for any of them while it runs.
 
-## Source
+## MOUSE_TURNS
 
 ```fun
-pub enum Source {
-  Key(Key),
-  Mouse(MouseButton),
-  Pad(PadButton),
+pub const f32 MOUSE_TURNS  = 0.0018;
+```
+
+How far the mouse turns a camera for each unit it moves, in radians, and
+a stick held over in a second, before the player changes either.
+
+## STICK_TURNS
+
+```fun
+pub const f32 STICK_TURNS  = 2.4;
+```
+
+## ToldAction
+
+```fun
+pub compound ToldAction {
+  str action;
+  str label;
 }
 ```
 
-One physical control that can be held down.
+An action the player may choose controls for, and what it's called.
 
 ## Input
 
@@ -27,17 +42,32 @@ pub compound Input {
   Vec<flag>          now;
   Vec<flag>          before;
   Vec<f32>           axes;
+  // How far each is pushed, from 0 to 1, for what's bound to a stick or a
+  // trigger.
+  Vec<f32>           amounts;
   Vec<ButtonBinding> buttons;
   Vec<AxisBinding>   axis_bindings;
   Vec<LookBinding>   looks;
-  // Which gamepad to read.
-  i32                gamepad;
+  // The actions a player's shown, in order, and what everything was bound
+  // to before they changed any.
+  Vec<ToldAction>    told;
+  Vec<ButtonBinding> usual;
+  // Which gamepad to read, or -1 for whichever was last touched; the one
+  // read, and whether it's what was last played with, rather than the
+  // keyboard and mouse.
+  num                gamepad;
+  num                pad;
+  flag               by_pad;
   // Stick movement smaller than this reads as zero.
   f32                deadzone;
   // How far the mouse turns a camera, in radians for each unit it moves,
   // and a stick held over, in radians a second.
   f32                mouse_turns;
   f32                stick_turns;
+  // Whether looking up is down, and how hard gamepads shake, from 0, not
+  // at all.
+  flag               upside_down;
+  f32                shakes;
 }
 ```
 
@@ -56,6 +86,65 @@ pub bind(str action, Source source)
 ```
 
 Holding `source` holds `action`. An action can have many bindings.
+
+### Input.tell
+
+```fun
+pub tell(str action, str label)
+```
+
+Shows the player `action` as `label` among those they may choose
+controls for.
+
+### Input.is_as_usual
+
+```fun
+pub is_as_usual(str action, flag pads) flag
+```
+
+Whether `action` has what `as_usual` would give it, on pads or else on
+keys and the mouse.
+
+### Input.keep_as_usual
+
+```fun
+pub keep_as_usual()
+```
+
+Has what's bound now be what `as_usual` puts back.
+
+### Input.as_usual
+
+```fun
+pub as_usual()
+```
+
+### Input.rebind
+
+```fun
+pub rebind(str action, Source source)
+```
+
+Has `source` hold `action` in place of every control of its own kind,
+a gamepad's or the keyboard's and mouse's, and takes it from any other
+action it held.
+
+### Input.leave_unbound
+
+```fun
+pub leave_unbound(str action, flag pads)
+```
+
+Leaves `action` with nothing, on a gamepad or on the keyboard and
+mouse.
+
+### Input.bound
+
+```fun
+pub bound(str action, flag pads) Option<Source>
+```
+
+The first control holding `action`, on a gamepad or off one.
 
 ### Input.bind_key
 
@@ -99,6 +188,15 @@ pub look(f32 right, f32 down, f32 dt, closure(PadAxis) f32 stick)
 Reads what turns cameras for a frame `dt` seconds long, the mouse
 having moved `right` and `down`, after `update`.
 
+### Input.any_held
+
+```fun
+pub any_held(flag pads, closure(Source) flag held, closure(PadAxis) f32 stick) Option<Source>
+```
+
+The first control held down there is, a gamepad's or any other, for a
+player choosing one.
+
 ### Input.update
 
 ```fun
@@ -116,6 +214,57 @@ pub poll(Gfx g)
 
 Takes this frame's snapshot from the keyboard, mouse and gamepad that
 `g` reads.
+
+### Input.touched
+
+```fun
+pub touched(Gfx g, flag pads) Option<Source>
+```
+
+The control the player holds down now, on a gamepad or off one.
+
+### Input.written
+
+```fun
+pub written(Gfx g, str action) str
+```
+
+What `action` is asked for by, as it's written on whatever's being
+played with, or "" for nothing.
+
+### Input.pad_kind
+
+```fun
+pub pad_kind(Gfx g) PadKind
+```
+
+Whose gamepad is read.
+
+### Input.shake
+
+```fun
+pub shake(Gfx g, f32 low, f32 high, f32 seconds)
+```
+
+Shakes the gamepad being played with, if one is, as hard as the player
+has it.
+
+### Input.amount
+
+```fun
+pub amount(str action) f32
+```
+
+How far `action` is pushed, from 0 to 1: all the way by a key, and as
+far as it goes by a stick or a trigger.
+
+### Input.between
+
+```fun
+pub between(str less, str more) f32
+```
+
+From -1 while `less` is held to 1 while `more` is.
 
 ### Input.down
 

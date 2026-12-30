@@ -305,6 +305,7 @@ pub compound Render3D {
   // The share of the window's width and height the world is drawn at,
   // anti-aliasing filling in the rest over frames.
   f32                     render_scale;
+  Quality                 quality_now;
   num                     taa_frame;
   Mat4                    prev_view_proj;
   // What the camera sees, from `view_proj`.
@@ -768,9 +769,6 @@ averaged, over the world's image.
 pub fog_volume_on() flag
 ```
 
-Whether there's fog to draw through the volume this frame, and its
-froxels for the render graph to order the passes by.
-
 ### Render3D.fog_buffer
 
 ```fun
@@ -1225,6 +1223,12 @@ pub fog(f32 density, f32 falloff)
 
 ```fun
 pub global_illumination(f32 spacing)
+```
+
+### Render3D.quality
+
+```fun
+pub quality(Quality q)
 ```
 
 ### Render3D.render_scale

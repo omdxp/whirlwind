@@ -53,6 +53,12 @@ pub compound Audio {
   flag[VOICES]                 held;
   // The voices heard clear however muffled the rest are.
   flag[VOICES]                 clear;
+  // The voices that are music, how loud each voice was asked to be, and
+  // the share of that music and the rest are given.
+  flag[VOICES]                 musical;
+  f32[VOICES]                  asked;
+  f32                          of_music;
+  f32                          of_world;
   // The filter that muffles, 0 where OpenAL has none, and how muffled
   // everything is now, from 0 to 1.
   u32                          filter;
@@ -219,6 +225,23 @@ pub listen(f32 x, f32 y, f32 z, f32 vx, f32 vy, f32 vz, f32 fx, f32 fy, f32 fz)
 
 Hears from (`x`, `y`, `z`), moving at (`vx`, `vy`, `vz`), facing
 (`fx`, `fy`, `fz`) with y up.
+
+### Audio.is_music
+
+```fun
+pub is_music(num v)
+```
+
+Has held voice `v` be music to `mix`, rather than part of the world.
+
+### Audio.mix
+
+```fun
+pub mix(f32 world, f32 music)
+```
+
+How loud the world and the music are heard beside each other, each
+from 0, not at all, to 1, as a player has them.
 
 ### Audio.loudness
 

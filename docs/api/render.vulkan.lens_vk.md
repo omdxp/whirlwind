@@ -85,6 +85,8 @@ pub compound CameraLens {
   // How much of the signal it's sent by is lost, 0 to 1, and the seconds.
   f32 lost;
   f32 lost_for;
+  // How much of the glow round what's bright it takes, against the usual.
+  f32 glow;
 }
 ```
 

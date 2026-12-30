@@ -29,6 +29,22 @@ pub compound WindowIcon {
 
 A picture for a window's icon, rows of RGBA from the top.
 
+## VideoMode
+
+```fun
+pub compound VideoMode {
+  i32 width;
+  i32 height;
+  i32 red;
+  i32 green;
+  i32 blue;
+  i32 rate;
+}
+```
+
+What a screen can be set to: its size, how many bits each colour has, and
+how many pictures a second it shows.
+
 ## Glfw
 
 ```fun
@@ -61,6 +77,16 @@ pub compound Glfw {
   fun(raw*, fun(raw*, i32, i32, i32, i32) void) raw* SetKeyCallback;
   fun(i32) i32                    JoystickIsGamepad;
   fun(i32, GamepadState*) i32     GetGamepadState;
+  fun(i32) str                    GetGamepadName;
+  fun() raw*                      GetPrimaryMonitor;
+  fun(i32*) raw**                 GetMonitors;
+  fun(raw*) str                   GetMonitorName;
+  fun(raw*, i32*, i32*) void      GetMonitorPos;
+  fun(raw*) VideoMode*            GetVideoMode;
+  fun(raw*, i32*) VideoMode*      GetVideoModes;
+  fun(raw*, raw*, i32, i32, i32, i32, i32) void SetWindowMonitor;
+  fun(raw*, i32, i32) void        SetWindowAttrib;
+  fun(raw*, i32) i32              GetWindowAttrib;
   fun(str*) i32                   GetError;
   // Hands GLFW the Vulkan loader's `vkGetInstanceProcAddr`, so GLFW uses the
   // loader Whirlwind found instead of searching for one itself. Call before
@@ -144,6 +170,12 @@ pub const i32 GLFW_CURSOR_NORMAL = 0x00034001;
 
 ```fun
 pub const i32 GLFW_CURSOR_DISABLED = 0x00034003;
+```
+
+## GLFW_FOCUSED
+
+```fun
+pub const i32 GLFW_FOCUSED    = 0x00020001;
 ```
 
 ## GLFW_VISIBLE

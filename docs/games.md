@@ -117,6 +117,51 @@ seconds they have to turn back, how far gone they are, and when to bring
 them back; `renderer.weak_signal(bounds.lost, seconds)` breaks the picture
 up by it.
 
+## Pausing, options and controls
+
+`game/pause` is a whole pause menu: going on, the options, the controls and
+changing them, whatever the game adds, and quitting. `game/options` is what
+it changes. It begins at what suits the machine: the screen's own size, a
+picture as good as the GPU has the memory and the means for, and as much of
+it drawn as keeps 60 frames a second. Only what the player changed is saved,
+so Reset, or another machine, goes back to that.
+
+```fun
+Options options = options_new("My game", gfx, 60);
+options.suit(gfx);
+options.load();
+load_bindings(&input, &options.settings);
+PauseMenu menu = pause_menu(gfx, &options, &input);
+
+// Each frame, the menu last. The world stands still while `menu.open`.
+options.apply(gfx, renderer, &input);
+options.apply_sound(&audio, menu.world, menu.world);
+fit menu.step(gfx, gfx.frame_time()) {
+  .Quit -> { gfx.quit(); }
+  _     -> {}
+}
+```
+
+A game's own settings go in `options.settings` with `choice`, `switch_on` or
+`slider`, before `load`. `input.tell("jump", "Jump")` puts an action among
+those a player can bind, and `input.keep_as_usual()` keeps what's bound as
+what Reset goes back to.
+
+`ui/prompts` says what the controls do, by the keys, or by the buttons of the
+gamepad in the player's hands, going over as they touch one or the other. Its
+icons are part of the engine's font, and stand in for a game's font that has
+none:
+
+```fun
+Prompts told = prompts(gfx, &input, 18);
+told.add("jump", "jump");
+told.draw(40, 40, 1);
+told.free();
+```
+
+`game/haptics` shakes the gamepad: `strike` for a knock, `hum` for what goes
+on, and `push_back` for a trigger that resists, where a pad has those.
+
 ## Running
 
 In the game's directory, `ww run` cooks every model under `assets/` that

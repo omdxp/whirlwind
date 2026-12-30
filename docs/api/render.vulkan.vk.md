@@ -1356,6 +1356,12 @@ pub compound VkMemoryType {
 }
 ```
 
+## VK_MEMORY_HEAP_DEVICE_LOCAL_BIT
+
+```fun
+pub const u32 VK_MEMORY_HEAP_DEVICE_LOCAL_BIT = 1;
+```
+
 ## VkMemoryHeap
 
 ```fun

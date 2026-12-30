@@ -41,7 +41,6 @@ pub compound VkGfx {
   num           cloud_view;
   u32           taa_width;
   u32           taa_height;
-  u32           taa_render_w;
   // Particles living on the GPU, or nil.
   GpuParticles* particles;
   // Lit 3D meshes, or nil.
@@ -98,6 +97,24 @@ pub end_frame()
 pub should_close() flag
 ```
 
+### VkGfx.show_as
+
+```fun
+pub show_as(Showing d)
+```
+
+### VkGfx.focused
+
+```fun
+pub focused() flag
+```
+
+### VkGfx.quit
+
+```fun
+pub quit()
+```
+
 ### VkGfx.width
 
 ```fun
@@ -135,6 +152,12 @@ pub sprite(
   f32       degrees,
   Color     tint
 )
+```
+
+### VkGfx.fade
+
+```fun
+pub fade(Rectangle r, Color from, Color to)
 ```
 
 ### VkGfx.rect
@@ -239,16 +262,10 @@ pub mouse_moved_y() f32
 pub wheel() f32
 ```
 
-### VkGfx.pad_down
+### VkGfx.pads
 
 ```fun
-pub pad_down(i32 pad, PadButton button) flag
-```
-
-### VkGfx.pad_axis
-
-```fun
-pub pad_axis(i32 pad, PadAxis axis) f32
+pub pads() Pads
 ```
 
 ### VkGfx.time
@@ -269,6 +286,18 @@ pub frame_time() f32
 
 ```fun
 pub fps() num
+```
+
+### VkGfx.gpu_time
+
+```fun
+pub gpu_time() f32
+```
+
+### VkGfx.gpu
+
+```fun
+pub gpu() Gpu
 ```
 
 ### VkGfx.screenshot

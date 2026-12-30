@@ -41,10 +41,16 @@
 - [core.watch](core.watch.md): Notices when a file on disk is saved, so whatever was read from it (a level, a shader, a config) can be read again while the game runs.
 - [edit.editor](edit.editor.md): The scene editor: a scene file opened in a window, its boxes, where the player starts and the stops of its tour picked with the mouse and moved, turned and sized by a gizmo or typed into an inspector; boxes added, copied and deleted; the player's look chosen from the models under `assets/`; a city's lots made buildings, parks or empty and its buildings raised or rebuilt; every change undoable; the file saved, and the game played from it.
 - [game.avatar](game.avatar.md): What a player is drawn as: the model its scene names, stood on its feet at the origin and scaled to the height the scene gives, looking about standing still and moving through its gaits as its speed rises; a plain body moved by motion matching over the motion capture the scene names; or, when the scene names neither, a plain box the size of its body.
+- [game.bindings](game.bindings.md): Keeps the controls a player chose with their settings, and gives them back to the game's input the next time.
 - [game.drone](game.drone.md): A drone flown by hand: it goes where it's sent the way four rotors would take it, gathering speed and sliding to a stop, leaning into both, and hangs still when it's sent nowhere.
 - [game.game](game.game.md): A game: a scene file played in third person.
+- [game.haptics](game.haptics.md): What's felt through a gamepad: thuds that die away, a hum under them for as long as something works, and triggers that push back.
 - [game.netgame](game.netgame.md): Games played together over a network: an authoritative server owns the physics, every player's body and every crate, and each player's client sends what it wants to do and mirrors the world from the server's snapshots.
+- [game.options](game.options.md): The settings every game made with the engine has, and what each does: how it's shown, how much the picture's given, how it sounds, and how its controls feel.
+- [game.pause](game.pause.md): The menu a game shows when it's paused, by Escape or a gamepad's Options or Menu button: going on, the options, the controls, whatever the game adds, and quitting.
 - [game.play_area](game.play_area.md): The part of a world a game is played in: a rounded rectangle on the ground and a ceiling over it.
+- [game.settings](game.settings.md): A game's settings: what a player may choose, each said once with what it's called, what it does and what it is to begin with, so one menu shows them all and one file keeps them.
+- [game.tuning](game.tuning.md): What a machine's given to draw before its player says: how good a picture for the GPU it has, and how much of the window is drawn, less where frames come late and more where there's time to spare.
 - [geometry.cluster](geometry.cluster.md): Cutting a mesh into clusters: patches of at most `CLUSTER_TRIANGLES` triangles over at most `CLUSTER_VERTICES` vertices, each with a bounding sphere and a cone of its normals.
 - [geometry.fracture](geometry.fracture.md): Something solid cut into the pieces it breaks into: a box split into Voronoi cells around points scattered inside it, the same points for the same seed, so every program cuts it alike.
 - [geometry.mesh](geometry.mesh.md): Triangle meshes on the CPU: positions, normals and texture coordinates, eight floats per vertex, and triangles as index triples wound counter-clockwise seen from outside.
@@ -90,11 +96,17 @@
 - [physics.physics_host](physics.physics_host.md): The physics engine this build uses.
 - [physics.physics_jolt](physics.physics_jolt.md): `Physics` on Jolt Physics, through joltc loaded while the program runs.
 - [physics.vehicle](physics.vehicle.md): A car on the physics port: a box of a body riding on four wheels, each a ray cast down from under the body.
+- [platform.controls](platform.controls.md): The controls a game's actions can be bound to: keys, mouse buttons, gamepad buttons, and a stick or trigger pushed one way.
+- [platform.display](platform.display.md): The screens a window can be on, and how it's put on one.
 - [platform.exe_icon](platform.exe_icon.md): Putting an icon into a Windows program, where Explorer, shortcuts and the taskbar read it from.
 - [platform.glfw](platform.glfw.md): GLFW, loaded while the program runs: windows, OpenGL contexts, input and time.
 - [platform.icon](platform.icon.md): The icon a window shows on its title bar and the taskbar: the game's own, a picture at `ICON_FILE` or wherever `set_icon` says, else Whirlwind's emblem, which is built in.
 - [platform.input](platform.input.md): Input actions: game code asks about "jump" or "move_x", and bindings map those names to keys, mouse buttons and gamepad controls.
 - [platform.keys](platform.keys.md): Keys and mouse buttons, numbered as GLFW numbers them.
+- [platform.pads](platform.pads.md): Gamepads, whatever reads them: `pads_sdl` where SDL is there, which knows every maker's and can shake, stiffen and light them, else `pads_glfw`, which only reads.
+- [platform.pads_glfw](platform.pads_glfw.md): Gamepads read through GLFW, where SDL isn't there: every button and stick, but nothing it can do back.
+- [platform.pads_host](platform.pads_host.md): Picks what reads gamepads: SDL where it's there, else GLFW.
+- [platform.pads_sdl](platform.pads_sdl.md): Gamepads through SDL, loaded while the program runs and used for nothing else: it knows every maker's, wired or not, and works what's in them.
 - [platform.platform](platform.platform.md): The platform layer on GLFW: a window with an OpenGL 3.3 core context, input, and time.
 - [render.atmosphere](render.atmosphere.md): Earth's atmosphere as light crosses it: air scattering blue light more than red (Rayleigh), haze scattering all of it alike and forward (Mie), and ozone taking some out, each thinning with height.
 - [render.batch](render.batch.md): A 2D sprite batcher.
@@ -108,6 +120,7 @@
 - [render.gl.gl](render.gl.gl.md): The OpenGL 3.3 core functions Whirlwind uses, loaded at run time.
 - [render.gl.shader](render.gl.shader.md): Compiling and linking GLSL programs, with the driver's own error text when one fails.
 - [render.probes](render.probes.md): Where the light probes are, and which to capture next: a box of probes `spacing` apart following the camera, snapped to its spacing.
+- [render.quality](render.quality.md): How much the picture is given: what a player's graphics settings turn up and down, whatever scene is drawn.
 - [render.rendergraph](render.rendergraph.md): A render graph's plan, independent of any GPU API.
 - [render.residency](render.residency.md): Which pages of streamed data are loaded, within a budget: each frame, the pages wanted lately are loaded, those whose parents already are, and when the budget is spent the pages unused the longest make room, any page's children going before it.
 - [render.scene3d](render.scene3d.md): What game code draws a 3D world through, whichever renderer runs underneath: `Render3D` on Vulkan today.
@@ -145,7 +158,9 @@
 - [ui.gizmo](ui.gizmo.md): What a tool needs to work on a 3D world through a 2D screen: a view that takes world points to the screen and the mouse back into the world as a ray, rays tested against boxes and spheres, lines drawn over the frame, and a gizmo that moves, turns and sizes a thing by handles dragged with the mouse.
 - [ui.hud](ui.hud.md): The panel in a scene's top-left corner: a title line, then smaller lines under it, on a dark backing sized to fit them.
 - [ui.loading](ui.loading.md): What a window shows while what it's for loads: a line drawing itself as more is ready, the game's own if it has one, and what's being loaded under it.
+- [ui.menu](ui.menu.md): A full-screen menu, played with a gamepad, the keyboard or the mouse alike: rows down the screen, one of them chosen, each something to do, a value to change or a control to bind.
 - [ui.profile_overlay](ui.profile_overlay.md): The profiler drawn over a frame: a graph of the frames kept, how long they took against the time a frame has at 60 and at 30 a second, the slowest zones on the CPU, the slowest passes on the GPU, and what the network carries.
+- [ui.prompts](ui.prompts.md): The controls as the player has them in their hands, drawn as pictures in a line of text: a gamepad's own buttons, the mouse, or a key with its name on it.
 - [ui.ui](ui.ui.md): Immediate-mode widgets for tools, drawn with `Gfx` over a frame: panels laid out top to bottom, labels, buttons, checkboxes, rows to pick from, and fields for text and numbers that take typing, or for numbers a drag sideways.
 - [world.cells](world.cells.md): A large world cut into square cells on the ground, and which of them to keep loaded around any number of viewers: a cell loads once a viewer comes within the load radius of it, nearest first, and only unloads once every viewer is a little further than that, so a viewer pacing along a cell's edge doesn't load and unload it over and over.
 - [world.debris_look](world.debris_look.md): A level's breakables as they're drawn: a mesh for each piece uploaded once, the pieces drawn where physics has them in a game played alone, or where the servers sent them played together.

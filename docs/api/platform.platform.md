@@ -9,20 +9,24 @@ input, and time.
 
 ```fun
 pub compound Window {
-  raw*     handle;
-  GL       gl;
+  raw*      handle;
+  GL        gl;
   // Wheel movement during the last `poll`, the text typed, and the keys
   // pressed, each repeat a key makes as it's held counted again.
-  f64      scroll;
-  str      typed;
-  Vec<i32> pressed;
+  f64       scroll;
+  str       typed;
+  Vec<i32>  pressed;
   // Whether the mouse is held, hidden and free to move without end; where
   // it was at the last `poll`, and how far it moved during it.
-  flag     held;
-  f64      was_x;
-  f64      was_y;
-  f32      moved_x;
-  f32      moved_y;
+  flag      held;
+  f64       was_x;
+  f64       was_y;
+  f32       moved_x;
+  f32       moved_y;
+  // The most frames a second, or 0.
+  num       limit;
+  // What reads gamepads, once one's asked for.
+  PadsHost* pads;
 }
 ```
 
@@ -41,6 +45,14 @@ True once the user has asked the window to close.
 ```fun
 pub request_close()
 ```
+
+### Window.focused
+
+```fun
+pub focused() flag
+```
+
+Whether it's the window in front, that keys go to.
 
 ### Window.present
 
@@ -129,21 +141,14 @@ pub mouse_x() f32
 pub mouse_y() f32
 ```
 
-### Window.pad_down
+### Window.gamepads
 
 ```fun
-pub pad_down(i32 pad, i32 button) flag
+pub gamepads() Pads
 ```
 
-True while button `button` of gamepad `pad` is held.
-
-### Window.pad_axis
-
-```fun
-pub pad_axis(i32 pad, i32 axis) f32
-```
-
-Gamepad `pad`'s axis `axis`, from -1 to 1, or 0 with no gamepad.
+The gamepads plugged in, looked for from the first time they're asked
+for.
 
 ### Window.close
 

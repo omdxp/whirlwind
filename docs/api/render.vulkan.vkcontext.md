@@ -65,8 +65,14 @@ pub compound VkContext {
   // The GPU's name and the Vulkan version its driver offers, and the
   // nanoseconds one count of its timestamps is.
   str                           device_name;
+  GpuKind                       kind;
   u32                           api_version;
   f32                           timestamp_ns;
+  // When the GPU began and ended each frame slot's work, 0 where it can't
+  // say, whether a slot has been timed, and the seconds the latest took.
+  u64                           stamps;
+  flag[FRAMES_IN_FLIGHT]        stamped;
+  f32                           gpu_seconds;
   // The most bytes one storage buffer binding may span.
   num                           storage_range;
   // What the GPU offers beyond the baseline, and so which paths it takes.
@@ -77,6 +83,8 @@ pub compound VkContext {
   VkPhysicalDeviceMemoryProperties memory;
   raw*                          window;
   flag                          vsync;
+  // Whether the swapchain was made to be shown some other way.
+  flag                          stale;
   u64                           swapchain;
   u32                           format;
   VkExtent2D                    extent;
@@ -214,15 +222,27 @@ pub cmd() raw*
 
 The command buffer of the frame being recorded.
 
+### VkContext.wait_for_screen
+
+```fun
+pub wait_for_screen(flag on)
+```
+
+Whether frames wait for the screen, from the next on.
+
+### VkContext.gpu
+
+```fun
+pub gpu() Gpu
+```
+
+The GPU's name, sort and memory.
+
 ### VkContext.begin_frame
 
 ```fun
 pub begin_frame() flag
 ```
-
-Waits for this frame slot's previous use, takes the next swapchain
-image and starts recording. Returns false when there is nothing to
-draw into this frame, as while the window is minimized.
 
 ### VkContext.begin_pass
 

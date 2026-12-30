@@ -269,6 +269,14 @@ pub compound GpuVirtualGeometry {
 }
 ```
 
+### GpuVirtualGeometry.coarser
+
+```fun
+pub coarser(f32 times)
+```
+
+Draws clusters `times` coarser than the usual from the next frame on.
+
 ### GpuVirtualGeometry.upload
 
 ```fun

@@ -56,6 +56,8 @@ pub compound River {
   flag         started;
   f32          seconds;
   f32          last_seconds;
+  // Seconds it went on for while it warmed and nothing else moved.
+  f32          ahead;
   num          splash_count;
   num          hull_count;
   num          emitter_count;
