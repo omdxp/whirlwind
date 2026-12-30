@@ -1,0 +1,286 @@
+// Lorenz's attractor, Whirlwind's emblem: air warmed from below, boiled
+// down to three numbers that never come round to where they've been, and
+// drawn as a line it's a butterfly, whose wings stir up all that follows.
+// Here's the line itself, seen from the side its wings make a W, as a
+// ribbon to stand in a world and as a picture.
+
+use deps.whirlwind.math.vmath;
+use deps.whirlwind.geometry.mesh;
+use deps.whirlwind.assets.image;
+use std.vec;
+use std.math;
+use std.range;
+
+// How readily the air passes its warmth on, how hard it's warmed, and the
+// roll's breadth to its height.
+const f64 SIGMA = 10;
+const f64 RHO = 28;
+const f64 BETA = 8.0 / 3.0;
+// Where it sets out from, each of the three.
+const f64 SETS_OUT = 0.1;
+// Steps it's followed in, in its own seconds.
+const f64 STEP = 0.004;
+// How far round its upright axis it's seen from, in radians, for its wings
+// to make a W.
+const f32 SEEN_FROM = 0.07;
+
+// The emblem: which seconds of the line it is, how thick its line is at
+// its nearest and farthest, in shares of its height, and its colours there.
+pub const f32 EMBLEM_FROM = 19;
+pub const f32 EMBLEM_TO = 40;
+const f32 NEAR_THICK = 0.0098;
+const f32 FAR_THICK = 0.0048;
+const Vec3 NEAR_COLOUR = vec3(1, 0.77, 0.16);
+const Vec3 FAR_COLOUR = vec3(0.71, 0.29, 0.02);
+// How many times over each way it's drawn before it's made smaller.
+const num OVERDRAWN = 3;
+
+// The three numbers.
+compound Air {
+  f64 x;
+  f64 y;
+  f64 z;
+}
+
+impl Air {
+  // How each changes, a second.
+  changes() Air {
+    ret Air{
+      x = SIGMA * (self.y - self.x),
+      y = RHO * self.x - self.y - self.x * self.z,
+      z = self.x * self.y - BETA * self.z
+    };
+  }
+
+  // Where they'd be `far` on, changing by `by` a second.
+  on(Air by, f64 far) Air {
+    ret Air{x = self.x + by.x * far, y = self.y + by.y * far, z = self.z + by.z * far};
+  }
+}
+
+// The first `seconds` of the line, a point each step of it.
+pub fun lorenz_line(f32 seconds) Vec<Vec3> {
+  Vec<Vec3> out;
+  num many = (seconds as f64 / STEP) as num;
+  out.init(many + 1);
+  Air v = Air{x = SETS_OUT, y = SETS_OUT, z = SETS_OUT};
+  for i : 0..many + 1 {
+    out.push(vec3(v.x as f32, v.y as f32, v.z as f32));
+    Air a = v.changes();
+    Air half = v.on(a, STEP / 2);
+    Air b = half.changes();
+    half = v.on(b, STEP / 2);
+    Air c = half.changes();
+    half = v.on(c, STEP);
+    Air d = half.changes();
+    v = v.on(a, STEP / 6);
+    v = v.on(b, STEP / 3);
+    v = v.on(c, STEP / 3);
+    v = v.on(d, STEP / 6);
+  }
+  ret out;
+}
+
+// The line from `from` seconds along it to `to` as the emblem has it: a
+// butterfly a height of 1 from its foot at y 0, its body along x 0, seen
+// from +z.
+pub fun butterfly(f32 from = EMBLEM_FROM, f32 to = EMBLEM_TO) Vec<Vec3> {
+  Vec<Vec3> whole = lorenz_line(to);
+  defer whole.free();
+  num first = min((from as f64 / STEP) as num, whole.len());
+  Vec<Vec3> line;
+  line.init(whole.len() - first);
+  line.push_many(&whole.data[first], whole.len() - first);
+  f32 low = 1000;
+  f32 high = -1000;
+  for p : line {
+    low = min(low, p.z());
+    high = max(high, p.z());
+  }
+  f32 scale = 1 / max(high - low, 0.001);
+  f32 across = cos_f32(SEEN_FROM);
+  f32 along = sin_f32(SEEN_FROM);
+  for i : 0..line.len() {
+    Vec3 p = line.get(i);
+    line.set(
+      i,
+      vec3(
+        0 - p.x() * across - p.y() * along,
+        p.z() - low,
+        p.y() * across - p.x() * along
+      ).scale(scale)
+    );
+  }
+  ret line;
+}
+
+// How near `p` of a butterfly is, from 0 at the back to 1.
+pub fun nearness(Vec3 p) f32 {
+  ret clamp(0.5 + p.z() * 1.1, 0, 1);
+}
+
+// Points `from` to `to` of `line` as a ribbon facing +z, `wide` across at
+// its nearest and half that farthest off, so a line drawn flat still
+// shows which of its turns lie over which.
+pub fun ribbon(Vec<Vec3>* line, num from, num to, f32 wide) MeshData {
+  MeshData m = mesh_new();
+  num last = min(to, line.len() - 1);
+  for i : from..last + 1 {
+    Vec3 p = line.get(i);
+    Vec3 on = line.get(min(i + 1, line.len() - 1)) - line.get(max(i - 1, 0));
+    Vec3 aside = vec3(0 - on.y(), on.x(), 0)
+      .normalize()
+      .scale(
+      wide * (0.25 + 0.25 * nearness(p))
+    );
+    for side : [1.0, -1.0] {
+      Vec3 q = p + aside.scale(side);
+      for f : [q.x(), q.y(), q.z(), 0, 0, 1, side * 0.5 + 0.5, 0] {
+        m.vertices.push(f);
+      }
+    }
+  }
+  for i : 0..max(last - from, 0) {
+    u32 at = (i * 2) as u32;
+    for k : [0, 1, 2, 2, 1, 3] {
+      m.indices.push(at + k as u32);
+    }
+  }
+  ret m;
+}
+
+// The emblem as a picture `size` across on nothing at all, to lie on
+// light and dark alike.
+pub fun emblem(num size, f32 from = EMBLEM_FROM, f32 to = EMBLEM_TO) Image {
+  num n = size * OVERDRAWN;
+  Vec<f32> drawn;
+  drawn.init(n * n * 4);
+  defer drawn.free();
+  for i : 0..n * n * 4 {
+    drawn.push(0);
+  }
+  Vec<Vec3> line = butterfly(from, to);
+  defer line.free();
+  f32 left = 1000;
+  f32 right = -1000;
+  for p : line {
+    left = min(left, p.x());
+    right = max(right, p.x());
+  }
+  // The farthest of it first, so what's nearer lies over it.
+  Vec<num> order;
+  order.init(line.len());
+  defer order.free();
+  num bands = 64;
+  for band : 0..bands {
+    for i : 0..line.len() - 1 {
+      if min((nearness(line.get(i)) * bands as f32) as num, bands - 1) == band {
+        order.push(i);
+      }
+    }
+  }
+  f32 tall = n as f32 * 0.94;
+  f32 middle = (left + right) / 2;
+  for i : order {
+    Vec3 a = line.get(i);
+    Vec3 b = line.get(i + 1);
+    f32 near = nearness(a);
+    Vec3 colour = FAR_COLOUR + (NEAR_COLOUR - FAR_COLOUR).scale(near);
+    f32 half = (FAR_THICK + (NEAR_THICK - FAR_THICK) * near) * tall / 2;
+    f32 ax = (a.x() - middle) * tall + n as f32 / 2;
+    f32 ay = n as f32 * 0.97 - a.y() * tall;
+    f32 bx = (b.x() - middle) * tall + n as f32 / 2;
+    f32 by = n as f32 * 0.97 - b.y() * tall;
+    f32 dx = bx - ax;
+    f32 dy = by - ay;
+    f32 span = max(dx * dx + dy * dy, 0.000001);
+    num x0 = max((min(ax, bx) - half - 1) as num, 0);
+    num x1 = min((max(ax, bx) + half + 2) as num, n - 1);
+    num y0 = max((min(ay, by) - half - 1) as num, 0);
+    num y1 = min((max(ay, by) + half + 2) as num, n - 1);
+    for y : y0..y1 + 1 {
+      for x : x0..x1 + 1 {
+        f32 px = x as f32 + 0.5;
+        f32 py = y as f32 + 0.5;
+        f32 u = clamp(((px - ax) * dx + (py - ay) * dy) / span, 0, 1);
+        f32 ox = px - ax - dx * u;
+        f32 oy = py - ay - dy * u;
+        f32 over = clamp(half + 0.5 - sqrt_f32(ox * ox + oy * oy), 0, 1);
+        if over <= 0 {
+          continue;
+        }
+        f32* at = &drawn.data[(y * n + x) * 4];
+        for k : 0..3 {
+          at[k] = at[k] + (colour.v[k] * over - at[k] * over);
+        }
+        at[3] = at[3] + over - at[3] * over;
+      }
+    }
+  }
+  Image out;
+  out.width = size;
+  out.height = size;
+  out.rgba.init(size * size * 4);
+  f32 each = 1 / (OVERDRAWN* OVERDRAWN) as f32;
+  for y : 0..size {
+    for x : 0..size {
+      f32[4] sum = [0, 0, 0, 0];
+      for sy : 0..OVERDRAWN {
+        for sx : 0..OVERDRAWN {
+          f32* at = &drawn.data[((y * OVERDRAWN + sy) * n + x * OVERDRAWN + sx) * 4];
+          for k : 0..4 {
+            sum[k] = sum[k] + at[k] * each;
+          }
+        }
+      }
+      for k : 0..3 {
+        out.rgba.push(
+          (clamp(sum[3] > 0 ? sum[k] / sum[3] : 0, 0, 1) * 255 + 0.5) as u8
+        );
+      }
+      out.rgba.push((clamp(sum[3], 0, 1) * 255 + 0.5) as u8);
+    }
+  }
+  ret out;
+}
+
+test "the line stays on its two wings and keeps going from one to the other" {
+  Vec<Vec3> line = lorenz_line(45);
+  defer line.free();
+  num crossings = 0;
+  for i : 1..line.len() {
+    Vec3 p = line.get(i);
+    assert abs(p.x()) < 22 && abs(p.y()) < 30 && p.z() > -1 && p.z() < 52, "expected it never to leave";
+    crossings += (p.x() > 0) == (line.get(i - 1).x() > 0) ? 0 : 1;
+  }
+  assert crossings > 8, "expected it to go over to its other wing again and again";
+}
+
+test "a butterfly stands on its foot, as tall as 1, with a wing to either side" {
+  Vec<Vec3> line = butterfly();
+  defer line.free();
+  f32 left = 0;
+  f32 right = 0;
+  f32 high = 0;
+  for p : line {
+    left = min(left, p.x());
+    right = max(right, p.x());
+    high = max(high, p.y());
+    assert p.y() > -0.001, "expected nothing under its foot";
+  }
+  assert abs(high - 1) < 0.001 && left < -0.3 && right > 0.3, "expected two wings";
+  MeshData all = ribbon(&line, 0, line.len() - 1, 0.01);
+  defer all.free();
+  assert all.vertex_count() == line.len() * 2, "expected two edges along it";
+  assert all.indices.len() == (line.len() - 1) * 6, "expected it unbroken";
+}
+
+test "the emblem is drawn on nothing" {
+  Image e = emblem(64);
+  defer e.free();
+  num inked = 0;
+  for i : 0..64 * 64 {
+    inked += e.rgba.get(i * 4 + 3) > 40 ? 1 : 0;
+  }
+  assert e.rgba.get(3) == 0 && inked > 400 && inked < 2600, "expected a line, and nothing round it";
+}

@@ -1,0 +1,1222 @@
+// A level as data: where the player starts, the boxes it's built from, and
+// the stops a character tours when nobody steers it. Saved and loaded as
+// TOML, so a level is edited in a text editor, or by tools that write the
+// same file:
+//
+// name = "walk"
+// spawn = [0, 0, 5]
+// tour = [[2, 0, 0], [11, 2, 0]]
+//
+// [[box]]
+// name = "ground"
+// at = [0, -0.5, 0]
+// size = [80, 1, 80]
+// color = [0.42, 0.5, 0.38]
+//
+// A box may also say `turn = [x, y, z]` (degrees about each axis, applied
+// x, then y, then z), `moves = true` for one physics pushes about, `mass`
+// in kilograms and `friction`; and `breaks = N` for one that breaks into
+// that many pieces when something hits it faster than `strength` metres a
+// second (6 unless it says).
+//
+// A large world adds rolling ground, made from noise and streamed in
+// cells around players rather than built whole:
+//
+// [terrain]
+// seed = 11
+// height = 60
+// scale = 700
+// octaves = 6
+// cells = 16
+// cell_size = 256
+//
+// A city grows from a seed, `size` metres across and centred on the
+// origin, its ground, streets and buildings solid, with as many cars and
+// people as it asks for; a `[[lot]]` changes
+// what the lot holding a point holds: "building", "park" or "empty", and
+// for a building its storeys and walls ("brick", "plaster" or "concrete"):
+//
+// [city]
+// seed = 7
+// size = 600
+// cars = 300
+// people = 800
+//
+// [[lot]]
+// at = [40, -25]
+// holds = "building"
+// storeys = 12
+// wall = "plaster"
+//
+// A world shared by many players may be split into regions, each served
+// by its own server, along lines across x and z:
+//
+// [regions]
+// x = [50]
+// z = [70]
+
+use ..math.vmath;
+use std.toml;
+use std.vec;
+use std.fs;
+use std.string;
+use std.io;
+use std.result;
+use std.option;
+use std.math;
+
+// The roughness of a box's everyday matte surface.
+pub const f32 MATTE = 0.6;
+
+pub compound SceneBox {
+  str name;
+  // Its middle, and its full size along each axis.
+  Vec3 at;
+  Vec3 size;
+  // Degrees about x, y and z.
+  Vec3 turn;
+  // sRGB.
+  Vec3 color;
+  // How metallic and how rough its surface is, from 0 to 1: 0 and `MATTE` for
+  // the everyday matte look, a low roughness polishing it.
+  f32 metallic;
+  f32 roughness;
+  flag moves;
+  // Kilograms; 0 for what its size weighs as water.
+  f32 mass;
+  f32 friction;
+  // How many pieces it breaks into, 0 for one that never breaks, and how
+  // fast something must hit it to, in metres a second.
+  num breaks;
+  f32 strength;
+}
+
+// A model placed in the scene: `model` is the glTF or cooked model, its
+// own origin put at `at`, turned `turn` degrees about x, y and z as a box
+// is, and `scale` times its own size. A solid one stands in the physics
+// world as a still box around it.
+pub compound SceneProp {
+  str name;
+  str model;
+  Vec3 at;
+  Vec3 turn;
+  f32 scale;
+  flag solid;
+}
+
+// A car parked in the scene, for the player to get into and drive: where
+// it stands, which way it faces (degrees round from +x toward -z), and its
+// paint, in sRGB.
+pub compound SceneCar {
+  Vec3 at;
+  f32 yaw;
+  Vec3 color;
+}
+
+// A spot gameplay looks for, drawn by nothing itself: `kind` is what
+// gameplay asks for ("coin", "goal"), and the player is at it within
+// `radius` metres of `at`.
+pub compound SceneMarker {
+  str kind;
+  Vec3 at;
+  f32 radius;
+}
+
+// Rolling ground: `cells` by `cells` cells, `cell_size` metres across,
+// centred on the origin, its heights from noise with `seed` rising and
+// falling about `height` metres over hills about `scale` apart, `octaves`
+// layers of detail deep.
+pub compound SceneTerrain {
+  num seed;
+  f32 height;
+  f32 scale;
+  num octaves;
+  num cells;
+  f32 cell_size;
+}
+
+// A city grown from `seed`, `size` metres across, centred on the origin,
+// `cars` driving its streets and `people` walking its pavements.
+pub compound SceneCity {
+  num seed;
+  f32 size;
+  num cars;
+  num people;
+}
+
+// A hand edit to the city: the lot holding `x`, `z` holds `holds`
+// ("building", "park" or "empty"), and a building there rises `storeys`
+// with walls of `wall` ("brick", "plaster" or "concrete").
+pub compound SceneLot {
+  f32 x;
+  f32 z;
+  str holds;
+  num storeys;
+  str wall;
+}
+
+// What a lot may hold, and what a building's walls may be, as a scene
+// names them.
+pub const str[3] LOT_HOLDS = ["building", "park", "empty"];
+pub const str[3] LOT_WALLS = ["brick", "plaster", "concrete"];
+
+// Who a scene is played as, and how they move. `model` is the glTF or
+// cooked model they're drawn as, stood `height` meters tall, or "" for a
+// plain box; `idle` names the clip it plays standing still, and `gaits`
+// those it blends through as it moves, at the speeds in `gait_speeds`.
+// Or `motion` names a folder of motion capture, and the player is a plain
+// body over its skeleton moved by motion matching, at its own size. The
+// body that walks the world is `body_height` tall and `radius` wide.
+pub compound ScenePlayer {
+  str model;
+  str motion;
+  f32 height;
+  str idle;
+  Vec<str> gaits;
+  Vec<f32> gait_speeds;
+  f32 body_height;
+  f32 radius;
+  // Meters a second flat out, how fast a jump leaves the ground, and how
+  // quickly it reaches the speed it's asked for: higher is snappier.
+  f32 walk_speed;
+  f32 jump_speed;
+  f32 grip;
+  // Radians a second the camera turns, and how far behind and above the
+  // player it sits.
+  f32 turn_speed;
+  f32 camera_distance;
+  f32 camera_height;
+}
+
+pub compound Scene {
+  str name;
+  Vec3 spawn;
+  Vec<SceneBox> boxes;
+  Vec<SceneProp> props;
+  Vec<SceneMarker> markers;
+  Vec<SceneCar> cars;
+  Vec<Vec3> tour;
+  flag has_terrain;
+  SceneTerrain terrain;
+  flag has_city;
+  SceneCity city;
+  Vec<SceneLot> lots;
+  // Where the world is cut into regions, each its own server's: lines at
+  // these x and these z, in rising order; none for one region.
+  Vec<f32> region_x;
+  Vec<f32> region_z;
+  ScenePlayer player;
+}
+
+// A player drawn as a plain box, moving as a person walks.
+pub fun scene_player() ScenePlayer {
+  ScenePlayer p = ScenePlayer{
+    model = "",
+    motion = "",
+    height = 1.8,
+    idle = "",
+    body_height = 1.8,
+    radius = 0.3,
+    walk_speed = 4.5,
+    jump_speed = 4.5,
+    grip = 12,
+    turn_speed = 1.8,
+    camera_distance = 6,
+    camera_height = 2.2
+  };
+  p.gaits.init(2);
+  p.gait_speeds.init(2);
+  ret p;
+}
+
+pub fun scene_new(str name) Scene {
+  Scene s;
+  s.name = name;
+  s.spawn = vec3_splat(0);
+  s.boxes.init(16);
+  s.props.init(4);
+  s.markers.init(4);
+  s.cars.init(2);
+  s.tour.init(4);
+  s.has_terrain = false;
+  s.terrain = SceneTerrain{seed = 0, height = 0, scale = 1, octaves = 1, cells = 1, cell_size = 1};
+  s.has_city = false;
+  s.city = SceneCity{seed = 7, size = 600, cars = 0, people = 0};
+  s.lots.init(4);
+  s.region_x.init(2);
+  s.region_z.init(2);
+  s.player = scene_player();
+  ret s;
+}
+
+// A still box named `name` at `at`, `size` across, in `color`, with
+// everyday friction.
+pub fun scene_box(str name, Vec3 at, Vec3 size, Vec3 color) SceneBox {
+  ret SceneBox{
+    name = name,
+    at = at,
+    size = size,
+    turn = vec3_splat(0),
+    color = color,
+    metallic = 0,
+    roughness = MATTE,
+    moves = false,
+    mass = 0,
+    friction = 0.7,
+    breaks = 0,
+    strength = 6
+  };
+}
+
+// A solid prop named `name` showing `model` at `at`, at its own size.
+pub fun scene_prop(str name, str model, Vec3 at) SceneProp {
+  ret SceneProp{
+    name = name,
+    model = model,
+    at = at,
+    turn = vec3_splat(0),
+    scale = 1,
+    solid = true
+  };
+}
+
+impl SceneProp {
+  // Its rotation, from `turn`, as a box's.
+  pub rotation() Quat {
+    ret turn_quat(self.turn);
+  }
+
+  // Where it sits in the world.
+  pub placement() Mat4 {
+    ret mat4_trs(self.at, self.rotation(), vec3_splat(self.scale));
+  }
+}
+
+// The rotation `turn` degrees about x, y and z make, x first.
+pub fun turn_quat(Vec3 turn) Quat {
+  f32 rad = (PI as f32) / 180;
+  Quat qx = quat_axis_angle(vec3(1, 0, 0), turn.x() * rad);
+  Quat qy = quat_axis_angle(vec3(0, 1, 0), turn.y() * rad);
+  Quat qz = quat_axis_angle(vec3(0, 0, 1), turn.z() * rad);
+  ret (qz * qy * qx).normalize();
+}
+
+impl SceneBox {
+  // Its rotation, from `turn`.
+  pub rotation() Quat {
+    ret turn_quat(self.turn);
+  }
+}
+
+// `v` as a TOML array of its three numbers.
+fun vec3_toml(Vec3 v) TomlValue {
+  Vec<TomlValue> items;
+  items.init(3);
+  items.push(.Float(v.x() as dec));
+  items.push(.Float(v.y() as dec));
+  items.push(.Float(v.z() as dec));
+  ret toml_array(items);
+}
+
+// The three numbers of array `v` as a vector; false when it isn't one.
+pub fun vec3_of(TomlValue v, Vec3* out) flag {
+  let items = v.as_array();
+  if items.is_none() || items.unwrap().len() != 3 {
+    ret false;
+  }
+  Vec<TomlValue> xs = items.unwrap();
+  let x = xs.get(0).as_num();
+  let y = xs.get(1).as_num();
+  let z = xs.get(2).as_num();
+  if x.is_none() || y.is_none() || z.is_none() {
+    ret false;
+  }
+  *out = vec3(x.unwrap() as f32, y.unwrap() as f32, z.unwrap() as f32);
+  ret true;
+}
+
+fun owned(str s) str {
+  ret substr(s, 0, len(s));
+}
+
+impl Scene {
+  // The scene as TOML text.
+  pub to_toml() str {
+    TomlDoc doc = toml_doc_init();
+    defer doc.free();
+    doc.set(owned("name"), .Str(owned(self.name)));
+    doc.set(owned("spawn"), vec3_toml(self.spawn));
+    Vec<TomlValue> stops;
+    stops.init(self.tour.len());
+    for stop : self.tour {
+      stops.push(vec3_toml(stop));
+    }
+    doc.set(owned("tour"), toml_array(stops));
+    for b : self.boxes {
+      TomlTable t = toml_table_init(owned("box"));
+      t.set(owned("name"), .Str(owned(b.name)));
+      t.set(owned("at"), vec3_toml(b.at));
+      t.set(owned("size"), vec3_toml(b.size));
+      if b.turn.x() != 0 || b.turn.y() != 0 || b.turn.z() != 0 {
+        t.set(owned("turn"), vec3_toml(b.turn));
+      }
+      t.set(owned("color"), vec3_toml(b.color));
+      if b.metallic != 0 {
+        t.set(owned("metal"), .Float(b.metallic as dec));
+      }
+      if b.roughness != MATTE {
+        t.set(owned("rough"), .Float(b.roughness as dec));
+      }
+      if b.moves {
+        t.set(owned("moves"), .Bool(true));
+      }
+      if b.mass > 0 {
+        t.set(owned("mass"), .Float(b.mass as dec));
+      }
+      t.set(owned("friction"), .Float(b.friction as dec));
+      if b.breaks > 0 {
+        t.set(owned("breaks"), .Int(b.breaks));
+        t.set(owned("strength"), .Float(b.strength as dec));
+      }
+      doc.add_array_table(t);
+    }
+    for pr : self.props {
+      TomlTable t = toml_table_init(owned("prop"));
+      t.set(owned("name"), .Str(owned(pr.name)));
+      t.set(owned("model"), .Str(owned(pr.model)));
+      t.set(owned("at"), vec3_toml(pr.at));
+      if pr.turn.x() != 0 || pr.turn.y() != 0 || pr.turn.z() != 0 {
+        t.set(owned("turn"), vec3_toml(pr.turn));
+      }
+      if pr.scale != 1 {
+        t.set(owned("scale"), .Float(pr.scale as dec));
+      }
+      if !pr.solid {
+        t.set(owned("solid"), .Bool(false));
+      }
+      doc.add_array_table(t);
+    }
+    for c : self.cars {
+      TomlTable t = toml_table_init(owned("car"));
+      t.set(owned("at"), vec3_toml(c.at));
+      t.set(owned("yaw"), .Float(c.yaw as dec));
+      t.set(owned("color"), vec3_toml(c.color));
+      doc.add_array_table(t);
+    }
+    for m : self.markers {
+      TomlTable t = toml_table_init(owned("marker"));
+      t.set(owned("kind"), .Str(owned(m.kind)));
+      t.set(owned("at"), vec3_toml(m.at));
+      t.set(owned("radius"), .Float(m.radius as dec));
+      doc.add_array_table(t);
+    }
+    if self.has_terrain {
+      TomlTable t = toml_table_init(owned("terrain"));
+      t.set(owned("seed"), .Int(self.terrain.seed));
+      t.set(owned("height"), .Float(self.terrain.height as dec));
+      t.set(owned("scale"), .Float(self.terrain.scale as dec));
+      t.set(owned("octaves"), .Int(self.terrain.octaves));
+      t.set(owned("cells"), .Int(self.terrain.cells));
+      t.set(owned("cell_size"), .Float(self.terrain.cell_size as dec));
+      doc.add_table(t);
+    }
+    if self.has_city {
+      TomlTable t = toml_table_init(owned("city"));
+      t.set(owned("seed"), .Int(self.city.seed));
+      t.set(owned("size"), .Float(self.city.size as dec));
+      if self.city.cars > 0 {
+        t.set(owned("cars"), .Int(self.city.cars));
+      }
+      if self.city.people > 0 {
+        t.set(owned("people"), .Int(self.city.people));
+      }
+      doc.add_table(t);
+    }
+    for l : self.lots {
+      TomlTable t = toml_table_init(owned("lot"));
+      Vec<TomlValue> at;
+      at.init(2);
+      at.push(.Float(l.x as dec));
+      at.push(.Float(l.z as dec));
+      t.set(owned("at"), toml_array(at));
+      t.set(owned("holds"), .Str(owned(l.holds)));
+      if equals(l.holds, "building") {
+        t.set(owned("storeys"), .Int(l.storeys));
+        t.set(owned("wall"), .Str(owned(l.wall)));
+      }
+      doc.add_array_table(t);
+    }
+    if self.region_x.len() > 0 || self.region_z.len() > 0 {
+      TomlTable t = toml_table_init(owned("regions"));
+      Vec<TomlValue> xs;
+      xs.init(self.region_x.len());
+      for x : self.region_x {
+        xs.push(.Float(x as dec));
+      }
+      Vec<TomlValue> zs;
+      zs.init(self.region_z.len());
+      for z : self.region_z {
+        zs.push(.Float(z as dec));
+      }
+      t.set(owned("x"), toml_array(xs));
+      t.set(owned("z"), toml_array(zs));
+      doc.add_table(t);
+    }
+    ScenePlayer p = self.player;
+    TomlTable t = toml_table_init(owned("player"));
+    if len(p.model) > 0 {
+      t.set(owned("model"), .Str(owned(p.model)));
+    }
+    if len(p.motion) > 0 {
+      t.set(owned("motion"), .Str(owned(p.motion)));
+    }
+    t.set(owned("height"), .Float(p.height as dec));
+    if len(p.idle) > 0 {
+      t.set(owned("idle"), .Str(owned(p.idle)));
+    }
+    if p.gaits.len() > 0 {
+      Vec<TomlValue> names;
+      names.init(p.gaits.len());
+      Vec<TomlValue> speeds;
+      speeds.init(p.gaits.len());
+      num g = 0;
+      for g < p.gaits.len() {
+        names.push(.Str(owned(p.gaits.get(g))));
+        speeds.push(.Float(p.gait_speeds.get(g) as dec));
+        g += 1;
+      }
+      t.set(owned("gaits"), toml_array(names));
+      t.set(owned("gait_speeds"), toml_array(speeds));
+    }
+    t.set(owned("body_height"), .Float(p.body_height as dec));
+    t.set(owned("radius"), .Float(p.radius as dec));
+    t.set(owned("walk_speed"), .Float(p.walk_speed as dec));
+    t.set(owned("jump_speed"), .Float(p.jump_speed as dec));
+    t.set(owned("grip"), .Float(p.grip as dec));
+    t.set(owned("turn_speed"), .Float(p.turn_speed as dec));
+    t.set(owned("camera_distance"), .Float(p.camera_distance as dec));
+    t.set(owned("camera_height"), .Float(p.camera_height as dec));
+    doc.add_table(t);
+    ret doc.stringify();
+  }
+
+  // Writes the scene to `path`; why it failed, or "".
+  pub save(str path) str {
+    str text = self.to_toml();
+    defer free(text);
+    if !write_string(path, text) {
+      ret format("could not write {str}", path);
+    }
+    ret "";
+  }
+
+  pub free() {
+    self.boxes.free();
+    self.props.free();
+    self.markers.free();
+    self.cars.free();
+    self.tour.free();
+    self.lots.free();
+    self.region_x.free();
+    self.region_z.free();
+    self.player.gaits.free();
+    self.player.gait_speeds.free();
+  }
+}
+
+// Reads the `[player]` table `t` into `p`, over its defaults; what's wrong
+// with it, or "".
+fun read_player(TomlTable t, ScenePlayer* p) str {
+  let model = t.get("model");
+  if model.is_some() {
+    p.model = owned(model.unwrap().as_str().unwrap_or(""));
+  }
+  let idle = t.get("idle");
+  if idle.is_some() {
+    p.idle = owned(idle.unwrap().as_str().unwrap_or(""));
+  }
+  let motion = t.get("motion");
+  if motion.is_some() {
+    p.motion = owned(motion.unwrap().as_str().unwrap_or(""));
+  }
+  let gaits = t.get("gaits");
+  let speeds = t.get("gait_speeds");
+  if gaits.is_some() || speeds.is_some() {
+    let names = gaits.is_some() ? gaits.unwrap().as_array() : .None;
+    let at = speeds.is_some() ? speeds.unwrap().as_array() : .None;
+    if names.is_none() || at.is_none() || names.unwrap().len() != at.unwrap().len() {
+      ret "needs `gaits` and `gait_speeds`, lists of the same length";
+    }
+    Vec<TomlValue> n = names.unwrap();
+    Vec<TomlValue> v = at.unwrap();
+    num i = 0;
+    for i < n.len() {
+      let name = n.get(i).as_str();
+      let speed = v.get(i).as_num();
+      if name.is_none() || speed.is_none() {
+        ret "gaits are clip names and gait_speeds numbers";
+      }
+      if i > 0 && (speed.unwrap() as f32) <= p.gait_speeds.get(i - 1) {
+        ret "gait_speeds must rise";
+      }
+      p.gaits.push(owned(name.unwrap()));
+      p.gait_speeds.push(speed.unwrap() as f32);
+      i += 1;
+    }
+  }
+  for field : [
+    "height",
+    "body_height",
+    "radius",
+    "walk_speed",
+    "jump_speed",
+    "grip",
+    "turn_speed",
+    "camera_distance",
+    "camera_height"
+  ] {
+    let v = t.get(field);
+    if v.is_none() {
+      continue;
+    }
+    let n = v.unwrap().as_num();
+    if n.is_none() || n.unwrap() < 0 {
+      ret format("{str} must be a number, not below zero", field);
+    }
+    f32 x = n.unwrap() as f32;
+    if equals(field, "height") {
+      p.height = x;
+    } elif equals(field, "body_height") {
+      p.body_height = x;
+    } elif equals(field, "radius") {
+      p.radius = x;
+    } elif equals(field, "walk_speed") {
+      p.walk_speed = x;
+    } elif equals(field, "jump_speed") {
+      p.jump_speed = x;
+    } elif equals(field, "grip") {
+      p.grip = x;
+    } elif equals(field, "turn_speed") {
+      p.turn_speed = x;
+    } elif equals(field, "camera_distance") {
+      p.camera_distance = x;
+    } else {
+      p.camera_height = x;
+    }
+  }
+  if p.height <= 0 || p.body_height <= 0 || p.radius <= 0 || p.radius * 2 > p.body_height {
+    ret "needs height and body_height above zero, and a radius under half the body's height";
+  }
+  ret "";
+}
+
+// Reads a scene from TOML `text`; `origin` names it in errors.
+pub fun scene_parse(str text, str origin) Result<Scene, str> {
+  TomlDoc doc = parse_document(text);
+  defer doc.free();
+  let name = doc.get("name");
+  Scene s = scene_new(
+    name.is_some() ? owned(name.unwrap().as_str().unwrap_or("")) : ""
+  );
+  let spawn = doc.get("spawn");
+  if spawn.is_some() && !vec3_of(spawn.unwrap(), &s.spawn) {
+    s.free();
+    ret .Err(format("{str}: spawn must be three numbers", origin));
+  }
+  let tour = doc.get("tour");
+  if tour.is_some() {
+    let stops = tour.unwrap().as_array();
+    if stops.is_none() {
+      s.free();
+      ret .Err(format("{str}: tour must be a list of points", origin));
+    }
+    for stop : stops.unwrap() {
+      Vec3 at = vec3_splat(0);
+      if !vec3_of(stop, &at) {
+        s.free();
+        ret .Err(format("{str}: each tour stop must be three numbers", origin));
+      }
+      s.tour.push(at);
+    }
+  }
+  Vec<TomlTable> boxes = doc.array("box");
+  defer boxes.free();
+  num i = 0;
+  for t : boxes {
+    i += 1;
+    SceneBox b = scene_box(
+      owned(t.get_str("name")),
+      vec3_splat(0),
+      vec3_splat(1),
+      vec3_splat(0.6)
+    );
+    let at = t.get("at");
+    let size = t.get("size");
+    if at.is_none() || !vec3_of(at.unwrap(), &b.at) || size.is_none() ||
+      !vec3_of(size.unwrap(), &b.size) {
+      s.free();
+      ret .Err(
+        format("{str}: box {num} needs `at` and `size`, three numbers each", origin, i)
+      );
+    }
+    for field : ["turn", "color"] {
+      let v = t.get(field);
+      if v.is_some() {
+        Vec3 read = vec3_splat(0);
+        if !vec3_of(v.unwrap(), &read) {
+          s.free();
+          ret .Err(
+            format("{str}: box {num}'s {str} must be three numbers", origin, i, field)
+          );
+        }
+        if equals(field, "turn") {
+          b.turn = read;
+        } else {
+          b.color = read;
+        }
+      }
+    }
+    let moves = t.get("moves");
+    if moves.is_some() {
+      b.moves = moves.unwrap().as_bool().unwrap_or(false);
+    }
+    let metal = t.get("metal");
+    if metal.is_some() {
+      b.metallic = clamp(metal.unwrap().as_num().unwrap_or(0) as f32, 0, 1);
+    }
+    let rough = t.get("rough");
+    if rough.is_some() {
+      b.roughness = clamp(rough.unwrap().as_num().unwrap_or(MATTE as dec) as f32, 0.04, 1);
+    }
+    let mass = t.get("mass");
+    if mass.is_some() {
+      b.mass = mass.unwrap().as_num().unwrap_or(0) as f32;
+    }
+    let friction = t.get("friction");
+    if friction.is_some() {
+      b.friction = friction.unwrap().as_num().unwrap_or(0.7) as f32;
+    }
+    let breaks = t.get("breaks");
+    if breaks.is_some() {
+      b.breaks = clamp(breaks.unwrap().as_num().unwrap_or(0) as num, 0, 64);
+    }
+    let strength = t.get("strength");
+    if strength.is_some() {
+      b.strength = max(strength.unwrap().as_num().unwrap_or(6) as f32, 0.5);
+    }
+    s.boxes.push(b);
+  }
+  Vec<TomlTable> props = doc.array("prop");
+  defer props.free();
+  i = 0;
+  for t : props {
+    i += 1;
+    SceneProp pr = scene_prop(owned(t.get_str("name")), owned(t.get_str("model")), vec3_splat(0));
+    let at = t.get("at");
+    if len(pr.model) == 0 || at.is_none() || !vec3_of(at.unwrap(), &pr.at) {
+      s.free();
+      ret .Err(format("{str}: prop {num} needs a `model` and `at`, three numbers", origin, i));
+    }
+    let turn = t.get("turn");
+    if turn.is_some() && !vec3_of(turn.unwrap(), &pr.turn) {
+      s.free();
+      ret .Err(format("{str}: prop {num}'s turn must be three numbers", origin, i));
+    }
+    let scale = t.get("scale");
+    if scale.is_some() {
+      pr.scale = scale.unwrap().as_num().unwrap_or(1) as f32;
+      if pr.scale <= 0 {
+        s.free();
+        ret .Err(format("{str}: prop {num}'s scale must be above zero", origin, i));
+      }
+    }
+    let solid = t.get("solid");
+    if solid.is_some() {
+      pr.solid = solid.unwrap().as_bool().unwrap_or(true);
+    }
+    s.props.push(pr);
+  }
+  Vec<TomlTable> markers = doc.array("marker");
+  defer markers.free();
+  i = 0;
+  for t : markers {
+    i += 1;
+    SceneMarker m = SceneMarker{
+      kind = owned(t.get_str("kind")),
+      at = vec3_splat(0),
+      radius = 0.75
+    };
+    let at = t.get("at");
+    if len(m.kind) == 0 || at.is_none() || !vec3_of(at.unwrap(), &m.at) {
+      s.free();
+      ret .Err(format("{str}: marker {num} needs a `kind` and `at`, three numbers", origin, i));
+    }
+    let radius = t.get("radius");
+    if radius.is_some() {
+      m.radius = radius.unwrap().as_num().unwrap_or(0.75) as f32;
+      if m.radius <= 0 {
+        s.free();
+        ret .Err(format("{str}: marker {num}'s radius must be above zero", origin, i));
+      }
+    }
+    s.markers.push(m);
+  }
+  Vec<TomlTable> cars = doc.array("car");
+  defer cars.free();
+  i = 0;
+  for t : cars {
+    i += 1;
+    SceneCar c = SceneCar{at = vec3_splat(0), yaw = 0, color = vec3(0.55, 0.06, 0.05)};
+    let at = t.get("at");
+    if at.is_none() || !vec3_of(at.unwrap(), &c.at) {
+      s.free();
+      ret .Err(format("{str}: car {num} needs `at`, three numbers", origin, i));
+    }
+    let yaw = t.get("yaw");
+    if yaw.is_some() {
+      c.yaw = yaw.unwrap().as_num().unwrap_or(0) as f32;
+    }
+    let color = t.get("color");
+    if color.is_some() && !vec3_of(color.unwrap(), &c.color) {
+      s.free();
+      ret .Err(format("{str}: car {num}'s color must be three numbers", origin, i));
+    }
+    s.cars.push(c);
+  }
+  let terrain = doc.table("terrain");
+  if terrain.is_some() {
+    TomlTable t = terrain.unwrap();
+    s.has_terrain = true;
+    s.terrain = SceneTerrain{
+      seed = t.get("seed").is_some() ? t.get("seed").unwrap().as_num().unwrap_or(0) as num : 0,
+      height = t.get("height").is_some() ? t.get("height").unwrap().as_num().unwrap_or(40) as f32 : 40,
+      scale = t.get("scale").is_some() ? t.get("scale").unwrap().as_num().unwrap_or(500) as f32 : 500,
+      octaves = t.get("octaves").is_some() ? t.get("octaves").unwrap().as_num().unwrap_or(5) as num : 5,
+      cells = t.get("cells").is_some() ? t.get("cells").unwrap().as_num().unwrap_or(16) as num : 16,
+      cell_size = t.get("cell_size").is_some() ? t.get("cell_size").unwrap().as_num().unwrap_or(
+        256
+      ) as f32 : 256
+    };
+    if s.terrain.cells < 1 || s.terrain.cell_size <= 0 || s.terrain.scale <= 0 {
+      s.free();
+      ret .Err(format("{str}: terrain needs cells, cell_size and scale above zero", origin));
+    }
+  }
+  let city = doc.table("city");
+  if city.is_some() {
+    TomlTable t = city.unwrap();
+    s.has_city = true;
+    s.city = SceneCity{
+      seed = t.get("seed").is_some() ? t.get("seed").unwrap().as_num().unwrap_or(7) as num : 7,
+      size = t.get("size").is_some() ? t.get("size").unwrap().as_num().unwrap_or(600) as f32 : 600,
+      cars = t.get("cars").is_some() ? max(t.get("cars").unwrap().as_num().unwrap_or(0) as num, 0) : 0,
+      people = t.get("people").is_some() ? max(
+        t.get("people").unwrap().as_num().unwrap_or(0) as num,
+        0
+      ) : 0
+    };
+    if s.city.size < 100 {
+      s.free();
+      ret .Err(format("{str}: a city needs a size of 100 metres or more", origin));
+    }
+  }
+  Vec<TomlTable> lots = doc.array("lot");
+  defer lots.free();
+  i = 0;
+  for t : lots {
+    i += 1;
+    SceneLot l = SceneLot{
+      x = 0,
+      z = 0,
+      holds = owned(t.get_str("holds")),
+      storeys = 4,
+      wall = owned(t.get_str("wall"))
+    };
+    let at = t.get("at");
+    let pair = at.is_some() ? at.unwrap().as_array() : .None;
+    if pair.is_none() || pair.unwrap().len() != 2 {
+      s.free();
+      ret .Err(format("{str}: lot {num} needs `at`, two numbers", origin, i));
+    }
+    l.x = pair.unwrap().get(0).as_num().unwrap_or(0) as f32;
+    l.z = pair.unwrap().get(1).as_num().unwrap_or(0) as f32;
+    if len(l.wall) == 0 {
+      l.wall = "brick";
+    }
+    if !named(LOT_HOLDS, l.holds) || !named(LOT_WALLS, l.wall) {
+      s.free();
+      ret .Err(
+        format(
+          "{str}: lot {num} holds a building, a park or is empty, its walls brick, plaster or concrete",
+          origin,
+          i
+        )
+      );
+    }
+    let storeys = t.get("storeys");
+    if storeys.is_some() {
+      l.storeys = clamp(storeys.unwrap().as_num().unwrap_or(4) as num, 1, 60);
+    }
+    s.lots.push(l);
+  }
+  let regions = doc.table("regions");
+  if regions.is_some() {
+    TomlTable t = regions.unwrap();
+    str bad = read_cuts(t, "x", &s.region_x);
+    if len(bad) == 0 {
+      bad = read_cuts(t, "z", &s.region_z);
+    }
+    if len(bad) > 0 {
+      s.free();
+      ret .Err(format("{str}: regions {str}", origin, bad));
+    }
+  }
+  let player = doc.table("player");
+  if player.is_some() {
+    str bad = read_player(player.unwrap(), &s.player);
+    if len(bad) > 0 {
+      s.free();
+      ret .Err(format("{str}: player {str}", origin, bad));
+    }
+  }
+  ret .Ok(s);
+}
+
+// Reads the list of lines `t` gives as `key` into `out`; what's wrong
+// with it, or "".
+fun read_cuts(TomlTable t, str key, Vec<f32>* out) str {
+  let v = t.get(key);
+  if v.is_none() {
+    ret "";
+  }
+  let items = v.unwrap().as_array();
+  if items.is_none() {
+    ret format("{str} must be a list of numbers", key);
+  }
+  for item : items.unwrap() {
+    let n = item.as_num();
+    if n.is_none() {
+      ret format("{str} must be a list of numbers", key);
+    }
+    f32 at = n.unwrap() as f32;
+    if out.len() > 0 && at <= out.get(out.len() - 1) {
+      ret format("{str} must rise", key);
+    }
+    out.push(at);
+  }
+  ret "";
+}
+
+// Whether `name` is one of `names`.
+fun named(str[3] names, str name) flag {
+  for n : names {
+    if equals(n, name) {
+      ret true;
+    }
+  }
+  ret false;
+}
+
+// Reads the scene at `path`.
+pub fun scene_load(str path) Result<Scene, str> {
+  if !exists(path) {
+    ret .Err(format("no scene at {str}", path));
+  }
+  str text = read_to_string(path);
+  defer free(text);
+  ret scene_parse(text, path);
+}
+
+fun near(f32 a, f32 b) flag {
+  ret a - b < 0.0001 && b - a < 0.0001;
+}
+
+test "a scene writes as TOML and reads back the same" {
+  Scene s = scene_new("test");
+  defer s.free();
+  s.spawn = vec3(0, 0, 5);
+  s.tour.push(vec3(2, 0, 0));
+  s.tour.push(vec3(11, 2, -1.25));
+  s.boxes.push(
+    scene_box(
+      "ground",
+      vec3(0, -0.5, 0),
+      vec3(80, 1, 80),
+      vec3(0.42, 0.5, 0.38)
+    )
+  );
+  SceneBox crate = scene_box(
+    "crate",
+    vec3(1, 0.4, 2),
+    vec3_splat(0.8),
+    vec3(0.8, 0.6, 0.3)
+  );
+  crate.moves = true;
+  crate.mass = 10;
+  crate.turn = vec3(0, 45, 0);
+  s.boxes.push(crate);
+  str text = s.to_toml();
+  defer free(text);
+  assert contains(text, "spawn = [0.0, 0.0, 5.0]"), text;
+  assert contains(text, "[[box]]\nname = \"crate\""), text;
+  let back = scene_parse(text, "test");
+  assert back.is_ok(), back.is_err() ? back.unwrap_err() : "";
+  Scene b = back.unwrap();
+  defer b.free();
+  assert equals(b.name, "test") && near(b.spawn.z(), 5), "expected the name and spawn";
+  assert b.tour.len() == 2 && near(b.tour.get(1).z(), -1.25), "expected the tour";
+  assert b.boxes.len() == 2, "expected both boxes";
+  SceneBox c = b.boxes.get(1);
+  assert c.moves && near(c.mass, 10) && near(c.turn.y(), 45), "expected the crate's motion, mass and turn";
+  assert !b.boxes.get(0).moves && near(b.boxes.get(0).size.x(), 80), "expected the ground still and wide";
+}
+
+test "a box's turn is degrees about each axis" {
+  SceneBox b = scene_box("ramp", vec3_splat(0), vec3_splat(1), vec3_splat(1));
+  b.turn = vec3(0, 90, 0);
+  Vec3 x = b.rotation().rotate(vec3(1, 0, 0));
+  assert near(x.x(), 0) && near(x.z(), -1), "expected x turned to -z by 90 degrees about y";
+}
+
+test "a scene missing what a box needs says which box" {
+  str two_boxes = `[[box]]
+  `name = "a"
+  `at = [0, 0, 0]
+  `size = [1, 1, 1]
+  `
+  `[[box]]
+  `at = [1, 2]`;
+  let bad = scene_parse(two_boxes, "level.toml");
+  assert bad.is_err(), "expected the short point refused";
+  assert contains(bad.unwrap_err(), "level.toml: box 2 needs"), bad.unwrap_err();
+  assert scene_parse("spawn = 3\n", "x").is_err(), "expected a spawn that isn't a point refused";
+  assert scene_load("no/such.toml").is_err(), "expected a missing file refused";
+}
+
+test "a scene's terrain writes as TOML and reads back the same" {
+  Scene s = scene_new("open");
+  defer s.free();
+  s.has_terrain = true;
+  s.terrain = SceneTerrain{
+    seed = 11,
+    height = 60,
+    scale = 700,
+    octaves = 6,
+    cells = 16,
+    cell_size = 256
+  };
+  str text = s.to_toml();
+  defer free(text);
+  let back = scene_parse(text, "open.toml");
+  assert back.is_ok(), "expected it to read back";
+  Scene r = back.unwrap();
+  defer r.free();
+  assert r.has_terrain, "expected the terrain kept";
+  assert r.terrain.seed == 11 && r.terrain.octaves == 6 && r.terrain.cells == 16, "expected its counts";
+  assert r.terrain.height == 60 && r.terrain.scale == 700 && r.terrain.cell_size == 256, "expected its sizes";
+  str no_cells = `[terrain]
+  `cells = 0`;
+  let bad = scene_parse(no_cells, "bad.toml");
+  assert bad.is_err(), "expected no cells to be refused";
+  let none = scene_parse("name = \"flat\"\n", "flat.toml");
+  assert none.is_ok(), "expected a scene without terrain to read";
+  Scene flat = none.unwrap();
+  defer flat.free();
+  assert !flat.has_terrain, "expected no terrain unless asked";
+}
+
+test "a scene's player writes as TOML and reads back the same, and a bad one says why" {
+  Scene s = scene_new("played");
+  defer s.free();
+  s.player.model = "assets/models/fox/Fox.gltf";
+  s.player.height = 0.9;
+  s.player.idle = "Survey";
+  s.player.gaits.push("Walk");
+  s.player.gait_speeds.push(1.5);
+  s.player.gaits.push("Run");
+  s.player.gait_speeds.push(4.5);
+  s.player.body_height = 1;
+  s.player.camera_distance = 7;
+  s.player.motion = "assets/mocap/100style";
+  str text = s.to_toml();
+  defer free(text);
+  let back = scene_parse(text, "played");
+  assert back.is_ok(), back.is_err() ? back.unwrap_err() : "";
+  Scene b = back.unwrap();
+  defer b.free();
+  assert equals(b.player.model, "assets/models/fox/Fox.gltf") && equals(b.player.idle, "Survey"), "expected the model and idle clip";
+  assert b.player.gaits.len() == 2 && equals(b.player.gaits.get(1), "Run") &&
+    near(b.player.gait_speeds.get(1), 4.5), "expected the gaits";
+  assert near(b.player.height, 0.9) && near(b.player.body_height, 1) &&
+    near(b.player.camera_distance, 7), "expected the sizes";
+  assert equals(b.player.motion, "assets/mocap/100style"), "expected the motion capture's folder";
+  Scene plain = scene_parse("name = \"plain\"", "plain").unwrap();
+  defer plain.free();
+  assert equals(plain.player.model, "") && near(plain.player.walk_speed, 4.5), "expected a box player walking by default";
+  let falling = scene_parse(
+    "[player]\ngaits = [\"Run\", \"Walk\"]\ngait_speeds = [4.0, 1.0]",
+    "falling"
+  );
+  assert falling.is_err() && contains(falling.unwrap_err(), "must rise"), "expected falling gait speeds refused";
+  let fat = scene_parse("[player]\nradius = 2.0", "fat");
+  assert fat.is_err() && contains(fat.unwrap_err(), "radius"), "expected a body wider than it's tall refused";
+}
+
+test "a scene's props write as TOML and read back the same, and a bad one says which" {
+  Scene s = scene_new("props");
+  defer s.free();
+  SceneProp lamp = scene_prop("lamp", "assets/models/lamp.glb", vec3(1, 0, 2));
+  lamp.turn = vec3(0, 90, 0);
+  lamp.scale = 2.5;
+  lamp.solid = false;
+  s.props.push(lamp);
+  s.props.push(scene_prop("rock", "assets/models/rock.gltf", vec3(-3, 0, 4)));
+  str text = s.to_toml();
+  defer free(text);
+  let back = scene_parse(text, "props.toml");
+  assert back.is_ok(), "expected the props to read back";
+  Scene b = back.unwrap();
+  defer b.free();
+  assert b.props.len() == 2 && equals(b.props.get(0).model, "assets/models/lamp.glb"), "expected both props";
+  SceneProp l = b.props.get(0);
+  assert l.turn.y() == 90 && l.scale == 2.5 && !l.solid && l.at.z() == 2, "expected the lamp as written";
+  assert b.props.get(1).solid && b.props.get(1).scale == 1, "expected a plain prop solid at its own size";
+  str no_model = `[[prop]]
+  `name = "x"
+  `at = [0, 0, 0]`;
+  let bad = scene_parse(no_model, "bad.toml");
+  assert bad.is_err() && contains(bad.unwrap_err(), "prop 1"), "expected a prop with no model reported";
+}
+
+test "a scene's markers write as TOML and read back the same, and a bad one says which" {
+  Scene s = scene_new("markers");
+  defer s.free();
+  s.markers.push(SceneMarker{kind = "coin", at = vec3(1, 0.5, 2), radius = 0.625});
+  s.markers.push(SceneMarker{kind = "goal", at = vec3(-4, 0, 9), radius = 1.5});
+  str text = s.to_toml();
+  defer free(text);
+  let back = scene_parse(text, "markers.toml");
+  assert back.is_ok(), "expected the markers to read back";
+  Scene b = back.unwrap();
+  defer b.free();
+  assert b.markers.len() == 2 && equals(b.markers.get(0).kind, "coin") &&
+    b.markers.get(0).radius == 0.625, "expected the coin";
+  assert equals(b.markers.get(1).kind, "goal") && b.markers.get(1).at.z() == 9, "expected the goal";
+  str no_kind = `[[marker]]
+  `at = [0, 0, 0]`;
+  let bad = scene_parse(no_kind, "bad.toml");
+  assert bad.is_err() && contains(bad.unwrap_err(), "marker 1"), "expected a marker with no kind reported";
+}
+
+test "a box's surface writes as TOML and reads back, the everyday one left out" {
+  Scene s = scene_new("surfaces");
+  defer s.free();
+  SceneBox steel = scene_box(
+    "steel",
+    vec3(0, 0.5, 0),
+    vec3_splat(1),
+    vec3(0.6, 0.6, 0.62)
+  );
+  steel.metallic = 1;
+  steel.roughness = 0.125;
+  s.boxes.push(steel);
+  s.boxes.push(
+    scene_box("plain", vec3(2, 0.5, 0), vec3_splat(1), vec3(0.5, 0.5, 0.5))
+  );
+  str text = s.to_toml();
+  defer free(text);
+  assert !contains(text, "rough = 0.6"), "expected the everyday roughness left out";
+  let back = scene_parse(text, "surfaces.toml");
+  assert back.is_ok(), "expected the scene to read back";
+  Scene b = back.unwrap();
+  defer b.free();
+  assert b.boxes.get(0).metallic == 1 && b.boxes.get(0).roughness == 0.125, "expected the steel box polished";
+  assert b.boxes.get(1).metallic == 0 && b.boxes.get(1).roughness == MATTE, "expected the plain box matte";
+}
+
+test "a scene's city and its lots write as TOML and read back the same" {
+  Scene s = scene_new("city");
+  defer s.free();
+  s.has_city = true;
+  s.city = SceneCity{seed = 12, size = 800, cars = 40, people = 90};
+  s.lots.push(
+    SceneLot{x = 40, z = -25.5, holds = "building", storeys = 12, wall = "plaster"}
+  );
+  s.lots.push(SceneLot{x = -10, z = 3, holds = "park", storeys = 4, wall = "brick"});
+  str text = s.to_toml();
+  defer free(text);
+  let back = scene_parse(text, "city.toml");
+  assert back.is_ok(), "expected the scene to read back";
+  Scene r = back.unwrap();
+  defer r.free();
+  assert r.has_city && r.city.seed == 12 && r.city.size == 800, "expected the city kept";
+  assert r.city.cars == 40 && r.city.people == 90, "expected its cars and people kept";
+  assert r.lots.len() == 2, "expected both lots";
+  SceneLot a = r.lots.get(0);
+  assert a.x == 40 && a.z == -25.5 && equals(a.holds, "building") && a.storeys == 12 &&
+    equals(a.wall, "plaster"), "expected the building kept";
+  assert equals(r.lots.get(1).holds, "park"), "expected the park kept";
+  str castle = `[[lot]]
+  `at = [1, 2]
+  `holds = "castle"`;
+  let bad = scene_parse(castle, "bad.toml");
+  assert bad.is_err(), "expected a lot holding something unknown refused";
+  str tiny = `[city]
+  `size = 20`;
+  let small = scene_parse(tiny, "small.toml");
+  assert small.is_err(), "expected a city too small refused";
+}
+
+test "a breakable box writes as TOML and reads back the same" {
+  Scene s = scene_new("breaks");
+  defer s.free();
+  SceneBox wall = scene_box("wall", vec3(0, 1, 0), vec3(4, 2, 0.3), vec3_splat(0.7));
+  wall.breaks = 16;
+  wall.strength = 3.5;
+  s.boxes.push(wall);
+  s.boxes.push(scene_box("ground", vec3(0, -0.5, 0), vec3(10, 1, 10), vec3_splat(0.4)));
+  str text = s.to_toml();
+  defer free(text);
+  Scene r = scene_parse(text, "breaks.toml").unwrap();
+  defer r.free();
+  assert r.boxes.get(0).breaks == 16 && r.boxes.get(0).strength == 3.5, "expected the wall to break as it did";
+  assert r.boxes.get(1).breaks == 0, "expected the ground never to break";
+}
+
+test "a scene's region lines write as TOML and read back the same" {
+  Scene s = scene_new("regions");
+  defer s.free();
+  s.region_x.push(-20);
+  s.region_x.push(50.5);
+  s.region_z.push(70);
+  str text = s.to_toml();
+  defer free(text);
+  let back = scene_parse(text, "regions.toml");
+  assert back.is_ok(), "expected the scene to read back";
+  Scene r = back.unwrap();
+  defer r.free();
+  assert r.region_x.len() == 2 && r.region_x.get(0) == -20 && r.region_x.get(1) == 50.5, "expected the x lines kept";
+  assert r.region_z.len() == 1 && r.region_z.get(0) == 70, "expected the z line kept";
+  str backwards = `[regions]
+  `x = [10, 5]`;
+  let falling = scene_parse(backwards, "bad.toml");
+  assert falling.is_err(), "expected lines out of order refused";
+}
+
+test "a scene's parked cars write as TOML and read back the same" {
+  Scene s = scene_new("cars");
+  defer s.free();
+  s.cars.push(
+    SceneCar{at = vec3(13.5, 0, 40), yaw = 90, color = vec3(0.1, 0.2, 0.4)}
+  );
+  str text = s.to_toml();
+  defer free(text);
+  let back = scene_parse(text, "cars.toml");
+  assert back.is_ok(), "expected the scene to read back";
+  Scene r = back.unwrap();
+  defer r.free();
+  assert r.cars.len() == 1 && r.cars.get(0).at.x() == 13.5 && r.cars.get(0).yaw == 90 &&
+    r.cars.get(0).color.z() == 0.4, "expected the car kept";
+  let bad = scene_parse("[[car]]\nyaw = 3\n", "bad.toml");
+  assert bad.is_err(), "expected a car with nowhere to stand refused";
+}

@@ -1,4 +1,4 @@
-// Earth's atmosphere, as `src/whirlwind/atmosphere.fn` has it on the CPU:
+// Earth's atmosphere, as `src/whirlwind/render/atmosphere.fn` has it on the CPU:
 // air that scatters blue more than red (Rayleigh), haze that scatters all
 // colours alike and mostly forward (Mie), and ozone that absorbs, each
 // thinning with height. Lengths are in kilometres. Following Hillaire, "A

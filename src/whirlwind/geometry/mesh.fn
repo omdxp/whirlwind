@@ -1,0 +1,958 @@
+// Triangle meshes on the CPU: positions, normals and texture coordinates,
+// eight floats per vertex, and triangles as index triples wound
+// counter-clockwise seen from outside. Shapes are made here; a backend
+// uploads them.
+
+use ..math.vmath;
+use std.vec;
+use std.math;
+use std.io;
+
+// Floats per vertex: position, normal, texture coordinate.
+pub const num MESH_FLOATS = 8;
+
+pub compound MeshData {
+  Vec<f32> vertices;
+  Vec<u32> indices;
+  // For a skinned mesh, the four joints that move each vertex and how
+  // much each does, weights adding up to 1; empty for a rigid one.
+  Vec<u16> joints;
+  Vec<f32> weights;
+  // Shapes it can blend toward, such as a face's expressions: for each
+  // of `targets` shapes, for each vertex, how far its position and its
+  // normal move at the shape's full weight, six floats.
+  num targets;
+  Vec<f32> morphs;
+}
+
+pub fun mesh_new() MeshData {
+  MeshData m;
+  m.vertices.init(64);
+  m.indices.init(96);
+  m.joints.init(0);
+  m.weights.init(0);
+  m.targets = 0;
+  m.morphs.init(0);
+  ret m;
+}
+
+impl MeshData {
+  // The mesh of just the triangles `indices`, holding only the vertices
+  // they use, with all this one says of each.
+  pub only(Vec<u32>* indices) MeshData {
+    MeshData out = mesh_new();
+    num many = self.vertex_count();
+    Vec<num> at;
+    at.init(many);
+    at.resize(many, -1);
+    defer at.free();
+    Vec<num> kept;
+    kept.init(indices.len());
+    defer kept.free();
+    for i : *indices {
+      num v = i as num;
+      if at.get(v) < 0 {
+        at.set(v, kept.len());
+        kept.push(v);
+      }
+      out.indices.push(at.get(v) as u32);
+    }
+    for v : kept {
+      out.vertices.push_many(&self.vertices.data[v * MESH_FLOATS], MESH_FLOATS);
+      if self.joints.len() > 0 {
+        out.joints.push_many(&self.joints.data[v * 4], 4);
+        out.weights.push_many(&self.weights.data[v * 4], 4);
+      }
+    }
+    out.targets = self.targets;
+    num t = 0;
+    for t < self.targets {
+      for v : kept {
+        out.morphs.push_many(&self.morphs.data[(t * many + v) * 6], 6);
+      }
+      t += 1;
+    }
+    ret out;
+  }
+
+  // How many vertices it holds.
+  pub vertex_count() num {
+    ret self.vertices.len() / MESH_FLOATS;
+  }
+
+  // Where vertex `v` is.
+  pub position(num v) Vec3 {
+    num at = v * MESH_FLOATS;
+    ret vec3(
+      self.vertices.get(at),
+      self.vertices.get(at + 1),
+      self.vertices.get(at + 2)
+    );
+  }
+
+  // The corners of the box holding every vertex.
+  pub bounds(Vec3* lo, Vec3* hi) {
+    *lo = vec3_splat(1e30);
+    *hi = vec3_splat(-1e30);
+    num k = 0;
+    num n = self.vertex_count();
+    for k < n {
+      Vec3 p = self.position(k);
+      *lo = vec3(min(lo.x(), p.x()), min(lo.y(), p.y()), min(lo.z(), p.z()));
+      *hi = vec3(max(hi.x(), p.x()), max(hi.y(), p.y()), max(hi.z(), p.z()));
+      k += 1;
+    }
+  }
+
+  // A sphere holding every vertex: around the middle of their box, out to
+  // the farthest of them. A point at the origin when there are none.
+  pub bounding_sphere(Vec3* center, f32* radius) {
+    num n = self.vertex_count();
+    Vec3 lo = vec3_splat(0);
+    Vec3 hi = vec3_splat(0);
+    self.bounds(&lo, &hi);
+    *center = n > 0 ? (lo + hi).scale(0.5) : vec3_splat(0);
+    *radius = 0;
+    num k = 0;
+    for k < n {
+      *radius = max(*radius, (self.position(k) - *center).length());
+      k += 1;
+    }
+  }
+
+  // Adds a vertex and returns its index.
+  pub vertex(Vec3 p, Vec3 n, f32 u, f32 v) u32 {
+    u32 index = self.vertex_count() as u32;
+    self.vertices.push(p.x());
+    self.vertices.push(p.y());
+    self.vertices.push(p.z());
+    self.vertices.push(n.x());
+    self.vertices.push(n.y());
+    self.vertices.push(n.z());
+    self.vertices.push(u);
+    self.vertices.push(v);
+    ret index;
+  }
+
+  pub triangle(u32 a, u32 b, u32 c) {
+    self.indices.push(a);
+    self.indices.push(b);
+    self.indices.push(c);
+  }
+
+  // Adds a quad from corners `a`, `b`, `c`, `d` going counter-clockwise
+  // seen from the side `n` points to.
+  pub quad(Vec3 a, Vec3 b, Vec3 c, Vec3 d, Vec3 n, f32 uv_scale) {
+    u32 ia = self.vertex(a, n, 0, 0);
+    u32 ib = self.vertex(b, n, uv_scale, 0);
+    u32 ic = self.vertex(c, n, uv_scale, uv_scale);
+    u32 id = self.vertex(d, n, 0, uv_scale);
+    self.triangle(ia, ib, ic);
+    self.triangle(ia, ic, id);
+  }
+
+  // Adds a face from corners `a`, `b`, `c`, `d` going counter-clockwise
+  // seen from the side `n` points to, `a` to `b` along its bottom edge and
+  // `c` and `d` along its top, its texture coordinates in units of `tile`
+  // across and down, upright, so a texture `tile` across repeats at its
+  // real size.
+  pub tiled_face(Vec3 a, Vec3 b, Vec3 c, Vec3 d, Vec3 n, f32 tile) {
+    f32 w = (b - a).length() / tile;
+    f32 h = (d - a).length() / tile;
+    u32 ia = self.vertex(a, n, 0, h);
+    u32 ib = self.vertex(b, n, w, h);
+    u32 ic = self.vertex(c, n, w, 0);
+    u32 id = self.vertex(d, n, 0, 0);
+    self.triangle(ia, ib, ic);
+    self.triangle(ia, ic, id);
+  }
+
+  // Adds a box from corner `lo` to corner `hi`, its faces' textures in
+  // units of `tile`, as `tiled_face` lays them.
+  pub box(Vec3 lo, Vec3 hi, f32 tile) {
+    f32 x0 = lo.x();
+    f32 y0 = lo.y();
+    f32 z0 = lo.z();
+    f32 x1 = hi.x();
+    f32 y1 = hi.y();
+    f32 z1 = hi.z();
+    self.tiled_face(
+      vec3(x1, y0, z1),
+      vec3(x1, y0, z0),
+      vec3(x1, y1, z0),
+      vec3(x1, y1, z1),
+      vec3(1, 0, 0),
+      tile
+    );
+    self.tiled_face(
+      vec3(x0, y0, z0),
+      vec3(x0, y0, z1),
+      vec3(x0, y1, z1),
+      vec3(x0, y1, z0),
+      vec3(-1, 0, 0),
+      tile
+    );
+    self.tiled_face(
+      vec3(x0, y1, z1),
+      vec3(x1, y1, z1),
+      vec3(x1, y1, z0),
+      vec3(x0, y1, z0),
+      vec3(0, 1, 0),
+      tile
+    );
+    self.tiled_face(
+      vec3(x0, y0, z0),
+      vec3(x1, y0, z0),
+      vec3(x1, y0, z1),
+      vec3(x0, y0, z1),
+      vec3(0, -1, 0),
+      tile
+    );
+    self.tiled_face(
+      vec3(x0, y0, z1),
+      vec3(x1, y0, z1),
+      vec3(x1, y1, z1),
+      vec3(x0, y1, z1),
+      vec3(0, 0, 1),
+      tile
+    );
+    self.tiled_face(
+      vec3(x1, y0, z0),
+      vec3(x0, y0, z0),
+      vec3(x0, y1, z0),
+      vec3(x1, y1, z0),
+      vec3(0, 0, -1),
+      tile
+    );
+  }
+
+  // Adds every triangle of `other`, its positions and normals moved by
+  // `place`, its texture coordinates as they are.
+  pub append(MeshData* other, Mat4 place) {
+    u32 first = self.vertex_count() as u32;
+    num v = 0;
+    for v < other.vertex_count() {
+      num at = v * MESH_FLOATS;
+      Vec3 p = vec3(
+        other.vertices.get(at),
+        other.vertices.get(at + 1),
+        other.vertices.get(at + 2)
+      );
+      Vec3 n = vec3(
+        other.vertices.get(at + 3),
+        other.vertices.get(at + 4),
+        other.vertices.get(at + 5)
+      );
+      _ = self.vertex(
+        place.transform_point(p),
+        place.transform_dir(n).normalize(),
+        other.vertices.get(at + 6),
+        other.vertices.get(at + 7)
+      );
+      v += 1;
+    }
+    for i : other.indices {
+      self.indices.push(first + i);
+    }
+  }
+
+  // True when joints move its vertices.
+  pub skinned() flag {
+    ret self.joints.len() > 0;
+  }
+
+  pub free() {
+    self.vertices.free();
+    self.indices.free();
+    self.joints.free();
+    self.weights.free();
+    self.morphs.free();
+  }
+}
+
+// Gives every vertex of `m` the average of the normals of the triangles
+// that use it, weighted by their area.
+pub fun mesh_smooth_normals(MeshData* m) {
+  num n = m.vertex_count();
+  num v = 0;
+  for v < n {
+    m.vertices.set(v * MESH_FLOATS + 3, 0);
+    m.vertices.set(v * MESH_FLOATS + 4, 0);
+    m.vertices.set(v * MESH_FLOATS + 5, 0);
+    v += 1;
+  }
+  num t = 0;
+  for t + 2 < m.indices.len() {
+    num[3] at;
+    Vec3[3] p;
+    num k = 0;
+    for k < 3 {
+      at[k] = (m.indices.get(t + k) as num) * MESH_FLOATS;
+      p[k] = vec3(
+        m.vertices.get(at[k]),
+        m.vertices.get(at[k] + 1),
+        m.vertices.get(at[k] + 2)
+      );
+      k += 1;
+    }
+    Vec3 face = (p[1] - p[0]).cross(p[2] - p[0]);
+    k = 0;
+    for k < 3 {
+      m.vertices.set(at[k] + 3, m.vertices.get(at[k] + 3) + face.x());
+      m.vertices.set(at[k] + 4, m.vertices.get(at[k] + 4) + face.y());
+      m.vertices.set(at[k] + 5, m.vertices.get(at[k] + 5) + face.z());
+      k += 1;
+    }
+    t += 3;
+  }
+  v = 0;
+  for v < n {
+    num at = v * MESH_FLOATS;
+    Vec3 sum = vec3(
+      m.vertices.get(at + 3),
+      m.vertices.get(at + 4),
+      m.vertices.get(at + 5)
+    );
+    Vec3 unit = sum.length() > 0 ? sum.normalize() : vec3(0, 1, 0);
+    m.vertices.set(at + 3, unit.x());
+    m.vertices.set(at + 4, unit.y());
+    m.vertices.set(at + 5, unit.z());
+    v += 1;
+  }
+}
+
+// A vertex's place, for finding the vertices that share it.
+compound Place {
+  Vec3 p;
+  num v;
+}
+
+fun by_x(Place a, Place b) num {
+  ret a.p.x() < b.p.x() ? -1 : (a.p.x() > b.p.x() ? 1 : 0);
+}
+
+// For each vertex of `m`, one vertex standing for every vertex in the same
+// place: the same for the two sides of a seam, where a mesh splits a
+// vertex to give each side its own texture coordinates or normal. Places
+// count as the same within a millionth of the mesh's size.
+pub fun mesh_weld(MeshData* m) Vec<num> {
+  num n = m.vertex_count();
+  Vec<num> weld;
+  weld.init(n);
+  weld.resize(n, -1);
+  if n == 0 {
+    ret weld;
+  }
+  Vec<Place> places;
+  places.init(n);
+  defer places.free();
+  Vec3 lo = m.position(0);
+  Vec3 hi = lo;
+  num v = 0;
+  for v < n {
+    Vec3 p = m.position(v);
+    places.push(Place{p = p, v = v});
+    lo = vec3(
+      min(lo.x(), p.x()),
+      min(lo.y(), p.y()),
+      min(lo.z(), p.z())
+    );
+    hi = vec3(
+      max(hi.x(), p.x()),
+      max(hi.y(), p.y()),
+      max(hi.z(), p.z())
+    );
+    v += 1;
+  }
+  f32 near = max((hi - lo).length() * 1e-6, 1e-12);
+  places.sort_by(by_x);
+  num i = 0;
+  for i < n {
+    Place a = places.get(i);
+    if weld.get(a.v) < 0 {
+      weld.set(a.v, a.v);
+      num j = i + 1;
+      for j < n && places.get(j).p.x() - a.p.x() <= near {
+        Place b = places.get(j);
+        if weld.get(b.v) < 0 && (b.p - a.p).length() <= near {
+          weld.set(b.v, a.v);
+        }
+        j += 1;
+      }
+    }
+    i += 1;
+  }
+  ret weld;
+}
+
+// A cube `size` across, centered on the origin, flat-shaded.
+pub fun mesh_cube(f32 size) MeshData {
+  MeshData m = mesh_new();
+  f32 h = size / 2;
+  // +X, -X, +Y, -Y, +Z, -Z.
+  m.quad(
+    vec3(h, -h, h),
+    vec3(h, -h, -h),
+    vec3(h, h, -h),
+    vec3(h, h, h),
+    vec3(1, 0, 0),
+    1
+  );
+  m.quad(
+    vec3(-h, -h, -h),
+    vec3(-h, -h, h),
+    vec3(-h, h, h),
+    vec3(-h, h, -h),
+    vec3(-1, 0, 0),
+    1
+  );
+  m.quad(
+    vec3(-h, h, h),
+    vec3(h, h, h),
+    vec3(h, h, -h),
+    vec3(-h, h, -h),
+    vec3(0, 1, 0),
+    1
+  );
+  m.quad(
+    vec3(-h, -h, -h),
+    vec3(h, -h, -h),
+    vec3(h, -h, h),
+    vec3(-h, -h, h),
+    vec3(0, -1, 0),
+    1
+  );
+  m.quad(
+    vec3(-h, -h, h),
+    vec3(h, -h, h),
+    vec3(h, h, h),
+    vec3(-h, h, h),
+    vec3(0, 0, 1),
+    1
+  );
+  m.quad(
+    vec3(h, -h, -h),
+    vec3(-h, -h, -h),
+    vec3(-h, h, -h),
+    vec3(h, h, -h),
+    vec3(0, 0, -1),
+    1
+  );
+  ret m;
+}
+
+// A river's surface: a flat ribbon `width` wide along the `count` points
+// of its middle, in order downstream, facing up. Its texture coordinates
+// run across it from 0 at its left bank to 1 at its right, and along it in
+// metres from its source, for water flowing down it to scroll by.
+pub fun river_mesh(Vec3* points, num count, f32 width) MeshData {
+  MeshData m = mesh_new();
+  if count < 2 {
+    ret m;
+  }
+  f32 along = 0;
+  num i = 0;
+  for i < count {
+    Vec3 p = points[i];
+    // The way the river runs here: from the point before to the one after.
+    Vec3 ahead = points[min(i + 1, count - 1)] - points[max(i - 1, 0)];
+    Vec3 flat = vec3(ahead.x(), 0, ahead.z()).normalize();
+    // Its right bank, looking downstream.
+    Vec3 right = vec3(0 - flat.z(), 0, flat.x()).scale(width / 2);
+    if i > 0 {
+      Vec3 step = p - points[i - 1];
+      along += sqrt(step.x() * step.x() + step.z() * step.z());
+    }
+    Vec3 up = vec3(0, 1, 0);
+    _ = m.vertex(p - right, up, 0, along);
+    _ = m.vertex(p + right, up, 1, along);
+    if i > 0 {
+      u32 a = ((i - 1) * 2) as u32;
+      u32 b = a + 1;
+      u32 c = a + 2;
+      u32 d = a + 3;
+      // Wound counter-clockwise seen from above, as faces drawn are.
+      for v : [a, b, c, b, d, c] {
+        m.indices.push(v);
+      }
+    }
+    i += 1;
+  }
+  ret m;
+}
+
+// Hair: a strand from each of `count` roots on a scalp, leaving along
+// the scalp's normal there, combed toward `comb` and falling under its
+// own weight, `length` long in `segments` pieces. Each strand is a thin
+// three-sided tube `width` across at the root, tapering to a third of
+// that at the tip, so it's seen from every side and casts shadows. Its
+// texture coordinates run around it in u and from 0 at the root to 1 at
+// the tip in v, the way hair shading takes it to run. `seed` varies each
+// strand's length and lie.
+pub fun hair_mesh(
+  Vec3* roots,
+  Vec3* normals,
+  num count,
+  Vec3 comb,
+  f32 length,
+  f32 width,
+  num segments,
+  u32 seed
+) MeshData {
+  MeshData m = mesh_new();
+  u32 state = seed | 1;
+  Vec3 down = vec3(0, -1, 0);
+  num i = 0;
+  for i < count {
+    // A small xorshift: each strand's own length and lean.
+    state = state ^ (state << 13);
+    state = state ^ (state >> 17);
+    state = state ^ (state << 5);
+    f32 r1 = ((state & 0xFFFF) as f32) / 65535;
+    f32 r2 = (((state >> 16) & 0xFFFF) as f32) / 65535;
+    f32 strand_length = length * (0.75 + 0.5 * r1);
+    f32 step = strand_length / (segments as f32);
+    Vec3 n = normals[i].normalize();
+    Vec3 dir = (n.scale(0.35) + comb.normalize()).normalize();
+    // Leaning a little sideways, differently for each strand.
+    Vec3 side = n.cross(dir).normalize();
+    dir = (dir + side.scale((r2 - 0.5) * 0.3)).normalize();
+    Vec3 p = roots[i];
+    num first = m.vertex_count();
+    num k = 0;
+    for k <= segments {
+      f32 along = (k as f32) / (segments as f32);
+      // A frame round the strand where it is.
+      Vec3 a = dir.cross(vec3(0, 1, 0));
+      if a.length() < 0.01 {
+        a = dir.cross(vec3(1, 0, 0));
+      }
+      a = a.normalize();
+      Vec3 b = dir.cross(a);
+      f32 radius = width * 0.5 * (1 - 0.67 * along);
+      num c = 0;
+      for c < 3 {
+        f32 angle = (c as f32) * 2.0943951;
+        Vec3 out = a.scale(cos_f32(angle)) + b.scale(sin_f32(angle));
+        _ = m.vertex(p + out.scale(radius), out, (c as f32) / 3, along);
+        c += 1;
+      }
+      // On toward the tip, bending under gravity, more as it goes.
+      p = p + dir.scale(step);
+      dir = (dir + down.scale(0.18 + 0.25 * along)).normalize();
+      k += 1;
+    }
+    k = 0;
+    for k < segments {
+      num c = 0;
+      for c < 3 {
+        u32 lo = (first + k * 3 + c) as u32;
+        u32 lo_next = (first + k * 3 + (c + 1) % 3) as u32;
+        u32 hi = lo + 3;
+        u32 hi_next = lo_next + 3;
+        // Counter-clockwise seen from outside the tube.
+        m.triangle(lo, lo_next, hi_next);
+        m.triangle(lo, hi_next, hi);
+        c += 1;
+      }
+      k += 1;
+    }
+    i += 1;
+  }
+  ret m;
+}
+
+// An eyeball `radius` in size, looking along +z, its cornea bulging over
+// the iris. Its texture coordinates are the front seen straight on, from
+// 0 to 1 across, the iris's middle at the centre; the back half, never
+// seen, sits on the rim.
+pub fun eye_mesh(f32 radius, num rings, num segments) MeshData {
+  MeshData m = mesh_new();
+  num ring = 0;
+  for ring <= rings {
+    // From the front pole, +z, to the back.
+    f32 polar = 3.14159265 * (ring as f32) / (rings as f32);
+    num seg = 0;
+    for seg <= segments {
+      f32 around = 6.2831853 * (seg as f32) / (segments as f32);
+      Vec3 dir = vec3(
+        sin_f32(polar) * cos_f32(around),
+        sin_f32(polar) * sin_f32(around),
+        cos_f32(polar)
+      );
+      f32 across = sin_f32(polar);
+      Vec3 p = dir.scale(radius);
+      if dir.z() > 0 && across < 0.55 {
+        // The cornea, standing proud of the white.
+        f32 t = 1 - (across / 0.55) * (across / 0.55);
+        p = p + vec3(0, 0, radius * 0.09 * t * t);
+      }
+      f32 u = 0.5 + dir.x() * 0.5;
+      f32 v = 0.5 - dir.y() * 0.5;
+      if dir.z() <= 0 && across > 0.0001 {
+        u = 0.5 + dir.x() / across * 0.5;
+        v = 0.5 - dir.y() / across * 0.5;
+      }
+      _ = m.vertex(p, dir, u, v);
+      seg += 1;
+    }
+    ring += 1;
+  }
+  ring = 0;
+  for ring < rings {
+    num seg = 0;
+    for seg < segments {
+      u32 a = (ring * (segments + 1) + seg) as u32;
+      u32 b = a + 1;
+      u32 c = a + (segments + 1) as u32;
+      u32 d = c + 1;
+      m.triangle(a, c, b);
+      m.triangle(b, c, d);
+      seg += 1;
+    }
+    ring += 1;
+  }
+  mesh_smooth_normals(&m);
+  ret m;
+}
+
+// A flat square `size` across on the XZ plane, facing up, its texture
+// coordinates repeating `tiles` times across.
+pub fun mesh_plane(f32 size, f32 tiles) MeshData {
+  MeshData m = mesh_new();
+  f32 h = size / 2;
+  m.quad(
+    vec3(-h, 0, h),
+    vec3(h, 0, h),
+    vec3(h, 0, -h),
+    vec3(-h, 0, -h),
+    vec3(0, 1, 0),
+    tiles
+  );
+  ret m;
+}
+
+// A shape turned about y, as on a lathe: `outline` gives its radius and
+// height at each step from its bottom up, two floats a step, each step
+// shaded flat so its edges stay crisp, and `segments` goes around. Close
+// an end by starting or ending at radius 0.
+pub fun mesh_turned(Vec<f32>* outline, num segments) MeshData {
+  MeshData m = mesh_new();
+  num k = 0;
+  for k + 3 < outline.len() {
+    f32 r0 = outline.get(k);
+    f32 y0 = outline.get(k + 1);
+    f32 r1 = outline.get(k + 2);
+    f32 y1 = outline.get(k + 3);
+    num base = m.vertex_count();
+    num s = 0;
+    for s <= segments {
+      f32 u = (s as f32) / (segments as f32);
+      f32 c = cos_f32(u * 2 * (PI as f32));
+      f32 z = sin_f32(u * 2 * (PI as f32));
+      Vec3 n = vec3(c * (y1 - y0), r0 - r1, z * (y1 - y0)).normalize();
+      _ = m.vertex(vec3(c * r0, y0, z * r0), n, u, y0);
+      _ = m.vertex(vec3(c * r1, y1, z * r1), n, u, y1);
+      s += 1;
+    }
+    s = 0;
+    for s < segments {
+      u32 a = (base + s * 2) as u32;
+      m.triangle(a, a + 1, a + 2);
+      m.triangle(a + 1, a + 3, a + 2);
+      s += 1;
+    }
+    k += 2;
+  }
+  ret m;
+}
+
+test "a turned shape's triangles face the way its surface does" {
+  Vec<f32> outline;
+  outline.init(8);
+  defer outline.free();
+  for f : [0.0, 0.0, 0.03, 0.0, 0.04, 0.1, 0.0, 0.1] {
+    outline.push(f);
+  }
+  MeshData m = mesh_turned(&outline, 12);
+  defer m.free();
+  num t = 0;
+  for t < m.indices.len() {
+    num a = m.indices.get(t) as num;
+    Vec3 p = m.position(a);
+    Vec3 q = m.position(m.indices.get(t + 1) as num);
+    Vec3 o = m.position(m.indices.get(t + 2) as num);
+    Vec3 face = (q - p).cross(o - p);
+    Vec3 n = vec3(
+      m.vertices.get(a * MESH_FLOATS + 3),
+      m.vertices.get(a * MESH_FLOATS + 4),
+      m.vertices.get(a * MESH_FLOATS + 5)
+    );
+    assert face.dot(n) >= -1e-9, "expected no triangle facing inward";
+    t += 3;
+  }
+}
+
+// A sphere of radius `radius` centered on the origin, `rings` bands from
+// pole to pole and `segments` around.
+pub fun mesh_sphere(f32 radius, num rings, num segments) MeshData {
+  MeshData m = mesh_new();
+  f32 pi = PI as f32;
+  num r = 0;
+  for r <= rings {
+    f32 v = (r as f32) / (rings as f32);
+    f32 theta = v * pi;
+    num s = 0;
+    for s <= segments {
+      f32 u = (s as f32) / (segments as f32);
+      f32 phi = u * 2 * pi;
+      Vec3 n = vec3(
+        (sin(theta as f64) * cos(phi as f64)) as f32,
+        cos(theta as f64) as f32,
+        (sin(theta as f64) * sin(phi as f64)) as f32
+      );
+      _ = m.vertex(n.scale(radius), n, u, v);
+      s += 1;
+    }
+    r += 1;
+  }
+  num row = segments + 1;
+  r = 0;
+  for r < rings {
+    num s = 0;
+    for s < segments {
+      u32 a = (r * row + s) as u32;
+      u32 b = a + row as u32;
+      // Seen from outside, going down a band then along it is
+      // counter-clockwise.
+      m.triangle(a, a + 1, b);
+      m.triangle(a + 1, b + 1, b);
+      s += 1;
+    }
+    r += 1;
+  }
+  ret m;
+}
+
+// A capsule standing along y, centered on the origin: two half spheres of
+// radius `radius` joined by a straight band `2 * half_height` tall.
+// `rings` bands from pole to pole across both halves (rounded up to even)
+// and `segments` around.
+pub fun mesh_capsule(f32 radius, f32 half_height, num rings, num segments) MeshData {
+  MeshData m = mesh_new();
+  f32 pi = PI as f32;
+  num half_rings = (rings + 1) / 2;
+  // The equator's row twice, once for each half, with the band between.
+  num rows = 2 * half_rings + 2;
+  num r = 0;
+  for r < rows {
+    flag top = r <= half_rings;
+    num ring = top ? r : r - 1;
+    f32 theta = (ring as f32) / ((2 * half_rings) as f32) * pi;
+    f32 lift = top ? half_height : 0 - half_height;
+    f32 v = (r as f32) / ((rows - 1) as f32);
+    num s = 0;
+    for s <= segments {
+      f32 u = (s as f32) / (segments as f32);
+      f32 phi = u * 2 * pi;
+      Vec3 n = vec3(
+        (sin(theta as f64) * cos(phi as f64)) as f32,
+        cos(theta as f64) as f32,
+        (sin(theta as f64) * sin(phi as f64)) as f32
+      );
+      _ = m.vertex(n.scale(radius) + vec3(0, lift, 0), n, u, v);
+      s += 1;
+    }
+    r += 1;
+  }
+  num row = segments + 1;
+  r = 0;
+  for r < rows - 1 {
+    num s = 0;
+    for s < segments {
+      u32 a = (r * row + s) as u32;
+      u32 b = a + row as u32;
+      m.triangle(a, a + 1, b);
+      m.triangle(a + 1, b + 1, b);
+      s += 1;
+    }
+    r += 1;
+  }
+  ret m;
+}
+
+test "a capsule reaches its radius past its middle at each end" {
+  MeshData m = mesh_capsule(0.5, 1, 8, 12);
+  defer m.free();
+  f32 top = -100;
+  f32 bottom = 100;
+  num i = 0;
+  for i < m.vertex_count() {
+    f32 y = m.vertices.get(i * 8 + 1);
+    if y > top {
+      top = y;
+    }
+    if y < bottom {
+      bottom = y;
+    }
+    i += 1;
+  }
+  assert top > 1.49 && top < 1.51, format("expected the top at 1.5, got {f32}", top);
+  assert bottom > -1.51 && bottom < -1.49, format(
+    "expected the bottom at -1.5, got {f32}",
+    bottom
+  );
+}
+
+test "a cube has four corners and two triangles per face" {
+  MeshData m = mesh_cube(2);
+  defer m.free();
+  assert m.vertex_count() == 24, "expected 24 vertices";
+  assert m.indices.len() == 36, "expected 12 triangles";
+  assert m.vertices.get(0) == 1, "expected corners at half the size";
+}
+
+test "welding finds the vertices a sphere's seam and poles split" {
+  MeshData m = mesh_sphere(1, 8, 12);
+  defer m.free();
+  Vec<num> weld = mesh_weld(&m);
+  defer weld.free();
+  num row = 13;
+  // Each ring's last vertex is its first, around the seam.
+  num r = 1;
+  for r < 8 {
+    assert weld.get(r * row + 12) == weld.get(r * row), "expected the seam's two sides welded";
+    assert weld.get(r * row + 5) == r * row + 5, "expected a vertex alone in its place kept";
+    r += 1;
+  }
+  // A pole's whole ring is one place.
+  num s = 0;
+  for s <= 12 {
+    assert weld.get(s) == weld.get(0), "expected the pole welded to one vertex";
+    s += 1;
+  }
+}
+
+test "every triangle of a sphere faces outward" {
+  MeshData m = mesh_sphere(1, 8, 12);
+  defer m.free();
+  num t = 0;
+  for t < m.indices.len() {
+    Vec3[3] p;
+    num k = 0;
+    for k < 3 {
+      num i = (m.indices.get(t + k) as num) * MESH_FLOATS;
+      p[k] = vec3(
+        m.vertices.get(i),
+        m.vertices.get(i + 1),
+        m.vertices.get(i + 2)
+      );
+      k += 1;
+    }
+    Vec3 n = (p[1] - p[0]).cross(p[2] - p[0]);
+    Vec3 center = (p[0] + p[1] + p[2]).scale(1.0 / 3.0);
+    // Degenerate triangles at the poles have no facing.
+    if n.length() > 0.000001 {
+      assert n.dot(center) > 0, "expected the triangle wound counter-clockwise from outside";
+    }
+    t += 3;
+  }
+}
+
+test "a river's ribbon follows its points, a bank each side, measured along it" {
+  Vec3[3] points = [vec3(0, 0, 0), vec3(10, 0, 0), vec3(10, 0, 10)];
+  MeshData m = river_mesh(&points[0], 3, 4);
+  defer m.free();
+  assert m.vertex_count() == 6 && m.indices.len() == 12, "expected two banks a point and two triangles a stretch";
+  Vec3 left = m.position(0);
+  Vec3 right = m.position(1);
+  // Flowing along +x, the left bank is toward -z.
+  assert abs(left.z() + 2) < 0.001 && abs(right.z() - 2) < 0.001, "expected the banks half the width either side";
+  assert abs(m.vertices.get(4 * 8 + 7) - 20) < 0.001, "expected the last point twenty metres along";
+  Vec3 a = m.position(m.indices.get(0) as num);
+  Vec3 b = m.position(m.indices.get(1) as num);
+  Vec3 c = m.position(m.indices.get(2) as num);
+  Vec3 e1 = b - a;
+  Vec3 e2 = c - a;
+  // The y of e1 cross e2: up when wound counter-clockwise from above.
+  assert e1.z() * e2.x() - e1.x() * e2.z() > 0, "expected the triangles to face up";
+}
+
+// Whether every triangle of `m` with any area is wound counter-clockwise
+// seen from the side its vertices' normals face.
+fun faces_its_normals(MeshData* m) flag {
+  num t = 0;
+  for t < m.indices.len() {
+    Vec3[3] p;
+    Vec3 normal = vec3(0, 0, 0);
+    num k = 0;
+    for k < 3 {
+      num i = (m.indices.get(t + k) as num) * MESH_FLOATS;
+      p[k] = vec3(m.vertices.get(i), m.vertices.get(i + 1), m.vertices.get(i + 2));
+      normal = normal + vec3(m.vertices.get(i + 3), m.vertices.get(i + 4), m.vertices.get(i + 5));
+      k += 1;
+    }
+    Vec3 n = (p[1] - p[0]).cross(p[2] - p[0]);
+    if n.length() > 0.0000000001 && n.dot(normal) <= 0 {
+      ret false;
+    }
+    t += 3;
+  }
+  ret true;
+}
+
+test "hair grows a tapering tube from each root, root to tip along v" {
+  Vec3[2] roots = [vec3(0, 1, 0), vec3(0.1, 1, 0)];
+  Vec3[2] normals = [vec3(0, 1, 0), vec3(0, 1, 0)];
+  MeshData m = hair_mesh(&roots[0], &normals[0], 2, vec3(0, 0, -1), 0.1, 0.001, 4, 7);
+  defer m.free();
+  // Three vertices round each of five rings, and two triangles a side a
+  // segment, for each strand.
+  assert m.vertex_count() == 2 * 5 * 3, "expected three vertices a ring";
+  assert m.indices.len() == 2 * 4 * 3 * 2 * 3, "expected two triangles a side a segment";
+  assert m.vertices.get(7) == 0 && m.vertices.get((14 * MESH_FLOATS) + 7) == 1, "expected v from 0 at the root to 1 at the tip";
+  Vec3 tip = m.position(13);
+  assert tip.y() < 1.1 && tip.z() < -0.03, "expected the strand combed back and falling";
+  assert faces_its_normals(&m), "expected every side facing out";
+}
+
+test "an eyeball looks along z with the iris's middle at the centre of its texture" {
+  MeshData m = eye_mesh(0.012, 16, 24);
+  defer m.free();
+  Vec3 front = m.position(0);
+  assert front.z() > 0.0125, "expected the cornea standing proud at the front";
+  assert m.vertices.get(6) == 0.5 && m.vertices.get(7) == 0.5, "expected the front at the texture's centre";
+  assert faces_its_normals(&m), "expected every triangle facing out";
+}
+
+test "a box faces outward, its sides tiled upright at their real size" {
+  MeshData m = mesh_new();
+  defer m.free();
+  m.box(vec3(0, 0, 0), vec3(4, 3, 2), 2);
+  assert m.vertex_count() == 24 && m.indices.len() == 36, "expected six faces";
+  assert faces_its_normals(&m), "expected every face outward";
+  // The +X face is 2 deep and 3 tall: 1 by 1.5 tiles, v from 1.5 at its
+  // bottom to 0 at its top.
+  assert m.vertices.get(6) == 0 && m.vertices.get(7) == 1.5, "expected the bottom corner a tile and a half down";
+  assert m.vertices.get(MESH_FLOATS + 6) == 1, "expected the face a tile across";
+  assert m.vertices.get(2 * MESH_FLOATS + 7) == 0, "expected the top at v 0";
+}
+
+test "appending a mesh moves it and keeps its triangles facing out" {
+  MeshData part = mesh_new();
+  defer part.free();
+  part.box(vec3(0, 0, 0), vec3(2, 1, 1), 1);
+  MeshData whole = mesh_new();
+  defer whole.free();
+  whole.box(vec3(-5, 0, -5), vec3(-4, 1, -4), 1);
+  whole.append(
+    &part,
+    mat4_trs(vec3(10, 0, 0), quat_axis_angle(vec3(0, 1, 0), 1.5707963), vec3_splat(1))
+  );
+  assert whole.vertex_count() == 48 && whole.indices.len() == 72, "expected both boxes";
+  // The appended box's corner at (2, 0, 0), turned a quarter about y and
+  // moved 10 along x, is at (10, 0, -2).
+  Vec3 far = whole.position(24 + 1);
+  assert (far - vec3(10, 0, -2)).length() < 0.001, "expected the box moved and turned";
+  assert faces_its_normals(&whole), "expected every face outward still";
+}

@@ -61,4 +61,4 @@ their own licenses, listed with their credits in
 
 Lorenz's attractor, seen from the side its wings make a W: a butterfly
 drawn as one line, whose wingbeat stirs up all that follows. The engine
-[draws it itself](src/whirlwind/lorenz.fn).
+[draws it itself](src/ww/lorenz.fn).

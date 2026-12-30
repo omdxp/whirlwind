@@ -1,0 +1,150 @@
+// Opens the `Gfx` backend a scene asked for by name: "gl" for OpenGL, the
+// default, or "vulkan".
+
+use gfx;
+use gl.gfx_gl;
+use vulkan.gfx_vk;
+use std.string;
+use ..core.files;
+use ..movie.recorder;
+use std.c.mem;
+
+// Whichever backend is open, held where it can't move while scenes draw
+// through it.
+pub compound GfxHost {
+  GlGfx gl;
+  VkGfx vk;
+  flag vulkan;
+}
+
+// The window size every scene opens at in place of its own, once set.
+i32 forced_width;
+i32 forced_height;
+
+// Makes every window opened from now on the size `size` names: 8k, 4k,
+// 1440p, 1080p, 720p or 480p, or WIDTHxHEIGHT. False when it's none.
+pub fun gfx_force_window_size_named(str size) flag {
+  str[6] names = ["8k", "4k", "1440p", "1080p", "720p", "480p"];
+  num[12] sides = [7680, 4320, 3840, 2160, 2560, 1440, 1920, 1080, 1280, 720, 854, 480];
+  num i = 0;
+  for i < 6 {
+    if equals(size, names[i]) {
+      gfx_force_window_size(sides[i * 2] as i32, sides[i * 2 + 1] as i32);
+      ret true;
+    }
+    i += 1;
+  }
+  num x = index_of_str(size, "x");
+  if x <= 0 {
+    ret false;
+  }
+  str across = substr(size, 0, x);
+  str down = substr(size, x + 1, len(size) - x - 1);
+  num width = parse_int(across);
+  num height = parse_int(down);
+  free(across);
+  free(down);
+  if width <= 0 || height <= 0 {
+    ret false;
+  }
+  gfx_force_window_size(width as i32, height as i32);
+  ret true;
+}
+
+// Makes every window opened from now on `width` by `height`, whatever
+// size its scene asks for.
+pub fun gfx_force_window_size(i32 width, i32 height) {
+  forced_width = width;
+  forced_height = height;
+}
+
+// Opens backend `gpu` with a `width` by `height` window titled `title`,
+// or the size forced by `gfx_force_window_size`. Returns why it failed,
+// or "".
+pub fun gfx_open(GfxHost* host, str gpu, i32 width, i32 height, str title, flag vsync) str {
+  // A recording waits for no display.
+  vsync = vsync && !recorder().on;
+  if forced_width > 0 && forced_height > 0 {
+    width = forced_width;
+    height = forced_height;
+  }
+  str why = "";
+  if equals(gpu, "vulkan") || equals(gpu, "vk") {
+    host.vulkan = true;
+    why = vk_gfx_open(width, height, title, vsync, &host.vk);
+  } elif equals(gpu, "gl") || equals(gpu, "opengl") || equals(gpu, "") {
+    host.vulkan = false;
+    why = gl_gfx_open(width, height, title, vsync, &host.gl);
+  } else {
+    ret format("unknown GPU backend '{str}' (gl or vulkan)", gpu);
+  }
+  if len(why) == 0 {
+    // Text in the engine's own face; without the file, the built-in
+    // glyphs it always has.
+    _ = host.gfx().use_font(shipped_file(DEFAULT_FONT));
+  }
+  ret why;
+}
+
+// The face text is drawn in unless a scene picks another.
+pub const str DEFAULT_FONT = "assets/fonts/whirlwind/Whirlwind-Regular.ttf";
+
+impl GfxHost {
+  // The open backend, to draw through.
+  pub gfx() Gfx {
+    if self.vulkan {
+      Gfx g = &self.vk;
+      ret g;
+    }
+    Gfx g = &self.gl;
+    ret g;
+  }
+
+  // Closes the window, finishing the recording made of it.
+  pub close() {
+    recorder().finish();
+    if self.vulkan {
+      vk_gfx_close(&self.vk);
+    } else {
+      gl_gfx_close(&self.gl);
+    }
+  }
+}
+
+impl GfxHost {
+  // Times every render graph pass on the GPU from now on. Returns why it
+  // can't, or "".
+  pub start_profiling() str {
+    if !self.vulkan {
+      ret "profiling needs the Vulkan backend";
+    }
+    ret self.vk.graph.start_profiling();
+  }
+
+  // Each pass's time on the GPU in the latest frame timed, or nil when
+  // nothing is timed.
+  pub latest_pass_times() Vec<PassTime>* {
+    if !self.vulkan {
+      ret nil;
+    }
+    ret self.vk.graph.latest_times();
+  }
+
+  // How much GPU memory is held and the most that has been, kind by kind,
+  // or "" on OpenGL.
+  pub memory_held() str {
+    if !self.vulkan {
+      ret "";
+    }
+    ret self.vk.ctx.memory_held();
+  }
+
+  // Each pass's average time on the GPU since profiling started, a line
+  // each, slowest first.
+  pub profile() str {
+    if !self.vulkan {
+      ret "";
+    }
+    ret self.vk.graph.profile();
+  }
+}

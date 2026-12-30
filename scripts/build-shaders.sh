@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
-# Compiles every shader in shaders/ into src/gpu/compiled/: SPIR-V for the
+# Compiles every shader in shaders/ into src/whirlwind/render/compiled/: SPIR-V for the
 # Vulkan backend and GLSL 330 for the OpenGL one, both from the one source,
-# and writes src/gpu/shaders.fn, which embeds them in the engine when it's
+# and writes src/whirlwind/render/shaders.fn, which embeds them in the engine when it's
 # built. Shaders are written once, in Vulkan's GLSL (version 450), with
 # per-draw values in a push constant block. Those in shaders/vulkan/ use
 # what only Vulkan offers here, as compute and storage buffers, and get no
@@ -13,8 +13,8 @@
 # shader. Run from the repository root.
 set -euo pipefail
 
-OUT="src/gpu/shaders.fn"
-DIR="src/gpu/compiled"
+OUT="src/whirlwind/render/shaders.fn"
+DIR="src/whirlwind/render/compiled"
 rm -rf "$DIR"
 mkdir -p "$DIR"
 

@@ -1,0 +1,1579 @@
+// A game: a scene file played in third person. The runtime opens the
+// window and the renderer, builds the scene's boxes into a physics world,
+// puts the player in it as the scene describes, walks them by the keys
+// (WASD relative to the camera, the arrows turning it, space jumping) and
+// follows them with the camera. Saving the scene file while it runs
+// rebuilds the level in place. What makes it a particular game is its
+// `Gameplay`: told when the game starts, each fixed step before the player
+// moves, and each frame once the world is drawn.
+//
+// A game can be played together: one program hosts it, or a dedicated
+// server serves it with no window, and others join. The server owns the
+// world; each player's program moves its own player at once by predicting
+// where the server will put it, and draws everyone else and every crate
+// from the server's snapshots.
+
+use ..render.gfx;
+use ..render.gfx_host;
+use ..core.app;
+use ..core.color;
+use ..ui.hud;
+use ..math.vmath;
+use ..platform.keys;
+use ..platform.input;
+use ..physics.physics;
+use ..physics.physics_host;
+use ..physics.character;
+use ..world.scene;
+use ..world.level;
+use avatar;
+use ..world.props;
+use ..city.city_scene;
+use ..physics.vehicle;
+use ..city.car_look;
+use ..physics.destruction;
+use ..world.debris_look;
+use ..geometry.mesh;
+use ..animation.animation;
+use ..render.scene3d;
+use ..render.scene3d_host;
+use ..core.watch;
+use ..core.files;
+use netgame;
+use ..world.regions;
+use ..city.city_sim;
+use ..city.traffic;
+use ..net.connection;
+use ..net.replication;
+use ..net.transport_sim;
+use ..net.matchmaking;
+use ..core.profiler;
+use ..movie.recorder;
+use ..ui.profile_overlay;
+use ..mods.mods;
+use ..mods.mods_host;
+use std.net;
+use std.bytes;
+use std.time;
+use std.vec;
+use std.math;
+use std.io;
+use std.log;
+use ..core.logs;
+use std.string;
+use std.fs;
+use std.path;
+use std.cli;
+use std.c.mem;
+
+// How a game opens: its window's title and size, and the scene it plays,
+// as a path found beside the program or from where it runs.
+pub compound GameDesc {
+  str title;
+  str scene;
+  i32 width;
+  i32 height;
+}
+
+pub fun game_desc(str title, str scene) GameDesc {
+  ret GameDesc{title = title, scene = scene, width = 1280, height = 720};
+}
+
+// How a game is played: alone, hosting it for others, or joining a host.
+pub enum NetMode {
+  Solo,
+  Host,
+  Join,
+}
+
+// Who plays a game and how they meet. Hosting, `port` is where (0 picks
+// one) and `seats` how many can play; joining, `address` is the host
+// ("host:port"). `directory` ("host:port") is where a host lists the game
+// under `name`, and where a joiner with no address finds it by `name`
+// ("" takes the first listed); "" for none. A host of a scene cut into
+// regions serves every region, or only `region` (counting from 0) when
+// it isn't -1, finding the other regions' servers in the directory.
+pub compound NetPlay {
+  NetMode mode;
+  num port;
+  num seats;
+  str address;
+  str directory;
+  str name;
+  num region;
+}
+
+// Played alone.
+pub fun solo() NetPlay {
+  ret NetPlay{
+    mode = .Solo,
+    port = 4040,
+    seats = 8,
+    address = "",
+    directory = "",
+    name = "",
+    region = -1
+  };
+}
+
+// The most players a game seats.
+pub const num MAX_GAME_PLAYERS = 16;
+// How far around each player a host sends the world, in meters.
+const f32 NET_INTEREST = 30;
+
+// What the player is asked to do this step: which way to walk, in the
+// world, as far as 1 for flat out; whether to jump; and how far to turn
+// the camera, in radians. Driving, the accelerator from -1 (brake, then
+// reverse) to 1, the wheel from -1 to 1, and the hand brake; and whether
+// to get into the nearest car or out of the one driven. Set from the keys
+// before each step, for gameplay to change.
+pub compound PlayerControl {
+  Vec3 wish;
+  flag jump;
+  f32 turn;
+  f32 throttle;
+  f32 steer;
+  flag hand_brake;
+  flag get_in;
+}
+
+// A game in play, for its gameplay to read and change.
+pub compound Game {
+  // Its name, over the frame.
+  str title;
+  Gfx gfx;
+  SceneRenderer* renderer;
+  // The models the scene's props show, and its city.
+  PropModels props;
+  CityScene city;
+  PhysicsEngine* physics;
+  // How many bodies the physics world was opened with room for.
+  num body_room;
+  // The scene's cars and their paint, the one the player drives or -1,
+  // how far the player has driven, and what a car is drawn with.
+  Vec<Vehicle> cars;
+  Vec<Vec3> car_colors;
+  num driving;
+  f32 driven;
+  CarLook car_look;
+  // The scene's breakable boxes and how their pieces are drawn.
+  DebrisLook debris;
+  // The scene as last loaded, and where it's read from.
+  Scene scene;
+  str scene_path;
+  Vec<Block> level;
+  Poses poses;
+  Walker player;
+  Avatar avatar;
+  Mover* moves;
+  Mat4* skin;
+  MeshId cube;
+  // The camera's heading round the player, and the way the player last
+  // walked, kept while it stands.
+  f32 yaw;
+  f32 facing;
+  PlayerControl control;
+  // Lines gameplay adds under the title this frame, and why the scene
+  // last failed to reload, shown until it does.
+  Vec<str> notes;
+  str reload_error;
+  // Fixed steps and frames so far, and how many times the scene file has
+  // been reloaded.
+  num steps;
+  num frames;
+  num reloads;
+  // Played together: the servers this program hosts, if it does, each
+  // with its own world and level; this player's client, nil when playing
+  // alone; the prediction of its own player and where that's drawn; and
+  // every other player as last drawn, and how each is posed and facing,
+  // by the slot each was given.
+  NetPlay net;
+  WorldHost* server;
+  GameClient* client;
+  Predictor* predicted;
+  Vec3 drawn;
+  Vec<SeenPlayer> seen;
+  PlayerSlots slots;
+  // The city's cars and walkers as the servers sent them.
+  Vec<CityPose> cars_seen;
+  Vec<CityPose> people_seen;
+  Vec<Mover*> others;
+  Vec<f32> others_facing;
+  // The window's host, for the GPU's pass times; whether the profiler is
+  // drawn over the frame, as F3 switches it, and whether F3 was down the
+  // frame before; and what the network had carried by then.
+  GfxHost* host;
+  flag profile_shown;
+  flag f3_down;
+  NetTraffic traffic_seen;
+  // The mods playing along, each in its own sandbox.
+  ModRuntime* mods;
+}
+
+// The game as mods see it: what `ModApi` offers, answered by the game.
+compound ModHost {
+  Game* game;
+}
+
+impl ModHost as ModApi {
+  note(str line) {
+    self.game.note(line);
+  }
+
+  log(str name, str line) {
+    log_now(logs_for(self.game.title).info_r(line).str_field("mod", name));
+  }
+
+  time() f64 {
+    ret self.game.time();
+  }
+
+  player_position() Vec3 {
+    ret self.game.online() ? self.game.drawn : self.game.player_position();
+  }
+
+  near(Vec3 at, f32 radius) flag {
+    ret self.game.near(at, radius);
+  }
+
+  draw_box(Vec3 at, Vec3 size, f32 yaw, Vec3 color) {
+    self.game.draw_box(at, size, yaw, color);
+  }
+}
+
+// Adds `path` to `paths`: a `.wasm` file, or every one in a folder.
+fun add_mod_paths(Vec<str>* paths, str path) {
+  if !is_dir(path) {
+    paths.push(path);
+    ret;
+  }
+  let listed = list_dir(path);
+  if listed.is_err() {
+    ret;
+  }
+  Vec<str> names = listed.unwrap();
+  defer names.free();
+  names.sort();
+  for name : names {
+    if ends_with(name, ".wasm") {
+      paths.push(path_join(path, name));
+    }
+  }
+}
+
+// Loads the mods in a `mods` folder beside the program, then those
+// `named`, files or folders split by commas; each that won't load is
+// logged and left out.
+fun load_mods(Game* g, str named) {
+  Vec<str> paths;
+  paths.init(4);
+  defer paths.free();
+  if len(exe_dir()) > 0 && is_dir(path_join(exe_dir(), "mods")) {
+    add_mod_paths(&paths, path_join(exe_dir(), "mods"));
+  }
+  if len(named) > 0 {
+    Vec<str> given = split(named, ',');
+    for p : given {
+      if len(trim(p)) > 0 {
+        add_mod_paths(&paths, trim(p));
+      }
+    }
+    given.free();
+  }
+  for p : paths {
+    str failed = g.mods.load(p);
+    if len(failed) > 0 {
+      log_now(logs_for(g.title).error_r("could not load a mod").str_field("why", failed));
+    }
+  }
+}
+
+// What makes a game a particular one.
+pub shape Gameplay {
+  // Once the game is set up, before its first step.
+  start(Game* g);
+  // Each fixed step of `dt` seconds, with `g.control` set from the keys,
+  // before the player moves by it. The player's pace is read from
+  // `g.scene.player` after it, so it can be changed here.
+  step(Game* g, f32 dt);
+  // Each frame, after the world is drawn and before the text over it: add
+  // lines with `g.note`.
+  draw(Game* g);
+}
+
+// How a game run went: frames drawn, seconds, where the player ended,
+// how far they drove, how many things broke, and why it couldn't run, or
+// "".
+pub compound GameStats {
+  num frames;
+  f64 seconds;
+  Vec3 at;
+  f32 driven;
+  num broken;
+  str error;
+}
+
+// How a game runs: `frames` above zero stops it after that many,
+// `uncapped` turns vsync off, a non-empty `shot` saves the last frame, a
+// non-empty `trace` writes a profile there that a trace viewer opens,
+// `profile` profiles it from the start, shown over the frame, and `mods`
+// names mods to load, `.wasm` files or folders of them split by commas,
+// besides those in a `mods` folder beside the program.
+pub compound RunOptions {
+  num frames;
+  flag uncapped;
+  str shot;
+  str trace;
+  flag profile;
+  str mods;
+}
+
+// Runs until the window closes, as it is, unprofiled, with the mods
+// beside the program.
+pub fun run_options() RunOptions {
+  ret RunOptions{frames = 0, uncapped = false, shot = "", trace = "", profile = false, mods = ""};
+}
+
+impl Game {
+  // Where the player's feet are.
+  pub player_position() Vec3 {
+    if self.driving >= 0 {
+      Vehicle* car = self.cars.get_ptr(self.driving);
+      ret self.physics.position(car.body) - vec3(0, 0.8, 0);
+    }
+    ret self.player.position(self.physics);
+  }
+
+  // Whether the player drives a car.
+  pub at_the_wheel() flag {
+    ret self.online() ? self.client.riding() >= 0 : self.driving >= 0;
+  }
+
+  // The car the player drives: where its body is and how it's turned;
+  // false when they walk. Played together, where the server last had it.
+  wheel_at(Vec3* at, Quat* turn) flag {
+    if self.online() {
+      // Where it's predicted to be, driven at once.
+      VehicleState state;
+      if !self.predicted.car_drawn(&state) {
+        ret false;
+      }
+      *at = state.at;
+      *turn = state.turn;
+      ret true;
+    }
+    if self.driving < 0 {
+      ret false;
+    }
+    Vehicle* car = self.cars.get_ptr(self.driving);
+    *at = self.physics.position(car.body);
+    *turn = self.physics.rotation(car.body);
+    ret true;
+  }
+
+  // How far the player has driven, in metres.
+  pub distance_driven() f32 {
+    ret self.driven;
+  }
+
+  // Parks the scene's cars in the world, each on its wheels.
+  park_cars() {
+    for c : self.scene.cars {
+      Vehicle v = vehicle_new(
+        self.physics,
+        vehicle_desc(),
+        c.at + vec3(0, 1.0, 0),
+        c.yaw * 0.0174533
+      );
+      self.cars.push(v);
+      self.car_colors.push(c.color);
+    }
+  }
+
+  // Takes the cars out of the world, the player out of any first.
+  clear_cars() {
+    if self.driving >= 0 {
+      self.toggle_car();
+    }
+    for c : self.cars {
+      Vehicle v = c;
+      v.remove(self.physics);
+    }
+    self.cars.clear();
+    self.car_colors.clear();
+  }
+
+  // Gets the player into the nearest car within reach, or out of the one
+  // they drive, onto the road beside its door.
+  toggle_car() {
+    if self.driving >= 0 {
+      Vehicle* car = self.cars.get_ptr(self.driving);
+      Quat turn = self.physics.rotation(car.body);
+      Vec3 door = self.physics.position(car.body) + turn.rotate(vec3(0, 0, -2.2));
+      self.physics.set_character_position(
+        self.player.body,
+        vec3(door.x(), door.y() - 0.6, door.z())
+      );
+      self.driving = -1;
+      ret;
+    }
+    Vec3 at = self.player.position(self.physics);
+    num nearest = -1;
+    f32 best = CAR_REACH;
+    num i = 0;
+    for i < self.cars.len() {
+      f32 d = (self.physics.position(self.cars.get_ptr(i).body) - at).length();
+      if d < best {
+        best = d;
+        nearest = i;
+      }
+      i += 1;
+    }
+    if nearest < 0 {
+      ret;
+    }
+    self.driving = nearest;
+    // The walker waits out of the way, stepped by nothing, till they get
+    // out.
+    self.physics.set_character_position(self.player.body, vec3(at.x(), -100, at.z()));
+  }
+
+  // Steps every car: the one driven by the controls, the rest parked.
+  drive_cars(f32 dt) {
+    num i = 0;
+    for i < self.cars.len() {
+      Vehicle* car = self.cars.get_ptr(i);
+      if i == self.driving {
+        car.step(
+          self.physics,
+          self.control.throttle,
+          self.control.steer,
+          self.control.hand_brake ? 1 : 0,
+          dt
+        );
+      } else {
+        car.step(self.physics, 0, 0, 1, dt);
+      }
+      i += 1;
+    }
+  }
+
+  // Draws the cars, their wheels where they roll.
+  draw_cars() {
+    num i = 0;
+    for i < self.cars.len() {
+      Vehicle* car = self.cars.get_ptr(i);
+      self.car_look.draw(car.desc, car.state(self.physics), self.car_colors.get(i));
+      i += 1;
+    }
+  }
+
+  // Draws the scene's cars where the servers last had them, played
+  // together.
+  draw_rides() {
+    num i = 0;
+    for i < self.scene.cars.len() {
+      VehicleState state;
+      num driver = -1;
+      // The player's own where it's predicted; the rest where the servers
+      // had them.
+      flag mine = self.predicted.car_index == i && self.predicted.car_drawn(&state);
+      if mine || self.client.ride(i, &state, &driver) {
+        self.car_look.draw(vehicle_desc(), state, self.scene.cars.get(i).color);
+      }
+      i += 1;
+    }
+  }
+
+  // Whether the game is played over a network.
+  pub online() flag {
+    ret self.client != nil;
+  }
+
+  // Which way the camera faces, flat on the ground.
+  pub forward() Vec3 {
+    ret vec3(sin(self.yaw as f64) as f32, 0, 0 - (cos(self.yaw as f64) as f32));
+  }
+
+  // Shows `line` under the title this frame. The line is copied, so a
+  // formatted one can be freed straight after.
+  pub note(str line) {
+    self.notes.push(substr(line, 0, len(line)));
+  }
+
+  clear_notes() {
+    for line : self.notes {
+      free(line);
+    }
+    self.notes.clear();
+  }
+
+  pub key_down(Key key) flag {
+    ret self.gfx.key_down(key);
+  }
+
+  // Seconds since the game started.
+  pub time() f64 {
+    ret self.gfx.time();
+  }
+
+  // Whether the player is within `radius` metres of `at`, measured from
+  // the middle of their body, as a marker's reach is.
+  pub near(Vec3 at, f32 radius) flag {
+    Vec3 feet = self.online() ? self.drawn : self.player_position();
+    Vec3 middle = feet + vec3(0, self.scene.player.body_height / 2, 0);
+    ret (middle - at).length() <= radius + self.scene.player.radius;
+  }
+
+  // Draws a box `size` across at `at`, turned `yaw` radians about up, in
+  // `color`, this frame: for gameplay's own things, from `draw`.
+  pub draw_box(Vec3 at, Vec3 size, f32 yaw, Vec3 color) {
+    self.renderer.draw(self.cube, mat4_trs(at, quat_axis_angle(vec3(0, 1, 0), yaw), size), color);
+  }
+
+  // The control the keys ask for this step.
+  keys_control() PlayerControl {
+    Vec3 forward = self.forward();
+    Vec3 right = vec3(0 - forward.z(), 0, forward.x());
+    f32 ahead = key_axis(self.gfx, .W, .S);
+    f32 aside = key_axis(self.gfx, .D, .A);
+    Vec3 wish = forward.scale(ahead) + right.scale(aside);
+    if wish.length() > 1 {
+      wish = wish.normalize();
+    }
+    ret PlayerControl{
+      wish = wish,
+      jump = self.gfx.key_down(.Space),
+      turn = key_axis(self.gfx, .Right, .Left) * self.scene.player.turn_speed,
+      throttle = ahead,
+      steer = aside,
+      hand_brake = self.gfx.key_down(.Space),
+      get_in = self.gfx.key_pressed(.E)
+    };
+  }
+
+  // Sets the player's body and pace from the scene.
+  tune_player() {
+    ScenePlayer* p = &self.scene.player;
+    self.player.speed = p.walk_speed;
+    self.player.jump_speed = p.jump_speed;
+    self.player.grip = p.grip;
+  }
+
+  // Loads the player's look from the scene; why it couldn't, or "".
+  load_avatar() str {
+    str why = avatar_load(self.renderer, &self.scene.player, &self.avatar);
+    if len(why) > 0 {
+      ret why;
+    }
+    self.moves = self.avatar.mover(&self.scene.player);
+    self.skin = self.avatar.skin_buffer();
+    ret "";
+  }
+
+  free_avatar() {
+    if self.moves != nil {
+      self.moves.free();
+      free(self.moves);
+      self.moves = nil;
+    }
+    free(self.skin);
+    self.skin = nil;
+    self.avatar.free(self.renderer);
+  }
+
+  // Swaps the level for the scene file as it is now, leaving it as it was
+  // when the file doesn't read; and the player's look, when that changed.
+  reload() {
+    let next = scene_load(self.scene_path);
+    if next.is_err() {
+      self.reload_error = next.unwrap_err();
+      ret;
+    }
+    self.reload_error = "";
+    self.reloads += 1;
+    Scene fresh = next.unwrap();
+    if 4096 + city_room(&fresh) > self.body_room {
+      self.reload_error = "the city grew past the room physics opened with; restart the game to play it";
+      fresh.free();
+      ret;
+    }
+    flag new_look = !same_look(&self.scene.player, &fresh.player);
+    self.clear_cars();
+    self.debris.free(self.physics);
+    clear_level(self.physics, &self.level);
+    self.scene.free();
+    self.scene = fresh;
+    build_scene(self.physics, &self.scene, &self.level);
+    self.debris = debris_look(self.renderer, &self.scene);
+    self.park_cars();
+    self.poses.fill(&self.level);
+    self.tune_player();
+    str missing = self.props.load(&self.scene);
+    if len(missing) > 0 {
+      self.reload_error = missing;
+    }
+    str city = self.city.sync(&self.scene);
+    if len(city) > 0 {
+      self.reload_error = city;
+    }
+    if new_look {
+      self.free_avatar();
+      str why = self.load_avatar();
+      if len(why) > 0 {
+        // Back to a box, which always loads, until the scene is fixed.
+        self.reload_error = why;
+        self.scene.player.model = "";
+        _ = self.load_avatar();
+      }
+    }
+  }
+
+  // Steps every mod by `dt` seconds.
+  step_mods(f32 dt) {
+    ModHost host = ModHost{game = self};
+    self.mods.step(&host, dt);
+  }
+
+  // One fixed step: the gameplay, then the player and the world.
+  fixed(Gameplay play, f32 dt) {
+    if self.online() {
+      self.net_fixed(play, dt);
+      ret;
+    }
+    self.control = self.keys_control();
+    ProfZone gameplay = prof_zone("gameplay");
+    play.step(self, dt);
+    self.step_mods(dt);
+    gameplay.end();
+    // Gameplay may have changed how the player moves.
+    self.tune_player();
+    if self.control.get_in {
+      self.toggle_car();
+    }
+    Vec3 was = self.player_position();
+    ProfZone moving = prof_zone("player");
+    if self.driving < 0 {
+      self.yaw += self.control.turn * dt;
+      self.player.step(self.physics, self.control.wish, self.control.jump, dt);
+    }
+    self.drive_cars(dt);
+    moving.end();
+    ProfZone simulating = prof_zone("physics");
+    self.physics.step(dt);
+    _ = self.debris.breaks.update(self.physics, &self.scene, &self.level);
+    if self.steps % 60 == 0 {
+      // Now and then, debris resting far from the player goes.
+      Vec<Vec3> near;
+      near.init(1);
+      near.push(self.player_position());
+      self.debris.breaks.settle(self.physics, &near);
+      near.free();
+    }
+    simulating.end();
+    if self.driving >= 0 {
+      self.driven += (self.player_position() - was).length();
+    }
+    ProfZone living = prof_zone("city");
+    f32 room = self.driving >= 0 ? 2.4 : self.scene.player.radius;
+    self.city.live(dt, self.player_position(), room, self.physics);
+    living.end();
+    ProfZone posing = prof_zone("animation");
+    defer posing.end();
+    if self.moves != nil {
+      self.moves.steer(
+        self.player.velocity,
+        self.control.wish.scale(self.scene.player.walk_speed),
+        self.facing
+      );
+      self.moves.update(dt);
+    }
+    self.steps += 1;
+  }
+
+  // One fixed step played together: the gameplay, then the server when
+  // this program hosts it, then this player's input sent and its own
+  // player predicted, caught up with what the server last said.
+  net_fixed(Gameplay play, f32 dt) {
+    self.control = self.keys_control();
+    ProfZone gameplay = prof_zone("gameplay");
+    play.step(self, dt);
+    self.step_mods(dt);
+    gameplay.end();
+    self.predicted.walker.speed = self.scene.player.walk_speed;
+    self.predicted.walker.jump_speed = self.scene.player.jump_speed;
+    self.predicted.walker.grip = self.scene.player.grip;
+    self.yaw += self.control.turn * dt;
+    ProfZone serving = prof_zone("server");
+    if self.server != nil {
+      self.server.serve(&self.scene, NET_INTEREST, false);
+    }
+    serving.end();
+    ProfZone joining = prof_zone("client");
+    // Nothing goes out before the first frame is on screen: building the
+    // GPU's pipelines can hold that frame up long enough for a server to
+    // give up on a client that had started joining.
+    if self.frames > 0 {
+      self.client.update();
+    }
+    joining.end();
+    ProfZone predicting = prof_zone("prediction");
+    if self.client.connected() {
+      PlayerControl c = self.control;
+      PlayerInput input = walking(0, c.wish, c.jump);
+      input.throttle = c.throttle;
+      input.steer = c.steer;
+      input.brake = c.hand_brake;
+      input.get_in = c.get_in;
+      self.client.send_input(input);
+      self.predicted.advance(self.client.sent.get(self.client.sent.len() - 1), dt);
+    }
+    self.predicted.reconcile(self.client);
+    Vec3 was = self.drawn;
+    self.drawn = self.predicted.drawn_at(dt);
+    if self.at_the_wheel() {
+      self.driven += (self.drawn - was).length();
+    }
+    self.player = self.predicted.walker;
+    predicting.end();
+    // The city's cars and walkers move on the servers, the same for every
+    // player.
+    self.client.city_poses(CAR_ID, &self.cars_seen);
+    self.client.city_poses(PERSON_ID, &self.people_seen);
+    ProfZone posing = prof_zone("animation");
+    defer posing.end();
+    if self.moves != nil {
+      self.moves.steer(
+        self.player.velocity,
+        self.control.wish.scale(self.scene.player.walk_speed),
+        self.facing
+      );
+      self.moves.update(dt);
+    }
+    // Everyone else's gait follows the speed they're drawn moving at.
+    self.client.others(&self.seen);
+    self.slots.keep(&self.seen);
+    for other : self.seen {
+      num k = self.slots.slot(other.number);
+      if k < 0 {
+        continue;
+      }
+      Mover* a = self.others.get(k);
+      if a == nil {
+        a = self.avatar.mover(&self.scene.player);
+        self.others.set(k, a);
+      }
+      Vec3 flat = vec3(other.velocity.x(), 0, other.velocity.z());
+      if flat.length() > 0.2 {
+        self.others_facing.set(k, atan2_f32(flat.x(), flat.z()));
+      }
+      if a != nil {
+        a.steer(flat, flat, self.others_facing.get(k));
+        a.update(dt);
+      }
+    }
+    self.steps += 1;
+  }
+
+  // Draws the level as the server last sent it: its still boxes where the
+  // scene puts them, its crates and every other player blended between
+  // the two snapshots around a moment a little behind the newest.
+  draw_shared() {
+    num i = 0;
+    for i < self.scene.boxes.len() {
+      SceneBox b = self.scene.boxes.get(i);
+      Vec3 at = b.at;
+      Quat turn = b.rotation();
+      if b.moves {
+        _ = self.client.crate(i, &at, &turn);
+      }
+      // Broken, it's its pieces.
+      num broke = self.debris.item_of(i);
+      if broke < 0 || !self.client.broken(broke) {
+        self.renderer.draw_surface(
+          self.cube,
+          mat4_trs(at, turn, b.size),
+          b.color,
+          b.metallic,
+          b.roughness
+        );
+      }
+      i += 1;
+    }
+    self.debris.draw_shared(&self.scene, self.client);
+    for other : self.seen {
+      num k = self.slots.slot(other.number);
+      // One driving is in its car.
+      if k >= 0 && other.riding < 0 {
+        self.avatar.draw(
+          self.renderer,
+          self.others.get(k),
+          self.skin,
+          other.at,
+          self.others_facing.get(k),
+          vec3(0.3, 0.5, 0.85)
+        );
+      }
+    }
+  }
+
+  // A line saying how the game is played together.
+  net_note() {
+    str line = "";
+    if !self.client.connected() {
+      line = format("joining {str}", self.net.address);
+    } elif self.server != nil {
+      line = format(
+        "hosting on port {num}: {num} of {num} players",
+        self.server.port(),
+        self.server.joined(),
+        self.net.seats * self.server.hosts.len()
+      );
+    } else {
+      line = format(
+        "player {num}, {num} ms there and back",
+        self.client.number_shown(),
+        (self.client.link().round_trip() * 1000) as num
+      );
+    }
+    defer free(line);
+    self.note(line);
+  }
+
+  // Starts the profiler and the GPU's pass timers with it, writing a
+  // trace to `trace` when it isn't "". Why it couldn't, or "".
+  profile_from_now(str trace) str {
+    Profiler* p = profiler();
+    if p.on {
+      ret "";
+    }
+    str why = p.start(trace);
+    if len(why) > 0 {
+      ret why;
+    }
+    // The GPU is timed only on Vulkan; elsewhere the CPU still is.
+    _ = self.host.start_profiling();
+    ret "";
+  }
+
+  // Notes in the profiler the GPU's passes and what the network carried
+  // since the frame before.
+  sample() {
+    Profiler* p = profiler();
+    let times = self.host.latest_pass_times();
+    if p.on && times != nil {
+      num i = 0;
+      for i < times.len() {
+        p.gpu_pass(times.get(i).name, times.get(i).total_ms);
+        i += 1;
+      }
+    }
+    if !self.online() {
+      ret;
+    }
+    // Hosting, what the server carried, its own player's included;
+    // joining, what this player's link did.
+    NetTraffic now = self.client.traffic();
+    if self.server != nil {
+      now = net_traffic_none();
+      for h : self.server.hosts {
+        now = now.plus(h.server.net.traffic());
+      }
+    }
+    ProfNet n = prof_net_none();
+    n.on = true;
+    n.packets_out = now.packets_out - self.traffic_seen.packets_out;
+    n.packets_in = now.packets_in - self.traffic_seen.packets_in;
+    n.bytes_out = now.bytes_out - self.traffic_seen.bytes_out;
+    n.bytes_in = now.bytes_in - self.traffic_seen.bytes_in;
+    self.traffic_seen = now;
+    Link* link = self.client.link();
+    n.round_trip = link.round_trip();
+    n.loss = link.recent_loss(monotonic_seconds());
+    if self.server != nil {
+      for h : self.server.hosts {
+        n.snapshot_bytes += h.server.rep.last_sent_bytes();
+        n.objects += h.server.rep.objects();
+      }
+    } else {
+      ReplicationClient* view = self.client.owner_view();
+      if view != nil {
+        n.snapshot_bytes = view.last_bytes;
+        n.objects = view.objects();
+      }
+    }
+    p.network(n);
+  }
+
+  // One frame: the camera, the level, the player, the gameplay's own
+  // drawing and the text over it all, and the profiler over that when
+  // it's shown.
+  frame(Gameplay play) {
+    flag f3 = self.gfx.key_down(.F3);
+    if f3 && !self.f3_down {
+      self.profile_shown = !self.profile_shown;
+      if self.profile_shown {
+        _ = self.profile_from_now("");
+      }
+    }
+    self.f3_down = f3;
+    Vec3 feet = self.online() ? self.drawn : self.player_position();
+    Vec3 target = feet + vec3(0, self.scene.player.body_height * 0.8, 0);
+    Vec3 eye = target - self.forward().scale(self.scene.player.camera_distance) +
+      vec3(0, self.scene.player.camera_height, 0);
+    Vec3 car = vec3_splat(0);
+    Quat car_turn = quat_identity();
+    if self.wheel_at(&car, &car_turn) {
+      // Behind the car, looking the way it faces, the walk's camera turned
+      // to match for when the player gets out.
+      Vec3 ahead = car_turn.rotate(vec3(1, 0, 0));
+      Vec3 flat = vec3(ahead.x(), 0, ahead.z()).normalize();
+      self.yaw = atan2_f32(flat.x(), 0 - flat.z());
+      target = car + vec3(0, 1.2, 0);
+      eye = target - flat.scale(7.5) + vec3(0, 2.2, 0);
+    }
+    self.renderer.look(
+      mat4_look_at(eye, target, vec3(0, 1, 0)),
+      0.95,
+      self.gfx.width() / self.gfx.height(),
+      0.1,
+      400,
+      eye
+    );
+    ProfZone level = prof_zone("level");
+    if self.online() {
+      self.draw_shared();
+    } else {
+      self.poses.read(self.physics);
+      num i = 0;
+      for i < self.level.len() {
+        Block* b = self.level.get_ptr(i);
+        if b.shown {
+          self.renderer.draw_surface(
+            self.cube,
+            mat4_trs(self.poses.positions[i], self.poses.rotations[i], b.half.scale(2)),
+            b.color,
+            b.metallic,
+            b.roughness
+          );
+        }
+        i += 1;
+      }
+      self.debris.draw(&self.scene, self.physics);
+    }
+    self.props.draw(&self.scene);
+    // The first frame waits for the city round the player, so it starts
+    // in a city rather than among boxes.
+    self.city.follow(feet, self.frames == 0);
+    if self.online() {
+      self.city.draw_shared(eye, &self.cars_seen, &self.people_seen);
+    } else {
+      self.city.draw(eye);
+    }
+    level.end();
+    Vec3 heading = vec3(self.player.velocity.x(), 0, self.player.velocity.z());
+    if heading.length() > 0.2 {
+      self.facing = atan2_f32(heading.x(), heading.z());
+    }
+    if !self.at_the_wheel() {
+      self.avatar.draw(
+        self.renderer,
+        self.moves,
+        self.skin,
+        feet,
+        self.facing,
+        vec3(0.85, 0.45, 0.2)
+      );
+    }
+    if self.online() {
+      self.draw_rides();
+    } else {
+      self.draw_cars();
+    }
+    self.clear_notes();
+    ProfZone gameplay = prof_zone("gameplay draw");
+    play.draw(self);
+    ModHost host = ModHost{game = self};
+    self.mods.draw(&host);
+    // A mod that stopped says why for as long as the game runs.
+    num m = 0;
+    for m < self.mods.count() {
+      if len(self.mods.failure(m)) > 0 {
+        str stopped = format("{str} stopped: {str}", self.mods.name(m), self.mods.failure(m));
+        self.note(stopped);
+        free(stopped);
+      }
+      m += 1;
+    }
+    gameplay.end();
+    ProfZone text = prof_zone("text");
+    defer text.end();
+    if self.online() {
+      self.net_note();
+    }
+    if len(self.reload_error) > 0 {
+      self.note(self.reload_error);
+    }
+    if self.notes.len() == 0 {
+      self.note("WASD walks, the arrows turn, space jumps, F3 profiles");
+    }
+    str title = format(
+      "{str}: {num} fps on {str}",
+      self.title,
+      self.gfx.fps(),
+      self.gfx.name()
+    );
+    defer free(title);
+    hud(self.gfx, title, self.notes.data, self.notes.len());
+    self.sample();
+    if self.profile_shown {
+      profile_overlay(self.gfx, profiler());
+    }
+    self.frames += 1;
+  }
+}
+
+// Whether two players look the same, so a reload can keep the loaded one.
+fun same_look(ScenePlayer* a, ScenePlayer* b) flag {
+  if !equals(a.model, b.model) || !equals(a.idle, b.idle) || a.height != b.height ||
+    a.gaits.len() != b.gaits.len() || a.body_height != b.body_height || a.radius != b.radius {
+    ret false;
+  }
+  num i = 0;
+  for i < a.gaits.len() {
+    if !equals(a.gaits.get(i), b.gaits.get(i)) || a.gait_speeds.get(i) != b.gait_speeds.get(i) {
+      ret false;
+    }
+    i += 1;
+  }
+  ret true;
+}
+
+// Plays `d` alone by `play`, run as `run` says.
+pub fun game_run(GameDesc* d, Gameplay play, RunOptions run) GameStats {
+  ret game_play(d, play, solo(), run);
+}
+
+// Opens the network side of `g` as `net` says: a server when hosting,
+// this player's client, and the prediction of its own player, whose world
+// becomes the game's. Why it couldn't, or "".
+fun open_net(Game* g, NetPlay net) str {
+  g.seen.init(MAX_GAME_PLAYERS);
+  g.slots = player_slots(MAX_GAME_PLAYERS);
+  g.cars_seen.init(64);
+  g.people_seen.init(64);
+  NetConditions direct = NetConditions{latency = 0, jitter = 0, loss = 0};
+  NetAddr at = NetAddr{ip = 0, port = 0};
+  flag pinned = false;
+  u8[32] pin;
+  if net.mode == .Host {
+    // Every region's server, when the scene is cut into regions.
+    g.server = malloc(sizeof(WorldHost));
+    num seats = min(max(net.seats, 1), MAX_GAME_PLAYERS);
+    str opened = world_host_open(
+      g.server,
+      &g.scene,
+      -1,
+      net.port,
+      seats,
+      direct,
+      7,
+      net.directory,
+      len(net.name) > 0 ? net.name : g.title
+    );
+    if len(opened) > 0 {
+      g.server.close();
+      free(g.server);
+      g.server = nil;
+      ret opened;
+    }
+    at = net_addr("127.0.0.1", g.server.port()).unwrap();
+    g.net.address = format("127.0.0.1:{num}", g.server.port());
+  } elif len(net.address) == 0 && len(net.directory) > 0 {
+    ServerListing found;
+    str missing = find_listed(net.directory, net.name, &found);
+    if len(missing) > 0 {
+      ret missing;
+    }
+    at = found.addr;
+    pinned = true;
+    memcpy(&pin[0], &found.identity[0], 32);
+    g.net.address = format("{str} in {str}", found.name, net.directory);
+    free(found.name);
+  } else {
+    str bad = parse_host_port(net.address, &at);
+    if len(bad) > 0 {
+      ret bad;
+    }
+  }
+  g.client = malloc(sizeof(GameClient));
+  str joining = pinned ? game_client_open_pinned(g.client, &g.scene, at, &pin[0]) : game_client_open(
+    g.client,
+    &g.scene,
+    at,
+    direct,
+    100
+  );
+  if len(joining) > 0 {
+    free(g.client);
+    g.client = nil;
+    ret joining;
+  }
+  g.predicted = malloc(sizeof(Predictor));
+  str predicting = predictor_open(g.predicted, &g.scene);
+  if len(predicting) > 0 {
+    free(g.predicted);
+    g.predicted = nil;
+    ret predicting;
+  }
+  g.physics = g.predicted.world;
+  g.player = g.predicted.walker;
+  g.drawn = g.scene.spawn;
+  num k = 0;
+  for k < MAX_GAME_PLAYERS {
+    g.others.push(nil);
+    g.others_facing.push(3.14159);
+    k += 1;
+  }
+  ret "";
+}
+
+// Closes what `open_net` opened.
+fun close_net(Game* g) {
+  for a : g.others {
+    if a != nil {
+      a.free();
+      free(a);
+    }
+  }
+  g.others.free();
+  g.others_facing.free();
+  g.seen.free();
+  g.slots.free();
+  g.cars_seen.free();
+  g.people_seen.free();
+  if g.predicted != nil {
+    g.predicted.close();
+    free(g.predicted);
+  }
+  if g.client != nil {
+    g.client.close();
+    free(g.client);
+  }
+  if g.server != nil {
+    g.server.close();
+    free(g.server);
+  }
+}
+
+// Plays `d` by `play`, alone or together as `net` says, run as `run`
+// says.
+pub fun game_play(GameDesc* d, Gameplay play, NetPlay net, RunOptions run) GameStats {
+  GameStats stats = GameStats{
+    frames = 0,
+    seconds = 0,
+    at = vec3_splat(0),
+    driven = 0,
+    broken = 0,
+    error = ""
+  };
+  str path = shipped_file(d.scene);
+  let loaded = scene_load(path);
+  if loaded.is_err() {
+    stats.frames = NO_WINDOW;
+    stats.error = loaded.unwrap_err();
+    ret stats;
+  }
+  Game* g = malloc(sizeof(Game));
+  defer free(g);
+  g.scene = loaded.unwrap();
+  defer g.scene.free();
+  g.scene_path = path;
+  g.title = d.title;
+  g.net = net;
+  g.server = nil;
+  g.client = nil;
+  g.predicted = nil;
+  g.others.init(MAX_GAME_PLAYERS);
+  g.others_facing.init(MAX_GAME_PLAYERS);
+  g.host = nil;
+  g.profile_shown = false;
+  g.f3_down = false;
+  g.traffic_seen = net_traffic_none();
+  g.physics = nil;
+  g.moves = nil;
+  g.skin = nil;
+  g.cars.init(2);
+  defer g.cars.free();
+  g.car_colors.init(2);
+  defer g.car_colors.free();
+  g.driving = -1;
+  g.driven = 0;
+  g.level.init(64);
+  defer g.level.free();
+  g.poses = poses_new();
+  defer g.poses.free();
+  g.notes.init(4);
+  defer g.notes.free();
+  defer g.clear_notes();
+  g.body_room = 4096 + city_room(&g.scene);
+  if net.mode == .Solo {
+    g.physics = malloc(sizeof(PhysicsEngine));
+    str failed = physics_open(g.physics, g.body_room);
+    if len(failed) > 0 {
+      free(g.physics);
+      stats.frames = NO_WINDOW;
+      stats.error = failed;
+      ret stats;
+    }
+    build_scene(g.physics, &g.scene, &g.level);
+    g.poses.fill(&g.level);
+    g.park_cars();
+    CharacterDesc body = character_desc(g.scene.spawn);
+    body.height = g.scene.player.body_height;
+    body.radius = g.scene.player.radius;
+    g.player = walker_with(g.physics, body);
+    g.tune_player();
+  } else {
+    str why_net = open_net(g, net);
+    if len(why_net) > 0 {
+      close_net(g);
+      stats.frames = NO_WINDOW;
+      stats.error = why_net;
+      ret stats;
+    }
+  }
+  defer {
+    if net.mode == .Solo {
+      g.clear_cars();
+      clear_level(g.physics, &g.level);
+      physics_close(g.physics);
+      free(g.physics);
+    } else {
+      close_net(g);
+    }
+  }
+  GfxHost* host = malloc(sizeof(GfxHost));
+  defer free(host);
+  str opened = gfx_open(host, "vulkan", d.width, d.height, d.title, !run.uncapped);
+  if len(opened) > 0 {
+    stats.frames = NO_WINDOW;
+    stats.error = opened;
+    ret stats;
+  }
+  defer host.close();
+  str why = "";
+  g.renderer = scene3d_open(host, &why);
+  if g.renderer == nil {
+    stats.frames = NO_WINDOW;
+    stats.error = why;
+    ret stats;
+  }
+  g.gfx = host.gfx();
+  g.host = host;
+  MeshData cube = mesh_cube(1);
+  let up = g.renderer.upload_mesh(&cube);
+  cube.free();
+  if up.is_err() {
+    stats.frames = NO_WINDOW;
+    stats.error = "could not upload the level's boxes";
+    ret stats;
+  }
+  g.cube = up.unwrap();
+  defer g.renderer.unload_mesh(g.cube);
+  let cars_look = car_look(g.renderer);
+  if cars_look.is_err() {
+    stats.frames = NO_WINDOW;
+    stats.error = cars_look.unwrap_err();
+    ret stats;
+  }
+  g.car_look = cars_look.unwrap();
+  defer g.car_look.free();
+  // Breaking runs before the level leaves the world, these defers coming
+  // first.
+  g.debris = debris_look(g.renderer, &g.scene);
+  defer g.debris.free(g.physics);
+  g.props = prop_models(g.renderer);
+  defer g.props.free();
+  str missing = g.props.load(&g.scene);
+  if len(missing) > 0 {
+    stats.frames = NO_WINDOW;
+    stats.error = missing;
+    ret stats;
+  }
+  g.city = city_scene(g.renderer, true);
+  defer g.city.free();
+  str no_city = g.city.sync(&g.scene);
+  if len(no_city) > 0 {
+    stats.frames = NO_WINDOW;
+    stats.error = no_city;
+    ret stats;
+  }
+  str look = g.load_avatar();
+  if len(look) > 0 {
+    stats.frames = NO_WINDOW;
+    stats.error = look;
+    ret stats;
+  }
+  defer g.free_avatar();
+  g.yaw = 0;
+  g.facing = 3.14159;
+  g.reload_error = "";
+  g.steps = 0;
+  g.frames = 0;
+  g.reloads = 0;
+  FileWatch* watch = malloc(sizeof(FileWatch));
+  defer free(watch);
+  *watch = file_watch(path);
+  if run.profile || len(run.trace) > 0 {
+    str profiling = g.profile_from_now(run.trace);
+    if len(profiling) > 0 {
+      stats.frames = NO_WINDOW;
+      stats.error = profiling;
+      ret stats;
+    }
+  }
+  g.profile_shown = run.profile;
+  defer profiler().stop();
+  // Kept in one place for as long as they run, as the runtime needs.
+  g.mods = malloc(sizeof(ModRuntime));
+  *g.mods = mod_runtime();
+  defer {
+    g.mods.close();
+    free(g.mods);
+  }
+  load_mods(g, run.mods);
+  play.start(g);
+  ModHost starting = ModHost{game = g};
+  g.mods.start(&starting);
+  let on_step = fun(f32 dt) {
+    // Played together, the server's copy of the scene is the one played.
+    if !g.online() && watch.changed(g.gfx.time()) {
+      g.reload();
+    }
+    g.fixed(play, dt);
+  };
+  let on_draw = fun(f32 alpha) {
+    _ = alpha;
+    g.frame(play);
+  };
+  // A run of so many frames that joins a server counts them from when
+  // it's joined: drawn fast, all of them could be over before it is.
+  // After one more, as nothing goes out before the first is on screen.
+  if run.frames > 0 && g.online() {
+    _ = loop_gfx(g.gfx, rgba(150, 185, 220, 255), 1, "", 60, on_step, on_draw);
+  }
+  f64 asked = monotonic_seconds();
+  for run.frames > 0 && g.client != nil && !g.client.connected() && !g.gfx.should_close() &&
+    monotonic_seconds() - asked < 10 {
+    g.client.update();
+    sleep_ms(5);
+  }
+  f64 started = monotonic_seconds();
+  stats.frames = loop_gfx(
+    g.gfx,
+    rgba(150, 185, 220, 255),
+    run.frames,
+    run.shot,
+    60,
+    on_step,
+    on_draw
+  );
+  stats.seconds = monotonic_seconds() - started;
+  stats.at = g.online() ? g.drawn : g.player_position();
+  stats.driven = g.driven;
+  stats.broken = g.debris.breaks.broken;
+  on_step.free();
+  on_draw.free();
+  ret stats;
+}
+
+// Serves `d`'s scene with no window, as `net` says (its port, seats, and
+// the directory to list it in), for `seconds` (0 for ever), saying who
+// comes and goes. The exit code: 0 once it has served, 1 when it couldn't.
+pub fun game_serve(GameDesc* d, NetPlay net, f64 seconds) num {
+  Logger log = logs_for(d.title);
+  str path = shipped_file(d.scene);
+  let loaded = scene_load(path);
+  if loaded.is_err() {
+    log_now(log.error_r("could not load the scene").str_field("why", loaded.unwrap_err()));
+    ret 1;
+  }
+  Scene scene = loaded.unwrap();
+  defer scene.free();
+  WorldHost* host = malloc(sizeof(WorldHost));
+  defer free(host);
+  num seats = min(max(net.seats, 1), MAX_GAME_PLAYERS);
+  NetConditions direct = NetConditions{latency = 0, jitter = 0, loss = 0};
+  str opened = world_host_open(
+    host,
+    &scene,
+    net.region,
+    net.port,
+    seats,
+    direct,
+    7,
+    net.directory,
+    len(net.name) > 0 ? net.name : d.title
+  );
+  defer host.close();
+  if len(opened) > 0 {
+    log_now(log.error_r("could not open the server").str_field("why", opened));
+    ret 1;
+  }
+  // Which regions it serves, counting from 1, of how many.
+  RegionMap map = region_map(&scene);
+  num regions = map.count();
+  map.free();
+  num first = host.hosts.get(0).server.region + 1;
+  str serves = host.hosts.len() == regions ? format("all {num}", regions) : format(
+    "{num} of {num}",
+    first,
+    regions
+  );
+  defer free(serves);
+  log_now(
+    log.info_r("serving").str_field("scene", scene.name).num_field("port", host.port()).num_field(
+      "seats",
+      seats
+    ).str_field("regions", serves)
+  );
+  f64 started = monotonic_seconds();
+  f64 next = started;
+  num joined = 0;
+  num most = 0;
+  for seconds <= 0 || monotonic_seconds() - started < seconds {
+    host.serve(&scene, NET_INTEREST, false);
+    if host.joined() != joined {
+      joined = host.joined();
+      most = max(most, joined);
+      log_now(log.info_r("players").num_field("joined", joined).num_field("seats", seats));
+    }
+    next += STEP_SECONDS;
+    f64 wait = next - monotonic_seconds();
+    if wait > 0 {
+      sleep_ms((wait * 1000) as num);
+    }
+  }
+  log_now(
+    log.info_r("served").num_field("seconds", (monotonic_seconds() - started) as num).num_field(
+      "most",
+      most
+    ).num_field("seats", seats)
+  );
+  ret 0;
+}
+
+// A dedicated server's `main`: serves `d` with the options in `args`
+// (`-port N`, 4040 by default; `-seats N`, 8; `-directory HOST:PORT` and
+// `-name NAME` to be listed; `-region N` to serve only that region of a
+// scene cut into regions, counting from 1, finding the others in the
+// directory; `-seconds S` to stop after that long).
+pub fun game_serve_main(GameDesc* d, str[] args) num {
+  Vec<str> value_flags;
+  value_flags.init(6);
+  value_flags.push("port");
+  value_flags.push("seats");
+  value_flags.push("directory");
+  value_flags.push("name");
+  value_flags.push("seconds");
+  value_flags.push("region");
+  let cli = cli_parse_flags(args, &value_flags);
+  value_flags.free();
+  NetPlay net = solo();
+  net.mode = .Host;
+  net.region = parse_int(cli.get_or("region", "0")) - 1;
+  net.port = parse_int(cli.get_or("port", "4040"));
+  net.seats = parse_int(cli.get_or("seats", "8"));
+  net.directory = cli.get_or("directory", "");
+  net.name = cli.get_or("name", "");
+  ret game_serve(d, net, parse_dec(cli.get_or("seconds", "0")) as f64);
+}
+
+// A game's `main`: plays `d` by `play` with the options in `args`
+// (`-frames N`, `-uncapped`, `-shot FILE`, `-size WxH`, `-record FILE` with
+// what `record_flags` lists; `-trace FILE` to
+// write a profile a trace viewer opens, `-profile` to show where the time
+// goes as it plays and say so once it ends, F3 showing or hiding it; `-host` with
+// `-port N` and `-seats N` to host it, `-join HOST:PORT` to join a host,
+// and `-directory HOST:PORT` with `-name NAME` to list a hosted game or
+// find one to join), says how it went, and returns the exit code: 0 when
+// it ran, 3 when it couldn't start, as on a machine with no display or no
+// usable GPU, 2 for options it can't read, and 1 when what it was asked to
+// record couldn't be.
+pub fun game_main(GameDesc* d, Gameplay play, str[] args) num {
+  Vec<str> value_flags;
+  value_flags.init(9);
+  value_flags.push("frames");
+  value_flags.push("trace");
+  value_flags.push("shot");
+  value_flags.push("size");
+  value_flags.push("port");
+  value_flags.push("seats");
+  value_flags.push("join");
+  value_flags.push("directory");
+  value_flags.push("name");
+  value_flags.push("mods");
+  value_flags.push("seconds");
+  record_flags(&value_flags);
+  let cli = cli_parse_flags(args, &value_flags);
+  value_flags.free();
+  if cli.has("size") {
+    str size = cli.get_or("size", "");
+    if !gfx_force_window_size_named(size) {
+      log_now(
+        logs_for(d.title).error_r("-size takes WIDTHxHEIGHT, as 1920x1080, or a name, as 4k").str_field(
+          "given",
+          size
+        )
+      );
+      ret 2;
+    }
+  }
+  str unrecorded = record_as_asked(&cli);
+  if len(unrecorded) > 0 {
+    log_now(logs_for(d.title).error_r("can't record").str_field("why", unrecorded));
+    ret 2;
+  }
+  NetPlay net = solo();
+  net.port = parse_int(cli.get_or("port", "4040"));
+  net.seats = parse_int(cli.get_or("seats", "8"));
+  net.directory = cli.get_or("directory", "");
+  net.name = cli.get_or("name", "");
+  if cli.has("host") {
+    net.mode = .Host;
+  } elif cli.has("join") || len(net.directory) > 0 {
+    net.mode = .Join;
+    net.address = cli.get_or("join", "");
+  }
+  RunOptions run = run_options();
+  run.frames = parse_int(cli.get_or("frames", "0"));
+  run.uncapped = cli.has("uncapped");
+  run.shot = cli.get_or("shot", "");
+  run.trace = cli.get_or("trace", "");
+  run.profile = cli.has("profile");
+  run.mods = cli.get_or("mods", "");
+  GameStats stats = game_play(d, play, net, run);
+  if stats.frames == NO_WINDOW {
+    log_now(logs_for(d.title).error_r("could not start").str_field("why", stats.error));
+    ret 3;
+  }
+  log_now(
+    logs_for(d.title).info_r("ran").num_field("frames", stats.frames).dec_field(
+      "seconds",
+      stats.seconds as dec
+    ).dec_field(
+      "x",
+      stats.at.x() as dec
+    ).dec_field("y", stats.at.y() as dec).dec_field("z", stats.at.z() as dec)
+  );
+  if run.profile {
+    str summary = profiler().summary();
+    defer free(summary);
+    print(summary);
+  }
+  if len(run.trace) > 0 {
+    log_now(logs_for(d.title).info_r("wrote the trace").str_field("file", run.trace));
+  }
+  ret recorder().went_wrong() ? 1 : 0;
+}

@@ -1,0 +1,2949 @@
+// The `ww valley` scene: a small town and a ranch in a valley at golden
+// hour, walked by people whose hair swings as they go. Needs
+// `scripts/fetch-assets.sh` run first.
+
+use valley_flight;
+use deps.whirlwind.movie.recorder;
+use deps.whirlwind.render.gfx;
+use deps.whirlwind.render.gfx_host;
+use deps.whirlwind.core.app;
+use deps.whirlwind.core.profiler;
+use deps.whirlwind.core.color;
+use deps.whirlwind.core.types;
+use deps.whirlwind.ui.hud;
+use deps.whirlwind.math.vmath;
+use deps.whirlwind.geometry.mesh;
+use deps.whirlwind.text.lettering;
+use ....lorenz;
+use deps.whirlwind.text.ttf;
+use deps.whirlwind.assets.model;
+use deps.whirlwind.assets.gltf;
+use deps.whirlwind.core.files;
+use deps.whirlwind.world.scene;
+use deps.whirlwind.life.walkers;
+use deps.whirlwind.life.acting;
+use deps.whirlwind.audio.singers;
+use deps.whirlwind.life.clearance;
+use deps.whirlwind.city.drivers;
+use deps.whirlwind.world.river;
+use deps.whirlwind.city.traffic;
+use deps.whirlwind.audio.audio;
+use deps.whirlwind.audio.wav;
+use deps.whirlwind.audio.soundscape;
+use deps.whirlwind.audio.rainfall;
+use deps.whirlwind.life.birds;
+use deps.whirlwind.core.jobs;
+use deps.whirlwind.life.shoal;
+use deps.whirlwind.animation.motion;
+use deps.whirlwind.animation.retarget;
+use deps.whirlwind.animation.animation;
+use deps.whirlwind.render.camera3d;
+use deps.whirlwind.platform.keys;
+use deps.whirlwind.platform.input;
+use deps.whirlwind.render.scene3d;
+use deps.whirlwind.render.scene3d_host;
+use deps.whirlwind.render.atmosphere;
+use std.io;
+use std.fs;
+use std.range;
+use std.path;
+use std.toml;
+use std.vec;
+use std.math;
+use std.result;
+use std.string;
+use std.sys;
+use std.c.mem;
+
+// The haze over the valley: the share of light it stops each metre at the
+// river's height, and how fast it thins going up, per metre.
+pub const f32 HAZE = 0.0006;
+const f32 HAZE_FALLOFF = 0.012;
+// The hour the sun is over the far end of the river, and its bearing
+// there, radians round from +x toward +z.
+const f32 SETS_AT = 18.4;
+const f32 SETS_TOWARD = 1.35;
+
+// One of several places a single run is seen from in turn: `eye` looking at
+// `at` when `framed`, else the trailer `moment` seconds in.
+pub compound ValleyStop {
+  flag framed;
+  Vec3 eye;
+  Vec3 at;
+  f32 hour;
+  f32 moment;
+}
+
+// How the scene runs: for `frames` frames, or until the window closes
+// when 0; `shot` saves the last frame; `uncapped` turns vsync off;
+// `profile` prints each render pass's time on the GPU; the sun where it
+// stands at `hour` on midsummer's day; and, when `framed`, the camera at
+// `eye` looking at `at` rather than flying the valley.
+pub compound ValleyOptions {
+  num frames;
+  str shot;
+  flag uncapped;
+  flag profile;
+  f32 hour;
+  flag framed;
+  Vec3 eye;
+  Vec3 at;
+  // The walker the camera keeps beside, or -1.
+  num follow;
+  // How much of the sky is cloud, 0 to 1.
+  f32 clouds;
+  // How hard it rains, 0 to 1, and how wet it's left everything.
+  f32 rain;
+  f32 wet;
+  // How thick the haze is at the river, the share of light it stops each
+  // metre.
+  f32 haze;
+  // Seconds into the trailer to start.
+  f32 moment;
+  // Which of the trailer's scores plays, by what's after `score_` in its
+  // file's name; the band's when "".
+  str score;
+  // The season where the camera's held or flown by hand.
+  Season season;
+  // The places to see it from, each for `frames` frames, the last of them
+  // saved beside `shot` under the stop's number; none for one run as the
+  // rest says.
+  Vec<ValleyStop> stops;
+}
+
+// The season called `name`, at its height; summer for any other.
+pub fun season_named(str name) Season {
+  Season s = season_summer();
+  if equals(name, "autumn") {
+    s.snow_line = 1000;
+    s.turned = 1;
+    s.bare = 0.25;
+    s.litter = 0.8;
+    s.shedding = 0.8;
+  } elif equals(name, "winter") {
+    s.snow_line = 0 - 700;
+    s.bare = 1;
+    s.snowing = 0.9;
+  } elif equals(name, "spring") {
+    s.snow_line = 520;
+    s.bloom = 1;
+    s.petals = 0.8;
+  }
+  ret s;
+}
+
+// The stops `moments`, or `eyes` and `ats` with `hours`, give: each a list
+// parted by semicolons, moments by commas, the last hour standing for any
+// missing.
+pub fun valley_stops(str moments, str eyes, str ats, str hours) Vec<ValleyStop> {
+  Vec<ValleyStop> stops;
+  stops.init(4);
+  Vec<str> hour = split(hours, ';');
+  defer hour.free();
+  if len(eyes) > 0 {
+    Vec<str> eye = split(eyes, ';');
+    defer eye.free();
+    Vec<str> at = split(ats, ';');
+    defer at.free();
+    num i = 0;
+    for i < min(eye.len(), at.len()) {
+      stops.push(
+        ValleyStop{
+          framed = true,
+          eye = parse_vec3(eye.get(i)),
+          at = parse_vec3(at.get(i)),
+          hour = parse_dec(hour.get(min(i, hour.len() - 1))) as f32,
+          moment = 0
+        }
+      );
+      i += 1;
+    }
+    ret stops;
+  }
+  Vec<str> moment = split(moments, ',');
+  defer moment.free();
+  for m : moment {
+    stops.push(
+      ValleyStop{
+        framed = false,
+        eye = vec3(0, 1.6, 4),
+        at = vec3(0, 1.2, 0),
+        hour = parse_dec(hour.get(0)) as f32,
+        moment = parse_dec(m) as f32
+      }
+    );
+  }
+  ret stops;
+}
+
+pub fun valley_options() ValleyOptions {
+  Vec<ValleyStop> none;
+  none.init(0);
+  ret ValleyOptions{
+    stops = none,
+    frames = 0,
+    shot = "",
+    uncapped = false,
+    profile = false,
+    hour = 19.5,
+    framed = false,
+    eye = vec3(0, 1.6, 4),
+    at = vec3(0, 1.2, 0),
+    follow = -1,
+    clouds = 0.25,
+    rain = 0,
+    haze = HAZE,
+    wet = 0,
+    moment = 0,
+    score = "",
+    season = season_summer()
+  };
+}
+
+// What `run_valley` reports back: frames drawn, or `NO_WINDOW` and why.
+pub compound ValleyStats {
+  num frames;
+  f64 seconds;
+  str error;
+}
+
+const str VALLEY_DIR = "assets/models/valley/";
+// The recordings scripts/blender/sounds.py makes.
+const str SOUNDS_DIR = "assets/sounds/valley/";
+// How loud the trailer's music plays, over what's heard in the valley.
+const f32 SCORE_LOUD = 0.66;
+// How far under water it's heard from when the camera is, 1 being as far
+// as everything else.
+const f32 SCORE_SINKS = 0.5;
+// How loud the wind roars past the camera at its fastest.
+const f32 WIND_LOUD = 0.7;
+// Seconds the lens takes to dry out of the water, how much rain leaves on
+// it, and the seconds the music's hushed for as the camera goes under.
+const f32 DRIES_IN = 4.5;
+const f32 RAIN_ON_LENS = 0.24;
+const f32 HUSHED_FOR = 3;
+// The sun's light once a storm's clouds are before it.
+const Vec3 STORM_LIGHT = vec3(0.62, 0.75, 0.92);
+// Which way it comes down from them.
+const Vec3 CLOUDS_SHINE = vec3(0.35, -0.85, 0.4);
+// How bright lightning is over the sun's own light.
+const f32 LIGHTNING = 4;
+// The car that drives the street, its body and one wheel, and where its
+// wheels sit and how big they are.
+const str[3] CAR_BODIES = [
+  "fun-out/khronos/CarConcept/car_body_carmine.gltf",
+  "fun-out/khronos/CarConcept/car_body_pearl.gltf",
+  "fun-out/khronos/CarConcept/car_body_graphite.gltf",
+];
+const str CAR_WHEEL = "fun-out/khronos/CarConcept/car_wheel.gltf";
+const str CARS_DIR = "assets/models/valley/cars/";
+// How many cars drive the town's streets and the road out over the bridge.
+const num CARS_ON_ROAD = 22;
+
+// A kind of car on the road: its body, its wheel and where the four go,
+// and the wheels' radius.
+compound CarKind {
+  str model;
+  str wheel;
+  Vec3[4] corners;
+  f32 radius;
+}
+
+// The cars the valley drives: those scripts/blender/cars.py made, listed
+// in `text`, then the scanned concept car in its paints.
+fun car_kinds(str text) Vec<CarKind> {
+  Vec<CarKind> kinds;
+  kinds.init(16);
+  if len(text) > 0 {
+    TomlDoc doc = parse_document(text);
+    defer doc.free();
+    Vec<TomlTable> tables = doc.array("car");
+    defer tables.free();
+    for t : tables {
+      CarKind k = CarKind{
+        model = format("{str}{str}", CARS_DIR, t.get_str("model")),
+        wheel = format("{str}car_wheel.glb", CARS_DIR),
+        radius = 0.335
+      };
+      let radius = t.get("radius");
+      if radius.is_some() {
+        k.radius = radius.unwrap().as_num().unwrap_or(0.335) as f32;
+      }
+      let corners = t.get("corners");
+      num n = 0;
+      if corners.is_some() {
+        let points = corners.unwrap().as_array();
+        if points.is_some() {
+          for p : points.unwrap() {
+            if n < 4 && vec3_of(p, &k.corners[n]) {
+              n += 1;
+            }
+          }
+        }
+      }
+      if n == 4 {
+        kinds.push(k);
+      }
+    }
+  }
+  for body : CAR_BODIES {
+    kinds.push(
+      CarKind{
+        model = body,
+        wheel = CAR_WHEEL,
+        corners = [vec3(0.975, 0.384, 1.486), vec3(-0.977, 0.384, 1.484), vec3(
+          0.983,
+          0.384,
+          -1.314
+          ), vec3(
+            -0.982,
+            0.384,
+            -1.314
+        )],
+        radius = 0.384
+      }
+    );
+  }
+  ret kinds;
+}
+// What people have when it rains, as scripts/blender/rainwear.py makes it:
+// umbrellas, so many of them, and for some of the people a raincoat.
+const str RAIN_DIR = "assets/models/valley/rain/";
+const num UMBRELLAS = 8;
+// How hard it rains before they're put up, a shower being 1.
+const f32 PUTS_UP = 0.02;
+const str PEOPLE_DIR = "assets/models/valley/people/";
+
+// What the valley's ground is made of, each drawn where it was built.
+const str[6] GROUNDS = ["land", "mountains", "town", "quay", "bridge", "track"];
+// The most rows the world is rendered at; a taller frame is upsampled.
+const f32 MOST_ROWS = 1080;
+// How far the scene's sound is turned up: as loud as films are mixed.
+const f32 LOUDNESS = 2.4;
+// Seconds the valley's sound takes to come up once there's a picture.
+const f32 HEARD_IN = 1.2;
+// Past these distances a tree is drawn with its lighter models.
+const num TREE_MODELS = 4;
+const f32[TREE_MODELS - 1] TREE_LIGHTER = [30, 90, 420];
+// What share of those distances one dissolves into the next over.
+const f32 TREE_DISSOLVES = 0.25;
+// How far trees and what grows low lean before the wind, metres a metre
+// up, and how hard it blows, metres a second, in fair weather and in the
+// storm.
+const f32 TREE_GIVES = 0.0045;
+const f32 PLANT_GIVES = 0.16;
+const f32 WIND_FAIR = 3.5;
+const f32 WIND_STORM = 11;
+
+// A point written "x,y,z", missing parts 0.
+pub fun parse_vec3(str text) Vec3 {
+  Vec<str> parts = split(text, ',');
+  defer parts.free();
+  f32[3] v = [0, 0, 0];
+  num i = 0;
+  for i < 3 && i < parts.len() {
+    v[i] = parse_dec(parts.get(i)) as f32;
+    i += 1;
+  }
+  ret vec3(v[0], v[1], v[2]);
+}
+
+// A line people walk, as scripts/blender/town.py lays it along the
+// pavements: its points, round and back to the first, how long it is, and
+// which of them a road's crossed from.
+compound WalkLine {
+  Vec<Vec3> points;
+  Vec<num> crosses;
+  f32 length;
+}
+
+// The points listed under `key` of table `t` into `out`.
+fun points_of(TomlTable t, str key, Vec<Vec3>* out) {
+  let listed = t.get(key);
+  if listed.is_none() {
+    ret;
+  }
+  let points = listed.unwrap().as_array();
+  if points.is_some() {
+    for p : points.unwrap() {
+      Vec3 at = vec3(0, 0, 0);
+      if vec3_of(p, &at) {
+        out.push(at);
+      }
+    }
+  }
+}
+
+fun walk_lines(TomlDoc* doc) Vec<WalkLine> {
+  Vec<TomlTable> tables = doc.array("walk");
+  defer tables.free();
+  Vec<WalkLine> lines;
+  lines.init(tables.len());
+  for t : tables {
+    WalkLine w = WalkLine{length = 0};
+    w.points.init(128);
+    w.crosses.init(2);
+    points_of(t, "points", &w.points);
+    let length = t.get("length");
+    if length.is_some() {
+      w.length = length.unwrap().as_num().unwrap_or(0) as f32;
+    }
+    let crosses = t.get("crosses");
+    if crosses.is_some() {
+      let listed = crosses.unwrap().as_array();
+      if listed.is_some() {
+        for c : listed.unwrap() {
+          w.crosses.push(c.as_num().unwrap_or(0) as num);
+        }
+      }
+    }
+    lines.push(w);
+  }
+  ret lines;
+}
+
+// Where something stands and which way it faces, as each `[[name]]` table
+// of the layout gives it: people standing, cars parked.
+compound Standing {
+  Vec3 at;
+  Vec3 facing;
+  // What someone there does, and which company they're of, or -1.
+  Doing doing;
+  num company;
+}
+
+// A boat's outline at the water: where its stern and its bow are along it,
+// and half its width at even steps between them.
+compound Hull {
+  f32 stern;
+  f32 bow;
+  f32[HULL_WIDTHS] widths;
+}
+
+fun hull_of(TomlTable t) Hull {
+  Hull h = Hull{stern = -2, bow = 2};
+  let stern = t.get("stern");
+  if stern.is_some() {
+    h.stern = stern.unwrap().as_num().unwrap_or(-2) as f32;
+  }
+  let bow = t.get("bow");
+  if bow.is_some() {
+    h.bow = bow.unwrap().as_num().unwrap_or(2) as f32;
+  }
+  let widths = t.get("widths");
+  if widths.is_some() {
+    let listed = widths.unwrap().as_array();
+    if listed.is_some() {
+      num k = 0;
+      for w : listed.unwrap() {
+        if k < HULL_WIDTHS {
+          h.widths[k] = w.as_num().unwrap_or(0) as f32;
+        }
+        k += 1;
+      }
+    }
+  }
+  ret h;
+}
+
+fun standing_of(TomlDoc* doc, str name) Vec<Standing> {
+  Vec<TomlTable> tables = doc.array(name);
+  defer tables.free();
+  Vec<Standing> out;
+  out.init(tables.len());
+  for t : tables {
+    Standing s = Standing{
+      at = vec3(0, 0, 0),
+      facing = vec3(0, 0, 1),
+      doing = doing_of(t.get_str("does")),
+      company = -1
+    };
+    let company = t.get("company");
+    if company.is_some() {
+      s.company = company.unwrap().as_num().unwrap_or(-1) as num;
+    }
+    let at = t.get("at");
+    let facing = t.get("facing");
+    if at.is_some() && facing.is_some() && vec3_of(at.unwrap(), &s.at) &&
+      vec3_of(facing.unwrap(), &s.facing) {
+      out.push(s);
+    }
+  }
+  ret out;
+}
+
+// The lanes cars drive, each along its street's curve.
+fun lanes_of(TomlDoc* doc) Vec<RoadLane> {
+  Vec<TomlTable> tables = doc.array("lane");
+  defer tables.free();
+  Vec<RoadLane> out;
+  out.init(tables.len());
+  Vec<Vec3> points;
+  points.init(64);
+  defer points.free();
+  for t : tables {
+    points.clear();
+    points_of(t, "points", &points);
+    let from = t.get("from");
+    let to = t.get("to");
+    if points.len() > 1 && from.is_some() && to.is_some() {
+      out.push(
+        road_lane(
+          from.unwrap().as_num().unwrap_or(0) as num,
+          to.unwrap().as_num().unwrap_or(0) as num,
+          &points
+        )
+      );
+    }
+  }
+  ret out;
+}
+
+// How high the river's water stands.
+const f32 RIVER_LEVEL = -4.2;
+// Seconds from one stroke of the hour to the next.
+const f32 STROKES_APART = 3.2;
+
+// Past this many metres from the camera what someone holds isn't drawn.
+const f32 HELD_WITHIN = 50;
+
+// A mesh turned about y from `outline`, a radius and a height each step.
+fun turned(SceneRenderer* r, f32[8] outline) MeshId {
+  Vec<f32> steps;
+  steps.init(len(outline));
+  defer steps.free();
+  for f : outline {
+    steps.push(f);
+  }
+  MeshData m = mesh_turned(&steps, 24);
+  defer m.free();
+  ret r.upload_mesh(&m).unwrap();
+}
+
+// How many people walk the town, at most.
+const num WALKERS = 44;
+
+// A lamp's light, as the layout gives it.
+compound Lamp {
+  Vec3 at;
+  Vec3 color;
+  f32 range;
+}
+
+// The lamps in layout `text`: each `[[light]]` table's place, colour and
+// reach.
+fun lamps(str text) Vec<Lamp> {
+  TomlDoc doc = parse_document(text);
+  defer doc.free();
+  Vec<TomlTable> tables = doc.array("light");
+  defer tables.free();
+  Vec<Lamp> out;
+  out.init(tables.len());
+  for t : tables {
+    Lamp l = Lamp{at = vec3(0, 0, 0), color = vec3(1, 1, 1), range = 10};
+    let at = t.get("at");
+    let color = t.get("color");
+    let range = t.get("range");
+    if at.is_some() && vec3_of(at.unwrap(), &l.at) {
+      if color.is_some() {
+        _ = vec3_of(color.unwrap(), &l.color);
+      }
+      if range.is_some() {
+        l.range = range.unwrap().as_num().unwrap_or(10) as f32;
+      }
+      out.push(l);
+    }
+  }
+  ret out;
+}
+
+// The river in layout `text`: its course's points, downstream, and its
+// width, 0 for none.
+fun river_course(str text, Vec<Vec3>* course) f32 {
+  TomlDoc doc = parse_document(text);
+  defer doc.free();
+  let river = doc.table("river");
+  if river.is_none() {
+    ret 0;
+  }
+  TomlTable t = river.unwrap();
+  let points = t.get("course");
+  if points.is_some() {
+    let items = points.unwrap().as_array();
+    if items.is_some() {
+      for p : items.unwrap() {
+        Vec3 at = vec3(0, 0, 0);
+        if vec3_of(p, &at) {
+          course.push(at);
+        }
+      }
+    }
+  }
+  let width = t.get("width");
+  ret width.is_some() ? width.unwrap().as_num().unwrap_or(0) as f32 : 0;
+}
+
+// Loads the glTF model at `path` beside the others in `models`, unless
+// it's there already; returns its place there, or -1 when it won't load.
+// Where car `i` of `t` is and which way it faces, pitched by `pitch` on
+// its springs; bodies face +z as built.
+fun car_place_of(Traffic* t, num i, f32 pitch) Mat4 {
+  Vec3 at = vec3_splat(0);
+  Vec3 facing = vec3_splat(0);
+  t.pose(t.cars.get_ptr(i), &at, &facing);
+  ret on_road(at, facing, pitch);
+}
+
+// Where a car at `at` heading along `facing` stands, tipped as the road
+// climbs or falls and by `pitch` on its springs.
+fun on_road(Vec3 at, Vec3 facing, f32 pitch) Mat4 {
+  Quat yaw = quat_axis_angle(vec3(0, 1, 0), atan2_f32(facing.x(), facing.z()));
+  f32 climb = asin_f32(clamp(facing.y(), -1, 1));
+  ret mat4_trs(at, yaw * quat_axis_angle(vec3(1, 0, 0), pitch - climb), vec3_splat(1));
+}
+
+// Something heard from a place of its own, as each `[[sound]]` of the
+// layout gives it: a recording's name, where it is, how near it's heard
+// at `volume`.
+compound Heard {
+  str name;
+  Vec3 at;
+  f32 near;
+  f32 volume;
+}
+
+fun heard_of(TomlDoc* doc) Vec<Heard> {
+  Vec<TomlTable> tables = doc.array("sound");
+  defer tables.free();
+  Vec<Heard> out;
+  out.init(tables.len());
+  for t : tables {
+    str name = t.get_str("name");
+    Heard h = Heard{name = substr(name, 0, len(name)), at = vec3(0, 0, 0), near = 4, volume = 1};
+    let at = t.get("at");
+    let near = t.get("near");
+    let volume = t.get("volume");
+    if at.is_some() && vec3_of(at.unwrap(), &h.at) && near.is_some() && volume.is_some() {
+      h.near = near.unwrap().as_num().unwrap_or(4) as f32;
+      h.volume = volume.unwrap().as_num().unwrap_or(1) as f32;
+      out.push(h);
+    }
+  }
+  ret out;
+}
+
+// Tells `rain` where in the valley it falls on what: the river all along
+// its `course`, the streets under their `lanes`, every tree of `layout`,
+// and the market's awnings.
+fun rained_on(
+  RainHeard* rain,
+  Scene* layout,
+  Vec<Vec3>* course,
+  Vec<RoadLane>* lanes,
+  Vec<Heard>* places
+) {
+  const f32 APART = 6;
+  for i : 1..course.len() {
+    Vec3 a = course.get(i - 1);
+    Vec3 b = course.get(i);
+    num steps = ((b - a).length() / APART) as num + 1;
+    for k : 0..steps {
+      Vec3 at = a.lerp(b, k as f32 / (steps as f32));
+      rain.falls_on(.Water, vec3(at.x(), RIVER_LEVEL, at.z()), QUAY - 2);
+    }
+  }
+  for lane : lanes {
+    // Its pavements too, either side.
+    for p : lane.points {
+      rain.falls_on(.Paving, p, 6);
+    }
+  }
+  for pr : layout.props {
+    if contains(pr.model, "trees/") {
+      rain.falls_on(.Leaves, pr.at + vec3(0, 4 * pr.scale, 0), 2.5 * pr.scale);
+    }
+  }
+  for h : places {
+    if equals(h.name, "market") {
+      rain.falls_on(.Canvas, h.at + vec3(0, 1, 0), 9);
+    }
+  }
+}
+
+// The recordings `name`_0, `name`_1 and on, as many as were made.
+fun recordings(Audio* au, str name) Vec<Sound> {
+  Vec<Sound> out;
+  out.init(8);
+  Sound s;
+  for recording(au, format("{str}_{num}", name, out.len()), &s) {
+    out.push(s);
+  }
+  ret out;
+}
+
+// Loads the recording `name` scripts/blender/sounds.py made into `au`, as
+// `out`; false where it hasn't been made, or doesn't read.
+fun recording(Audio* au, str name, Sound* out) flag {
+  str path = shipped_file(format("{str}{str}.wav", SOUNDS_DIR, name));
+  if !exists(path) {
+    ret false;
+  }
+  let read = wav_read(path);
+  if read.is_err() {
+    ret false;
+  }
+  Wav wav = read.unwrap();
+  *out = au.load_samples(wav.samples.data, wav.samples.len(), wav.rate);
+  wav.free();
+  ret true;
+}
+
+// The trailer's music, the score called `name`, both its channels, held
+// ready in `au` and unheard; -1 where there's none.
+fun held_score(Audio* au, str name) num {
+  str path = shipped_file(
+    format("{str}score{str}{str}.wav", SOUNDS_DIR, equals(name, "") ? "" : "_", name)
+  );
+  if !exists(path) {
+    ret -1;
+  }
+  let read = wav_read(path, true);
+  if read.is_err() {
+    ret -1;
+  }
+  Wav wav = read.unwrap();
+  defer wav.free();
+  num v = au.hold(
+    au.load_stereo(wav.samples.data, wav.samples.len() / 2, wav.rate),
+    0,
+    0,
+    0,
+    0,
+    0
+  );
+  au.keep_clear(v);
+  ret v;
+}
+
+// The recording `name` loaded into `au`, or, where there's none, the sound
+// `made` builds in code instead. Frees `made`.
+fun recorded_or(Audio* au, str name, closure() Vec<i16> made) Sound {
+  defer made.free();
+  Sound s;
+  if recording(au, name, &s) {
+    ret s;
+  }
+  Vec<i16> samples = made();
+  s = au.load_samples(samples.data, samples.len(), TONE_RATE);
+  samples.free();
+  ret s;
+}
+
+fun load_once(Vec<Model>* models, Vec<str>* paths, str path, flag still) num {
+  num i = 0;
+  for i < paths.len() {
+    if equals(paths.get(i), path) {
+      ret i;
+    }
+    i += 1;
+  }
+  // The parts a kit keeps, after a `#`, go to the loader; the file is the rest.
+  num hash = index_of_char(path, '#');
+  str file = shipped_file(hash < 0 ? path : substr(path, 0, hash));
+  str parts = hash < 0 ? "" : substr(path, hash, len(path) - hash);
+  str named = format("{str}{str}", file, parts);
+  if ends_with(path, ".wwm") {
+    let cooked = model_load(file);
+    if cooked.is_err() {
+      ret -1;
+    }
+    // What a cooked model kept plain, a pine's needles clump by clump, is
+    // drawn a material at a time: thousands of clumps each too small to be
+    // worth drawing would otherwise all be left out.
+    Model m = cooked.unwrap();
+    _ = m.merge_parts();
+    models.push(m);
+  } else {
+    // A large model that never moves is cut into virtual parts once and
+    // kept cooked beside the build, read from there while it's newer than
+    // what it came from.
+    str cooked = format("fun-out/cooked/{str}.wwm", path);
+    let made = modified_time(file);
+    let kept = modified_time(cooked);
+    if made.is_ok() && kept.is_ok() && kept.unwrap() >= made.unwrap() && model_current(cooked) {
+      let ready = model_load(cooked);
+      if ready.is_ok() {
+        models.push(ready.unwrap());
+        paths.push(path);
+        free(cooked);
+        ret models.len() - 1;
+      }
+    }
+    let loaded = gltf_load(named);
+    if loaded.is_err() {
+      free(cooked);
+      ret -1;
+    }
+    Model m = loaded.unwrap();
+    // Scanned plants are cut out by alpha where their leaves are.
+    for plant : UNDERGROWTH {
+      if contains(path, plant) {
+        for i : 0..m.materials.len() {
+          ModelMaterial* mat = m.materials.get_ptr(i);
+          if mat.alpha_cutoff > 0 && mat.look == .Plain {
+            mat.look = .Leaf;
+          }
+        }
+      }
+    }
+    // What keeps still is cut into virtual parts, people get lighter
+    // versions for further off, and the rest is drawn a material at a
+    // time, not a piece at a time.
+    if !(still ? m.virtualize() : m.lighten()) {
+      _ = m.merge_parts();
+    } else {
+      str folder = dirname(cooked);
+      _ = make_dir_all(folder);
+      free(folder);
+      _ = m.save(cooked);
+    }
+    free(cooked);
+    models.push(m);
+  }
+  paths.push(path);
+  ret models.len() - 1;
+}
+
+// Draws `s` centred on `x`, its letters `apart` of their size further from
+// each other than they'd be, as titles are set.
+fun spread_text(Gfx gfx, str s, f32 x, f32 y, f32 size, f32 apart, Color color) {
+  f32 gap = size * apart;
+  f32 wide = 0 - gap;
+  num i = 0;
+  for i < len(s) {
+    str letter = substr(s, i, 1);
+    wide += gfx.text_width(letter, size) + gap;
+    free(letter);
+    i += 1;
+  }
+  f32 at = x - wide / 2;
+  i = 0;
+  for i < len(s) {
+    str letter = substr(s, i, 1);
+    gfx.text(letter, at, y, size, color);
+    at += gfx.text_width(letter, size) + gap;
+    free(letter);
+    i += 1;
+  }
+}
+
+// The trailer's title, standing in the meadow below the town: where the
+// middle of its foot is, how big its letters are and how far apart, in
+// metres and in letters, and how bright they are.
+const str TITLE = "WHIRLWIND";
+const Vec3 TITLE_AT = vec3(38, 3.9, -179);
+const f32 TITLE_SIZE = 11.5;
+const f32 TITLE_APART = 0.35;
+const Vec3 TITLE_LIGHT = vec3(0.5, 0.455, 0.39);
+
+// A letter standing in the valley.
+compound StandingLetter {
+  MeshId form;
+  Mat4 at;
+}
+
+// `s` in the engine's font as letters `size` metres to an em, `apart` of
+// that further from each other than they'd be, as titles are set, standing
+// with the middle of their foot at `middle` and facing -z.
+fun stand_text(SceneRenderer* r, str s, Vec3 middle, f32 size, f32 apart) Vec<StandingLetter> {
+  Vec<StandingLetter> out;
+  out.init(len(s));
+  let lettering = ttf_load(shipped_file("assets/fonts/whirlwind/Whirlwind-Regular.ttf"));
+  if lettering.is_err() {
+    ret out;
+  }
+  TtfFont font = lettering.unwrap();
+  defer font.free();
+  f32 em = size / (font.units_per_em as f32);
+  f32 wide = size * apart * ((len(s) - 1) as f32);
+  for i : 0..len(s) {
+    wide += (font.advance(font.glyph_index(s[i] as num)) as f32) * em;
+  }
+  f32 along = 0 - wide / 2;
+  for i : 0..len(s) {
+    num code = s[i] as num;
+    MeshData form = mesh_letter(&font, code);
+    if form.vertex_count() > 0 {
+      out.push(
+        StandingLetter{
+          form = r.upload_mesh(&form).unwrap(),
+          at = mat4_trs(
+            middle + vec3(0 - along, 0, 0),
+            quat_axis_angle(vec3(0, 1, 0), PI as f32),
+            vec3_splat(size)
+          )
+        }
+      );
+    }
+    form.free();
+    along += (font.advance(font.glyph_index(code)) as f32) * em + size * apart;
+  }
+  ret out;
+}
+
+// The engine's emblem over the title, a butterfly drawn as one line: where
+// its foot is and how tall it stands, in metres, how thick its line is at
+// its nearest, in shares of that, and how bright.
+const Vec3 EMBLEM_AT = vec3(35.9, 15.2, -179);
+const f32 EMBLEM_TALL = 26;
+const f32 EMBLEM_THICK = 0.0112;
+// How far it's turned from facing -z, to face where the camera comes to rest.
+const f32 EMBLEM_TURNED = 0.123;
+// How much of its depth it keeps.
+const f32 EMBLEM_DEPTH = 0.15;
+const Vec3 EMBLEM_NEAR = vec3(0.68, 0.225, 0.02);
+const Vec3 EMBLEM_FAR = vec3(0.36, 0.062, 0.004);
+// Points of the line drawn as one, and when it starts being drawn and is
+// whole.
+const num EMBLEM_PIECE = 24;
+const f32 EMBLEM_STARTS = 117.4;
+const f32 EMBLEM_WHOLE = 123.4;
+// How long a beat of its wings is, how far they fold, in radians, and how
+// many times harder the wind it stirs blows, dying away over how long.
+const f32 BEAT_LONG = 1.5;
+const f32 BEAT_FOLDS = 0.95;
+const f32 BEAT_STIRS = 3.2;
+const f32 STIRRED_FOR = 2.6;
+
+// A stretch of the emblem's line, on its right wing or its left.
+compound EmblemPiece {
+  MeshId form;
+  Vec3 light;
+  flag right;
+}
+
+fun emblem_pieces(SceneRenderer* r) Vec<EmblemPiece> {
+  Vec<Vec3> line = butterfly();
+  defer line.free();
+  Vec<EmblemPiece> out;
+  out.init(line.len() / EMBLEM_PIECE + 1);
+  num from = 0;
+  for from < line.len() - 1 {
+    MeshData form = ribbon(&line, from, from + EMBLEM_PIECE, EMBLEM_THICK);
+    // The line's wings lie one before the other: nearly level here, so they
+    // beat alike.
+    for v : 0..form.vertex_count() {
+      form.vertices.set(
+        v * MESH_FLOATS + 2,
+        form.vertices.get(v * MESH_FLOATS + 2) * EMBLEM_DEPTH
+      );
+    }
+    Vec3 middle = line.get(min(from + EMBLEM_PIECE / 2, line.len() - 1));
+    out.push(
+      EmblemPiece{
+        form = r.upload_mesh(&form).unwrap(),
+        light = EMBLEM_FAR + (EMBLEM_NEAR - EMBLEM_FAR).scale(nearness(middle)),
+        right = middle.x() > 0
+      }
+    );
+    form.free();
+    from += EMBLEM_PIECE;
+  }
+  ret out;
+}
+
+// One beat `t` seconds in: 0 before and after it, 1 with the wings as far
+// folded as they go, quicker down than up.
+fun beat(f32 t) f32 {
+  f32 u = clamp(t / BEAT_LONG, 0, 1);
+  f32 s = sin_f32(pow_f32(u, 0.7) * PI as f32);
+  ret s * s;
+}
+
+// How far the emblem's wings are folded `into` seconds into the trailer:
+// they beat once as the band stops, and stir a little after.
+fun wings_folded(f32 into) f32 {
+  f32 since = into - STILL_AT + BEAT_LONG * 0.5;
+  ret BEAT_FOLDS * (beat(since) + 0.3 * beat(since - BEAT_LONG * 1.15));
+}
+
+// How hard the wind the beat stirred blows, from 1 at its height to 0.
+fun stirred(f32 into) f32 {
+  f32 since = into - STILL_AT;
+  if since <= 0 {
+    ret 0;
+  }
+  ret smooth_step(min(since / 0.5, 1)) * exp_f32(0 - max(since - 0.5, 0) / STIRRED_FOR);
+}
+
+test "the emblem's wings beat as the band stops, and the wind rises after" {
+  assert wings_folded(STILL_AT - 2) == 0 && stirred(STILL_AT) == 0, "expected all still before";
+  assert wings_folded(STILL_AT - 0.1) > BEAT_FOLDS * 0.7, "expected the wings folded as it stops";
+  assert stirred(STILL_AT + 0.5) > 0.95 && stirred(FLIGHT_LONG) < 0.1, "expected a gust that dies away";
+}
+
+// The trailer's camera as it's heard and seen through.
+compound Aloft {
+  // How fast it's flying, metres a second, for the wind it hears.
+  f32 speed;
+  // How much water's on its lens, 0 to 1.
+  f32 wet;
+  // How hushed the music still is after it went into the river, 1 to 0.
+  f32 hush;
+  // Whether it's in the river, and how high it was over it last.
+  flag sank;
+  f32 was_over;
+  // Whether its light has settled at the start of a recording.
+  flag settled;
+}
+
+// Whether a camera `over` metres over the river, `was_over` it a moment
+// before, is in it, or as good as, `sank` whether it was: it goes in as it
+// nears the water falling, and is out only once it's risen from it.
+fun crosses(flag sank, f32 over, f32 was_over) flag {
+  if sank {
+    ret over < 0.05 || over <= was_over;
+  }
+  ret over < 0.6 && over < was_over;
+}
+
+test "a camera goes into the river once and comes out of it once" {
+  flag sank = false;
+  f32 was = 3;
+  num changes = 0;
+  num i = 0;
+  for i < 400 {
+    // Down from 3 m over to 1 under and up again, held still now and then.
+    f32 over = abs(((i / 2) - 100) as f32) * 0.04 - 1;
+    flag now = crosses(sank, over, was);
+    changes += now != sank ? 1 : 0;
+    sank = now;
+    was = over;
+    i += 1;
+  }
+  assert changes == 2 && !sank, "expected one splash going in and one coming out";
+}
+
+// Frames drawn before the first that's recorded, their light settling.
+const num SETTLES = 48;
+// The line under the title.
+const str LINE = "AN ENGINE WRITTEN IN FUN";
+// How deep in winter season `s` is, 0 to 1: all of it with snow lying down
+// to the valley's floor and well under.
+fun winter_in(Season* s) f32 {
+  ret clamp((0 - s.snow_line) / 200, 0, 1);
+}
+
+// How long the shutter's open for each picture of the trailer, seconds.
+const f32 SHUTTER = 1.0 / 120;
+
+// The trailer's grade: shadows a little cool, light a little gold.
+const f32 GRADE_CONTRAST = 1.12;
+const f32 GRADE_SATURATION = 1.1;
+
+// The trailer's grade, its light gold, or `cool`, from 0 to 1, as under
+// rain.
+fun graded(f32 cool) Grade {
+  Vec3 gold = vec3(1.07, 1.0, 0.9);
+  Vec3 grey = vec3(0.86, 0.98, 1.12);
+  ret Grade{
+    shadows = vec3(0.93, 0.99, 1.08),
+    highlights = gold + (grey - gold).scale(cool),
+    contrast = GRADE_CONTRAST,
+    saturation = GRADE_SATURATION - 0.2 * cool
+  };
+}
+
+// From 0 to 1 as `t` goes, starting and ending slowly.
+fun smooth_step(f32 t) f32 {
+  ret t * t * (3 - 2 * t);
+}
+
+// The land's height on a grid, read from its mesh, which lays its
+// vertices on one: `step` metres apart from (`x0`, `z0`), `nx` by `nz`.
+compound Heights {
+  Vec<f32> at;
+  f32 x0;
+  f32 z0;
+  f32 step;
+  num nx;
+  num nz;
+}
+
+// The heights of the land model `land`, its vertices on a grid `step`
+// apart from (`x0`, `z0`), `nx` by `nz` points.
+fun heights_of(Model* land, f32 x0, f32 z0, f32 step, num nx, num nz) Heights {
+  Heights h = Heights{x0 = x0, z0 = z0, step = step, nx = nx, nz = nz};
+  h.at.init(nx * nz);
+  num i = 0;
+  for i < nx * nz {
+    h.at.push(-1000);
+    i += 1;
+  }
+  // Its meshes as they are, and those cut into virtual parts put together
+  // again.
+  Vec<MeshData> whole;
+  whole.init(land.virtuals.len());
+  for part : land.virtuals {
+    MeshData full = mesh_new();
+    if part.pages.full_detail(&full) {
+      whole.push(full);
+    } else {
+      full.free();
+    }
+  }
+  defer {
+    for m : whole {
+      m.free();
+    }
+    whole.free();
+  }
+  num pieces = land.meshes.len() + whole.len();
+  num m = 0;
+  for m < pieces {
+    MeshData* mesh = m < land.meshes.len()
+    ? land.meshes.get_ptr(m)
+    : whole.get_ptr(m - land.meshes.len());
+    num v = 0;
+    for v + 2 < mesh.vertices.len() {
+      f32 x = mesh.vertices.get(v);
+      f32 y = mesh.vertices.get(v + 1);
+      f32 z = mesh.vertices.get(v + 2);
+      num gx = round_f32((x - x0) / step) as num;
+      num gz = round_f32((z - z0) / step) as num;
+      // Only its grid's own points: others, where a border between two
+      // grounds crosses the grid, lie between them.
+      flag on_grid = abs(x - x0 - gx as f32* step) < 0.01 &&
+        abs(z - z0 - gz as f32* step) < 0.01;
+      if on_grid && gx >= 0 && gx < nx && gz >= 0 && gz < nz {
+        h.at.set(gz * nx + gx, max(h.at.get(gz * nx + gx), y));
+      }
+      v += MESH_FLOATS;
+    }
+    m += 1;
+  }
+  ret h;
+}
+
+impl Heights {
+  // The land's height at (`x`, `z`), between its grid's points; 0 off it.
+  sample(f32 x, f32 z) f32 {
+    f32 fx = (x - self.x0) / self.step;
+    f32 fz = (z - self.z0) / self.step;
+    num gx = floor_f32(fx) as num;
+    num gz = floor_f32(fz) as num;
+    if gx < 0 || gz < 0 || gx + 1 >= self.nx || gz + 1 >= self.nz {
+      ret 0;
+    }
+    f32 tx = fx - (gx as f32);
+    f32 tz = fz - (gz as f32);
+    f32 a = self.at.get(gz * self.nx + gx);
+    f32 b = self.at.get(gz * self.nx + gx + 1);
+    f32 c = self.at.get((gz + 1) * self.nx + gx);
+    f32 d = self.at.get((gz + 1) * self.nx + gx + 1);
+    ret (a * (1 - tx) + b * tx) * (1 - tz) + (c * (1 - tx) + d * tx) * tz;
+  }
+}
+
+// How far the town's quay stands from the river's middle, and how far up
+// and down the river it runs, as scripts/blender/terrain.py has them.
+const f32 QUAY = 17;
+const f32 QUAY_REACH = 96;
+// The bridge's piers across the river, and how far they reach either side
+// of the road, their pointed noses past that.
+const f32[4] PIERS = [100, 102.5, 113.5, 116];
+const f32 PIER_REACH = 5;
+const f32 PIER_NOSE = 2.2;
+
+// Whether `p` lies in the bridge's stone where it stands in the water.
+fun in_a_pier(Vec3 p) flag {
+  f32 out = abs(p.z()) - PIER_REACH;
+  if out > PIER_NOSE {
+    ret false;
+  }
+  if out < 0 && (p.x() < 91 || p.x() > 125) {
+    ret true;
+  }
+  for i : [0, 2] {
+    f32 half = (PIERS[i + 1] - PIERS[i]) * 0.5;
+    f32 off = abs(p.x() - PIERS[i] - half);
+    if off < half * (1 - max(out, 0) / PIER_NOSE) {
+      ret true;
+    }
+  }
+  ret false;
+}
+
+// Where the river's middle is at `z`, along its `course`.
+fun river_middle_at(Vec<Vec3>* course, f32 z) f32 {
+  num i = 0;
+  for i + 1 < course.len() {
+    Vec3 a = course.get(i);
+    Vec3 b = course.get(i + 1);
+    if z >= a.z() && z <= b.z() {
+      ret a.x() + (b.x() - a.x()) * (z - a.z()) / max(b.z() - a.z(), 1e-3);
+    }
+    i += 1;
+  }
+  ret 0;
+}
+
+// Metres off the furthest mountains are still drawn, past the lake's far
+// end.
+const f32 SEEN_TO = 18000;
+// The lake the river comes to: its near shore along z and its far one, and
+// how far it reaches either side. It lies under all the land between, and
+// a hand under the river, which runs out over it.
+const f32 LAKE_FROM = 2450;
+const f32 LAKE_TO = 15000;
+const f32 LAKE_WIDE = 3600;
+const f32 LAKE_UNDER = 0.05;
+
+// Lays the lake's surface into the river's own, `m`. Across it a river's
+// texture coordinates run from 0 to 1: a lake's are 2 all over.
+fun add_lake(MeshData* m) {
+  Vec3 up = vec3(0, 1, 0);
+  f32 level = RIVER_LEVEL - LAKE_UNDER;
+  u32 a = m.vertex(vec3(0 - LAKE_WIDE, level, LAKE_FROM), up, 2, 0);
+  u32 b = m.vertex(vec3(LAKE_WIDE, level, LAKE_FROM), up, 2, 0);
+  u32 c = m.vertex(vec3(0 - LAKE_WIDE, level, LAKE_TO), up, 2, 0);
+  u32 d = m.vertex(vec3(LAKE_WIDE, level, LAKE_TO), up, 2, 0);
+  for v : [a, c, b, b, c, d] {
+    m.indices.push(v);
+  }
+}
+
+// How fast the river runs, metres a second.
+const f32 RIVER_SPEED = 2.3;
+// What grows low and thick, drawn only as near as this many times its size.
+const str[11] UNDERGROWTH = [
+  "long_grass",
+  "rushes",
+  "weed_",
+  "cobbles",
+  "grass_medium",
+  "fern_02",
+  "nettle_plant",
+  "shrub_0",
+  "pine_sapling",
+  "dry_branches",
+  "tree_stump"
+];
+const f32 UNDERGROWTH_REACH = 55;
+// And those of it no wind moves.
+const str[4] STANDS_STILL = ["cobbles", "tree_stump", "dry_branches", "weed_"];
+// The trout in it, how long the model is, and how fast the water runs near
+// the bed, where they keep.
+const str TROUT = "assets/models/valley/trout.glb";
+const f32 TROUT_LENGTH = 0.44;
+const f32 TROUT_CURRENT = 0.7;
+
+// The stretch of river by the town, from over the bridge to under the
+// forest, for its water to be simulated: the bed as the land has it, with
+// the quay's wall, the bridge's piers and each stone of `props` near it
+// standing in the water.
+fun town_river(
+  Heights* land,
+  Vec<Vec3>* course,
+  Scene* layout,
+  Vec<Model>* models,
+  Vec<num>* which,
+  num first_prop
+) RiverBed {
+  RiverBed bed = river_bed(68, -128, 320, 1024, 0.25, RIVER_LEVEL, RIVER_SPEED, 1.2);
+  let under = fun(Vec3 p) f32 {
+    // The land's points are 3 m apart, so next to the quay's wall it's
+    // read from clear of the slope between the wall's top and its foot.
+    f32 foot = river_middle_at(course, p.z()) - QUAY + 3.1;
+    f32 x = abs(p.z()) < QUAY_REACH + 3 ? max(p.x(), foot) : p.x();
+    ret max(land.sample(x, p.z()), -7);
+  };
+  bed.shape_by(under);
+  under.free();
+  let walled = fun(Vec3 p) flag {
+    ret in_a_pier(p) || (abs(p.z()) < QUAY_REACH && p.x() < river_middle_at(course, p.z()) - QUAY);
+  };
+  bed.stand_by(walled);
+  walled.free();
+  bed.run_along(course, 15);
+  for tip : [PIERS[0] + 1.25, PIERS[2] + 1.25] {
+    bed.sprays(tip, 0 - PIER_REACH - PIER_NOSE - 0.1, 0.7, 2.2);
+    bed.sprays(tip, 0 - PIER_REACH - PIER_NOSE * 0.5, 1.3, 1.1);
+    bed.sprays(tip, PIER_REACH + PIER_NOSE, 1.2, 0.35);
+  }
+  num i = 0;
+  for pr : layout.props {
+    if (contains(pr.model, "stones_") || contains(pr.model, "rock_moss")) && abs(pr.at.z()) < 126 &&
+      abs(pr.at.x() - river_middle_at(course, pr.at.z())) < 20 {
+      Vec3 lo = vec3_splat(0);
+      Vec3 hi = vec3_splat(0);
+      models.get_ptr(which.get(first_prop + i)).bounds(&lo, &hi);
+      f32 wide = (hi.x() - lo.x() + hi.z() - lo.z()) * 0.25 * pr.scale * 0.85;
+      f32 rise = pr.at.y() + hi.y() * pr.scale * 0.85 - RIVER_LEVEL;
+      bed.stone(pr.at, wide, rise);
+      if rise > -0.25 && land.sample(pr.at.x(), pr.at.z()) < RIVER_LEVEL - 0.25 {
+        bed.sprays(
+          pr.at.x(),
+          pr.at.z() - wide * 0.8,
+          max(wide * 0.5, 0.3),
+          0.9
+        );
+      }
+    }
+    i += 1;
+  }
+  ret bed;
+}
+
+// Puts trout where the river's bed lies deep enough to hold them: a dozen
+// or so in the pool above the bridge, fewer below it.
+fun stock(Shoal* shoal, RiverBed* bed, Vec<Vec3>* course) {
+  num i = 0;
+  for i < 90 && shoal.fish.len() < 26 {
+    // Spread out evenly however many are asked for.
+    f32 u = (i as f32) * 0.7549;
+    f32 v = (i as f32) * 0.5698;
+    u -= floor_f32(u);
+    v -= floor_f32(v);
+    f32 z = i % 3 == 2 ? 33 + v * 12 : -41 + v * 9;
+    f32 x = river_middle_at(course, z) - 2.5 + u * 6;
+    f32 ground = bed.height_at(x, z);
+    if ground < RIVER_LEVEL - 0.8 {
+      shoal.add(
+        vec3(x, ground + 0.25 + 0.45 * u * v + 0.1 * ((i % 4) as f32), z),
+        TROUT_LENGTH * (0.75 + 0.4 * v)
+      );
+    }
+    i += 1;
+  }
+}
+
+pub fun run_valley(ValleyOptions o) ValleyStats {
+  ValleyStats stats = ValleyStats{frames = 0, seconds = 0, error = ""};
+  str layout_path = shipped_file(format("{str}valley.toml", VALLEY_DIR));
+  str town_path = shipped_file(format("{str}town.toml", VALLEY_DIR));
+  if !exists(layout_path) {
+    stats.frames = NO_WINDOW;
+    stats.error = format("could not read {str}; run scripts/fetch-assets.sh", layout_path);
+    ret stats;
+  }
+  str text = read_to_string(layout_path);
+  defer free(text);
+  let parsed = scene_parse(text, layout_path);
+  if parsed.is_err() {
+    stats.frames = NO_WINDOW;
+    stats.error = parsed.unwrap_err();
+    ret stats;
+  }
+  Scene layout = parsed.unwrap();
+  defer layout.free();
+  Vec<Vec3> course;
+  course.init(160);
+  defer course.free();
+  f32 river_width = river_course(text, &course);
+  Vec<Lamp> lights;
+  lights.init(16);
+  defer lights.free();
+  // The town's street furniture and lamps, placed by the script that
+  // built it.
+  Vec<WalkLine> lines;
+  Vec<Standing> stands;
+  Vec<Standing> parked;
+  Vec<Standing> boats;
+  Vec<Hull> hulls;
+  Vec<Heard> heard_there;
+  heard_there.init(0);
+  Vec<RoadLane> lanes;
+  lines.init(0);
+  stands.init(0);
+  parked.init(0);
+  boats.init(0);
+  hulls.init(0);
+  defer hulls.free();
+  lanes.init(0);
+  Vec<str> boat_models;
+  boat_models.init(12);
+  defer boat_models.free();
+  // What stands in the way of anyone walking: stalls, trees, tables.
+  Clearance* clear = malloc(sizeof(Clearance));
+  *clear = clearance_new(0, 0, 1, 2, 2);
+  flag mapped = false;
+  Vec<Vec3> fixed;
+  fixed.init(64);
+  defer fixed.free();
+  if exists(town_path) {
+    str town_text = read_to_string(town_path);
+    TomlDoc doc = parse_document(town_text);
+    lines = walk_lines(&doc);
+    stands = standing_of(&doc, "stand");
+    parked = standing_of(&doc, "parked");
+    lanes = lanes_of(&doc);
+    heard_there = heard_of(&doc);
+    Vec<TomlTable> moored = doc.array("boat");
+    for t : moored {
+      Vec3 at = vec3(0, 0, 0);
+      let where = t.get("at");
+      if where.is_some() && vec3_of(where.unwrap(), &at) {
+        let turn = t.get("turn");
+        f32 yaw = turn.is_some() ? turn.unwrap().as_num().unwrap_or(0) as f32 : 0;
+        str model = t.get_str("model");
+        boat_models.push(substr(model, 0, len(model)));
+        hulls.push(hull_of(t));
+        boats.push(
+          Standing{
+            at = at,
+            facing = vec3(0, yaw * (PI as f32) / 180, 0),
+            doing = .Nothing,
+            company = -1
+          }
+        );
+      }
+    }
+    moored.free();
+    let room = doc.table("clear");
+    if room.is_some() {
+      TomlTable map = room.unwrap();
+      let corner = map.get("corner");
+      let cell = map.get("cell");
+      if corner.is_some() && cell.is_some() {
+        Vec<TomlValue> xz = corner.unwrap().as_array().unwrap();
+        let read = clearance_load(
+          shipped_file(format("assets/models/valley/{str}", map.get_str("map"))),
+          xz.get(0).as_num().unwrap_or(0) as f32,
+          xz.get(1).as_num().unwrap_or(0) as f32,
+          cell.unwrap().as_num().unwrap_or(1) as f32
+        );
+        if read.is_ok() {
+          *clear = read.unwrap();
+          mapped = true;
+        }
+      }
+    }
+    Vec<TomlTable> blocks = doc.array("block");
+    for t : blocks {
+      Vec3 at = vec3(0, 0, 0);
+      let where = t.get("at");
+      let radius = t.get("radius");
+      if where.is_some() && radius.is_some() && vec3_of(where.unwrap(), &at) {
+        fixed.push(vec3(at.x(), radius.unwrap().as_num().unwrap_or(0.5) as f32, at.z()));
+      }
+    }
+    blocks.free();
+    doc.free();
+    Vec<Lamp> town_lamps = lamps(town_text);
+    lights.push_many(town_lamps.data, town_lamps.len());
+    town_lamps.free();
+    let town = scene_parse(town_text, town_path);
+    free(town_text);
+    if town.is_err() {
+      stats.frames = NO_WINDOW;
+      stats.error = town.unwrap_err();
+      ret stats;
+    }
+    Scene furniture = town.unwrap();
+    for pr : furniture.props {
+      layout.props.push(pr);
+    }
+    furniture.props.init(0);
+    furniture.free();
+  }
+  defer lines.free();
+  defer stands.free();
+  defer parked.free();
+  defer boats.free();
+  // Every model, loaded once however often it's placed: the people
+  // first, in the cast's order, then the ground, then what's placed.
+  Vec<Model> models;
+  models.init(32);
+  defer models.free();
+  Vec<str> paths;
+  paths.init(32);
+  defer paths.free();
+  Vec<str> wanted;
+  wanted.init(32);
+  defer wanted.free();
+  // The people, as the script that made them lists them.
+  Vec<str> people;
+  people.init(24);
+  defer people.free();
+  str cast_path = shipped_file(format("{str}people.toml", PEOPLE_DIR));
+  if exists(cast_path) {
+    str cast_text = read_to_string(cast_path);
+    TomlDoc cast = parse_document(cast_text);
+    Vec<TomlTable> listed = cast.array("person");
+    for t : listed {
+      str name = t.get_str("name");
+      people.push(substr(name, 0, len(name)));
+    }
+    listed.free();
+    cast.free();
+    free(cast_text);
+  }
+  if people.len() == 0 {
+    stats.frames = NO_WINDOW;
+    stats.error = format("no people listed in {str}; run scripts/fetch-assets.sh", cast_path);
+    ret stats;
+  }
+  num cast_count = people.len();
+  for name : people {
+    wanted.push(format("{str}{str}.glb", PEOPLE_DIR, name));
+  }
+  for name : GROUNDS {
+    wanted.push(format("{str}{str}.glb", VALLEY_DIR, name));
+  }
+  for pr : layout.props {
+    wanted.push(pr.model);
+  }
+  str cars_path = shipped_file(format("{str}cars.toml", CARS_DIR));
+  str cars_text = exists(cars_path) ? read_to_string(cars_path) : "";
+  Vec<CarKind> kinds = car_kinds(cars_text);
+  defer kinds.free();
+  if len(cars_text) > 0 {
+    free(cars_text);
+  }
+  // Each kind's wheel, then its body.
+  for k : kinds {
+    wanted.push(k.wheel);
+    wanted.push(k.model);
+  }
+  for m : boat_models {
+    wanted.push(m);
+  }
+  num[UMBRELLAS] umbrella_at;
+  for u : 0..UMBRELLAS {
+    umbrella_at[u] = -1;
+    str path = format("{str}umbrella_{num}.glb", RAIN_DIR, u);
+    if exists(shipped_file(path)) {
+      umbrella_at[u] = wanted.len();
+      wanted.push(path);
+    }
+  }
+  // Each person's raincoat, where they have one.
+  Vec<num> coat_at;
+  coat_at.init(cast_count);
+  defer coat_at.free();
+  for name : people {
+    str path = format(
+      "{str}raincoat_{str}.glb",
+      RAIN_DIR,
+      substr(name, len("person_"), len(name) - len("person_"))
+    );
+    flag has = exists(shipped_file(path));
+    coat_at.push(has ? wanted.len() : -1);
+    if has {
+      wanted.push(path);
+    }
+  }
+  Vec<num> which;
+  which.init(wanted.len());
+  defer which.free();
+  // People and cars move; the ground and what's placed on it stay put.
+  num moving_from = cast_count + len(GROUNDS) + layout.props.len();
+  num nth = 0;
+  for path : wanted {
+    // Trees have lighter models of their own for distance, and leaves
+    // alpha cuts, which virtual meshes can't show: they're drawn as they are.
+    flag still = nth >= cast_count && nth < moving_from && !contains(path, "trees/");
+    nth += 1;
+    num at = load_once(&models, &paths, path, still);
+    if at < 0 {
+      stats.frames = NO_WINDOW;
+      stats.error = format("could not load {str}; run scripts/fetch-assets.sh", path);
+      ret stats;
+    }
+    which.push(at);
+  }
+  // A tree's lighter models for further off, where its script made them:
+  // fewer, larger leaves, the same tree from a distance.
+  // How far off each is drawn: undergrowth only near by, all of it 0.
+  Vec<f32> reach;
+  reach.init(layout.props.len());
+  defer reach.free();
+  Vec<f32> gives;
+  gives.init(layout.props.len());
+  defer gives.free();
+  // Each prop's models from its own to the lightest, or none lighter.
+  Vec<num> lighter;
+  lighter.init(layout.props.len() * (TREE_MODELS - 1));
+  defer lighter.free();
+  for pr : layout.props {
+    flag tree = contains(pr.model, "trees/") && len(pr.model) > 4;
+    num last = -1;
+    for k : 1..TREE_MODELS {
+      if tree {
+        str stem = substr(pr.model, 0, len(pr.model) - 4);
+        str lod = format("{str}_lod{num}.glb", stem, k);
+        if exists(shipped_file(lod)) {
+          last = load_once(&models, &paths, lod, false);
+        }
+        free(stem);
+      }
+      lighter.push(last);
+    }
+    f32 seen_to = 0;
+    f32 leans = PLANT_GIVES;
+    for still : STANDS_STILL {
+      if contains(pr.model, still) {
+        leans = 0;
+      }
+    }
+    gives.push(leans);
+    for plant : UNDERGROWTH {
+      if contains(pr.model, plant) {
+        Vec3 lo = vec3_splat(0);
+        Vec3 hi = vec3_splat(0);
+        models.get_ptr(which.get(cast_count + len(GROUNDS) + reach.len())).bounds(&lo, &hi);
+        seen_to = clamp((hi - lo).length() * pr.scale * UNDERGROWTH_REACH, 32, 110);
+      }
+    }
+    reach.push(seen_to);
+  }
+  GfxHost* host = malloc(sizeof(GfxHost));
+  defer free(host);
+  str failed = gfx_open(host, "vulkan", 1280, 720, "Whirlwind valley", !o.uncapped);
+  if len(failed) > 0 {
+    stats.frames = NO_WINDOW;
+    stats.error = failed;
+    ret stats;
+  }
+  str why = "";
+  SceneRenderer* r = scene3d_open(host, &why);
+  if r == nil {
+    host.close();
+    stats.frames = NO_WINDOW;
+    stats.error = why;
+    ret stats;
+  }
+  Vec<ModelId> ids;
+  ids.init(models.len());
+  defer ids.free();
+  num i = 0;
+  for i < models.len() {
+    let up = r.upload_model(models.get_ptr(i));
+    if up.is_err() {
+      host.close();
+      stats.frames = NO_WINDOW;
+      stats.error = up.unwrap_err();
+      ret stats;
+    }
+    ids.push(up.unwrap());
+    i += 1;
+  }
+  // People walk by motion matching over the 100STYLE capture, its poses
+  // carried onto each of their bodies.
+  // Townspeople walk forward, turn and stand: the captures of walking
+  // backwards, sidestepping and running are left out, or the matcher
+  // reaches for them.
+  Vec<str> styles;
+  styles.init(3);
+  defer styles.free();
+  for name : ["FW", "ID", "TR1"] {
+    styles.push(name);
+  }
+  let captures = load_captures_of(shipped_file("assets/mocap/100style"), &styles);
+  if captures.is_err() {
+    host.close();
+    stats.frames = NO_WINDOW;
+    stats.error = captures.unwrap_err();
+    ret stats;
+  }
+  let built = motion_database(captures.unwrap());
+  if built.is_err() {
+    host.close();
+    stats.frames = NO_WINDOW;
+    stats.error = built.unwrap_err();
+    ret stats;
+  }
+  MotionDatabase* motion = malloc(sizeof(MotionDatabase));
+  *motion = built.unwrap();
+  defer free(motion);
+  Vec<Retarget> retargets;
+  retargets.init(cast_count);
+  defer retargets.free();
+  // The performer standing at rest, from the idle capture, which the
+  // retargeting is calibrated against.
+  Capture* idle = motion.captures.get_ptr(1);
+  Pose stance = pose_rest(&idle.skeleton);
+  defer stance.free();
+  f32 at_rest = (most_at_rest(idle, 1800) as f32) * idle.frame_time;
+  clip_sample(&idle.clip, &idle.skeleton, at_rest, &stance);
+  i = 0;
+  for i < cast_count {
+    retargets.push(
+      makehuman_retarget(motion.captures.get_ptr(0), &stance, models.get_ptr(which.get(i)))
+    );
+    i += 1;
+  }
+  Vec<WalkerLook> looks;
+  looks.init(cast_count);
+  defer looks.free();
+  i = 0;
+  for i < cast_count {
+    num m = which.get(i);
+    looks.push(
+      WalkerLook{
+        model = models.get_ptr(m),
+        id = ids.get(m),
+        // How briskly each walks, within the capture's walking paces.
+        walk_speed = 0.82 + ((i * 37) % 17) as f32 * 0.01,
+        motion = motion,
+        retarget = retargets.get_ptr(i)
+      }
+    );
+    i += 1;
+  }
+  // Where each placed model goes.
+  Vec<Mat4> placed;
+  placed.init(layout.props.len());
+  defer placed.free();
+  Vec<ModelId> placed_ids;
+  placed_ids.init(layout.props.len());
+  defer placed_ids.free();
+  i = 0;
+  for pr : layout.props {
+    placed.push(pr.placement());
+    placed_ids.push(ids.get(which.get(cast_count + len(GROUNDS) + i)));
+    i += 1;
+  }
+  // Past where it's simulated it reaches into its banks, which hide its edge.
+  MeshData river_data = river_mesh(course.data, course.len(), max(river_width, 46));
+  defer river_data.free();
+  add_lake(&river_data);
+  flag has_river = course.len() > 1;
+  MeshId river = MeshId{id = 0};
+  if has_river {
+    river = r.upload_mesh(&river_data).unwrap();
+  }
+  // A small bright bead at each lamp's bulb, as the light sees it.
+  MeshData bead_data = mesh_sphere(0.07, 8, 10);
+  defer bead_data.free();
+  MeshId bead = r.upload_mesh(&bead_data).unwrap();
+  // What people have in their hands: a phone, and a paper cup and its lid.
+  MeshData slab_data = mesh_cube(1);
+  defer slab_data.free();
+  MeshId slab = r.upload_mesh(&slab_data).unwrap();
+  MeshId cup = turned(r, [0, 0, 0.028, 0, 0.0385, 0.105, 0, 0.105]);
+  MeshId lid = turned(
+    r,
+    [0.041, 0.1, 0.041, 0.108, 0.037, 0.116, 0, 0.116]
+  );
+  // And on the pavements lamps, trees, hydrants, bins, boxes and benches,
+  // each with the room it takes.
+  for pr : layout.props {
+    f32 room = 0;
+    if contains(pr.model, "street_lamp") || contains(pr.model, "fire_hydrant") {
+      room = 0.3;
+    } elif contains(pr.model, "street_a") || contains(pr.model, "street_b") {
+      room = 0.75;
+    } elif contains(pr.model, "trash_can") || contains(pr.model, "utility_box") {
+      room = 0.55;
+    } elif contains(pr.model, "street_seating") {
+      room = 1.2;
+    }
+    if room > 0 {
+      fixed.push(vec3(pr.at.x(), room, pr.at.z()));
+    }
+  }
+  JobSystem* hands = job_system_new(clamp(cpu_count() - 1, 0, 11));
+  defer hands.free();
+  Vec<Vec3> avoid;
+  avoid.init(96);
+  defer avoid.free();
+  // Cars round the town's streets and out over the bridge, keeping to the
+  // right, each at its own speed, choosing its way at every junction.
+  num car_at = cast_count + len(GROUNDS) + layout.props.len();
+  Vec<LaneCarLook> car_looks;
+  car_looks.init(kinds.len());
+  defer car_looks.free();
+  num kind = 0;
+  for kind < kinds.len() {
+    CarKind k = kinds.get(kind);
+    car_looks.push(
+      LaneCarLook{
+        wheel = ids.get(which.get(car_at + kind * 2)),
+        body = ids.get(which.get(car_at + kind * 2 + 1)),
+        corners = k.corners,
+        radius = k.radius
+      }
+    );
+    kind += 1;
+  }
+  num boat_at = car_at + kinds.len() * 2;
+  Traffic traffic = traffic_of(road_net_laid(lanes), CARS_ON_ROAD, 17);
+  defer traffic.free();
+  // Each car's ground covered, which turns its wheels, and its body's
+  // pitch on its springs and how fast that's changing.
+  Vec<f32> covered;
+  Vec<f32> body_pitch;
+  Vec<f32> body_pitch_rate;
+  Vec<f32> was_speed;
+  covered.init(traffic.cars.len());
+  body_pitch.init(traffic.cars.len());
+  body_pitch_rate.init(traffic.cars.len());
+  was_speed.init(traffic.cars.len());
+  defer covered.free();
+  defer body_pitch.free();
+  defer body_pitch_rate.free();
+  defer was_speed.free();
+  for car : traffic.cars {
+    covered.push(0);
+    body_pitch.push(0);
+    body_pitch_rate.push(0);
+    was_speed.push(car.v);
+  }
+  Vec<Obstacle> in_road;
+  in_road.init(16);
+  defer in_road.free();
+  Vec<Vec3> viewers;
+  viewers.init(1);
+  defer viewers.free();
+  // The valley's sound: wind, birds and the forest all round, the river
+  // along its banks, each car's engine and tyres, footsteps where feet
+  // land. Recorded where scripts/blender/sounds.py has made them, else
+  // made in code as it plays, with a town's hum and birds calling.
+  Audio* au = malloc(sizeof(Audio));
+  defer free(au);
+  audio_open(au);
+  // Silent till the first picture: what's loaded plays at once, all of it
+  // where the camera isn't yet.
+  au.loudness(0);
+  Vec<Sound> steps;
+  steps.init(4);
+  defer steps.free();
+  Vec<Sound> calls;
+  calls.init(6);
+  defer calls.free();
+  Sound wind_sound = recorded_or(au, "wind", fun() Vec<i16> {
+    ret wind_loop(12);
+  });
+  Sound river_sound = recorded_or(au, "stream", fun() Vec<i16> {
+    ret river_loop(6);
+  });
+  Sound engine_sound = recorded_or(au, "engine", fun() Vec<i16> {
+    ret engine_loop(36, 1);
+  });
+  Sound tyre_sound = recorded_or(au, "road", fun() Vec<i16> {
+    ret tyre_loop(3);
+  });
+  // Birds sing from the trees, one by one; where none are recorded the
+  // flocks' birds call instead, over a town's hum.
+  Vec<Vec3> perches;
+  perches.init(64);
+  defer perches.free();
+  for pr : layout.props {
+    if contains(pr.model, "/trees/") {
+      perches.push(pr.at + vec3(0, 4.5 * pr.scale, 0));
+    }
+  }
+  Singers* singers = malloc(sizeof(Singers));
+  *singers = singers_new(&perches, 3, 11);
+  for kind : [["robin", "0.34", "7"], ["blackbird", "0.4", "9"], ["blackcap", "0.32", "11"]] {
+    Vec<Sound> of_kind = recordings(au, kind[0]);
+    singers.add(&of_kind, parse_dec(kind[1]) as f32, parse_dec(kind[2]) as f32, 5);
+    of_kind.free();
+  }
+  flag recorded = singers.calls.len() > 0;
+  if recorded {
+    // The flocks over the town are crows, and call seldom.
+    Vec<Sound> crows = recordings(au, "crow");
+    calls.push_many(crows.data, crows.len());
+    crows.free();
+  } else {
+    Vec<i16> made = hum_loop(8);
+    Sound hum = au.load_samples(made.data, made.len(), TONE_RATE);
+    made.free();
+    _ = au.hold(hum, 0.12, 0, 0, 0, 0);
+    num v = 0;
+    for v < 6 {
+      made = birdsong(v as u32);
+      calls.push(au.load_samples(made.data, made.len(), TONE_RATE));
+      made.free();
+      v += 1;
+    }
+  }
+  // What has a place of its own: the market's hum, the fountain, and the
+  // bell in the town hall's tower, which strikes only the hours.
+  Sound bell = Sound{buffer = 0};
+  Vec3 tower = vec3(0, 0, 0);
+  f32 tower_near = 1;
+  for h : heard_there {
+    Sound s;
+    if !recording(au, h.name, &s) {
+      continue;
+    }
+    if equals(h.name, "bell") {
+      bell = s;
+      tower = h.at;
+      tower_near = h.near;
+    } else {
+      num v = au.hold(s, h.volume, h.at.x(), h.at.y(), h.at.z(), h.near);
+      au.falloff(v, 1.6);
+    }
+  }
+  // Rain, heard by what near by it falls on.
+  RainHeard* rainfall = malloc(sizeof(RainHeard));
+  *rainfall = rain_heard();
+  defer rainfall.free();
+  Sound rain_sound;
+  if recording(au, "rain_water", &rain_sound) {
+    rainfall.sounds(au, .Water, rain_sound);
+  }
+  if recording(au, "rain_paving", &rain_sound) {
+    rainfall.sounds(au, .Paving, rain_sound);
+  }
+  if recording(au, "rain_leaves", &rain_sound) {
+    rainfall.sounds(au, .Leaves, rain_sound);
+  }
+  if recording(au, "rain_canvas", &rain_sound) {
+    rainfall.sounds(au, .Canvas, rain_sound);
+  }
+  if recording(au, "rain_far", &rain_sound) {
+    rainfall.sounds_far(au, rain_sound);
+  }
+  rained_on(rainfall, &layout, &course, &lanes, &heard_there);
+  // The river from inside it, heard only there.
+  num deep_voice = -1;
+  Sound deep_sound;
+  if recording(au, "underwater", &deep_sound) {
+    deep_voice = au.hold(deep_sound, 0, 0, 0, 0, 0);
+    au.keep_clear(deep_voice);
+  }
+  num score_voice = held_score(au, o.score);
+  // The river as something goes into it and as it comes out, and thunder.
+  Vec<Sound> splashes = recordings(au, "splash");
+  defer splashes.free();
+  Vec<Sound> thunders = recordings(au, "thunder");
+  defer thunders.free();
+  f32* scored = malloc(sizeof(f32));
+  defer free(scored);
+  *scored = -1;
+  num v = 0;
+  for v < 6 {
+    Sound step;
+    if recording(au, format("step_{num}", v), &step) {
+      steps.push(step);
+    }
+    v += 1;
+  }
+  if steps.len() == 0 {
+    v = 0;
+    for v < 4 {
+      Vec<i16> made = footstep(v as u32);
+      steps.push(au.load_samples(made.data, made.len(), TONE_RATE));
+      made.free();
+      v += 1;
+    }
+  }
+  num wind_voice = au.hold(wind_sound, 0, 0, 0, 0, 0);
+  // The river heard from a few places along its banks near the bridge.
+  for p : course {
+    if abs(p.z()) < 60 && ((p.z() as num) % 24 == 0 || abs(p.z()) < 5) {
+      num water = au.hold(river_sound, 0.9, p.x(), p.y(), p.z(), 5);
+      // Heard by the water and soon lost beyond its banks.
+      au.falloff(water, 3.5);
+    }
+  }
+  Vec<num> engines;
+  engines.init(traffic.cars.len() * 2);
+  defer engines.free();
+  for car : traffic.cars {
+    engines.push(au.hold(engine_sound, 0.5, 0, 0, 0, 4));
+    engines.push(au.hold(tyre_sound, 0.35, 0, 0, 0, 4));
+    // Lost sooner than open air alone would, among the houses: two dozen
+    // cars heard from everywhere are a roar.
+    au.falloff(engines.get(engines.len() - 2), 1.8);
+    au.falloff(engines.get(engines.len() - 1), 1.8);
+  }
+  // Flocks wheeling over the town and over the river and forest, the
+  // calls coming from the birds themselves.
+  Vec<Flock> flocks;
+  flocks.init(2);
+  defer flocks.free();
+  flocks.push(flock_new(vec3(-10, 0, 0), 110, 62, 22, 5));
+  flocks.push(flock_new(vec3(152, 0, -30), 90, 42, 26, 9));
+  MeshData body_data = bird_body();
+  defer body_data.free();
+  MeshData wing_data = bird_wing();
+  defer wing_data.free();
+  MeshId bird_body_id = r.upload_mesh(&body_data).unwrap();
+  MeshId bird_wing_id = r.upload_mesh(&wing_data).unwrap();
+  f32* next_call = malloc(sizeof(f32));
+  defer free(next_call);
+  *next_call = 1.5;
+  num* chance = malloc(sizeof(num));
+  defer free(chance);
+  *chance = 1;
+  Vec3* heard_at = malloc(sizeof(Vec3));
+  defer free(heard_at);
+  *heard_at = o.eye;
+  Vec<RouteWalker> walkers;
+  walkers.init(WALKERS + stands.len());
+  defer walkers.free();
+  // As many on each line as its length has room for, spread along it.
+  f32 whole = 0;
+  for l : lines {
+    whole += l.length;
+  }
+  num person = 0;
+  for l : lines {
+    num many = max(round_f32((WALKERS as f32) * l.length / max(whole, 1)) as num, 1);
+    num n = 0;
+    for n < many {
+      RouteWalker w = route_walker_new(
+        looks.data,
+        person % looks.len(),
+        &l.points,
+        17 + person * 31
+      );
+      w.crosses.push_many(l.crosses.data, l.crosses.len());
+      w.begin(l.length * ((n as f32) + ((person * 37) % 100) as f32 / 140) / (many as f32));
+      walkers.push(w);
+      // One after another through the cast, so no two alike walk together.
+      person += 7;
+      n += 1;
+    }
+  }
+  if mapped {
+    num on = 0;
+    for on < walkers.len() {
+      walkers.get_ptr(on).ground = clear;
+      on += 1;
+    }
+  }
+  num walking = walkers.len();
+  // The umbrella each would put up, -1 for those in a coat or in under an
+  // awning.
+  Vec<num> umbrella_of;
+  umbrella_of.init(walkers.len() + stands.len());
+  defer umbrella_of.free();
+  // What they do besides, played over how each stands or sits.
+  let acted = takes_load(shipped_file("assets/mocap/cmu"), models.get_ptr(which.get(0)));
+  if acted.is_err() {
+    host.close();
+    stats.frames = NO_WINDOW;
+    stats.error = acted.unwrap_err();
+    ret stats;
+  }
+  Takes* takes = malloc(sizeof(Takes));
+  *takes = acted.unwrap();
+  Vec<Company> companies;
+  companies.init(48);
+  for s : stands {
+    Vec<Vec3> spot;
+    spot.init(1);
+    spot.push(s.at);
+    RouteWalker w = route_walker_new(looks.data, person % looks.len(), &spot, 17 + person * 31);
+    spot.free();
+    w.facing = atan2_f32(s.facing.x(), s.facing.z());
+    if w.matched != nil {
+      w.matched.stand_from(((person * 53) % 97) as f32 / 97);
+    }
+    w.actor = malloc(sizeof(Actor));
+    *w.actor = actor_new(takes, looks.get_ptr(w.look).model, 91 + person * 13);
+    w.sits = s.doing == .Sit;
+    w.actor.play(s.doing, true);
+    if s.doing == .Phone || s.doing == .Drink {
+      w.grip(looks.get_ptr(w.look).model, s.doing == .Phone ? "l" : "r", 0.35);
+    }
+    if s.company >= 0 {
+      for companies.len() <= s.company {
+        companies.push(company_new(false, 7 + companies.len() * 5));
+      }
+      Company* c = companies.get_ptr(s.company);
+      c.trading = s.doing == .Sell || s.doing == .Buy;
+      c.who.push(walkers.len());
+    }
+    walkers.push(w);
+    person += 5;
+  }
+  num holder = 0;
+  for holder < walkers.len() {
+    RouteWalker* w = walkers.get_ptr(holder);
+    flag under = w.actor != nil &&
+      (w.actor.doing == .Sell || w.actor.doing == .Work);
+    umbrella_of.push(
+      coat_at.get(w.look) >= 0 || under ? -1 : umbrella_at[(holder * 5 + holder / 8) % UMBRELLAS]
+    );
+    // The hand that's free, and each a little otherwise.
+    w.lifts_in = (w.actor != nil && w.actor.doing == .Drink) || holder % 5 == 0 ? "l" : "r";
+    w.leans = 0.1 + ((holder * 29) % 11) as f32 * 0.014;
+    holder += 1;
+  }
+  // Everyone together is heard talking, from where they are, too low and
+  // too mixed to make out: no two groups the same people, nor in step.
+  Vec<Sound> voices = recordings(au, "talk");
+  if voices.len() > 0 {
+    num g = 0;
+    for g < companies.len() {
+      Company* c = companies.get_ptr(g);
+      if c.who.len() > 1 {
+        Vec3 middle = vec3(0, 1.5, 0);
+        for k : c.who {
+          middle = middle + walkers.get_ptr(k).at.scale(1 / c.who.len() as f32);
+        }
+        num voice = au.hold(
+          voices.get((g * 3) % voices.len()),
+          0.5,
+          middle.x(),
+          middle.y(),
+          middle.z(),
+          1.4
+        );
+        au.falloff(voice, 1.25);
+        au.seek(voice, ((g * 37) % 90) as f32 / 10);
+        au.move(
+          voice,
+          middle.x(),
+          middle.y(),
+          middle.z(),
+          0,
+          0,
+          0,
+          0.5,
+          0.95 + ((g * 29) % 10) as f32 * 0.01
+        );
+      }
+      g += 1;
+    }
+  }
+  voices.free();
+  // The sun turned to set where the valley opens, down the river along
+  // +z, so it rakes the town till it's gone rather than going behind the
+  // mountains long before; the same as turning the valley.
+  Vec3 toward = sun_toward(SETS_AT, 172, 40);
+  f32 bearing = atan2_f32(0 - toward.z(), toward.x()) + SETS_TOWARD;
+  let sun_at = fun(f32 hour) Vec3 {
+    ret mat4_trs(vec3(0, 0, 0), quat_axis_angle(vec3(0, 1, 0), 0 - bearing), vec3_splat(1))
+      .transform_dir(sun_toward(hour, 172, 40));
+  };
+  toward = sun_at(o.hour);
+  r.light(toward.scale(-1), vec3(3.6, 3.4, 3.1));
+  // The hour and cloud the sky was last set to.
+  f32* lit = malloc(2 * sizeof(f32));
+  defer free(lit);
+  lit[0] = o.hour;
+  lit[1] = o.clouds;
+  r.atmosphere(true, vec3(0.2, 0.19, 0.16));
+  r.clouds(o.clouds, vec3(2, 0, 1));
+  f32 falling = o.rain;
+  Season now = o.season;
+  f32 wet = max(o.wet, o.rain);
+  r.fog(o.haze, HAZE_FALLOFF);
+  r.grade(graded(0));
+  r.shadow_distance(220);
+  r.global_illumination(4);
+  Flight flown = flight();
+  defer flown.free();
+  Vec<StandingLetter> title = stand_text(r, TITLE, TITLE_AT, TITLE_SIZE, TITLE_APART);
+  defer title.free();
+  Vec<EmblemPiece> wings = emblem_pieces(r);
+  defer wings.free();
+  recorder().lasting(max(FLIGHT_LONG - o.moment, 1) as f64);
+  f32* clock = malloc(sizeof(f32));
+  defer free(clock);
+  *clock = o.moment;
+  Aloft* lens = malloc(sizeof(Aloft));
+  defer free(lens);
+  *lens = Aloft{speed = 0};
+  flag* framed = malloc(sizeof(flag));
+  defer free(framed);
+  *framed = o.framed;
+  flag* flying = malloc(sizeof(flag));
+  defer free(flying);
+  *flying = false;
+  Gfx gfx = host.gfx();
+  // The scale the frame was last rendered at.
+  f32* scaled = malloc(sizeof(f32));
+  defer free(scaled);
+  *scaled = 1;
+  if o.profile {
+    str not_profiling = host.start_profiling();
+    if len(not_profiling) > 0 {
+      println_fmt("ww: {str}", not_profiling);
+    }
+    _ = profiler().start("");
+  }
+  Vec3 ahead = (o.at - o.eye).normalize();
+  Cam3D cam = cam3d(o.eye, atan2_f32(ahead.x(), 0 - ahead.z()), asin_f32(ahead.y()));
+  f32 seconds = 0;
+  // The land's heights, read from its mesh: built on a 3 m grid from
+  // (-458, -518) to (640, 520), z running the other way to Blender's y.
+  Heights land = heights_of(models.get_ptr(which.get(cast_count)), -458, -518, 3, 367, 347);
+  defer land.at.free();
+  RiverBed stretch = RiverBed{nx = 0, nz = 0};
+  defer stretch.free();
+  if has_river {
+    stretch = town_river(
+      &land,
+      &course,
+      &layout,
+      &models,
+      &which,
+      cast_count + len(GROUNDS)
+    );
+    has_river = r.river(&stretch);
+  }
+  // Trout in the pools above and below the bridge.
+  Shoal trout = shoal_new(11);
+  defer trout.free();
+  FishSpine trout_spine = FishSpine{count = 0, joints = 0, length = TROUT_LENGTH};
+  ModelId trout_id = ModelId{id = -1};
+  str trout_path = shipped_file(TROUT);
+  if has_river && exists(trout_path) {
+    let made = gltf_load(trout_path);
+    if made.is_ok() {
+      Model fish = made.unwrap();
+      let up = r.upload_model(&fish);
+      if up.is_ok() {
+        trout_id = up.unwrap();
+        trout_spine = fish_spine(&fish, TROUT_LENGTH);
+        stock(&trout, &stretch, &course);
+      }
+      fish.free();
+    }
+  }
+  let river_floor = fun[&stretch](Vec3 at) f32 {
+    ret stretch.height_at(at.x(), at.z());
+  };
+  defer river_floor.free();
+  // Whether a car's coming to where someone's about to cross: near, moving
+  // and heading that way.
+  let busy = fun(Vec3 at) flag {
+    num ci = 0;
+    for ci < traffic.cars.len() {
+      Vec3 p = vec3_splat(0);
+      Vec3 way = vec3_splat(0);
+      traffic.pose(traffic.cars.get_ptr(ci), &p, &way);
+      Vec3 to = vec3(at.x() - p.x(), 0, at.z() - p.z());
+      f32 pace = traffic.cars.get(ci).v;
+      if pace > 0.5 && to.length() < 4 + pace * 2.6 && to.dot(way) > -2 {
+        ret true;
+      }
+      ci += 1;
+    }
+    ret false;
+  };
+  f32* raining = malloc(sizeof(f32));
+  defer free(raining);
+  *raining = o.rain;
+  // How deep in winter it is, 0 to 1, for few birds to sing in.
+  f32* wintry = malloc(sizeof(f32));
+  defer free(wintry);
+  *wintry = winter_in(&o.season);
+  // The last hour struck and strokes yet to come, seconds to the next.
+  num* struck = malloc(2 * sizeof(num));
+  defer free(struck);
+  struck[0] = floor_f32(o.hour) as num;
+  struck[1] = 0;
+  f32* next_stroke = malloc(sizeof(f32));
+  defer free(next_stroke);
+  *next_stroke = 0;
+  // The lists refilled every step are reached by reference: a copy grown
+  // in here would leave the function's own pointing at what it outgrew.
+  let land_under = fun[&land](Vec3 at) f32 {
+    ret land.sample(at.x(), at.z());
+  };
+  let on_step = fun[&avoid, &in_road, &viewers, &trout](f32 dt) {
+    seconds += dt;
+    // A breeze that rises and falls.
+    f32 gust = 0.6 + 0.5 * sin_f32(seconds * 0.7) + 0.3 * sin_f32(seconds * 2.3);
+    Vec3 wind = vec3(1.2, 0, 0.5).scale(gust);
+    avoid.clear();
+    avoid.push_many(fixed.data, fixed.len());
+    for w : walkers {
+      avoid.push(vec3(w.at.x(), 0.3, w.at.z()));
+    }
+    // Cars are solid to walk round, along their length.
+    num ci = 0;
+    for ci < traffic.cars.len() {
+      Mat4 at = car_place_of(&traffic, ci, 0);
+      ci += 1;
+      for along : [-1.6, 0, 1.6] {
+        Vec3 p = at.transform_point(vec3(0, 0, along));
+        avoid.push(vec3(p.x(), 1.1, p.z()));
+      }
+    }
+    ProfZone walking_on = prof_zone("walkers");
+    num together = 0;
+    for together < companies.len() {
+      companies.get_ptr(together).step(dt, walkers.data);
+      together += 1;
+    }
+    // Each minds only itself and where the others were, so they're moved on
+    // several threads at once.
+    Vec3 heard = *heard_at;
+    let some = fun[&avoid](num from, num to) {
+      num k = from;
+      for k < to {
+        RouteWalker* w = walkers.get_ptr(k);
+        w.away = (w.at - heard).length();
+        w.lifts = *raining > PUTS_UP && umbrella_of.get(k) >= 0;
+        w.step(looks.data, dt, busy, wind, &avoid);
+        k += 1;
+      }
+    };
+    hands.parallel_for(walkers.len(), 4, some);
+    some.free();
+    walking_on.end();
+    ProfZone driving = prof_zone("traffic");
+    // Cars stop for whoever's in the road, which only those crossing are.
+    in_road.clear();
+    num k = 0;
+    for k < walking {
+      RouteWalker* w = walkers.get_ptr(k);
+      if w.crosses.len() > 0 {
+        in_road.push(Obstacle{at = w.at, radius = 0.4});
+      }
+      k += 1;
+    }
+    viewers.clear();
+    viewers.push(*heard_at);
+    traffic.step(dt, &viewers, &in_road);
+    driving.end();
+    num cs = 0;
+    for cs < traffic.cars.len() {
+      f32 going_at = traffic.cars.get(cs).v;
+      covered.set(cs, covered.get(cs) + going_at * dt);
+      f32 tilt = body_pitch.get(cs);
+      f32 tilting = body_pitch_rate.get(cs);
+      spring_pitch(&tilt, &tilting, (going_at - was_speed.get(cs)) / max(dt, 0.0001), dt);
+      body_pitch.set(cs, tilt);
+      body_pitch_rate.set(cs, tilting);
+      was_speed.set(cs, going_at);
+      cs += 1;
+    }
+    // Each car's engine and tyres where it is, the engine revving with
+    // its speed, both carried by it so they pass with a fall in pitch.
+    num e = 0;
+    num ce = 0;
+    for ce < traffic.cars.len() {
+      f32 speed = traffic.cars.get(ce).v;
+      Mat4 at = car_place_of(&traffic, ce, body_pitch.get(ce));
+      ce += 1;
+      Vec3 p = at.transform_point(vec3(0, 0.5, 0));
+      Vec3 going = at.transform_dir(vec3(0, 0, speed));
+      f32 revs = 0.75 + speed / 14 * 1.1;
+      au.move(
+        engines.get(e),
+        p.x(),
+        p.y(),
+        p.z(),
+        going.x(),
+        going.y(),
+        going.z(),
+        0.45,
+        revs
+      );
+      au.move(
+        engines.get(e + 1),
+        p.x(),
+        p.y() - 0.3,
+        p.z(),
+        going.x(),
+        going.y(),
+        going.z(),
+        min(speed / 12, 1) * 0.4,
+        0.8 + speed / 30
+      );
+      e += 2;
+    }
+    // Footsteps where each foot lands.
+    for w : walkers {
+      if w.stepped {
+        *chance = (*chance * 1103515245 + 12345) % 2147483648;
+        Sound s = steps.get(*chance % steps.len());
+        f32 pitch = 0.92 + ((*chance / 7) % 100) as f32 * 0.0016;
+        au.play_at(s, 0.55, pitch, w.step_at.x(), w.step_at.y(), w.step_at.z(), 1.5);
+      }
+    }
+    ProfZone swimming = prof_zone("fish and birds");
+    trout.step(dt, vec3(0, 0, TROUT_CURRENT), RIVER_LEVEL, river_floor);
+    num fl = 0;
+    for fl < flocks.len() {
+      flocks.get_ptr(fl).step(dt, *heard_at, land_under);
+      fl += 1;
+    }
+    swimming.end();
+    // Now and then a call from a bird of the nearer flock.
+    *next_call -= dt;
+    if *next_call <= 0 && calls.len() > 0 {
+      *chance = (*chance * 1103515245 + 12345) % 2147483648;
+      Flock nearer = flocks.get(0);
+      if (flocks.get(1).home - *heard_at).length() < (nearer.home - *heard_at).length() {
+        nearer = flocks.get(1);
+      }
+      Vec3 best = nearer.bird_at(*chance);
+      if (best - *heard_at).length() <= 140 {
+        Sound call = calls.get((*chance / 3) % calls.len());
+        au.play_at(
+          call,
+          0.55,
+          0.9 + ((*chance / 11) % 20) as f32 * 0.01,
+          best.x(),
+          best.y(),
+          best.z(),
+          12
+        );
+      }
+      *next_call = recorded ? 9 + ((*chance / 13) % 100) as f32 * 0.2 : 1.2 +
+        ((*chance / 13) % 100) as f32 * 0.05;
+    }
+    f32 dark = clamp((abs(lit[0] - 13) - 6.5) * 0.8, 0, 1);
+    singers.step(au, dt, *heard_at, max(max(dark, *wintry), clamp(*raining * 1.6, 0, 1)));
+    // Wind is heard up where nothing breaks it, rushing past in the
+    // clouds; down in the streets, only now and then a light breeze.
+    f32 up_there = clamp((heard_at.y() - 20) / 500, 0, 1);
+    f32 breeze = max(sin_f32(*clock * 0.31) * sin_f32(*clock * 0.117 + 2), 0);
+    f32 sunk = clamp((RIVER_LEVEL - heard_at.y()) / 0.3 + 0.5, 0, 1);
+    // The gust the emblem's wings stir is heard as it comes by.
+    f32 gusting = !*framed && !*flying &&
+      o.follow < 0 ? stirred(
+      *clock - FLIGHT_LONG * floor_f32(*clock / FLIGHT_LONG)
+    ) : 0;
+    // Flying fast it roars whatever the height.
+    f32 roar = clamp((lens.speed - 7) / 40, 0, 1);
+    f32 blowing = 0.85 + 0.15 * sin_f32(*clock * 1.7) * sin_f32(*clock * 0.9 + 1);
+    au.move(
+      wind_voice,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      max(sqrt_f32(up_there) * 0.55, sqrt_f32(roar) * WIND_LOUD * blowing) * (1 - sunk) +
+      breeze * breeze * 0.07 * (1 - up_there) + gusting * 0.22,
+      0.9 + max(up_there * 0.2, roar * 0.35)
+    );
+    // Under water the world above is muffled and the river's all round.
+    au.muffle(sunk);
+    // Going in is heard just before the water closes over it, coming out as
+    // it opens, and the lens streams for a while after.
+    f32 over = heard_at.y() - RIVER_LEVEL;
+    flag under = crosses(lens.sank, over, lens.was_over);
+    lens.was_over = over;
+    if under != lens.sank {
+      if splashes.len() > 1 {
+        au.play(splashes.get(under ? 0 : 1), 1);
+      }
+      lens.sank = under;
+      lens.hush = under ? 1 : 0;
+    }
+    lens.wet = under ? 1 : max(lens.wet - dt / DRIES_IN, *raining * RAIN_ON_LENS);
+    lens.hush = max(lens.hush - dt / HUSHED_FOR, 0);
+    rainfall.step(au, dt, *raining, *heard_at, sunk);
+    au.move(deep_voice, 0, 0, 0, 0, 0, 0, sunk * 0.6, 1);
+    // The music keeps to the trailer's clock, taken to its place again
+    // only when it's gone from it.
+    flag plays = !*framed && !*flying && o.follow < 0;
+    f32 into = *clock - FLIGHT_LONG * floor_f32(*clock / FLIGHT_LONG);
+    *scored += dt;
+    if plays && abs(*scored - into) > 0.15 {
+      au.seek(score_voice, into);
+      *scored = into;
+    }
+    // It gives way to the rain and to the crowd below, all but stops as
+    // the camera goes into the river, and is heard through the water till
+    // it's out again.
+    f32 below = clamp((26 - heard_at.y()) / 16, 0, 1) * (1 - roar) * (1 - sunk);
+    f32 loud = SCORE_LOUD * (1 - 0.4 * *raining) * (1 - 0.35 * below) * (1 - 0.85 * lens.hush);
+    au.move(score_voice, 0, 0, 0, 0, 0, 0, plays ? loud : 0, 1);
+    au.muffle_voice(score_voice, sunk * SCORE_SINKS);
+    num peal = 0;
+    for plays && peal < THUNDERS && peal < thunders.len() {
+      if into >= THUNDER_AT[peal] && into - dt < THUNDER_AT[peal] {
+        au.play(thunders.get(peal), THUNDER_LOUD[peal]);
+      }
+      peal += 1;
+    }
+    // The hour struck as it comes round, each stroke let ring before the
+    // next.
+    num hour_now = floor_f32(lit[0]) as num;
+    if hour_now != struck[0] {
+      // Not where the clock was only set to another hour, or hours are
+      // rushing by.
+      struck[1] = lit[0] - (hour_now as f32) < 0.002 ? (hour_now + 11) % 12 + 1 : 0;
+      *next_stroke = 0;
+      struck[0] = hour_now;
+    }
+    *next_stroke -= dt;
+    if struck[1] > 0 && *next_stroke <= 0 {
+      au.play_at(bell, 0.8, 1, tower.x(), tower.y(), tower.z(), tower_near);
+      struck[1] -= 1;
+      *next_stroke = STROKES_APART;
+    }
+  };
+  // Frames drawn so far, for a run seen from several places.
+  num* drawn = malloc(sizeof(num));
+  defer free(drawn);
+  *drawn = 0;
+  // How far the sound has come up, 0 to 1.
+  f32 heard_in = 0;
+  flag touring = o.stops.len() > 1 && o.frames > 0;
+  // Each stop's picture's name, kept till the last is written.
+  Vec<str> shot_names;
+  shot_names.init(o.stops.len());
+  str stem = substr(o.shot, 0, len(o.shot) - len(extname(o.shot)));
+  num nth_stop = 1;
+  for nth_stop <= o.stops.len() {
+    shot_names.push(format("{str}-{num}{str}", stem, nth_stop, extname(o.shot)));
+    nth_stop += 1;
+  }
+  free(stem);
+  defer {
+    for n : shot_names {
+      free(n);
+    }
+    shot_names.free();
+  }
+  let on_draw = fun(f32 alpha) {
+    _ = alpha;
+    if touring && *drawn % o.frames == 0 && *drawn / o.frames < o.stops.len() {
+      ValleyStop stop = o.stops.get(*drawn / o.frames);
+      *framed = stop.framed;
+      *clock = stop.moment;
+      Vec3 forth = (stop.at - stop.eye).normalize();
+      cam = cam3d(stop.eye, atan2_f32(forth.x(), 0 - forth.z()), asin_f32(forth.y()));
+      r.light(sun_at(stop.hour).scale(-1), vec3(3.6, 3.4, 3.1));
+      lit[0] = stop.hour;
+    }
+    *drawn += 1;
+    // Past 1440 rows the world is rendered at 1440 and anti-aliasing builds
+    // the rest from frame to frame, as it does from its jitter anyway.
+    // A recording has the time to draw every row.
+    f32 scale = recorder().on ? 1 : min(1, MOST_ROWS / max(gfx.height(), 1));
+    if scale != *scaled {
+      r.render_scale(scale);
+      *scaled = scale;
+    }
+    if o.follow >= 0 && o.follow < walkers.len() {
+      // Square on to the walker's side, the whole body in view.
+      RouteWalker* w = walkers.get_ptr(o.follow);
+      Vec3 forward = vec3(sin_f32(w.facing), 0, cos_f32(w.facing));
+      Vec3 side = vec3(forward.z(), 0, 0 - forward.x());
+      Vec3 middle = w.at + vec3(0, 0.95, 0);
+      Vec3 eye = middle + side.scale(3.4) + forward.scale(0.6) + vec3(0, 0.1, 0);
+      Vec3 look = (middle - eye).normalize();
+      cam = cam3d(eye, atan2_f32(look.x(), 0 - look.z()), asin_f32(look.y()));
+    }
+    // The trailer's clock runs by frames when they're counted, so a frame
+    // saved is always the same moment.
+    *clock += o.frames > 0 && !recorder().on ? 1.0 / 60 : gfx.frame_time();
+    // How far into the trailer it is, -1 out of it.
+    f32 into = -1;
+    f32 fov = 0.7;
+    if !*framed && o.follow < 0 {
+      Cam3DInput input = Cam3DInput{
+        forward = key_axis(gfx, .W, .S),
+        right = key_axis(gfx, .D, .A),
+        up = key_axis(gfx, .E, .Q),
+        turn_right = key_axis(gfx, .Right, .Left),
+        turn_up = key_axis(gfx, .Up, .Down),
+        boost = gfx.key_down(.LeftShift) ? 4 : 1,
+      };
+      flag moved = input.forward != 0 || input.right != 0 || input.up != 0 ||
+        input.turn_right != 0 || input.turn_up != 0;
+      if moved {
+        // Flying takes over from the trailer where it is.
+        *flying = true;
+      }
+      if *flying {
+        cam.update(input, gfx.frame_time());
+        // The camera stays above the land.
+        Vec3 p = cam.position;
+        f32 floor = max(land.sample(p.x(), p.z()), 0) + 0.4;
+        cam.position = vec3(p.x(), max(p.y(), floor), p.z());
+        r.physical_camera(0, 0, 100, 12);
+        r.wet_lens(0, 0);
+      } else {
+        into = recorder().on ? min(*clock, FLIGHT_LONG - 0.001) : *clock -
+          FLIGHT_LONG * floor_f32(*clock / FLIGHT_LONG);
+        FlightPose p = flown.pose(into);
+        if !lens.settled {
+          lens.settled = true;
+          recorder().settle(SETTLES);
+        }
+        lens.speed = p.speed;
+        falling = max(p.rain, o.rain);
+        now = p.season;
+        *wintry = winter_in(&now);
+        *raining = falling;
+        wet = max(p.wet, max(o.wet, o.rain));
+        f32 hour = p.hour >= 24 ? p.hour - 24 : p.hour;
+        f32 bolt = lightning(into);
+        if hour != lit[0] || bolt > 0 {
+          Vec3 sun = vec3(3.6, 3.4, 3.1);
+          sun = sun + (STORM_LIGHT - sun).scale(smooth_step(min(p.gloom * 1.5, 1)));
+          // Behind a storm's clouds it's their light, from over all of it.
+          Vec3 falls = sun_at(hour).scale(-1);
+          f32 over = smooth_step(clamp(p.gloom * 1.6 - 0.45, 0, 1));
+          falls = (falls + (CLOUDS_SHINE - falls).scale(over)).normalize();
+          r.light(
+            bolt > 0 ? CLOUDS_SHINE.normalize() : falls,
+            sun + (vec3(0.85, 0.94, 1.08).scale(LIGHTNING) - sun).scale(bolt)
+          );
+          lit[0] = hour;
+        }
+        if p.clouds != lit[1] {
+          r.clouds(p.clouds, vec3(2, 0, 1));
+          lit[1] = p.clouds;
+        }
+        cam = cam3d(p.eye, atan2_f32(p.way.x(), 0 - p.way.z()), asin_f32(p.way.y()));
+        cam.roll = p.roll;
+        fov = p.fov;
+        r.grade(graded(p.cool));
+        r.lens_flare(into > BURST_AT ? 0.45 : 0.2);
+        r.physical_camera(0, SHUTTER, 100, 12);
+        r.wet_lens(lens.sank ? 0 : lens.wet, *clock);
+      }
+    }
+    // High up, the near plane moves out with the far, keeping depth's
+    // precision for the land below.
+    f32 up = max(cam.position.y(), 0);
+    r.look(
+      cam.view(),
+      fov,
+      gfx.width() / gfx.height(),
+      clamp(up / 40, 0.05, 20),
+      SEEN_TO,
+      cam.position
+    );
+    // Heard from where the camera is, moving as it moves.
+    f32 frame = max(gfx.frame_time(), 0.001);
+    Vec3 moving = (cam.position - *heard_at).scale(1 / frame);
+    if moving.length() > 80 {
+      moving = vec3(0, 0, 0);
+    }
+    Vec3 facing = cam.forward();
+    au.listen(
+      cam.position.x(),
+      cam.position.y(),
+      cam.position.z(),
+      moving.x(),
+      moving.y(),
+      moving.z(),
+      facing.x(),
+      facing.y(),
+      facing.z()
+    );
+    *heard_at = cam.position;
+    if heard_in < 1 {
+      heard_in = min(heard_in + min(frame, 0.05) / HEARD_IN, 1);
+      au.loudness(LOUDNESS * heard_in * heard_in);
+    }
+    if into > PLUNGE_AT {
+      for letter : title {
+        r.draw_glow(letter.form, letter.at, TITLE_LIGHT);
+      }
+      // The emblem draws itself over it, brightest where it's being drawn.
+      f32 share = smooth_step(
+        clamp((into - EMBLEM_STARTS) / (EMBLEM_WHOLE - EMBLEM_STARTS), 0, 1)
+      );
+      f32 till = share * wings.len() as f32;
+      f32 folded = wings_folded(into);
+      num piece = 0;
+      for piece < wings.len() && (piece as f32) < till {
+        EmblemPiece w = wings.get(piece);
+        f32 fresh = exp_f32((piece as f32 - till) * 0.09) * smooth_step(
+          clamp((1 - share) * 8, 0, 1)
+        );
+        // Seen from behind it, as the letters are, each wing swung forward
+        // about the body.
+        r.draw_glow(
+          w.form,
+          mat4_trs(
+            EMBLEM_AT,
+            quat_axis_angle(
+              vec3(0, 1, 0),
+              PI as f32 + EMBLEM_TURNED + (w.right ? 0 - folded : folded)
+            ),
+            vec3_splat(EMBLEM_TALL)
+          ),
+          w.light.scale(1 + 5 * fresh)
+        );
+        piece += 1;
+      }
+    }
+    num g = 0;
+    for g < len(GROUNDS) {
+      r.draw_model(ids.get(which.get(cast_count + g)), mat4_identity());
+      g += 1;
+    }
+    num k = 0;
+    for k < placed.len() {
+      ModelId id = placed_ids.get(k);
+      if lighter.get(k * (TREE_MODELS - 1)) >= 0 {
+        // Its model for this far off, dissolving into the next near where
+        // they change over.
+        f32 away = (layout.props.get_ptr(k).at - cam.position).length();
+        num at = 0;
+        f32 over = 0;
+        for at < TREE_MODELS - 1 {
+          f32 from = TREE_LIGHTER[at] * (1 - TREE_DISSOLVES / 2);
+          over = clamp((away - from) / (TREE_LIGHTER[at] * TREE_DISSOLVES), 0, 1);
+          if over < 1 {
+            break;
+          }
+          over = 0;
+          at += 1;
+        }
+        if at > 0 {
+          id = ids.get(lighter.get(k * (TREE_MODELS - 1) + at - 1));
+        }
+        r.draw_plant(id, placed.get(k), 1 - over, TREE_GIVES);
+        if over > 0 {
+          r.draw_plant(
+            ids.get(lighter.get(k * (TREE_MODELS - 1) + at)),
+            placed.get(k),
+            0 - over,
+            TREE_GIVES
+          );
+        }
+        k += 1;
+        continue;
+      }
+      f32 to = reach.get(k);
+      if to > 0 {
+        // It grows up out of the ground as it comes into reach, so none
+        // pops into sight.
+        f32 left = 1 - (layout.props.get_ptr(k).at - cam.position).length() / to;
+        if left > 0 {
+          f32 grown = min(left * 5, 1);
+          r.draw_plant(
+            id,
+            grown < 1 ? placed.get(k) * mat4_scaling(vec3_splat(grown)) : placed.get(k),
+            1,
+            gives.get(k)
+          );
+        }
+        k += 1;
+        continue;
+      }
+      r.draw_model(id, placed.get(k));
+      k += 1;
+    }
+    r.rain(falling, wet, *clock);
+    r.season(now);
+    f32 blows = (WIND_FAIR + (WIND_STORM - WIND_FAIR) * falling) *
+      (1 + BEAT_STIRS * (into >= 0 ? stirred(into) : 0));
+    r.wind(blows * 0.8, blows * 0.6, *clock);
+    if has_river {
+      r.draw_river(river, *clock);
+    }
+    for l : lights {
+      r.point_light(l.at, l.color.scale(9), l.range);
+    }
+    num whose = -1;
+    for w : walkers {
+      whose += 1;
+      // Nobody sits out in the rain.
+      if w.sits && falling > PUTS_UP {
+        continue;
+      }
+      w.draw(looks.data, r);
+      num coat = coat_at.get(w.look);
+      if max(falling, now.snowing) > PUTS_UP && coat >= 0 {
+        w.draw_worn(ids.get(which.get(coat)), r);
+      }
+      if w.lifted > 0 && umbrella_of.get(whose) >= 0 {
+        // Opened as it's brought up.
+        r.draw_model(
+          ids.get(which.get(umbrella_of.get(whose))),
+          w.overhead(looks.get_ptr(w.look).model) * mat4_scaling(vec3(w.lifted, 1, w.lifted))
+        );
+      }
+      if w.actor == nil || w.away > HELD_WITHIN {
+        continue;
+      }
+      if w.actor.doing == .Phone {
+        // Along the cheek, aslant in the hand.
+        Mat4 hand = w.held(looks.get_ptr(w.look).model, "l") *
+          mat4_trs(
+          vec3(0.01, 0.01, 0.012),
+          quat_axis_angle(vec3(0, 0, 1), -0.6),
+          vec3(0.072, 0.15, 0.009)
+        );
+        r.draw_surface(slab, hand, vec3(0.012, 0.012, 0.014), 0, 0.18);
+      } elif w.actor.doing == .Drink {
+        Mat4 hand = w.held(looks.get_ptr(w.look).model, "r") * mat4_translation(
+          vec3(0, -0.045, 0.034)
+        );
+        r.draw_surface(cup, hand, vec3(0.62, 0.55, 0.45), 0, 0.75);
+        r.draw_surface(lid, hand, vec3(0.03, 0.027, 0.025), 0, 0.4);
+      }
+    }
+    for f : flocks {
+      f.draw(r, bird_body_id, bird_wing_id, vec3(0.05, 0.05, 0.055));
+    }
+    if trout.fish.len() > 0 {
+      trout.draw(r, trout_id, &trout_spine);
+    }
+    num painted = 0;
+    for painted < traffic.cars.len() {
+      Mat4 at = car_place_of(&traffic, painted, body_pitch.get(painted));
+      draw_car_at(r, car_looks.get_ptr(painted % car_looks.len()), at, covered.get(painted));
+      painted += 1;
+      // After dusk its headlamps light the road ahead.
+      if lit[0] > 18.8 {
+        r.point_light(
+          at.transform_point(vec3(0, 0.6, 5.5)),
+          vec3(9, 8.4, 7.2),
+          18
+        );
+      }
+    }
+    num pk = 0;
+    for p : parked {
+      draw_car_at(
+        r,
+        car_looks.get_ptr((pk * 5 + 2) % car_looks.len()),
+        on_road(p.at, p.facing, 0),
+        0
+      );
+      pk += 1;
+    }
+    // Boats rock at their moorings.
+    num bk = 0;
+    for b : boats {
+      f32 t = *clock + (bk as f32) * 1.7;
+      Quat sway = quat_axis_angle(vec3(0, 1, 0), b.facing.y() + 0.03 * sin_f32(t * 0.31)) *
+        quat_axis_angle(vec3(1, 0, 0), 0.045 * sin_f32(t * 0.9)) *
+        quat_axis_angle(vec3(0, 0, 1), 0.02 * sin_f32(t * 0.7 + 1));
+      Vec3 at = vec3(b.at.x(), RIVER_LEVEL + 0.025 * sin_f32(t * 1.1), b.at.z());
+      // Each time its side comes down, rings go out from it.
+      f32 rocks = cos_f32(t * 0.9);
+      if rocks > 0.7 && (at - cam.position).length() < 40 {
+        r.splash(at, 0.9, 0.0012 * rocks);
+      }
+      Mat4 afloat = mat4_trs(at, sway, vec3_splat(1));
+      r.draw_model(ids.get(which.get(boat_at + bk)), afloat);
+      Hull* hull = hulls.get_ptr(bk);
+      r.hull(
+        afloat * mat4_translation(vec3((hull.stern + hull.bow) / 2, 0, 0)),
+        hull.bow - hull.stern,
+        &hull.widths[0]
+      );
+      bk += 1;
+    }
+    if into >= 0 {
+      // Bars to 2.39 to 1, and black at the trailer's ends.
+      f32 w = gfx.width();
+      f32 h = gfx.height();
+      f32 bar = max((h - w / 2.39) / 2, 0);
+      Color black = rgba(0, 0, 0, 255);
+      gfx.rect(Rectangle{x = 0, y = 0, width = w, height = bar}, black);
+      gfx.rect(Rectangle{x = 0, y = h - bar, width = w, height = bar}, black);
+      f32 fade = max(
+        1 - clamp(into / 2, 0, 1),
+        smooth_step(clamp((into - FLIGHT_LONG + 3.2) / 2.4, 0, 1))
+      );
+      if into > STILL_AT - 1.5 {
+        // Under the title standing in the meadow, a line of what it is,
+        // over a little shade of its own.
+        f32 shown = smooth_step(clamp((into - STILL_AT + 1.5) / 1.8, 0, 1));
+        f32 size = h * 0.026;
+        spread_text(
+          gfx,
+          LINE,
+          w / 2,
+          h * 0.8 + size * 0.07,
+          size,
+          0.4,
+          rgba(40, 24, 8, (shown * 170) as u8)
+        );
+        spread_text(
+          gfx,
+          LINE,
+          w / 2,
+          h * 0.8,
+          size,
+          0.4,
+          rgba(255, 250, 240, (shown * 255) as u8)
+        );
+      }
+      if fade > 0 {
+        gfx.rect(Rectangle{x = 0, y = 0, width = w, height = h}, rgba(0, 0, 0, (fade * 255) as u8));
+      }
+    } else {
+      str line1 = format("{num} fps on {str}", gfx.fps(), gfx.name());
+      defer free(line1);
+      hud(gfx, line1, ["an old town and a forest at golden hour"], 1);
+    }
+    if touring && *drawn % o.frames == 0 && len(o.shot) > 0 {
+      gfx.screenshot(shot_names.get(*drawn / o.frames - 1));
+    }
+  };
+  f64 started = gfx.time();
+  stats.frames = loop_gfx(
+    gfx,
+    rgba(150, 185, 220, 255),
+    touring ? o.frames * o.stops.len() : o.frames,
+    touring ? "" : o.shot,
+    60,
+    on_step,
+    on_draw
+  );
+  stats.seconds = gfx.time() - started;
+  on_step.free();
+  on_draw.free();
+  land_under.free();
+  busy.free();
+  if o.profile {
+    str passes = host.profile();
+    print(passes);
+    free(passes);
+    str memory = host.memory_held();
+    print(memory);
+    free(memory);
+    print(profiler().summary());
+  }
+  for w : walkers {
+    w.free();
+  }
+  for l : lines {
+    l.points.free();
+    l.crosses.free();
+  }
+  singers.free();
+  free(singers);
+  for h : heard_there {
+    free(h.name);
+  }
+  heard_there.free();
+  au.close();
+  for f : flocks {
+    f.free();
+  }
+  if trout.fish.len() > 0 {
+    r.unload_model(trout_id);
+  }
+  r.unload_mesh(bird_body_id);
+  r.unload_mesh(bird_wing_id);
+  for rt : retargets {
+    rt.free();
+  }
+  motion.free();
+  takes.free();
+  free(takes);
+  for c : companies {
+    c.free();
+  }
+  companies.free();
+  clear.free();
+  free(clear);
+  for id : ids {
+    r.unload_model(id);
+  }
+  if has_river {
+    r.unload_mesh(river);
+  }
+  r.unload_mesh(bead);
+  r.unload_mesh(slab);
+  r.unload_mesh(cup);
+  r.unload_mesh(lid);
+  for m : models {
+    m.free();
+  }
+  host.close();
+  ret stats;
+}

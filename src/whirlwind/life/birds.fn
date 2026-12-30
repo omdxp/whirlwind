@@ -1,0 +1,451 @@
+// Birds flocking over a place: each keeps clear of the birds nearest it,
+// flies the way they fly and holds to the flock, while the flock wheels
+// round where it roosts, wandering as it goes; wings beat in bursts with
+// glides between, each bird to its own time.
+
+use ..math.vmath;
+use ..geometry.mesh;
+use ..render.scene3d;
+use ..render.scene3d_host;
+use std.vec;
+use std.math;
+
+// How close a bird lets another come, how far it sees its flock, and how
+// fast it flies, in metres and metres a second: crows fly loosely, a few
+// wingspans apart.
+const f32 CROWDED = 4.5;
+const f32 SEES = 28.0;
+const f32 SLOWEST = 8.0;
+const f32 FASTEST = 12.5;
+// How hard it turns, in metres a second squared, how steeply it climbs and
+// sinks, in metres a second, and how soon it changes between them.
+const f32 TURNS = 4.2;
+const f32 CLIMBS = 1.5;
+const f32 SINKS = 1.9;
+const f32 LEVELS = 0.9;
+// How low over what's under it a bird comes, metres.
+const f32 LOWEST = 12.0;
+// How many seconds ahead of itself it sees rising ground.
+const f32[4] FORESEES = [0, 2, 5, 9];
+// How near whoever watches it a bird keeps from, metres.
+const f32 SHY = 16.0;
+// Wingbeats a second.
+const f32 BEATS = 4.3;
+const f32 GRAVITY = 9.81;
+
+pub compound Bird {
+  Vec3 at;
+  Vec3 going;
+  // How far through a wingbeat it is, seconds left of its glide, and how
+  // much of its stroke its wings make, easing between the two.
+  f32 beat;
+  f32 glide;
+  f32 stroke;
+  // How far it leans into its turn, in radians.
+  f32 bank;
+  // How far off the flock's height it flies, and how fast for a bird of it.
+  f32 above;
+  f32 pace;
+}
+
+pub compound Flock {
+  Vec<Bird> birds;
+  // Where it roosts, how far round it wheels and how high.
+  Vec3 home;
+  f32 reach;
+  f32 height;
+  f32 time;
+  // Whether it's flown yet.
+  flag up;
+  u32 noise;
+}
+
+fun next_unit(u32* state) f32 {
+  u32 x = *state;
+  x = x ^ (x << 13);
+  x = x ^ (x >> 17);
+  x = x ^ (x << 5);
+  *state = x;
+  ret ((x & 0xFFFF) as f32) / 65535.0;
+}
+
+// A flock of `count` birds over `home`, wheeling `reach` metres round it
+// `height` metres up, varied by `seed`.
+pub fun flock_new(Vec3 home, f32 reach, f32 height, num count, u32 seed) Flock {
+  Flock f = Flock{
+    home = home,
+    reach = reach,
+    height = height,
+    time = 0,
+    up = false,
+    noise = seed * 747796405 + 1
+  };
+  f.birds.init(count);
+  num i = 0;
+  for i < count {
+    f32 above = next_unit(&f.noise) * 9 - 4.5;
+    Vec3 at = home +
+      vec3(
+      reach + next_unit(&f.noise) * 24 - 12,
+      height + above,
+      next_unit(&f.noise) * 30 - 15
+    );
+    f.birds.push(
+      Bird{
+        at = at,
+        going = vec3(0, 0, SLOWEST),
+        beat = next_unit(&f.noise),
+        glide = 0,
+        stroke = 1,
+        bank = 0,
+        above = above,
+        pace = SLOWEST + (0.25 + 0.5 * next_unit(&f.noise)) * (FASTEST - SLOWEST)
+      }
+    );
+    i += 1;
+  }
+  ret f;
+}
+
+// `v` without its height.
+fun level(Vec3 v) Vec3 {
+  ret vec3(v.x(), 0, v.z());
+}
+
+impl Flock {
+  // Flies the flock `dt` seconds on, clear of what watches it from
+  // `watched` and of the ground, whose height at a place `ground` says.
+  pub step(f32 dt, Vec3 watched, closure(Vec3) f32 ground) {
+    self.time += dt;
+    // Round its roost, in and out and up and down as it goes.
+    f32 wheel = self.reach * (1 + 0.22 * sin_f32(self.time * 0.071));
+    f32 high = self.home.y() + self.height + 5 * sin_f32(self.time * 0.09);
+    num n = self.birds.len();
+    num i = 0;
+    for i < n {
+      Bird b = self.birds.get(i);
+      Vec3 apart = vec3(0, 0, 0);
+      Vec3 heading = vec3(0, 0, 0);
+      Vec3 middle = vec3(0, 0, 0);
+      num seen = 0;
+      num k = 0;
+      for k < n {
+        if k != i {
+          Bird o = self.birds.get(k);
+          Vec3 off = b.at - o.at;
+          f32 d = off.length();
+          if d < SEES {
+            heading = heading + o.going;
+            middle = middle + o.at;
+            seen += 1;
+            if d < CROWDED && d > 0.001 {
+              apart = apart + off.scale((CROWDED - d) / d);
+            }
+          }
+        }
+        k += 1;
+      }
+      // The way round the roost from where it is, in or out toward the
+      // wheel it's keeping to.
+      Vec3 out = level(b.at - self.home);
+      f32 from = max(out.length(), 0.001);
+      out = out.scale(1 / from);
+      Vec3 round = vec3(0 - out.z(), 0, out.x());
+      Vec3 way = (round - out.scale(clamp((from - wheel) / 22, -1.2, 1.2))).normalize();
+      Vec3 steer = (way.scale(b.pace) - level(b.going)).scale(0.55) + level(apart).scale(1.1);
+      if seen > 0 {
+        f32 each = 1 / (seen as f32);
+        steer = steer + level(heading.scale(each) - b.going).scale(0.35) +
+          level(middle.scale(each) - b.at).scale(0.05);
+      }
+      Vec3 near = b.at - watched;
+      f32 far = near.length();
+      if far < SHY && far > 0.001 {
+        steer = steer + level(near).scale(26 * (1 - far / SHY) / far);
+      }
+      f32 hard = steer.length();
+      if hard > TURNS {
+        steer = steer.scale(TURNS / hard);
+      }
+      // It climbs and sinks gently, apart from how it turns.
+      f32 floor = -1000000;
+      for ahead : FORESEES {
+        floor = max(floor, ground(b.at + b.going.scale(ahead)) + LOWEST);
+      }
+      if !self.up {
+        // It's in the air already as it's first seen.
+        b.at = vec3(b.at.x(), max(b.at.y(), floor), b.at.z());
+      }
+      f32 climb = clamp(
+        (max(high + b.above, floor) - b.at.y()) * 0.25 + clamp(
+          apart.y() * 0.4,
+          -0.6,
+          0.6
+        ),
+        0 - SINKS,
+        CLIMBS
+      );
+      f32 rise = b.going.y() + (climb - b.going.y()) * min(dt * LEVELS, 1);
+      Vec3 across = level(b.going) + steer.scale(dt);
+      f32 speed = clamp(across.length(), SLOWEST, FASTEST);
+      across = across.normalize().scale(speed);
+      // It leans as its turn asks.
+      Vec3 left = vec3(across.z(), 0, 0 - across.x()).scale(1 / speed);
+      f32 lean = atan2_f32(steer.dot(left), GRAVITY);
+      b.bank += (lean - b.bank) * min(dt * 2.5, 1);
+      b.going = vec3(across.x(), rise, across.z());
+      b.at = b.at + b.going.scale(dt);
+      // Beating in bursts, gliding between, and never gliding uphill.
+      if b.glide > 0 {
+        b.glide -= dt;
+      } else {
+        b.beat += dt * BEATS * (0.9 + 0.2 * (b.pace - SLOWEST) / (FASTEST - SLOWEST));
+        if b.beat > 1 {
+          b.beat -= 1;
+          if rise < 0.4 && next_unit(&self.noise) < 0.12 {
+            b.glide = 0.6 + next_unit(&self.noise) * 1.6;
+          }
+        }
+      }
+      b.stroke += ((b.glide > 0 ? 0 : 1) - b.stroke) * min(dt * 7, 1);
+      self.birds.set(i, b);
+      i += 1;
+    }
+    self.up = true;
+  }
+
+  // Queues every bird through `r`: its body, and its wings at their beat.
+  pub draw(SceneRenderer* r, MeshId body, MeshId wing, Vec3 colour) {
+    for b : self.birds {
+      Vec3 ahead = b.going.normalize();
+      Vec3 side = vec3(0, 1, 0).cross(ahead).normalize();
+      Quat facing = quat_from_axes(side, ahead.cross(side), ahead) *
+        quat_axis_angle(vec3(0, 0, 1), 0 - b.bank);
+      Mat4 place = mat4_trs(b.at, facing, vec3_splat(1));
+      r.draw_surface(body, place, colour, 0, 0.8);
+      // Held a little up as it glides, and beating through more below than
+      // above as it doesn't.
+      f32 lift = 0.12 + b.stroke * (sin_f32(b.beat * 6.2832) * 0.62 - 0.02);
+      for to : [1.0, -1.0] {
+        Quat flap = quat_axis_angle(vec3(0, 0, 1), lift * to);
+        Mat4 w = place * mat4_trs(
+          vec3(to * 0.03, 0.018, 0.02),
+          flap,
+          vec3(to, 1, 1)
+        );
+        r.draw_surface(wing, w, colour, 0, 0.8);
+      }
+    }
+  }
+
+  // Where one of its birds is, picked by `pick`, for its call.
+  pub bird_at(num pick) Vec3 {
+    if self.birds.len() == 0 {
+      ret self.home;
+    }
+    ret self.birds.get(pick % self.birds.len()).at;
+  }
+
+  pub free() {
+    self.birds.free();
+  }
+}
+
+// How many rings a bird's body is made of from the end of its beak to its
+// tail, how many corners round each, and across how many places its wing
+// and tail are.
+const num BODY_RINGS = 10;
+const num BODY_SIDES = 10;
+const num WING_PLACES = 7;
+const num TAIL_PLACES = 5;
+// The long feathers that part at a wing's tip.
+const num WING_FINGERS = 4;
+
+// A sheet of feathers from the points of `front` to those of `back`, `count`
+// of each, seen from over it and from under.
+fun feathers(MeshData* m, Vec3* front, Vec3* back, num count) {
+  num i = 0;
+  for i < count - 1 {
+    Vec3 a = front[i];
+    Vec3 b = front[i + 1];
+    Vec3 c = back[i + 1];
+    Vec3 d = back[i];
+    Vec3 n = (b - a).cross(d - a).normalize();
+    if n.y() < 0 {
+      n = n.scale(-1);
+    }
+    for up : [1.0, -1.0] {
+      Vec3 face = n.scale(up);
+      Vec3 off = face.scale(0.0015);
+      u32 ia = m.vertex(a + off, face, 0, 0);
+      u32 ib = m.vertex(b + off, face, 1, 0);
+      u32 ic = m.vertex(c + off, face, 1, 1);
+      u32 id = m.vertex(d + off, face, 0, 1);
+      if (b - a).cross(d - a).dot(face) > 0 {
+        m.triangle(ia, ib, ic);
+        m.triangle(ia, ic, id);
+      } else {
+        m.triangle(ia, ic, ib);
+        m.triangle(ia, id, ic);
+      }
+    }
+    i += 1;
+  }
+}
+
+// A bird's body along +z, as a crow's is: a strong beak, the head, a deep
+// breast drawn out to the tail, and the tail's fan.
+pub fun bird_body() MeshData {
+  MeshData m = mesh_new();
+  f32[BODY_RINGS] along = [0.262, 0.238, 0.212, 0.19, 0.16, 0.125, 0.07, 0, -0.08, -0.17];
+  f32[BODY_RINGS] wide = [0.001, 0.008, 0.013, 0.027, 0.034, 0.033, 0.05, 0.056, 0.04, 0.012];
+  f32[BODY_RINGS] over = [-0.004, 0.001, 0.003, 0.006, 0.009, 0.005, -0.002, -0.006, 0, 0.008];
+  num k = 0;
+  for k < BODY_RINGS {
+    num s = 0;
+    for s <= BODY_SIDES {
+      f32 a = 6.2831853 * (s as f32) / (BODY_SIDES as f32);
+      Vec3 out_of = vec3(cos_f32(a), sin_f32(a), 0);
+      _ = m.vertex(
+        vec3(out_of.x() * wide[k], over[k] + out_of.y() * wide[k] * 0.94, along[k]),
+        out_of,
+        (s as f32) / (BODY_SIDES as f32),
+        (k as f32) / (BODY_RINGS as f32)
+      );
+      s += 1;
+    }
+    k += 1;
+  }
+  k = 0;
+  for k < BODY_RINGS - 1 {
+    num s = 0;
+    for s < BODY_SIDES {
+      u32 a = (k * (BODY_SIDES + 1) + s) as u32;
+      u32 b = a + BODY_SIDES as u32 + 1;
+      m.triangle(a, b, a + 1);
+      m.triangle(a + 1, b, b + 1);
+      s += 1;
+    }
+    k += 1;
+  }
+  mesh_smooth_normals(&m);
+  Vec3[TAIL_PLACES] root;
+  Vec3[TAIL_PLACES] tip;
+  k = 0;
+  for k < TAIL_PLACES {
+    f32 u = (k as f32) / ((TAIL_PLACES - 1) as f32) * 2 - 1;
+    root[k] = vec3(u * 0.024, 0.006, -0.12);
+    tip[k] = vec3(u * 0.078, 0.004 + 0.008 * (1 - u * u), -0.325 + 0.035 * u * u);
+    k += 1;
+  }
+  feathers(&m, &root[0], &tip[0], TAIL_PLACES);
+  ret m;
+}
+
+// One wing, out along +x from the body: arched, broad to its wrist, and
+// parted into feathers at its tip.
+pub fun bird_wing() MeshData {
+  MeshData m = mesh_new();
+  f32[WING_PLACES] span = [0, 0.07, 0.14, 0.21, 0.27, 0.32, 0.36];
+  f32[WING_PLACES] lead = [0.055, 0.078, 0.095, 0.1, 0.088, 0.066, 0.042];
+  f32[WING_PLACES] trail = [-0.085, -0.105, -0.11, -0.108, -0.112, -0.108, -0.09];
+  f32[WING_PLACES] curve = [0, 0.012, 0.021, 0.024, 0.021, 0.014, 0.006];
+  Vec3[WING_PLACES] front;
+  Vec3[WING_PLACES] back;
+  num k = 0;
+  for k < WING_PLACES {
+    front[k] = vec3(span[k], curve[k], lead[k]);
+    back[k] = vec3(span[k], curve[k] - 0.008, trail[k]);
+    k += 1;
+  }
+  feathers(&m, &front[0], &back[0], WING_PLACES);
+  num last = WING_PLACES - 1;
+  k = 0;
+  for k < WING_FINGERS {
+    f32 from = (k as f32) / (WING_FINGERS as f32);
+    f32 to = ((k + 1) as f32) / (WING_FINGERS as f32);
+    f32 z0 = lead[last] + (trail[last] - lead[last]) * from;
+    f32 z1 = lead[last] + (trail[last] - lead[last]) * to;
+    // Each lies further back than the one before it, and is shorter.
+    f32 reach = 0.125 - 0.022 * (k as f32);
+    f32 lean = 0.03 + 0.024 * (k as f32);
+    Vec3[2] root = [vec3(span[last], curve[last], z0), vec3(span[last], curve[last], z1)];
+    Vec3[2] tip = [
+      vec3(span[last] + reach, curve[last] + 0.012, z0 - lean - 0.004),
+      vec3(span[last] + reach * 0.9, curve[last] + 0.01, z0 - lean - 0.02)
+    ];
+    feathers(&m, &root[0], &tip[0], 2);
+    k += 1;
+  }
+  ret m;
+}
+
+test "a flock stays together, keeps its birds apart and flies at a bird's speed" {
+  Flock f = flock_new(vec3(0, 0, 0), 60, 40, 24, 7);
+  defer f.free();
+  let flat = fun(Vec3 p) f32 {
+    ret 0;
+  };
+  defer flat.free();
+  num t = 0;
+  for t < 60 * 60 {
+    f.step(1.0 / 60, vec3(0, -500, 0), flat);
+    for b : f.birds {
+      assert b.going.y() <= CLIMBS + 0.01 && b.going.y() >= -0.01 - SINKS, "expected it to climb and sink as a bird does";
+    }
+    t += 1;
+  }
+  Vec3 middle = vec3(0, 0, 0);
+  for b : f.birds {
+    middle = middle + b.at;
+    f32 speed = b.going.length();
+    assert speed >= SLOWEST - 0.01 && speed <= FASTEST + 0.3, "expected each bird at a bird's speed";
+  }
+  middle = middle.scale(1.0 / 24);
+  num close = 0;
+  for b : f.birds {
+    if (b.at - middle).length() < 40 {
+      close += 1;
+    }
+  }
+  assert close > 18, "expected the flock to hold together";
+  assert middle.y() > 25 && middle.y() < 55, "expected it as high as it's told";
+}
+
+test "a flock keeps clear of whoever watches it" {
+  Flock f = flock_new(vec3(0, 0, 0), 40, 25, 12, 5);
+  defer f.free();
+  let flat = fun(Vec3 p) f32 {
+    ret 0;
+  };
+  defer flat.free();
+  Vec3 watched = vec3(0, 26, 40);
+  num t = 0;
+  f32 nearest = 1000;
+  for t < 60 * 40 {
+    f.step(1.0 / 60, watched, flat);
+    for b : f.birds {
+      nearest = min(nearest, (b.at - watched).length());
+    }
+    t += 1;
+  }
+  assert nearest > 4, "expected none to fly into the watcher";
+}
+
+test "a flock goes over a hill in its way" {
+  Flock f = flock_new(vec3(0, 0, 0), 60, 20, 16, 3);
+  defer f.free();
+  // A long rise to fifteen metres on one side.
+  let hill = fun(Vec3 p) f32 {
+    ret clamp(p.x() * 0.3, 0, 15);
+  };
+  defer hill.free();
+  num t = 0;
+  for t < 60 * 90 {
+    f.step(1.0 / 60, vec3(0, -500, 0), hill);
+    for b : f.birds {
+      assert b.at.y() > clamp(b.at.x() * 0.3, 0, 15) + 4, "expected none through the hill";
+    }
+    t += 1;
+  }
+}

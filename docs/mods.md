@@ -95,7 +95,7 @@ ww walk -mods fun-out/mods
 
 ## In the engine
 
-Mods sit behind the `Mods` port in `src/whirlwind/mods.fn`, and games
+Mods sit behind the `Mods` port in `src/whirlwind/mods/mods.fn`, and games
 offer them the `ModApi` shape. The adapter today is `WamrMods`, on
 [WAMR](https://github.com/bytecodealliance/wasm-micro-runtime)'s
 classic interpreter, loaded while the game runs and built by

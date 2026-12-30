@@ -1,0 +1,279 @@
+// The platform layer on GLFW: a window with an OpenGL 3.3 core context,
+// input, and time.
+
+use glfw;
+use ..render.gl.gl;
+use std.string;
+use std.vec;
+use std.c.mem;
+
+// Wheel movement, text typed and keys pressed since the last
+// `Window.poll`, from GLFW's callbacks, which have no user data of their
+// own to carry them.
+f64 scroll_pending = 0;
+StringBuilder typed_pending;
+Vec<i32> pressed_pending;
+flag input_ready = false;
+
+fun on_scroll(raw* window, f64 dx, f64 dy) {
+  _ = window;
+  _ = dx;
+  scroll_pending += dy;
+}
+
+fun on_char(raw* window, u32 codepoint) {
+  _ = window;
+  typed_pending.append_codepoint(codepoint as num);
+}
+
+fun on_key(raw* window, i32 key, i32 scancode, i32 action, i32 mods) {
+  _ = window;
+  _ = scancode;
+  _ = mods;
+  if action == GLFW_PRESS || action == GLFW_REPEAT {
+    pressed_pending.push(key);
+  }
+}
+
+// Has `handle` report its input to the callbacks above.
+fun listen(raw* handle) {
+  if !input_ready {
+    typed_pending = string_builder_init(16);
+    pressed_pending.init(8);
+    input_ready = true;
+  }
+  _ = glfwSetScrollCallback(handle, on_scroll);
+  _ = glfwSetCharCallback(handle, on_char);
+  _ = glfwSetKeyCallback(handle, on_key);
+}
+
+// An open window and its OpenGL context.
+pub compound Window {
+  raw* handle;
+  GL gl;
+  // Wheel movement during the last `poll`, the text typed, and the keys
+  // pressed, each repeat a key makes as it's held counted again.
+  f64 scroll;
+  str typed;
+  Vec<i32> pressed;
+}
+
+// Why a window could not open.
+pub enum OpenError {
+  // GLFW itself failed to start, as with no display at all.
+  NoPlatform,
+  // The window couldn't be made: for an OpenGL window, the machine offers
+  // no OpenGL 3.3 core context.
+  NoContext,
+  // The context lacks OpenGL functions Whirlwind calls.
+  MissingFunctions,
+}
+
+// Whether the next window can be resized and has a frame round it. Without
+// either, systems leave it larger than the screen when that's asked for.
+fun shape_window(flag bare) {
+  glfwWindowHint(GLFW_RESIZABLE, bare ? GLFW_FALSE : GLFW_TRUE);
+  glfwWindowHint(GLFW_DECORATED, bare ? GLFW_FALSE : GLFW_TRUE);
+}
+
+// Opens a `width` by `height` window titled `title` with an OpenGL 3.3 core
+// context current on this thread. `vsync` waits for the display between
+// frames; one not `visible` is drawn into without being shown, and one
+// `bare` keeps the size it's given, however large the screen.
+pub fun window_open(
+  i32 width,
+  i32 height,
+  str title,
+  flag vsync,
+  flag visible = true,
+  flag bare = false
+) Result<Window, OpenError> {
+  if glfwInit() == GLFW_FALSE {
+    ret .Err(.NoPlatform);
+  }
+  glfwWindowHint(GLFW_CONTEXT_VERSION_MAJOR, 3);
+  glfwWindowHint(GLFW_CONTEXT_VERSION_MINOR, 3);
+  glfwWindowHint(GLFW_OPENGL_PROFILE, GLFW_OPENGL_CORE_PROFILE);
+  // macOS only hands out core contexts that drop the old API entirely.
+  glfwWindowHint(GLFW_OPENGL_FORWARD_COMPAT, GLFW_TRUE);
+  glfwWindowHint(GLFW_VISIBLE, visible ? GLFW_TRUE : GLFW_FALSE);
+  shape_window(bare);
+  raw* handle = glfwCreateWindow(width, height, title, nil, nil);
+  if handle == nil {
+    glfwTerminate();
+    ret .Err(.NoContext);
+  }
+  glfwMakeContextCurrent(handle);
+  glfwSwapInterval(vsync ? 1 : 0);
+  listen(handle);
+  Window w;
+  w.handle = handle;
+  w.scroll = 0;
+  w.typed = typed_pending.peek();
+  w.pressed.init(8);
+  if gl_load(&w.gl) > 0 {
+    glfwDestroyWindow(handle);
+    glfwTerminate();
+    ret .Err(.MissingFunctions);
+  }
+  ret .Ok(w);
+}
+
+// Opens a `width` by `height` window titled `title` with no OpenGL context,
+// for Vulkan to draw into. `get_instance_proc_addr` is the Vulkan loader's
+// entry point, which GLFW uses to make the window's surface. One not
+// `visible` or `bare` is as `window_open` has it.
+pub fun window_open_vulkan(
+  i32 width,
+  i32 height,
+  str title,
+  raw* get_instance_proc_addr,
+  flag visible,
+  flag bare = false
+) Result<Window, OpenError> {
+  glfwInitVulkanLoader(get_instance_proc_addr);
+  if glfwInit() == GLFW_FALSE {
+    ret .Err(.NoPlatform);
+  }
+  glfwWindowHint(GLFW_CLIENT_API, GLFW_NO_API);
+  shape_window(bare);
+  glfwWindowHint(GLFW_VISIBLE, visible ? GLFW_TRUE : GLFW_FALSE);
+  raw* handle = glfwCreateWindow(width, height, title, nil, nil);
+  if handle == nil {
+    glfwTerminate();
+    ret .Err(.NoContext);
+  }
+  listen(handle);
+  Window w;
+  w.handle = handle;
+  w.scroll = 0;
+  w.typed = typed_pending.peek();
+  w.pressed.init(8);
+  ret .Ok(w);
+}
+
+impl Window {
+  // True once the user has asked the window to close.
+  pub should_close() flag {
+    ret glfwWindowShouldClose(self.handle) != 0;
+  }
+
+  pub request_close() {
+    glfwSetWindowShouldClose(self.handle, GLFW_TRUE);
+  }
+
+  // Shows the frame just drawn.
+  pub present() {
+    glfwSwapBuffers(self.handle);
+  }
+
+  // Takes in window and input events.
+  pub poll() {
+    scroll_pending = 0;
+    typed_pending.clear();
+    pressed_pending.clear();
+    glfwPollEvents();
+    self.scroll = scroll_pending;
+    free(self.typed);
+    self.typed = typed_pending.peek();
+    self.pressed.clear();
+    for key : pressed_pending {
+      self.pressed.push(key);
+    }
+  }
+
+  // Whether `key` went down, or repeated as it was held, during the last
+  // `poll`.
+  pub key_pressed(i32 key) flag {
+    for k : self.pressed {
+      if k == key {
+        ret true;
+      }
+    }
+    ret false;
+  }
+
+  // The drawable size in pixels, which a high-density display makes larger
+  // than the window's size in screen units.
+  pub pixel_width() i32 {
+    i32 w = 0;
+    i32 h = 0;
+    glfwGetFramebufferSize(self.handle, &w, &h);
+    ret w;
+  }
+
+  pub pixel_height() i32 {
+    i32 w = 0;
+    i32 h = 0;
+    glfwGetFramebufferSize(self.handle, &w, &h);
+    ret h;
+  }
+
+  // The window's size in screen units, the space mouse positions use.
+  pub width() i32 {
+    i32 w = 0;
+    i32 h = 0;
+    glfwGetWindowSize(self.handle, &w, &h);
+    ret w;
+  }
+
+  pub height() i32 {
+    i32 w = 0;
+    i32 h = 0;
+    glfwGetWindowSize(self.handle, &w, &h);
+    ret h;
+  }
+
+  pub key_down(i32 key) flag {
+    ret glfwGetKey(self.handle, key) == GLFW_PRESS;
+  }
+
+  pub mouse_down(i32 button) flag {
+    ret glfwGetMouseButton(self.handle, button) == GLFW_PRESS;
+  }
+
+  pub mouse_x() f32 {
+    f64 x = 0;
+    f64 y = 0;
+    glfwGetCursorPos(self.handle, &x, &y);
+    ret x as f32;
+  }
+
+  pub mouse_y() f32 {
+    f64 x = 0;
+    f64 y = 0;
+    glfwGetCursorPos(self.handle, &x, &y);
+    ret y as f32;
+  }
+
+  // True while button `button` of gamepad `pad` is held.
+  pub pad_down(i32 pad, i32 button) flag {
+    GamepadState s;
+    if glfwJoystickIsGamepad(pad) == 0 || glfwGetGamepadState(pad, &s) == 0 {
+      ret false;
+    }
+    ret s.buttons[button] == 1;
+  }
+
+  // Gamepad `pad`'s axis `axis`, from -1 to 1, or 0 with no gamepad.
+  pub pad_axis(i32 pad, i32 axis) f32 {
+    GamepadState s;
+    if glfwJoystickIsGamepad(pad) == 0 || glfwGetGamepadState(pad, &s) == 0 {
+      ret 0;
+    }
+    ret s.axes[axis];
+  }
+
+  // Closes the window and shuts GLFW down.
+  pub close() {
+    free(self.typed);
+    self.pressed.free();
+    glfwDestroyWindow(self.handle);
+    glfwTerminate();
+  }
+}
+
+// Seconds since GLFW started.
+pub fun elapsed() f64 {
+  ret glfwGetTime();
+}
