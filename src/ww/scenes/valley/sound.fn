@@ -319,7 +319,7 @@ impl Sounds {
     self.step_wind(view, sunk);
     // Under water the world above is muffled and the river's all round.
     self.au.muffle(max(sunk, view.flying ? play.bounds.lost * 0.8 : 0));
-    self.step_drone(view, play);
+    self.step_drone(view, play, 1);
     self.au.move(self.deep, 0, 0, 0, 0, 0, 0, sunk * 0.6, 1);
     // Going in is heard just before the water closes over it, coming out as
     // it opens, and the lens streams for a while after.
@@ -333,8 +333,8 @@ impl Sounds {
 
   // The drone's own rotors, working harder as it climbs and turns, a knock
   // where it hits something, and the hiss that comes over it all as its
-  // signal goes.
-  step_drone(Viewpoint* view, Playground* play) {
+  // signal goes, `share` of it all.
+  step_drone(Viewpoint* view, Playground* play, f32 share) {
     Drone* d = &play.drone;
     flag flying = view.flying;
     self.au.move(
@@ -345,12 +345,22 @@ impl Sounds {
       0,
       0,
       0,
-      flying ? ROTORS_LOUD * (0.6 + 0.4 * d.power) : 0,
+      flying ? ROTORS_LOUD * (0.6 + 0.4 * d.power) * share : 0,
       flying ? 0.8 + 0.2 * d.power : 1
     );
     f32 lost = flying ? play.bounds.lost : 0;
-    self.au.move(self.hiss, 0, 0, 0, 0, 0, 0, lost > 0.02 ? lost * lost * HISS_LOUD : 0, 1);
-    if flying && d.hit > self.knocked + 0.05 {
+    self.au.move(
+      self.hiss,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      lost > 0.02 ? lost * lost * HISS_LOUD * share : 0,
+      1
+    );
+    if flying && share == 1 && d.hit > self.knocked + 0.05 {
       self.au.play(self.steps.get(0), 0.3 + d.hit * 0.7);
     }
     self.knocked = flying ? d.hit : 0;
@@ -479,6 +489,12 @@ impl Sounds {
     }
   }
 
+  // The drone stopping where it is as the game's paused, `share` of it
+  // still heard.
+  pub wait(Viewpoint* view, Playground* play, f32 share) {
+    self.step_drone(view, play, share);
+  }
+
   // Hears it all from `view` for the `frame` seconds a picture's up,
   // coming up from silence at the first.
   pub listen(Viewpoint* view, f32 frame) {
@@ -594,6 +610,7 @@ fun held_score(Audio* au, str name) num {
     0
   );
   au.keep_clear(v);
+  au.is_music(v);
   ret v;
 }
 

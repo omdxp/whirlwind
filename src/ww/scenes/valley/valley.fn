@@ -19,6 +19,9 @@ use wildlife;
 use deps.whirlwind.core.app;
 use deps.whirlwind.core.color;
 use deps.whirlwind.core.profiler;
+use deps.whirlwind.game.bindings;
+use deps.whirlwind.game.options;
+use deps.whirlwind.game.pause;
 use deps.whirlwind.math.vmath;
 use deps.whirlwind.movie.recorder;
 use deps.whirlwind.render.camera3d;
@@ -38,8 +41,12 @@ use std.result;
 use std.string;
 use std.vec;
 
-// The most rows the world is rendered at; a taller frame is upsampled.
-const f32 MOST_ROWS = 1080;
+// What its settings are kept under.
+const str    SAVED_AS     = "Whirlwind Valley";
+// How loud it's left while it's paused, and how near lighter trees come
+// at each setting of the detail there is.
+const f32    PAUSED_SOUND = 0.25;
+const f32[3] NEARER       = [0.55, 0.78, 1];
 
 // The valley, and everything in it.
 compound Valley {
@@ -60,13 +67,15 @@ compound Valley {
   Viewpoint      view;
   Playground     play;
   Sounds         sounds;
+  Options        options;
+  PauseMenu      pause;
+  // Whether there's somebody to play it, who may pause it.
+  flag           played;
   // Whether there's a window.
   flag           open;
-  // Seconds it's gone on for, frames drawn, and the scale the last was
-  // rendered at.
+  // Seconds it's gone on for, and frames drawn.
   f32            seconds;
   num            drawn;
-  f32            scale;
 }
 
 impl Valley {
@@ -84,6 +93,13 @@ impl Valley {
     }
     self.open = true;
     self.gfx = host.gfx();
+    self.played = o.frames == 0 && !recorder().on;
+    self.options = options_new(SAVED_AS, self.gfx, AS_FLOWN);
+    if self.played {
+      self.options.suit(self.gfx);
+      self.options.load();
+      self.options.show_now(self.gfx);
+    }
     Loading screen = loading(self.gfx);
     defer screen.free();
     screen.line = butterfly();
@@ -123,6 +139,14 @@ impl Valley {
     self.view = viewpoint(o);
     self.play = playground(o, &self.land);
     self.play.build(&self.layout, &self.models);
+    if self.played {
+      load_bindings(&self.play.input, &self.options.settings);
+    }
+    self.pause = pause_menu(self.gfx, &self.options, &self.play.input);
+    self.pause.add("Watch the trailer", "The valley in one take, from its start.");
+    if len(o.menu) > 0 {
+      self.pause.show_page(self.gfx, o.menu);
+    }
     if o.flown {
       FlightPose begins = self.view.flight.pose(o.moment > 0 ? o.moment : BEGINS_AT);
       if o.season_asked {
@@ -150,6 +174,9 @@ impl Valley {
   }
 
   step(f32 dt) {
+    if self.pause.open {
+      ret;
+    }
     self.seconds += dt;
     Vec3 eye = self.view.at;
     // A breeze that rises and falls.
@@ -191,13 +218,12 @@ impl Valley {
       self.weather.shine(r, stop.hour);
     }
     self.drawn += 1;
-    // Past so many rows the world is rendered at that many and
-    // anti-aliasing builds the rest from frame to frame, as it does from
-    // its jitter anyway. A recording has the time to draw every row.
-    f32 scale = recorder().on ? 1 : min(1, MOST_ROWS / max(self.gfx.height(), 1));
-    if scale != self.scale {
-      r.render_scale(scale);
-      self.scale = scale;
+    // A recording has the time to draw every row, whatever's been chosen.
+    if !recorder().on {
+      self.options.apply(self.gfx, r, &self.play.input);
+      f32 world = self.pause.world;
+      self.options.apply_sound(self.sounds.au, world, PAUSED_SOUND + (1 - PAUSED_SOUND) * world);
+      self.play.as_set(&self.options.settings);
     }
     if o.follow >= 0 && o.follow < self.people.all.len() {
       self.view.beside(self.people.all.get_ptr(o.follow));
@@ -205,14 +231,22 @@ impl Valley {
     // The trailer's clock runs by frames when they're counted, so a frame
     // saved is always the same moment.
     f32 counted = o.frames > 0 && !recorder().on ? 1.0 / 60 : 0;
-    f32 into = self.view.draw(self.gfx, r, counted, &self.play, &self.weather);
+    f32 into = 0;
+    // It's flown to where it is once, even where the menu's up from the start.
+    if self.pause.open && self.drawn > 1 {
+      self.play.wait(self.gfx);
+      self.sounds.wait(&self.view, &self.play, 1 - self.pause.up);
+      into = self.view.wait(self.gfx, r, &self.play);
+    } else {
+      into = self.view.draw(self.gfx, r, counted, &self.play, &self.weather);
+    }
     self.sounds.listen(&self.view, self.gfx.frame_time());
 
     Vec3 eye = self.view.at;
     f32 clock = self.view.clock;
     self.title.draw(r, into);
     self.models.draw_ground(r);
-    self.scenery.draw(r, &self.models, eye);
+    self.scenery.draw(r, &self.models, eye, NEARER[self.options.settings.picked("detail")]);
     self.weather.draw(r, into, clock);
     self.water.draw(r, clock);
     for l : self.layout.lamps {
@@ -222,6 +256,10 @@ impl Valley {
     self.wildlife.draw(r);
     self.cars.draw(r, self.weather.hour);
     self.water.draw_boats(r, &self.models, clock, eye);
+    if self.pause.open {
+      self.step_menu();
+      ret;
+    }
     if into >= 0 {
       draw_over(self.gfx, into);
     } elif self.view.flying {
@@ -231,9 +269,28 @@ impl Valley {
       defer free(line);
       hud(self.gfx, line, ["an old town and a forest at golden hour"], 1);
     }
+    self.step_menu();
+  }
+
+  // The pause menu over it all, and what the player asks of it. It comes
+  // up by itself when they turn to another window while flying.
+  step_menu() {
+    if self.pause.open || self.played {
+      Gfx g = self.gfx;
+      if self.view.flying && !self.pause.open && !g.focused() {
+        self.pause.show(g);
+      }
+      fit self.pause.step(g, g.frame_time()) {
+        .Quit -> { g.quit(); }
+        .Added(_) -> { self.view.start_over(g, self.r); }
+        _ -> {}
+      }
+    }
   }
 
   free() {
+    self.pause.free();
+    self.options.free();
     self.sounds.free();
     self.view.free();
     self.play.free();
@@ -272,7 +329,7 @@ pub fun run_valley(ValleyOptions o) ValleyStats {
   // The parts of it hold on to each other, so it stays where it's put.
   Valley* v = malloc(sizeof(Valley));
   defer free(v);
-  *v = Valley{asked = o, r = nil, open = false, seconds = 0, drawn = 0, scale = 1};
+  *v = Valley{asked = o, r = nil, open = false, seconds = 0, drawn = 0};
   stats.error = v.build(host);
   if len(stats.error) > 0 {
     if v.open {

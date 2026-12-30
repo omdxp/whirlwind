@@ -11,7 +11,9 @@ use weather;
 use deps.whirlwind.core.color;
 use deps.whirlwind.core.types;
 use deps.whirlwind.game.drone;
+use deps.whirlwind.game.haptics;
 use deps.whirlwind.game.play_area;
+use deps.whirlwind.game.settings;
 use deps.whirlwind.geometry.solids;
 use deps.whirlwind.math.vmath;
 use deps.whirlwind.movie.recorder;
@@ -20,6 +22,7 @@ use deps.whirlwind.render.camera3d;
 use deps.whirlwind.render.gfx;
 use deps.whirlwind.render.scene3d;
 use deps.whirlwind.render.scene3d_host;
+use deps.whirlwind.ui.prompts;
 use deps.whirlwind.world.heights;
 use std.c.mem;
 use std.math;
@@ -49,18 +52,41 @@ const f32     ROCK_BULGES  = 5;
 // Where in the trailer a flight begins from, when it's not taken over from
 // it: over the river by the quay.
 pub const f32 BEGINS_AT    = 27;
-// How wide the camera sees, in radians, and how narrow it zooms.
-const f32     WIDEST       = 1.0;
-const f32     NARROWEST    = 0.25;
-const f32     AS_FLOWN     = 0.82;
+// How wide the camera sees, in degrees,
+// before the player says how wide; and how far in and out it zooms of
+// that.
+pub const f32 AS_FLOWN     = 47;
+const f32     WIDEST       = 1.2;
+const f32     NARROWEST    = 0.3;
+// How much a zoom button held for a second zooms.
+const f32     ZOOMS        = 2.2;
 // Hours that go by for each second the clock's wound on.
 const f32     WINDS        = 1.6;
 // The seconds the controls stay up from when a flight begins.
 const f32     TOLD_FOR     = 14;
+// What's told of the controls, as an action and what to call it, the first
+// few beside how to fly and the rest under them.
+const num     TOLD         = 8;
+const num     TOLD_ABOVE   = 3;
+const str[TOLD][2] TOLD_OF = [
+  ["up", "up"], ["down", "down"], ["fast", "faster"],
+  ["next season", "season"], ["rain", "rain or snow"], ["later", "time"], ["hide", "hide this"],
+  ["pause", "menu"]
+];
+// How hard the triggers push back as the drone climbs and drops, hanging
+// still and at their fullest.
+const f32   PUSH_LEAST = 0.12;
+const f32   PUSH_MOST  = 0.55;
+// How much faster it's felt to go than its usual speed before the wind
+// buzzes, and how hard that does at its fastest.
+const f32   WIND_FELT  = 0.22;
+// The lights on a gamepad: flying, and with its signal going.
+const Color FLYING = Color{r = 60, g = 150, b = 255, a = 255};
+const Color LOSING = Color{r = 255, g = 50, b = 20, a = 255};
 // How far gone the signal still is once it's said to be found again.
-const f32     FOUND        = 0.35;
+const f32   FOUND        = 0.35;
 // Higher than any mountain here, for snow to come down from.
-const f32     NO_SNOW_HERE = 2600;
+const f32   NO_SNOW_HERE = 2600;
 
 // The size of the display's writing for each row of the window, and its
 // colour.
@@ -76,8 +102,18 @@ pub compound Playground {
   flag                  built;
   closure(f32, f32) f32 ground;
   Input                 input;
+  // What's felt of it on a gamepad, whether that's to push back, and the
+  // light it has.
+  Haptics               felt;
+  flag                  pushes;
+  num                   lit;
+  f32                   knocked;
+  // How wide the camera sees, in radians, now and with no zoom, and how
+  // far it's zoomed, 1 not at all.
   f32                   fov;
+  f32                   wide;
   f32                   zoom;
+  f32                   shakes;
   // The weather asked for: the season, by its name's place, and whether
   // it's raining, or snowing.
   num                   season;
@@ -114,33 +150,58 @@ pub fun playground(ValleyOptions* o, LandHeights* land) Playground {
     ret max(clear_of(land, x, z), RIVER_LEVEL + OVER_WATER);
   },
     input   = input_new(),
-    fov     = AS_FLOWN,
-    zoom    = AS_FLOWN,
+    felt    = haptics(),
+    pushes  = true,
+    lit     = -1,
+    knocked = 0,
+    fov     = deg_to_rad(AS_FLOWN as dec) as f32,
+    wide    = deg_to_rad(AS_FLOWN as dec) as f32,
+    zoom    = 1,
+    shakes  = 1,
     season  = 1,
     falling = false,
     shows   = true,
     since   = 0,
     steered = o.steered
   };
-  Input* in = &p.input;
-  in.bind_axis("right", .A, .D, .LeftX);
-  in.bind_axis("back", .W, .S, .LeftY);
+  bind_controls(&p.input);
+  ret p;
+}
+
+// The controls to begin with, and what the player's told each is.
+fun bind_controls(Input* in) {
+  in.bind_key("forward", .W);
+  in.bind("forward", .Push(.LeftStickUp));
+  in.bind_key("back", .S);
+  in.bind("back", .Push(.LeftStickDown));
+  in.bind_key("left", .A);
+  in.bind("left", .Push(.LeftStickLeft));
+  in.bind_key("right", .D);
+  in.bind("right", .Push(.LeftStickRight));
+  in.bind_key("up", .Space);
+  in.bind_key("up", .E);
+  in.bind("up", .Push(.RightTrigger));
+  in.bind_key("down", .LeftControl);
+  in.bind_key("down", .Q);
+  in.bind("down", .Push(.LeftTrigger));
+  in.bind_key("fast", .LeftShift);
+  in.bind("fast", .Pad(.LeftBumper));
+  in.bind("fast", .Pad(.LeftThumb));
   in.bind_look("turn", false, .RightX);
   in.bind_look("tilt", true, .RightY);
   in.bind_key_axis("turn_keys", .Left, .Right);
   in.bind_key_axis("tilt_keys", .Down, .Up);
-  in.bind_key("up", .Space);
-  in.bind_key("up", .E);
-  in.bind("up", .Pad(.RightBumper));
-  in.bind_key("down", .LeftControl);
-  in.bind_key("down", .Q);
-  in.bind("down", .Pad(.LeftBumper));
-  in.bind_key("fast", .LeftShift);
-  in.bind("fast", .Pad(.LeftThumb));
+  in.bind_key("zoom in", .Equal);
+  in.bind("zoom in", .Pad(.DpadUp));
+  in.bind_key("zoom out", .Minus);
+  in.bind("zoom out", .Pad(.DpadDown));
   in.bind_key("begin", .Enter);
   in.bind("begin", .Pad(.A));
-  in.bind_key("let go", .Escape);
   in.bind("take hold", .Mouse(.Left));
+  in.bind_key("next season", .N);
+  in.bind("next season", .Pad(.DpadRight));
+  in.bind_key("last season", .B);
+  in.bind("last season", .Pad(.DpadLeft));
   in.bind_key("spring", .Digit1);
   in.bind_key("summer", .Digit2);
   in.bind_key("autumn", .Digit3);
@@ -150,10 +211,35 @@ pub fun playground(ValleyOptions* o, LandHeights* land) Playground {
   in.bind_key("later", .T);
   in.bind("later", .Pad(.Y));
   in.bind_key("hide", .H);
-  ret p;
+  in.bind("hide", .Pad(.RightThumb));
+  // The menu's own, bound here only to be written among the rest.
+  in.bind_key("pause", .Escape);
+  in.bind("pause", .Pad(.Start));
+  in.tell("forward", "Forward");
+  in.tell("back", "Backward");
+  in.tell("left", "Left");
+  in.tell("right", "Right");
+  in.tell("up", "Climb");
+  in.tell("down", "Descend");
+  in.tell("fast", "Faster");
+  in.tell("zoom in", "Zoom in");
+  in.tell("zoom out", "Zoom out");
+  in.tell("next season", "Next season");
+  in.tell("last season", "Season before");
+  in.tell("rain", "Rain or snow");
+  in.tell("later", "Let time run on");
+  in.tell("hide", "Hide the display");
+  in.keep_as_usual();
 }
 
 impl Playground {
+  // Has the drone as the player's settings do.
+  pub as_set(Settings* s) {
+    self.wide = deg_to_rad(s.number("fov") as dec) as f32;
+    self.shakes = s.number("camera_shake");
+    self.pushes = s.on("triggers");
+  }
+
   // Gathers what the drone bumps into: the town, the quay and the bridge
   // as they're built, and round what stands about in them, a trunk or a
   // post, or a box.
@@ -191,8 +277,11 @@ impl Playground {
     }
     Input* in = &self.input;
     in.poll(gfx);
-    ret in.pressed("begin") || in.pressed("take hold") || in.down("up") || in.down("down") ||
-      in.axis("right") != 0 || in.axis("back") != 0 || in.axis("turn_keys") != 0 ||
+    flag goes = false;
+    for way : ["forward", "back", "left", "right", "up", "down"] {
+      goes = goes || in.down(way);
+    }
+    ret goes || in.pressed("begin") || in.pressed("take hold") || in.axis("turn_keys") != 0 ||
       in.axis("tilt_keys") != 0;
   }
 
@@ -211,11 +300,11 @@ impl Playground {
   wishes(f32 dt) DroneInput {
     Input* in = &self.input;
     DroneInput d = self.steered;
-    d.forward -= in.axis("back");
-    d.right += in.axis("right");
-    d.up += (in.down("up") ? 1 : 0) - (in.down("down") ? 1 : 0);
+    d.forward += in.between("back", "forward");
+    d.right += in.between("left", "right");
+    d.up += in.between("down", "up");
     // Slower the closer it's zoomed in.
-    f32 fine = self.fov / AS_FLOWN;
+    f32 fine = self.fov / self.wide;
     d.turn = d.turn * dt + (in.axis("turn") + in.axis("turn_keys") * 1.6 * dt) * fine;
     d.tilt = d.tilt * dt + (in.axis("tilt") + in.axis("tilt_keys") * 1.2 * dt) * fine;
     d.fast = d.fast || in.down("fast");
@@ -255,16 +344,19 @@ impl Playground {
     Input* in = &self.input;
     in.poll(gfx);
     self.since += dt;
-    if in.pressed("let go") {
-      gfx.hold_mouse(false);
-    } elif in.pressed("take hold") && !gfx.mouse_held() {
+    if in.pressed("take hold") && !gfx.mouse_held() {
       gfx.hold_mouse(true);
     }
     if in.pressed("hide") {
       self.shows = !self.shows;
     }
-    self.zoom = clamp(self.zoom * pow_f32(0.88, gfx.wheel()), NARROWEST, WIDEST);
-    self.fov += (self.zoom - self.fov) * (1 - exp_f32(0 - dt * 9));
+    f32 closer = in.between("zoom out", "zoom in") * dt * ZOOMS;
+    self.zoom = clamp(
+      self.zoom * pow_f32(0.88, gfx.wheel()) * exp_f32(0 - closer),
+      NARROWEST,
+      WIDEST
+    );
+    self.fov += (self.wide * self.zoom - self.fov) * (1 - exp_f32(0 - dt * 9));
 
     self.bounds.step(self.drone.at, dt);
     DroneInput input = self.bounds.returning ? self.brought_back(dt) : self.wishes(dt);
@@ -279,7 +371,9 @@ impl Playground {
         self.drone.velocity = self.drone.velocity + way.scale(leaving * drags);
       }
     }
+    self.drone.shakes = self.shakes;
     self.drone.step(input, dt, &self.solids, self.ground);
+    self.feel(gfx, &input, dt);
     Vec3 at = self.drone.at;
     f32 over = at.y() - RIVER_LEVEL;
     if over < STIRS_UNDER {
@@ -291,6 +385,55 @@ impl Playground {
     ret self.drone.camera();
   }
 
+  // What the player feels of the drone: the wind at its fastest, its rotors
+  // close over the river, what it hits, its signal going, and the triggers
+  // stiffer the harder it's asked to climb and drop.
+  feel(Gfx gfx, DroneInput* asked, f32 dt) {
+    Drone* d = &self.drone;
+    Haptics* h = &self.felt;
+    if d.hit > self.knocked + 0.05 {
+      h.strike(0.45 + 0.55 * d.hit, 0.18 + 0.3 * d.hit, 0.25);
+    }
+    self.knocked = d.hit;
+    f32 past = clamp(
+      (d.velocity.length() - d.speed) / (d.fast_speed - d.speed),
+      0,
+      1
+    );
+    h.hum(0, WIND_FELT * past * past);
+    f32 works = clamp(d.power - 1.15, 0, 1);
+    h.hum(works * 0.12, works * 0.1);
+    f32 over = d.at.y() - RIVER_LEVEL;
+    if over < STIRS_UNDER {
+      h.hum(0.16 * (1 - over / STIRS_UNDER), 0.05);
+    }
+    f32 lost = self.bounds.lost;
+    if lost > 0.05 {
+      f32 flutters = max(sin_f32(self.since * 31) * sin_f32(self.since * 7.3), 0);
+      h.hum(0.1 * lost, 0.4 * lost * flutters);
+    }
+    if self.pushes {
+      f32 more = PUSH_MOST - PUSH_LEAST;
+      h.push_back(&self.input, "up", PUSH_LEAST + more * max(asked.up, 0));
+      h.push_back(&self.input, "down", PUSH_LEAST + more * 0.6 * max(0 - asked.up, 0));
+    }
+    h.step(gfx, &self.input, dt);
+    num light = self.bounds.out ? 1 : 0;
+    if self.input.by_pad && light != self.lit {
+      gfx.pads().glow(self.input.pad, light == 1 ? LOSING : FLYING);
+      self.lit = light;
+    }
+  }
+
+  // Holds the drone where it is while the game's paused, what's pressed
+  // meanwhile meant for the menu.
+  pub wait(Gfx gfx) {
+    self.input.poll(gfx);
+    self.felt.rest(gfx);
+    // How wide it sees is seen as it's chosen.
+    self.fov = self.wide * self.zoom;
+  }
+
   // The weather and the year going over to what's asked for.
   step_sky(f32 dt) {
     Input* in = &self.input;
@@ -299,6 +442,8 @@ impl Playground {
         self.season = k;
       }
     }
+    num turns = (in.pressed("next season") ? 1 : 0) - (in.pressed("last season") ? 1 : 0);
+    self.season = (self.season + turns + SEASONS) % SEASONS;
     if in.pressed("rain") {
       self.falling = !self.falling;
     }
@@ -385,28 +530,31 @@ impl Playground {
       line = format("turn back  {num}", ceil_f32(self.bounds.left) as num);
       told(gfx, "LEAVING THE VALLEY", line, w / 2, h * 0.3, size, self.since);
       free(line);
-    } elif !gfx.mouse_held() && self.steered_by_hand() {
+    } elif !gfx.mouse_held() && !self.input.by_pad && self.steered_by_hand() {
       middle(gfx, "click to fly", w / 2, h * 0.62, size * 1.1, 0.9);
     }
     f32 left = clamp(TOLD_FOR - self.since, 0, 1);
     if left > 0 {
-      middle(
-        gfx,
-        "WASD  fly     Space  up     Ctrl  down     Shift  faster     mouse  look     wheel  zoom",
-        w / 2,
-        h * 0.8,
-        size * 0.85,
-        left
-      );
-      middle(
-        gfx,
-        "1 2 3 4  seasons     T  time     R  rain or snow     H  hide this     Esc  let go of the mouse",
-        w / 2,
-        h * 0.8 + size * 1.5,
-        size * 0.85,
-        left
-      );
+      self.told_controls(gfx, w / 2, h * 0.8, size, left);
     }
+  }
+
+  // The controls, as they are on what's being played with, `share` of them
+  // there.
+  told_controls(Gfx gfx, f32 x, f32 y, f32 size, f32 share) {
+    Prompts first = prompts(gfx, &self.input, size);
+    defer first.free();
+    first.add_all(["forward", "left", "back", "right"], 4, "fly");
+    first.add_look("look");
+    first.add_wheel("zoom");
+    Prompts then = prompts(gfx, &self.input, size);
+    defer then.free();
+    for k : 0..TOLD {
+      Prompts* line = k < TOLD_ABOVE ? &first : &then;
+      line.add(TOLD_OF[k][0], TOLD_OF[k][1]);
+    }
+    first.draw(x - first.width() / 2, y, share);
+    then.draw(x - then.width() / 2, y + size * 2, share);
   }
 
   steered_by_hand() flag {
