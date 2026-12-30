@@ -14,6 +14,7 @@ use ..whirlwind.hud;
 use ..whirlwind.vmath;
 use ..whirlwind.mesh;
 use ..whirlwind.lettering;
+use ..whirlwind.lorenz;
 use ..whirlwind.ttf;
 use ..whirlwind.model;
 use ..whirlwind.gltf;
@@ -888,6 +889,85 @@ fun stand_text(SceneRenderer* r, str s, Vec3 middle, f32 size, f32 apart) Vec<St
     along += (font.advance(font.glyph_index(code)) as f32) * em + size * apart;
   }
   ret out;
+}
+
+// The engine's emblem over the title, a butterfly drawn as one line: where
+// its foot is and how tall it stands, in metres, how thick its line is at
+// its nearest, in shares of that, and how bright.
+const Vec3 EMBLEM_AT = vec3(35.9, 15.2, -179);
+const f32 EMBLEM_TALL = 26;
+const f32 EMBLEM_THICK = 0.0112;
+const Vec3 EMBLEM_NEAR = vec3(0.68, 0.225, 0.02);
+const Vec3 EMBLEM_FAR = vec3(0.36, 0.062, 0.004);
+// Points of the line drawn as one, and when it starts being drawn and is
+// whole.
+const num EMBLEM_PIECE = 24;
+const f32 EMBLEM_STARTS = 117.4;
+const f32 EMBLEM_WHOLE = 123.4;
+// How long a beat of its wings is, how far they fold, in radians, and how
+// many times harder the wind it stirs blows, dying away over how long.
+const f32 BEAT_LONG = 1.5;
+const f32 BEAT_FOLDS = 0.95;
+const f32 BEAT_STIRS = 3.2;
+const f32 STIRRED_FOR = 2.6;
+
+// A stretch of the emblem's line, on its right wing or its left.
+compound EmblemPiece {
+  MeshId form;
+  Vec3 light;
+  flag right;
+}
+
+fun emblem_pieces(SceneRenderer* r) Vec<EmblemPiece> {
+  Vec<Vec3> line = butterfly();
+  defer line.free();
+  Vec<EmblemPiece> out;
+  out.init(line.len() / EMBLEM_PIECE + 1);
+  num from = 0;
+  for from < line.len() - 1 {
+    MeshData form = ribbon(&line, from, from + EMBLEM_PIECE, EMBLEM_THICK);
+    Vec3 middle = line.get(min(from + EMBLEM_PIECE / 2, line.len() - 1));
+    out.push(
+      EmblemPiece{
+        form = r.upload_mesh(&form).unwrap(),
+        light = EMBLEM_FAR + (EMBLEM_NEAR - EMBLEM_FAR).scale(nearness(middle)),
+        right = middle.x() > 0
+      }
+    );
+    form.free();
+    from += EMBLEM_PIECE;
+  }
+  ret out;
+}
+
+// One beat `t` seconds in: 0 before and after it, 1 with the wings as far
+// folded as they go, quicker down than up.
+fun beat(f32 t) f32 {
+  f32 u = clamp(t / BEAT_LONG, 0, 1);
+  f32 s = sin_f32(pow_f32(u, 0.7) * PI as f32);
+  ret s * s;
+}
+
+// How far the emblem's wings are folded `into` seconds into the trailer:
+// they beat once as the band stops, and stir a little after.
+fun wings_folded(f32 into) f32 {
+  f32 since = into - STILL_AT + BEAT_LONG * 0.5;
+  ret BEAT_FOLDS * (beat(since) + 0.3 * beat(since - BEAT_LONG * 1.15));
+}
+
+// How hard the wind the beat stirred blows, from 1 at its height to 0.
+fun stirred(f32 into) f32 {
+  f32 since = into - STILL_AT;
+  if since <= 0 {
+    ret 0;
+  }
+  ret smooth_step(min(since / 0.5, 1)) * exp_f32(0 - max(since - 0.5, 0) / STIRRED_FOR);
+}
+
+test "the emblem's wings beat as the band stops, and the wind rises after" {
+  assert wings_folded(STILL_AT - 2) == 0 && stirred(STILL_AT) == 0, "expected all still before";
+  assert wings_folded(STILL_AT - 0.1) > 0.7, "expected the wings folded as it stops";
+  assert stirred(STILL_AT + 0.5) > 0.95 && stirred(FLIGHT_LONG) < 0.1, "expected a gust that dies away";
 }
 
 // The trailer's camera as it's heard and seen through.
@@ -2044,6 +2124,8 @@ pub fun run_valley(ValleyOptions o) ValleyStats {
   defer flown.free();
   Vec<StandingLetter> title = stand_text(r, TITLE, TITLE_AT, TITLE_SIZE, TITLE_APART);
   defer title.free();
+  Vec<EmblemPiece> wings = emblem_pieces(r);
+  defer wings.free();
   recorder().lasting(max(FLIGHT_LONG - o.moment, 1) as f64);
   f32* clock = malloc(sizeof(f32));
   defer free(clock);
@@ -2301,6 +2383,11 @@ pub fun run_valley(ValleyOptions o) ValleyStats {
     f32 up_there = clamp((heard_at.y() - 20) / 500, 0, 1);
     f32 breeze = max(sin_f32(*clock * 0.31) * sin_f32(*clock * 0.117 + 2), 0);
     f32 sunk = clamp((RIVER_LEVEL - heard_at.y()) / 0.3 + 0.5, 0, 1);
+    // The gust the emblem's wings stir is heard as it comes by.
+    f32 gusting = !*framed && !*flying &&
+      o.follow < 0 ? stirred(
+      *clock - FLIGHT_LONG * floor_f32(*clock / FLIGHT_LONG)
+    ) : 0;
     // Flying fast it roars whatever the height.
     f32 roar = clamp((lens.speed - 7) / 40, 0, 1);
     f32 blowing = 0.85 + 0.15 * sin_f32(*clock * 1.7) * sin_f32(*clock * 0.9 + 1);
@@ -2313,7 +2400,7 @@ pub fun run_valley(ValleyOptions o) ValleyStats {
       0,
       0,
       max(sqrt_f32(up_there) * 0.55, sqrt_f32(roar) * WIND_LOUD * blowing) * (1 - sunk) +
-      breeze * breeze * 0.07 * (1 - up_there),
+      breeze * breeze * 0.07 * (1 - up_there) + gusting * 0.22,
       0.9 + max(up_there * 0.2, roar * 0.35)
     );
     // Under water the world above is muffled and the river's all round.
@@ -2536,6 +2623,31 @@ pub fun run_valley(ValleyOptions o) ValleyStats {
       for letter : title {
         r.draw_glow(letter.form, letter.at, TITLE_LIGHT);
       }
+      // The emblem draws itself over it, brightest where it's being drawn.
+      f32 share = smooth_step(
+        clamp((into - EMBLEM_STARTS) / (EMBLEM_WHOLE - EMBLEM_STARTS), 0, 1)
+      );
+      f32 till = share * wings.len() as f32;
+      f32 folded = wings_folded(into);
+      num piece = 0;
+      for piece < wings.len() && (piece as f32) < till {
+        EmblemPiece w = wings.get(piece);
+        f32 fresh = exp_f32((piece as f32 - till) * 0.09) * smooth_step(
+          clamp((1 - share) * 8, 0, 1)
+        );
+        // Seen from behind it, as the letters are, each wing swung forward
+        // about the body.
+        r.draw_glow(
+          w.form,
+          mat4_trs(
+            EMBLEM_AT,
+            quat_axis_angle(vec3(0, 1, 0), PI as f32 + (w.right ? 0 - folded : folded)),
+            vec3_splat(EMBLEM_TALL)
+          ),
+          w.light.scale(1 + 5 * fresh)
+        );
+        piece += 1;
+      }
     }
     num g = 0;
     for g < len(GROUNDS) {
@@ -2597,7 +2709,8 @@ pub fun run_valley(ValleyOptions o) ValleyStats {
     }
     r.rain(falling, wet, *clock);
     r.season(now);
-    f32 blows = WIND_FAIR + (WIND_STORM - WIND_FAIR) * falling;
+    f32 blows = (WIND_FAIR + (WIND_STORM - WIND_FAIR) * falling) *
+      (1 + BEAT_STIRS * (into >= 0 ? stirred(into) : 0));
     r.wind(blows * 0.8, blows * 0.6, *clock);
     if has_river {
       r.draw_river(river, *clock);
