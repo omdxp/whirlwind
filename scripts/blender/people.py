@@ -279,6 +279,15 @@ def slim(o):
     print("SLIM", o.name, many, "to", len(o.data.vertices))
 
 
+def matte(o):
+    """Takes the shine off a suit whose own map makes it satin."""
+    for m in [m for m in o.data.materials if m is not None]:
+        for shader in [n for n in m.node_tree.nodes if n.type == "BSDF_PRINCIPLED"]:
+            for link in list(shader.inputs["Roughness"].links):
+                m.node_tree.links.remove(link)
+            shader.inputs["Roughness"].default_value = 0.7
+
+
 def dress(who):
     """Dyes what `who` wears and their hair, gives them eyes of their own
     colour, and their skin its pores."""
@@ -322,6 +331,8 @@ def dress(who):
             if os.path.exists(path):
                 node.image = bpy.data.images.load(path)
             continue
+        if "suit" in part:
+            matte(o)
         colour = who["wears"].get(part)
         if "cap" in who and part == who["cap"][0]:
             colour = who["cap"][1]
