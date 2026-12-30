@@ -120,7 +120,12 @@ The world is drawn in linear light into an HDR image, then:
   each frame, each frame blended into the ones before it, found again
   through depth and motion vectors.
 - **Upscaling**: `render_scale(s)` draws the world at that share of the
-  window's size, anti-aliasing building the full picture back up.
+  window's size, anti-aliasing building the full picture back up. On
+  Windows, `upscaling(.Fsr, sharpness)` has AMD FidelityFX Super
+  Resolution 3.1 do that instead, on any maker's GPU, once
+  `scripts/fetch-fsr.sh` has put it in `vendor/fsr`; it says whether it
+  can, the engine's own standing in where it can't. Rain and snow are
+  drawn over the full picture either way.
 - **Bloom and exposure**: a six-level bloom chain, and an exposure that
   follows how bright the frame is.
 - **A physical camera**: `physical_camera(f_number, shutter, iso, focus)`

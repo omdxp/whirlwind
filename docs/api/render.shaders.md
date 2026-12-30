@@ -1349,6 +1349,54 @@ pub const num  TONEMAP_FRAG_SPV_WORDS = len(TONEMAP_FRAG_SPV_BYTES) / 4;
 
 How many words TONEMAP_FRAG_SPV holds.
 
+## UPSCALE_DEPTH_FRAG_SPV
+
+```fun
+pub const u32* UPSCALE_DEPTH_FRAG_SPV = UPSCALE_DEPTH_FRAG_SPV_BYTES as u32*;
+```
+
+upscale_depth.frag for Vulkan, as SPIR-V words.
+
+## UPSCALE_DEPTH_FRAG_SPV_WORDS
+
+```fun
+pub const num  UPSCALE_DEPTH_FRAG_SPV_WORDS = len(UPSCALE_DEPTH_FRAG_SPV_BYTES) / 4;
+```
+
+How many words UPSCALE_DEPTH_FRAG_SPV holds.
+
+## UPSCALE_FROM_FRAG_SPV
+
+```fun
+pub const u32* UPSCALE_FROM_FRAG_SPV = UPSCALE_FROM_FRAG_SPV_BYTES as u32*;
+```
+
+upscale_from.frag for Vulkan, as SPIR-V words.
+
+## UPSCALE_FROM_FRAG_SPV_WORDS
+
+```fun
+pub const num  UPSCALE_FROM_FRAG_SPV_WORDS = len(UPSCALE_FROM_FRAG_SPV_BYTES) / 4;
+```
+
+How many words UPSCALE_FROM_FRAG_SPV holds.
+
+## UPSCALE_KEPT_FRAG_SPV
+
+```fun
+pub const u32* UPSCALE_KEPT_FRAG_SPV = UPSCALE_KEPT_FRAG_SPV_BYTES as u32*;
+```
+
+upscale_kept.frag for Vulkan, as SPIR-V words.
+
+## UPSCALE_KEPT_FRAG_SPV_WORDS
+
+```fun
+pub const num  UPSCALE_KEPT_FRAG_SPV_WORDS = len(UPSCALE_KEPT_FRAG_SPV_BYTES) / 4;
+```
+
+How many words UPSCALE_KEPT_FRAG_SPV holds.
+
 ## VCULL_COMP_SPV
 
 ```fun

@@ -305,6 +305,13 @@ pub compound Render3D {
   // The share of the window's width and height the world is drawn at,
   // anti-aliasing filling in the rest over frames.
   f32                     render_scale;
+  // What builds the picture up, how crisp it's made, and, unless that's
+  // the engine's own anti-aliasing, the library that does.
+  Upscaling               upscaling;
+  f32                     crisper;
+  Upscaler                upscaler;
+  // Whether the camera's somewhere else altogether than last frame.
+  flag                    cut;
   Quality                 quality_now;
   num                     taa_frame;
   Mat4                    prev_view_proj;
@@ -416,6 +423,24 @@ pub render_size(u32* width, u32* height)
 
 The size the world is drawn at: the window's, scaled by the render
 scale.
+
+### Render3D.upscaler_for
+
+```fun
+pub upscaler_for(u32 width, u32 height) Option<Upscaler>
+```
+
+What builds the picture up to `width` by `height` instead of the
+engine's own anti-aliasing, ready to, or none.
+
+### Render3D.upscale_frame
+
+```fun
+pub upscale_frame() UpscaleFrame
+```
+
+How this frame was drawn, for an upscaler, its images and its sizes
+aside.
 
 ### Render3D.nudge
 
@@ -1235,6 +1260,12 @@ pub quality(Quality q)
 
 ```fun
 pub render_scale(f32 scale)
+```
+
+### Render3D.upscaling
+
+```fun
+pub upscaling(Upscaling how, f32 crisper) flag
 ```
 
 ### Render3D.antialiasing

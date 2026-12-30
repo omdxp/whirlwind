@@ -226,6 +226,11 @@ pub shape Scene3D {
   // picture back up over frames: far fewer pixels shaded for about the
   // same look.
   render_scale(f32 scale);
+  // Has `how` build the picture up from the next frame on, the engine's own
+  // anti-aliasing to begin with, and what it builds made `crisper`, from 0,
+  // left as it is, to 1, where it can. False when `how` isn't on this
+  // machine, which leaves all as it was.
+  upscaling(Upscaling how, f32 crisper) flag;
   // Gives the picture as much as `q` says from the next frame on, all
   // there is to begin with.
   quality(Quality q);

@@ -134,9 +134,11 @@
 - [render.sprite](render.sprite.md): Sprites drawn from texture atlases, frame animation, and a CPU-side canvas for drawing atlas images in code.
 - [render.texture](render.texture.md): Textures in GPU memory, uploaded from RGBA pixels.
 - [render.tilemap](render.tilemap.md): A grid of tiles drawn from an atlas.
+- [render.upscaling](render.upscaling.md): What builds the whole picture up from a world drawn smaller, over the frames before it.
 - [render.vulkan.accel_vk](render.vulkan.accel_vk.md): Acceleration structures for ray queries.
 - [render.vulkan.batch_vk](render.vulkan.batch_vk.md): The sprite batcher's Vulkan side.
 - [render.vulkan.fog_vk](render.vulkan.fog_vk.md): Fog drawn through a volume: a grid of froxels along the camera's frustum, lit and gathered front to back by `fog.comp` with the sun reaching each where a ray to it, or its shadow maps, say it does, so light coming through a gap shows as shafts, then laid over the world by `fog.frag` at each pixel's depth.
+- [render.vulkan.fsr_vk](render.vulkan.fsr_vk.md): AMD's FidelityFX Super Resolution 3.1 as an upscaler, through the library AMD builds and signs, loaded while the program runs.
 - [render.vulkan.gfx_vk](render.vulkan.gfx_vk.md): Whirlwind's Vulkan backend for `Gfx`: a GLFW window, the Vulkan device and swapchain, and the sprite batcher drawing through Vulkan.
 - [render.vulkan.lens_vk](render.vulkan.lens_vk.md): What a camera does with the light it takes in, once the world is drawn: bloom, the glow bright light spreads into; an exposure that follows how bright the frame is; and tone mapping into what the window shows.
 - [render.vulkan.ocean_vk](render.vulkan.ocean_vk.md): The sea: waves simulated on the GPU every frame as `ocean.glsl` describes, FFTs over a tile that repeats, its results written to two images with every smaller level made from the one above, then a grid of vertices round the camera moved by them, which the sea is drawn with and rays trace.
@@ -149,6 +151,7 @@
 - [render.vulkan.skin_vk](render.vulkan.skin_vk.md): Skinned meshes bent on the GPU: a compute pass blends each one's vertices toward the shapes it's given weights for, then moves them by its joints into a buffer of the frame's own, in the layout rigid meshes have, so the shadow and world passes draw them like any other mesh.
 - [render.vulkan.sky_vk](render.vulkan.sky_vk.md): The sky drawn from Earth's atmosphere, with its clouds: the tables `atmosphere.glsl` describes, kept in storage buffers, and the noise `clouds.glsl` makes clouds of, in two volumes.
 - [render.vulkan.taa_vk](render.vulkan.taa_vk.md): Temporal anti-aliasing on Vulkan: each frame of the 3D world, drawn from a camera nudged a fraction of a pixel differently every frame, is blended into a history of the frames before it, so edges and fine detail come out smooth without drawing more than once.
+- [render.vulkan.upscaler_vk](render.vulkan.upscaler_vk.md): The port a library that builds the whole picture up from a world drawn smaller plugs into on Vulkan, and what's drawn round it: the colour, movement and masks it's given, and its picture kept as anti-aliasing keeps its own.
 - [render.vulkan.vgeometry_vk](render.vulkan.vgeometry_vk.md): Virtual geometry on Vulkan: every virtual mesh's clusters, triangle corners and vertices kept together in one pool on the GPU, so a frame picks and draws all of them at once.
 - [render.vulkan.virtual_textures_vk](render.vulkan.virtual_textures_vk.md): Virtual meshes' textures: base colour, metal and roughness, and normal, each a layer of an array every virtual mesh shares, since one indirect draw draws them all.
 - [render.vulkan.vk](render.vulkan.vk.md): The part of Vulkan Whirlwind calls, loaded while the program runs.

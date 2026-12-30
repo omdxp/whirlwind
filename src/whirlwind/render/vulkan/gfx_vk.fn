@@ -31,6 +31,7 @@ use rendergraph_vk;
 use particles_vk;
 use render3d_vk;
 use taa_vk;
+use upscaler_vk;
 use lens_vk;
 use ..shadow;
 use ....core.profiler;
@@ -42,47 +43,49 @@ use std.log;
 use ....core.logs;
 
 pub compound VkGfx {
-  Window        window;
-  VkContext     ctx;
-  SpriteBatch   batch;
+  Window         window;
+  VkContext      ctx;
+  SpriteBatch    batch;
   // The batch's Vulkan side, which owns the textures.
-  VkQuads*      quads;
-  VkRenderGraph graph;
+  VkQuads*       quads;
+  VkRenderGraph  graph;
   // Draws a sampled image over the whole frame.
-  GpuPipeline   post;
+  GpuPipeline    post;
   // Bloom, exposure and tone mapping, from the world's linear light to
   // what the window shows.
-  Lens*         lens;
+  Lens*          lens;
   // Blends the world into the frames before it, once 3D is on; which of
   // two history images it writes this frame, and whether the other holds
   // a history of this size to blend with.
-  Taa*          taa;
-  num           taa_flip;
-  flag          taa_history;
+  Taa*           taa;
+  // What's drawn for an upscaling library, made when there first is one.
+  UpscalePasses* upscaling;
+  num            taa_flip;
+  flag           taa_history;
   // The sky from the camera, this frame's graph's buffer for it, or -1
   // when the sky isn't drawn from the atmosphere.
-  num           sky_view;
+  num            sky_view;
   // The clouds the camera sees, marched this frame, or -1.
-  num           cloud_view;
-  u32           taa_width;
-  u32           taa_height;
+  num            cloud_view;
+  u32            taa_width;
+  u32            taa_height;
   // Particles living on the GPU, or nil.
-  GpuParticles* particles;
+  GpuParticles*  particles;
   // Lit 3D meshes, or nil.
-  Render3D*     world;
-  Color         clear;
+  Render3D*      world;
+  Color          clear;
   // False for a frame there was nothing to draw into, as while minimized.
-  flag          live;
-  f64           started;
-  f64           frame_start;
-  f32           last_frame;
+  flag           live;
+  f64            started;
+  f64            frame_start;
+  f32            last_frame;
   // Frames counted toward the current one-second `fps` window.
-  num           window_frames;
-  f64           window_start;
-  num           shown_fps;
+  num            window_frames;
+  f64            window_start;
+  num            shown_fps;
   // Wheel movement for the frame in progress.
-  f32           frame_wheel;
-  str           pending_shot;
+  f32            frame_wheel;
+  str            pending_shot;
 }
 
 // Hands the recorder a finished frame.
@@ -158,6 +161,7 @@ pub fun vk_gfx_open(i32 width, i32 height, str title, flag vsync, VkGfx* out) st
   }
   out.lens = lens.unwrap();
   out.taa = nil;
+  out.upscaling = nil;
   out.taa_flip = 0;
   out.taa_history = false;
   out.sky_view = -1;
@@ -229,6 +233,9 @@ pub fun vk_gfx_close(VkGfx* g) {
   }
   if g.taa != nil {
     g.taa.free();
+  }
+  if g.upscaling != nil {
+    g.upscaling.free();
   }
   g.lens.free();
   g.post.free(&g.ctx);
@@ -768,14 +775,18 @@ impl VkGfx {
           // lens exposes the frame.
           f32 frame_dt = self.last_frame > 0.1 ? 0.1 : self.last_frame;
           CameraLens camera = self.world.camera_lens(frame_dt);
-          flag after = false;
+          num built = shown;
           if camera.blurs() {
-            num drawn = shown;
             shown = self.record_camera(shown, depth, camera, shown_w, shown_h);
-            // What falls goes over that, smeared by itself already, where
-            // it's as large as the depth that hides it.
-            after = shown != drawn && shown_w == render_w && shown_h == render_h &&
-              self.world.falling();
+          }
+          // What falls goes over that, smeared by itself already, and never
+          // into the frames kept: each drop is in one frame and no other.
+          flag after = self.world.temporal() && self.world.falling();
+          num hides = depth;
+          if after {
+            shown = shown == built ? self.record_copy(built, depth) : shown;
+            hides = shown_w == render_w && shown_h == render_h ? depth : self.record_depth(depth);
+            after = shown != built && hides >= 0;
           }
           self.world.falls_after(after);
           if after {
@@ -787,7 +798,7 @@ impl VkGfx {
             self.graph.draws_from(falling_pass, counts);
             self.graph.draws_from(falling_pass, lists);
             self.graph.writes(falling_pass, shown, false, 0, 0, 0, 0);
-            self.graph.writes_depth(falling_pass, depth, false);
+            self.graph.writes_depth(falling_pass, hides, false);
           }
           num flare = self.record_flare(shown, depth, shown_w, shown_h);
           self.record_lens(shown, shown_w, shown_h, scene, camera, flare);
@@ -1138,6 +1149,12 @@ impl VkGfx {
     Vector2 jitter = self.world.nudge();
     num write = self.taa_flip == 0 ? a.unwrap() : b.unwrap();
     num read = self.taa_flip == 0 ? b.unwrap() : a.unwrap();
+    let library = self.world.upscaler_for(c.extent.width, c.extent.height);
+    if library.is_some() && self.record_upscaler(library.unwrap(), hdr, depth, motion, write) {
+      self.taa_flip = 1 - self.taa_flip;
+      self.taa_history = true;
+      ret write;
+    }
     u64 hdr_view = self.graph.vk_view(hdr);
     u64 depth_view = self.graph.vk_view(depth);
     u64 read_view = self.graph.vk_view(read);
@@ -1171,6 +1188,126 @@ impl VkGfx {
     self.taa_flip = 1 - self.taa_flip;
     self.taa_history = true;
     ret write;
+  }
+
+  // Whether what's drawn round upscaling can be, made ready the first time.
+  upscales() flag {
+    if self.upscaling == nil {
+      let made = upscale_passes_new(&self.ctx);
+      if made.is_ok() {
+        self.upscaling = made.unwrap();
+      }
+    }
+    ret self.upscaling != nil;
+  }
+
+  // Adds the pass copying the picture `built` into an image of its own,
+  // which it returns, or `built` when it couldn't.
+  record_copy(num built, num depth) num {
+    let made = self.graph.color_target("camera", HDR_FORMAT);
+    if made.is_err() || !self.upscales() {
+      ret built;
+    }
+    num out = made.unwrap();
+    UpscalePasses* passes = self.upscaling;
+    Vector2 jitter = self.world.nudge();
+    u64 built_view = self.graph.vk_view(built);
+    u64 depth_view = self.graph.vk_view(depth);
+    let copy = fun() {
+      passes.record_copy(built_view, depth_view, jitter);
+    };
+    num pass = self.graph.pass("copy", copy);
+    self.graph.reads(pass, built);
+    self.graph.reads(pass, depth);
+    self.graph.writes(pass, out, false, 0, 0, 0, 0);
+    ret out;
+  }
+
+  // Adds the pass drawing the world's `depth` at the window's size, into an
+  // image of its own, which it returns, or -1 when it couldn't.
+  record_depth(num depth) num {
+    let made = self.graph.depth_target("window depth");
+    if made.is_err() || !self.upscales() {
+      ret -1;
+    }
+    num out = made.unwrap();
+    UpscalePasses* passes = self.upscaling;
+    Vector2 jitter = self.world.nudge();
+    u64 depth_view = self.graph.vk_view(depth);
+    let draw = fun() {
+      passes.record_depth(depth_view, jitter);
+    };
+    num pass = self.graph.pass("window depth", draw);
+    self.graph.reads(pass, depth);
+    self.graph.writes_depth(pass, out, true);
+    ret out;
+  }
+
+  // Adds the passes having `library` build the picture up from the world
+  // drawn in `hdr`, `depth` and `motion`, and keeping it in `write`, the
+  // new history. False when they couldn't be, adding none.
+  record_upscaler(Upscaler library, num hdr, num depth, num motion, num write) flag {
+    if !self.upscales() {
+      ret false;
+    }
+    UpscaleFrame frame = self.world.upscale_frame();
+    u32 w = frame.drawn_width;
+    u32 h = frame.drawn_height;
+    let color_made = self.graph.color_target_sized("upscaled from", HDR_FORMAT, w, h);
+    let moved_made = self.graph.color_target_sized("moved", MOVED_FORMAT, w, h);
+    let changing_made = self.graph.color_target_sized("changing", CHANGING_FORMAT, w, h);
+    let built_made = self.graph.storage_target("upscaled", HDR_FORMAT);
+    if color_made.is_err() || moved_made.is_err() || changing_made.is_err() || built_made.is_err() {
+      ret false;
+    }
+    num color = color_made.unwrap();
+    num moved = moved_made.unwrap();
+    num changing = changing_made.unwrap();
+    num built = built_made.unwrap();
+    UpscalePasses* passes = self.upscaling;
+    Vector2 jitter = self.world.nudge();
+    Mat4 reproject = self.world.reprojection();
+    u64 hdr_view = self.graph.vk_view(hdr);
+    u64 depth_view = self.graph.vk_view(depth);
+    u64 motion_view = self.graph.vk_view(motion);
+    let draw_from = fun() {
+      passes.record_from(hdr_view, depth_view, motion_view, reproject, jitter);
+    };
+    num from_pass = self.graph.pass("upscale from", draw_from);
+    self.graph.reads(from_pass, hdr);
+    self.graph.reads(from_pass, depth);
+    self.graph.reads(from_pass, motion);
+    self.graph.writes(from_pass, color, false, 0, 0, 0, 0);
+    self.graph.writes(from_pass, moved, false, 0, 0, 0, 0);
+    self.graph.writes(from_pass, changing, false, 0, 0, 0, 0);
+    frame.color = self.graph.vk_image(color);
+    frame.depth = self.graph.vk_image(depth);
+    frame.moved = self.graph.vk_image(moved);
+    frame.changing = self.graph.vk_image(changing);
+    frame.out = self.graph.vk_image(built);
+    frame.width = self.ctx.extent.width;
+    frame.height = self.ctx.extent.height;
+    frame.seconds = self.frame_time();
+    frame.afresh = frame.afresh || !self.taa_history;
+    let build = fun() {
+      UpscaleFrame f = frame;
+      library.record(&f);
+    };
+    num build_pass = self.graph.pass("upscale", build);
+    self.graph.compute_reads(build_pass, color);
+    self.graph.compute_reads(build_pass, depth);
+    self.graph.compute_reads(build_pass, moved);
+    self.graph.compute_reads(build_pass, changing);
+    self.graph.computes(build_pass, built);
+    u64 built_view = self.graph.vk_view(built);
+    let keep = fun() {
+      passes.record_kept(built_view, depth_view, jitter);
+    };
+    num keep_pass = self.graph.pass("upscale kept", keep);
+    self.graph.reads(keep_pass, built);
+    self.graph.reads(keep_pass, depth);
+    self.graph.writes(keep_pass, write, false, 0, 0, 0, 0);
+    ret true;
   }
 }
 

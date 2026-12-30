@@ -1,0 +1,287 @@
+// AMD's FidelityFX Super Resolution 3.1 as an upscaler, through the library
+// AMD builds and signs, loaded while the program runs.
+// scripts/fetch-fsr.sh puts it in vendor/fsr; it's for Windows alone, and
+// runs on any maker's GPU.
+
+use upscaler_vk;
+use vk;
+use vkcontext;
+use ....core.files;
+use std.c.mem;
+use std.dynlib;
+use std.option;
+use std.path;
+use std.result;
+use std.string;
+
+// What each of the library's structures says it is.
+const u64 FFX_BACKEND_VK       = 0x00000003;
+const u64 FFX_CREATE_UPSCALE   = 0x00010000;
+const u64 FFX_DISPATCH_UPSCALE = 0x00010001;
+
+// The colour's range is high, its exposure found from it, and the size of
+// what's drawn may change from frame to frame.
+const u32 FFX_HIGH_RANGE     = 1;
+const u32 FFX_FINDS_EXPOSURE = 32;
+const u32 FFX_CHANGES_SIZE   = 64;
+
+const u32 FFX_TEXTURE_2D    = 2;
+const u32 FFX_RGBA16_FLOAT  = 4;
+const u32 FFX_RG16_FLOAT    = 18;
+const u32 FFX_R8_UNORM      = 25;
+const u32 FFX_R32_FLOAT     = 28;
+const u32 FFX_USE_STORAGE   = 2;
+const u32 FFX_USE_DEPTH     = 4;
+const u32 FFX_STATE_STORAGE = 2;
+const u32 FFX_STATE_READ    = 4;
+
+compound FfxHeader {
+  u64  kind;
+  raw* next;
+}
+
+compound FfxBackend {
+  FfxHeader           header;
+  raw*                device;
+  raw*                physical;
+  fun(raw*, str) raw* GetDeviceProcAddr;
+}
+
+compound FfxCreateUpscale {
+  FfxHeader header;
+  u32       flags;
+  u32       most_drawn_width;
+  u32       most_drawn_height;
+  u32       width;
+  u32       height;
+  raw*      message;
+}
+
+compound FfxResource {
+  raw* resource;
+  u32  kind;
+  u32  format;
+  u32  width;
+  u32  height;
+  u32  depth;
+  u32  mips;
+  u32  flags;
+  u32  usage;
+  u32  state;
+}
+
+compound FfxDispatchUpscale {
+  FfxHeader   header;
+  raw*        commands;
+  FfxResource color;
+  FfxResource depth;
+  FfxResource moved;
+  FfxResource exposure;
+  FfxResource reactive;
+  FfxResource composed;
+  FfxResource out;
+  f32         nudge_x;
+  f32         nudge_y;
+  f32         moved_scale_x;
+  f32         moved_scale_y;
+  u32         drawn_width;
+  u32         drawn_height;
+  u32         width;
+  u32         height;
+  flag        sharpens;
+  f32         sharpness;
+  f32         milliseconds;
+  f32         exposed;
+  flag        afresh;
+  f32         near;
+  f32         far;
+  f32         fov;
+  f32         metres;
+  u32         flags;
+}
+
+pub compound Fsr {
+  VkContext*                 ctx;
+  Library                    library;
+  fun(raw**, FfxHeader*, raw*) u32 CreateContext;
+  fun(raw**, raw*) u32       DestroyContext;
+  fun(raw**, FfxHeader*) u32 Dispatch;
+  // What it keeps from frame to frame, nil until it's ready, and the size
+  // of the pictures that's for.
+  raw*                       kept;
+  u32                        width;
+  u32                        height;
+  // Whether anything's been built since it was made ready, and whether it
+  // has failed, for good.
+  flag                       begun;
+  flag                       failed;
+}
+
+// Where the library is, from the engine's own directory.
+pub fun fsr_library() str {
+  ret library_file("fsr", "amd_fidelityfx_vk", "libamd_fidelityfx_vk", "libamd_fidelityfx_vk");
+}
+
+// Whether this machine has it, without opening it.
+pub fun fsr_here() flag {
+  Vec<str> places = library_places(fsr_library());
+  defer places.free();
+  for place : places {
+    if exists(place) {
+      ret true;
+    }
+  }
+  ret false;
+}
+
+// Opens the library for upscaling on `c`.
+pub fun fsr_new(VkContext* c) Result<Fsr*, str> {
+  let opened = library_open_shipped(fsr_library());
+  if opened.is_err() {
+    ret .Err("FSR not found (run scripts/fetch-fsr.sh)");
+  }
+  Fsr* f = malloc(sizeof(Fsr));
+  memset(f, 0, sizeof(Fsr));
+  f.ctx = c;
+  f.library = opened.unwrap();
+  let create = f.library.symbol("ffxCreateContext");
+  let destroy = f.library.symbol("ffxDestroyContext");
+  let dispatch = f.library.symbol("ffxDispatch");
+  if create.is_none() || destroy.is_none() || dispatch.is_none() {
+    f.library.close();
+    free(f);
+    ret .Err("this FSR lacks functions Whirlwind calls");
+  }
+  f.CreateContext = create.unwrap() as fun(raw**, FfxHeader*, raw*) u32;
+  f.DestroyContext = destroy.unwrap() as fun(raw**, raw*) u32;
+  f.Dispatch = dispatch.unwrap() as fun(raw**, FfxHeader*) u32;
+  ret .Ok(f);
+}
+
+// The device's own lookup of its functions, which `device_function` asks.
+fun(raw*, str) raw* looked_up;
+
+// The device's function `name`. The library asks for one by the name it had
+// as an extension, before Vulkan 1.1 took it in, which finds nothing where
+// that extension isn't on.
+fun device_function(raw* device, str name) raw* {
+  raw* found = looked_up(device, name);
+  if found == nil && equals(name, "vkGetBufferMemoryRequirements2KHR") {
+    ret looked_up(device, "vkGetBufferMemoryRequirements2");
+  }
+  ret found;
+}
+
+fun texture(u64 image, u32 format, u32 width, u32 height, u32 usage, u32 state) FfxResource {
+  ret FfxResource{
+    resource = image as raw*,
+    kind     = FFX_TEXTURE_2D,
+    format   = format,
+    width    = width,
+    height   = height,
+    depth    = 1,
+    mips     = 1,
+    flags    = 0,
+    usage    = usage,
+    state    = state,
+  };
+}
+
+impl Fsr {
+  forget() {
+    if self.kept != nil {
+      self.ctx.drain();
+      _ = self.DestroyContext(&self.kept, nil);
+      self.kept = nil;
+    }
+  }
+}
+
+impl Fsr as Upscaler {
+  pub ready(u32 width, u32 height) flag {
+    if self.failed || (self.kept != nil && self.width == width && self.height == height) {
+      ret !self.failed;
+    }
+    self.forget();
+    looked_up = self.ctx.vk.GetDeviceProcAddr;
+    FfxBackend backend = FfxBackend{
+      header = FfxHeader{kind = FFX_BACKEND_VK, next = nil},
+      device            = self.ctx.device,
+      physical          = self.ctx.physical,
+      GetDeviceProcAddr = device_function,
+    };
+    FfxCreateUpscale create = FfxCreateUpscale{
+      header = FfxHeader{kind = FFX_CREATE_UPSCALE, next = &backend},
+      flags             = FFX_HIGH_RANGE | FFX_FINDS_EXPOSURE | FFX_CHANGES_SIZE,
+      most_drawn_width  = width,
+      most_drawn_height = height,
+      width             = width,
+      height            = height,
+      message           = nil,
+    };
+    if self.CreateContext(&self.kept, &create.header, nil) != 0 {
+      self.kept = nil;
+      self.failed = true;
+      ret false;
+    }
+    self.width = width;
+    self.height = height;
+    self.begun = false;
+    ret true;
+  }
+
+  pub record(UpscaleFrame* f) {
+    FfxDispatchUpscale d;
+    memset(&d, 0, sizeof(FfxDispatchUpscale));
+    d.header.kind = FFX_DISPATCH_UPSCALE;
+    d.commands = self.ctx.cmd();
+    u32 w = f.drawn_width;
+    u32 h = f.drawn_height;
+    d.color = texture(f.color, FFX_RGBA16_FLOAT, w, h, 0, FFX_STATE_READ);
+    d.depth = texture(f.depth, FFX_R32_FLOAT, w, h, FFX_USE_DEPTH, FFX_STATE_READ);
+    d.moved = texture(f.moved, FFX_RG16_FLOAT, w, h, 0, FFX_STATE_READ);
+    d.reactive = texture(f.changing, FFX_R8_UNORM, w, h, 0, FFX_STATE_READ);
+    d.out = texture(
+      f.out,
+      FFX_RGBA16_FLOAT,
+      f.width,
+      f.height,
+      FFX_USE_STORAGE,
+      FFX_STATE_STORAGE
+    );
+    d.nudge_x = f.nudge.x;
+    d.nudge_y = f.nudge.y;
+    d.moved_scale_x = w as f32;
+    d.moved_scale_y = h as f32;
+    d.drawn_width = w;
+    d.drawn_height = h;
+    d.width = f.width;
+    d.height = f.height;
+    d.sharpens = f.crisper > 0;
+    d.sharpness = f.crisper;
+    d.milliseconds = f.seconds * 1000;
+    d.exposed = 1;
+    d.afresh = f.afresh || !self.begun;
+    d.near = f.near;
+    d.far = f.far;
+    d.fov = f.fov;
+    d.metres = 1;
+    self.begun = true;
+    if self.Dispatch(&self.kept, &d.header) != 0 {
+      self.failed = true;
+    }
+  }
+
+  pub free() {
+    self.forget();
+    self.library.close();
+    free(self);
+  }
+}
+
+test "what the library's given is laid out as it reads it" {
+  assert sizeof(FfxBackend) == 40, "the backend";
+  assert sizeof(FfxCreateUpscale) == 48, "what's made";
+  assert sizeof(FfxResource) == 48, "an image";
+  assert sizeof(FfxDispatchUpscale) == 432, "a frame";
+}

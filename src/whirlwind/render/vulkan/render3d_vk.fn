@@ -35,6 +35,9 @@ use ....core.jobs;
 use ..shadow;
 use ....math.frustum;
 use ..quality;
+use ..upscaling;
+use upscaler_vk;
+use fsr_vk;
 use ..scene3d;
 use ....geometry.virtual_pages;
 use ..probes;
@@ -44,6 +47,7 @@ use std.math;
 use std.range;
 use std.c.mem;
 use std.c.string;
+use std.option;
 use std.result;
 use std.vec;
 use std.sys;
@@ -780,6 +784,13 @@ pub compound Render3D {
   // The share of the window's width and height the world is drawn at,
   // anti-aliasing filling in the rest over frames.
   f32                     render_scale;
+  // What builds the picture up, how crisp it's made, and, unless that's
+  // the engine's own anti-aliasing, the library that does.
+  Upscaling               upscaling;
+  f32                     crisper;
+  Upscaler                upscaler;
+  // Whether the camera's somewhere else altogether than last frame.
+  flag                    cut;
   Quality                 quality_now;
   num                     taa_frame;
   Mat4                    prev_view_proj;
@@ -1600,6 +1611,10 @@ fun material_descriptors(VkContext* c, Render3D* r) flag {
   ret c.vk.CreateSampler(c.device, &sampler_info, nil, &r.sampler) == 0;
 }
 
+// How many nudges of the camera the engine's own anti-aliasing goes
+// through before they repeat.
+const num NUDGES = 32;
+
 // Element `i` of the Halton sequence in base `base`: points between 0
 // and 1 that spread evenly however many are taken.
 fun halton(num i, num base) f32 {
@@ -1621,6 +1636,9 @@ pub fun render3d_new(VkContext* c) Result<Render3D*, str> {
   r.ctx = c;
   r.taa = true;
   r.render_scale = 1;
+  r.upscaling = .Own;
+  r.crisper = 0;
+  r.cut = false;
   r.look_graded = grade_none();
   r.draws.init(64);
   r.meshes.init(16);
@@ -2641,7 +2659,8 @@ impl Render3D {
       self.render_size(&w, &h);
       // A sequence long enough to cover every pixel the world is drawn
       // short of, when drawn smaller than the window.
-      num phase = (self.taa_frame % 32) + 1;
+      num steps = self.upscaling == .Own ? NUDGES : nudge_steps(w, self.ctx.extent.width);
+      num phase = (self.taa_frame % steps) + 1;
       f32 jx = (halton(phase, 2) - 0.5) * 2 / (w as f32);
       f32 jy = (halton(phase, 3) - 0.5) * 2 / (h as f32);
       self.jitter = Vector2{x = jx, y = jy};
@@ -2664,6 +2683,39 @@ impl Render3D {
     f32 scale = self.path_traced ? 1 : self.render_scale;
     *width = max(((c.extent.width as f32) * scale) as u32, 1);
     *height = max(((c.extent.height as f32) * scale) as u32, 1);
+  }
+
+  // What builds the picture up to `width` by `height` instead of the
+  // engine's own anti-aliasing, ready to, or none.
+  pub upscaler_for(u32 width, u32 height) Option<Upscaler> {
+    if self.upscaling == .Own {
+      ret .None;
+    }
+    if !self.upscaler.ready(width, height) {
+      log_now(
+        logs_for("whirlwind").warn_r("the upscaler stopped working; the engine's own takes over")
+      );
+      _ = self.upscaling(.Own, self.crisper);
+      ret .None;
+    }
+    ret .Some(self.upscaler);
+  }
+
+  // How this frame was drawn, for an upscaler, its images and its sizes
+  // aside.
+  pub upscale_frame() UpscaleFrame {
+    UpscaleFrame f;
+    memset(&f, 0, sizeof(UpscaleFrame));
+    self.render_size(&f.drawn_width, &f.drawn_height);
+    f.nudge = Vector2{
+      x = self.jitter.x * 0.5 * (f.drawn_width as f32),
+      y = 0 - self.jitter.y * 0.5 * (f.drawn_height as f32)
+    };
+    f.afresh = self.cut;
+    self.near_far(&f.near, &f.far);
+    f.fov = (2 * atan(1 / self.focal)) as f32;
+    f.crisper = self.crisper;
+    ret f;
   }
 
   // This frame's nudge of the camera, in clip space.
@@ -2700,7 +2752,8 @@ impl Render3D {
     self.block.screen[3] = far;
     self.use_view_proj(proj * view);
     Vec3 came = eye - vec3(self.block.eye[0], self.block.eye[1], self.block.eye[2]);
-    if came.length() > CAMERA_CUTS {
+    self.cut = came.length() > CAMERA_CUTS;
+    if self.cut {
       came = vec3(0, 0, 0);
     }
     f32 between = self.block.wind[3];
@@ -4798,6 +4851,7 @@ impl Render3D {
       m += 1;
     }
     c.drain();
+    _ = self.upscaling(.Own, 0);
     self.shared.free();
     if self.virtual_geometry != nil {
       self.virtual_geometry.free();
@@ -5229,6 +5283,24 @@ impl Render3D as Scene3D {
 
   pub render_scale(f32 scale) {
     self.render_scale = clamp(scale, 0.25, 1);
+  }
+
+  pub upscaling(Upscaling how, f32 crisper) flag {
+    self.crisper = clamp(crisper, 0, 1);
+    if how == self.upscaling {
+      ret true;
+    }
+    if how == .Fsr {
+      let made = fsr_new(self.ctx);
+      if made.is_err() {
+        ret false;
+      }
+      self.upscaler = made.unwrap();
+    } else {
+      self.upscaler.free();
+    }
+    self.upscaling = how;
+    ret true;
   }
 
   pub antialiasing(flag on) {

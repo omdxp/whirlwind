@@ -23,7 +23,11 @@ layout(location = 0) out vec4 frag;
 // The light of the lamps by `v_at`, more of it the more it goes on toward
 // the eye along `toward` by `forward`.
 vec3 lamps(vec3 toward, float forward) {
-  uvec2 tile = min(uvec2(gl_FragCoord.xy / frame.screen.xy * vec2(CLUSTERS_X, CLUSTERS_Y)), uvec2(CLUSTERS_X - 1u, CLUSTERS_Y - 1u));
+  // Found by where it is rather than by the pixel: the picture it's drawn
+  // over may be larger than the world was.
+  vec4 on = frame.view_proj * vec4(v_at, 1.0);
+  vec2 uv = clamp(vec2(on.x, -on.y) / on.w * 0.5 + 0.5, 0.0, 1.0);
+  uvec2 tile = min(uvec2(uv * vec2(CLUSTERS_X, CLUSTERS_Y)), uvec2(CLUSTERS_X - 1u, CLUSTERS_Y - 1u));
   uint cluster = (cluster_slice(dot(v_at - frame.eye.xyz, frame.view_dir.xyz)) * CLUSTERS_Y + tile.y) * CLUSTERS_X + tile.x;
   uint listed = frame.light_info.x > 0u ? cluster_counts[cluster] : 0u;
   vec3 sum = vec3(0.0);
@@ -33,8 +37,8 @@ vec3 lamps(vec3 toward, float forward) {
     float d2 = dot(to, to);
     float range = light.pos_range.w;
     float fade = clamp(1.0 - (d2 * d2) / (range * range * range * range), 0.0, 1.0);
-    float on = pow(max(dot(-toward, to * inversesqrt(max(d2, 1e-4))), 0.0), 6.0);
-    sum += light.color.rgb * fade * fade / (d2 + 1.0) * (0.2 + forward * on);
+    float through = pow(max(dot(-toward, to * inversesqrt(max(d2, 1e-4))), 0.0), 6.0);
+    sum += light.color.rgb * fade * fade / (d2 + 1.0) * (0.2 + forward * through);
   }
   return sum;
 }

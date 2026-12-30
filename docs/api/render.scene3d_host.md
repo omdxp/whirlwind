@@ -23,3 +23,11 @@ pub fun scene3d_open(GfxHost* host, str* failed) SceneRenderer*
 The window's 3D renderer, made the first time it's asked for, or nil
 with why in `failed`. It draws with the window's backend, so the window
 must be open on Vulkan.
+
+## upscaling_here
+
+```fun
+pub fun upscaling_here(Upscaling how) flag
+```
+
+Whether this machine has what `how` builds pictures up with.

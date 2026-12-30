@@ -17,47 +17,49 @@ and the sprites go over them.
 
 ```fun
 pub compound VkGfx {
-  Window        window;
-  VkContext     ctx;
-  SpriteBatch   batch;
+  Window         window;
+  VkContext      ctx;
+  SpriteBatch    batch;
   // The batch's Vulkan side, which owns the textures.
-  VkQuads*      quads;
-  VkRenderGraph graph;
+  VkQuads*       quads;
+  VkRenderGraph  graph;
   // Draws a sampled image over the whole frame.
-  GpuPipeline   post;
+  GpuPipeline    post;
   // Bloom, exposure and tone mapping, from the world's linear light to
   // what the window shows.
-  Lens*         lens;
+  Lens*          lens;
   // Blends the world into the frames before it, once 3D is on; which of
   // two history images it writes this frame, and whether the other holds
   // a history of this size to blend with.
-  Taa*          taa;
-  num           taa_flip;
-  flag          taa_history;
+  Taa*           taa;
+  // What's drawn for an upscaling library, made when there first is one.
+  UpscalePasses* upscaling;
+  num            taa_flip;
+  flag           taa_history;
   // The sky from the camera, this frame's graph's buffer for it, or -1
   // when the sky isn't drawn from the atmosphere.
-  num           sky_view;
+  num            sky_view;
   // The clouds the camera sees, marched this frame, or -1.
-  num           cloud_view;
-  u32           taa_width;
-  u32           taa_height;
+  num            cloud_view;
+  u32            taa_width;
+  u32            taa_height;
   // Particles living on the GPU, or nil.
-  GpuParticles* particles;
+  GpuParticles*  particles;
   // Lit 3D meshes, or nil.
-  Render3D*     world;
-  Color         clear;
+  Render3D*      world;
+  Color          clear;
   // False for a frame there was nothing to draw into, as while minimized.
-  flag          live;
-  f64           started;
-  f64           frame_start;
-  f32           last_frame;
+  flag           live;
+  f64            started;
+  f64            frame_start;
+  f32            last_frame;
   // Frames counted toward the current one-second `fps` window.
-  num           window_frames;
-  f64           window_start;
-  num           shown_fps;
+  num            window_frames;
+  f64            window_start;
+  num            shown_fps;
   // Wheel movement for the frame in progress.
-  f32           frame_wheel;
-  str           pending_shot;
+  f32            frame_wheel;
+  str            pending_shot;
 }
 ```
 
