@@ -15,14 +15,14 @@ pub compound Bird {
   Vec3 going;
   // How far through a wingbeat it is, seconds left of its glide, and how
   // much of its stroke its wings make, easing between the two.
-  f32 beat;
-  f32 glide;
-  f32 stroke;
+  f32  beat;
+  f32  glide;
+  f32  stroke;
   // How far it leans into its turn, in radians.
-  f32 bank;
+  f32  bank;
   // How far off the flock's height it flies, and how fast for a bird of it.
-  f32 above;
-  f32 pace;
+  f32  above;
+  f32  pace;
 }
 ```
 
@@ -32,13 +32,13 @@ pub compound Bird {
 pub compound Flock {
   Vec<Bird> birds;
   // Where it roosts, how far round it wheels and how high.
-  Vec3 home;
-  f32 reach;
-  f32 height;
-  f32 time;
+  Vec3      home;
+  f32       reach;
+  f32       height;
+  f32       time;
   // Whether it's flown yet.
-  flag up;
-  u32 noise;
+  flag      up;
+  u32       noise;
 }
 ```
 

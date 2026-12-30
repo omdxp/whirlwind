@@ -20,15 +20,15 @@ pub compound Fish {
   Vec3 facing;
   // The place it holds, and how long it is.
   Vec3 home;
-  f32 length;
+  f32  length;
   // How far through a beat of its tail it is, 0 to 1, how wide it beats,
   // and how far it's bent to turn, in radians along its whole length.
-  f32 beat;
-  f32 effort;
-  f32 bend;
+  f32  beat;
+  f32  effort;
+  f32  bend;
   // Seconds until it next darts, and how long it still does.
-  f32 rest;
-  f32 dart;
+  f32  rest;
+  f32  dart;
 }
 ```
 
@@ -37,8 +37,8 @@ pub compound Fish {
 ```fun
 pub compound Shoal {
   Vec<Fish> fish;
-  f32 time;
-  u32 noise;
+  f32       time;
+  u32       noise;
 }
 ```
 
@@ -94,11 +94,11 @@ pub free()
 
 ```fun
 pub compound FishSpine {
-  num count;
+  num             count;
   Vec3[MAX_SPINE] rest;
-  num[MAX_SPINE] joint;
-  num joints;
-  f32 length;
+  num[MAX_SPINE]  joint;
+  num             joints;
+  f32             length;
 }
 ```
 

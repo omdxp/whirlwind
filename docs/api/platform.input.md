@@ -23,21 +23,21 @@ One physical control that can be held down.
 
 ```fun
 pub compound Input {
-  Vec<str> names;
-  Vec<flag> now;
-  Vec<flag> before;
-  Vec<f32> axes;
+  Vec<str>           names;
+  Vec<flag>          now;
+  Vec<flag>          before;
+  Vec<f32>           axes;
   Vec<ButtonBinding> buttons;
-  Vec<AxisBinding> axis_bindings;
-  Vec<LookBinding> looks;
+  Vec<AxisBinding>   axis_bindings;
+  Vec<LookBinding>   looks;
   // Which gamepad to read.
-  i32 gamepad;
+  i32                gamepad;
   // Stick movement smaller than this reads as zero.
-  f32 deadzone;
+  f32                deadzone;
   // How far the mouse turns a camera, in radians for each unit it moves,
   // and a stick held over, in radians a second.
-  f32 mouse_turns;
-  f32 stick_turns;
+  f32                mouse_turns;
+  f32                stick_turns;
 }
 ```
 

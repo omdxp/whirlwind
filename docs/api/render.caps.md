@@ -12,8 +12,8 @@ either one, to compare them.
 ```fun
 pub compound GpuCaps {
   // The GPU's name and the Vulkan version its driver offers.
-  str device;
-  u32 api_version;
+  str  device;
+  u32  api_version;
   // The GPU writes how many indirect draws to make.
   flag draw_count;
   // 64-bit integer atomics on storage buffers, from fragment shaders as
@@ -153,7 +153,7 @@ wrong with the list, or "" once every entry is applied.
 ```fun
 pub compound PathTaken {
   flag fast;
-  str why;
+  str  why;
   // Set when the path forced can't be taken on this GPU.
   flag refused;
 }

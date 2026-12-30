@@ -75,23 +75,23 @@ pub fun cell_grid(num side, f32 size, f32 origin_x, f32 origin_z) CellGrid
 
 ```fun
 pub compound CellStreamer {
-  CellGrid grid;
-  f32 load_radius;
+  CellGrid        grid;
+  f32             load_radius;
   // How far past the load radius every viewer must be before a cell
   // unloads.
-  f32 hysteresis;
-  Vec<flag> loaded;
+  f32             hysteresis;
+  Vec<flag>       loaded;
   // The cells loaded, in no order.
-  Vec<num> resident;
+  Vec<num>        resident;
   // What the last update decided: cells to load, nearest first, and
   // cells to free.
-  Vec<num> to_load;
-  Vec<num> to_unload;
+  Vec<num>        to_load;
+  Vec<num>        to_unload;
   Vec<CellWanted> wanted;
   // The update each cell was last counted as wanted in, so a cell near
   // two viewers is wanted once.
-  Vec<num> seen;
-  num updates;
+  Vec<num>        seen;
+  num             updates;
 }
 ```
 

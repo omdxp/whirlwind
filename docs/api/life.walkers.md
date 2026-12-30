@@ -14,11 +14,11 @@ moves and as the wind blows.
 
 ```fun
 pub compound WalkerLook {
-  Model* model;
-  ModelId id;
-  f32 walk_speed;
+  Model*          model;
+  ModelId         id;
+  f32             walk_speed;
   MotionDatabase* motion;
-  Retarget* retarget;
+  Retarget*       retarget;
 }
 ```
 
@@ -58,12 +58,12 @@ one, calibrated against `stance`, the capture's performer standing.
 
 ```fun
 pub fun makehuman_retarget_from(
-  Capture* capture,
-  Pose* stance,
-  Model* model,
+  Capture*  capture,
+  Pose*     stance,
+  Model*    model,
   Vec<str>* pairs,
-  str hips,
-  str ankle
+  str       hips,
+  str       ankle
 ) Retarget
 ```
 
@@ -75,70 +75,70 @@ and one of whose ankles is `ankle`.
 
 ```fun
 pub compound RouteWalker {
-  num look;
+  num            look;
   // How far it is from the camera, set by whoever draws it: far off, what
   // can't be seen from there (the head's turns, the feet's grounding, the
   // hair's swing) isn't worked out.
-  f32 away;
-  Animator animator;
+  f32            away;
+  Animator       animator;
   // Moved by motion matching, when its look has a capture: the matcher,
   // its body's pose, and how fast it's moving over the ground.
   MotionMatcher* matched;
-  Pose body;
-  Vec3 velocity;
-  Springs springs;
-  Vec<Vec3> route;
+  Pose           body;
+  Vec3           velocity;
+  Springs        springs;
+  Vec<Vec3>      route;
   // The point it's heading for, how far it's got toward it from the one
   // before, and seconds left standing where it is.
-  num next;
-  f32 gone;
-  f32 waiting;
+  num            next;
+  f32            gone;
+  f32            waiting;
   // How far to either side of its line it may stray, in metres.
-  f32 strays;
+  f32            strays;
   // Where it was when last looked at for getting anywhere, seconds since
   // then, and seconds left keeping to the middle of its line, dodging
   // nothing, after it didn't.
-  Vec3 was;
-  f32 since;
-  f32 hugs;
+  Vec3           was;
+  f32            since;
+  f32            hugs;
   // The points a road is crossed from, by their place in the route.
-  Vec<num> crosses;
-  Vec3 at;
-  f32 facing;
-  f32 speed;
+  Vec<num>       crosses;
+  Vec3           at;
+  f32            facing;
+  f32            speed;
   // The ground it walks, if there's a map of it, which nothing moves it
   // off: not others it makes way for, nor its own strides.
-  Clearance* ground;
+  Clearance*     ground;
   // What it's doing besides, if anything, and whether it does it sitting.
-  Actor* actor;
-  flag sits;
+  Actor*         actor;
+  flag           sits;
   // Whether it's holding something up over its head, an umbrella, in which
   // hand, how far it leans, and how far the arm has come up with it, 0 to
   // 1.
-  flag lifts;
-  str lifts_in;
-  f32 leans;
-  f32 lifted;
+  flag           lifts;
+  str            lifts_in;
+  f32            leans;
+  f32            lifted;
   // Whether there's something it's looking at, and where.
-  flag looking;
-  Vec3 look_to;
+  flag           looking;
+  Vec3           look_to;
   // Where its gaze has wandered, as a turn of the head off straight
   // ahead, where it's wandering to, and seconds until it looks elsewhere.
-  f32 gaze;
-  f32 gaze_to;
-  f32 gaze_left;
+  f32            gaze;
+  f32            gaze_to;
+  f32            gaze_left;
   // How far the body is lowered or raised so its lower foot meets the
   // ground, eased from frame to frame.
-  f32 sole;
+  f32            sole;
   // How high over the ground each foot was last step, and where a foot
   // came down this step, if one did.
-  f32[2] feet;
-  flag stepped;
-  Vec3 step_at;
+  f32[2]         feet;
+  flag           stepped;
+  Vec3           step_at;
   // Joint matrices drawn this frame, one a joint.
-  Mat4* joints;
-  num joint_count;
-  Rand rng;
+  Mat4*          joints;
+  num            joint_count;
+  Rand           rng;
 }
 ```
 

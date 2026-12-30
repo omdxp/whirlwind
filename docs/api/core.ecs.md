@@ -27,7 +27,7 @@ pub compound World {
   Vec<num> gens;
   // Slots free for reuse.
   Vec<num> free_slots;
-  num live;
+  num      live;
 }
 ```
 
@@ -83,8 +83,8 @@ pub fun world_new() World
 ```fun
 pub compound Store<T> {
   // Entity index to dense position, or -1.
-  Vec<num> sparse;
-  Vec<T> values;
+  Vec<num>    sparse;
+  Vec<T>      values;
   Vec<Entity> owners;
 }
 ```

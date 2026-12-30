@@ -22,11 +22,11 @@ with the game's own port.
 
 ```fun
 pub compound ServerListing {
-  str name;
+  str     name;
   NetAddr addr;
-  num players;
-  num seats;
-  u8[32] identity;
+  num     players;
+  num     seats;
+  u8[32]  identity;
 }
 ```
 
@@ -51,10 +51,10 @@ pub shape Matchmaker {
 
 ```fun
 pub compound DirectoryServer {
-  NetServer net;
-  Vec<Held> held;
+  NetServer     net;
+  Vec<Held>     held;
   Vec<NetEvent> events;
-  ByteWriter out;
+  ByteWriter    out;
 }
 ```
 
@@ -100,13 +100,13 @@ and players at once. Why it couldn't start, or "".
 
 ```fun
 pub compound DirectoryMatchmaker {
-  NetClient net;
+  NetClient          net;
   Vec<ServerListing> found;
-  Vec<NetEvent> events;
-  ByteWriter out;
-  f64 last_advertised;
+  Vec<NetEvent>      events;
+  ByteWriter         out;
+  f64                last_advertised;
   // A list asked for before the connection was up, to ask once it is.
-  flag want_list;
+  flag               want_list;
 }
 ```
 

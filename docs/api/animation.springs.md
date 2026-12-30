@@ -15,9 +15,9 @@ children went, so the mesh bends with them.
 
 ```fun
 pub compound SpringCollider {
-  num joint;
+  num  joint;
   Vec3 offset;
-  f32 radius;
+  f32  radius;
 }
 ```
 
@@ -52,20 +52,20 @@ its style.
 
 ```fun
 pub compound Springs {
-  SpringSettings settings;
+  SpringSettings      settings;
   // The joints that are point masses, parents before children, each
   // with its rest distance from its parent, and where it is now and was
   // a step ago, in the world.
-  Vec<num> points;
-  Vec<f32> lengths;
-  Vec<Vec3> now;
-  Vec<Vec3> before;
+  Vec<num>            points;
+  Vec<f32>            lengths;
+  Vec<Vec3>           now;
+  Vec<Vec3>           before;
   // The joints turned to follow them: each with a point mass among its
   // children, parents before children, and the child it points at.
-  Vec<num> benders;
-  Vec<num> aims;
+  Vec<num>            benders;
+  Vec<num>            aims;
   Vec<SpringCollider> colliders;
-  flag started;
+  flag                started;
 }
 ```
 

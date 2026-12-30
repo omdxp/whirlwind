@@ -26,7 +26,7 @@ pub compound Cascades {
   // What each cascade's shadow map sees, from the light.
   Mat4[3] view_proj;
   // Where each cascade ends, as a distance along the camera's view.
-  f32[3] ends;
+  f32[3]  ends;
 }
 ```
 
@@ -43,9 +43,9 @@ How much wider than its slice an anchored cascade is.
 ```fun
 pub compound CascadeAnchors {
   Vec3[3] center;
-  f32[3] radius;
+  f32[3]  radius;
   flag[3] placed;
-  Vec3 light;
+  Vec3    light;
 }
 ```
 
@@ -72,13 +72,13 @@ starving far ones.
 
 ```fun
 pub fun cascades_fit(
-  Mat4 view,
-  f32 fov,
-  f32 aspect,
-  f32 near,
-  f32 far,
-  Vec3 light_dir,
-  num resolution,
+  Mat4            view,
+  f32             fov,
+  f32             aspect,
+  f32             near,
+  f32             far,
+  Vec3            light_dir,
+  num             resolution,
   CascadeAnchors* anchors
 ) Cascades
 ```

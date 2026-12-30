@@ -15,29 +15,29 @@ or is lit by it, through the frame's set.
 ## SKY_VIEW_W
 
 ```fun
-pub const num SKY_VIEW_W = 192;
+pub const num SKY_VIEW_W        = 192;
 ```
 
 ## SKY_VIEW_H
 
 ```fun
-pub const num SKY_VIEW_H = 108;
+pub const num SKY_VIEW_H        = 108;
 ```
 
 ## Sky
 
 ```fun
 pub compound Sky {
-  VkContext* ctx;
+  VkContext*  ctx;
   // One set for every pass but the noise's: what gets through, light
   // scattered more than once, the sky from the camera with its clouds and
   // their shadows after it, and the noise, sampled.
-  u64 layout;
-  u64 pool;
-  u64 set;
+  u64         layout;
+  u64         pool;
+  u64         set;
   // The noise pass's own set, writing the two volumes.
-  u64 noise_layout;
-  u64 noise_set;
+  u64         noise_layout;
+  u64         noise_set;
   GpuPipeline transmittance_pipe;
   GpuPipeline multi_pipe;
   GpuPipeline view_pipe;
@@ -45,15 +45,15 @@ pub compound Sky {
   GpuPipeline ambient_pipe;
   GpuPipeline blur_pipe;
   GpuPipeline noise_pipe;
-  GpuBuffer transmittance;
-  GpuBuffer multi;
-  GpuBuffer view;
-  GpuImage shape_noise;
-  GpuImage detail_noise;
-  u64 sampler;
+  GpuBuffer   transmittance;
+  GpuBuffer   multi;
+  GpuBuffer   view;
+  GpuImage    shape_noise;
+  GpuImage    detail_noise;
+  u64         sampler;
   // Whether the noise is made: only once there are clouds, the first
   // frame they're marched.
-  flag noise_made;
+  flag        noise_made;
 }
 ```
 

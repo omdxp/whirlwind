@@ -29,23 +29,23 @@ for. Filled shapes are the inside of all of them together.
 ```fun
 pub compound TtfFont {
   Vec<u8> data;
-  num glyf;
-  num loca;
-  num hmtx;
+  num     glyf;
+  num     loca;
+  num     hmtx;
   // The character map subtable read, and its format: 4 or 12.
-  num cmap;
-  num cmap_format;
-  num units_per_em;
+  num     cmap;
+  num     cmap_format;
+  num     units_per_em;
   // Above and below the baseline (descent is negative), and the gap
   // between lines, in font units.
-  num ascent;
-  num descent;
-  num line_gap;
-  num num_hmetrics;
-  num num_glyphs;
-  flag long_loca;
+  num     ascent;
+  num     descent;
+  num     line_gap;
+  num     num_hmetrics;
+  num     num_glyphs;
+  flag    long_loca;
   // GPOS, for kerning; 0 when the font has none.
-  num gpos;
+  num     gpos;
 }
 ```
 

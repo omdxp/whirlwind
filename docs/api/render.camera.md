@@ -10,9 +10,9 @@ smoothly following a target.
 ```fun
 pub compound Cam2D {
   Vector2 center;
-  f32 zoom;
-  f32 screen_w;
-  f32 screen_h;
+  f32     zoom;
+  f32     screen_w;
+  f32     screen_h;
 }
 ```
 

@@ -12,17 +12,17 @@ cell's meshes share one model's materials, uploaded once.
 ```fun
 pub compound CityView {
   SceneRenderer* r;
-  CityPlan* plan;
-  JobSystem* workers;
-  ModelId materials;
-  CellStreamer streamer;
+  CityPlan*      plan;
+  JobSystem*     workers;
+  ModelId        materials;
+  CellStreamer   streamer;
   // Each cell's buildings as boxes, when it has any.
-  MeshId* coarse;
-  flag* has_coarse;
-  ViewCell* cells;
-  CellsDone* arrived;
-  num loads;
-  num unloads;
+  MeshId*        coarse;
+  flag*          has_coarse;
+  ViewCell*      cells;
+  CellsDone*     arrived;
+  num            loads;
+  num            unloads;
 }
 ```
 
@@ -84,11 +84,11 @@ Waits for cells still building, then frees everything, the view too.
 ```fun
 pub fun city_view(
   SceneRenderer* r,
-  CityPlan* plan,
-  ModelId materials,
-  f32 cell_size,
-  f32 radius,
-  JobSystem* workers
+  CityPlan*      plan,
+  ModelId        materials,
+  f32            cell_size,
+  f32            radius,
+  JobSystem*     workers
 ) Result<CityView*, str>
 ```
 

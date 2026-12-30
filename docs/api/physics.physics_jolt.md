@@ -9,22 +9,22 @@ scripts/fetch-jolt.sh builds the library into vendor/joltc.
 
 ```fun
 pub compound JoltPhysics {
-  Jolt* jolt;
-  JPH_JobSystem* jobs;
+  Jolt*                         jolt;
+  JPH_JobSystem*                jobs;
   // Scratch memory for stepping this world: Jolt's own is shared by the
   // whole program and is not safe to use from two threads at once.
-  JPH_TempAllocator* scratch;
-  JPH_ObjectLayerPairFilter* pairs;
+  JPH_TempAllocator*            scratch;
+  JPH_ObjectLayerPairFilter*    pairs;
   JPH_BroadPhaseLayerInterface* broad;
   JPH_ObjectVsBroadPhaseLayerFilter* broad_pairs;
-  JPH_PhysicsSystem* system;
-  JPH_BodyInterface* bodies;
-  JPH_NarrowPhaseQuery* query;
+  JPH_PhysicsSystem*            system;
+  JPH_BodyInterface*            bodies;
+  JPH_NarrowPhaseQuery*         query;
   // What `CharacterId`s index, nil once removed.
-  Vec<JoltCharacter> characters;
+  Vec<JoltCharacter>            characters;
   // The hits Jolt reports as it steps, from its own threads.
-  JPH_ContactListener* listener;
-  JoltHits* hits;
+  JPH_ContactListener*          listener;
+  JoltHits*                     hits;
 }
 ```
 

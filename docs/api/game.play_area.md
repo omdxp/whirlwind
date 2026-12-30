@@ -13,15 +13,15 @@ pub compound PlayArea {
   Vec3 middle;
   // How far it reaches from there along x and along z, and how round its
   // corners are.
-  f32 half_x;
-  f32 half_z;
-  f32 corner;
+  f32  half_x;
+  f32  half_z;
+  f32  corner;
   // The height it ends at.
-  f32 ceiling;
+  f32  ceiling;
   // How far inside its edge being near it starts to tell, in metres.
-  f32 near;
+  f32  near;
   // The seconds there are to come back in.
-  f32 grace;
+  f32  grace;
 }
 ```
 
@@ -48,13 +48,13 @@ toward its middle, and down from over it.
 pub compound Bounds {
   PlayArea area;
   // Whether they're out of it, and the seconds left to come back in.
-  flag out;
-  f32 left;
+  flag     out;
+  f32      left;
   // Whether they've run out, till they're well inside again.
-  flag returning;
+  flag     returning;
   // How far gone they are: 0 well inside, rising toward the edge and on
   // past it as the seconds run out, to 1.
-  f32 lost;
+  f32      lost;
 }
 ```
 

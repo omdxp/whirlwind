@@ -14,8 +14,8 @@ mod may run only so many instructions.
 pub compound WamrMods {
   Vec<WamrMod> mods;
   // While a mod is called: the game it may ask, and which mod it is.
-  ModApi api;
-  num calling;
+  ModApi       api;
+  num          calling;
 }
 ```
 

@@ -13,16 +13,16 @@ worker threads; bodies come and go on the thread that updates.
 
 ```fun
 pub compound GroundStreamer {
-  Terrain* terrain;
+  Terrain*       terrain;
   PhysicsEngine* physics;
-  JobSystem* workers;
-  CellStreamer streamer;
+  JobSystem*     workers;
+  CellStreamer   streamer;
   // Quads a side of each cell's heightfield.
-  num quads;
-  GroundCell* cells;
-  HeightsDone* arrived;
+  num            quads;
+  GroundCell*    cells;
+  HeightsDone*   arrived;
   // Cells whose ground is a body now.
-  num ready_count;
+  num            ready_count;
 }
 ```
 
@@ -75,12 +75,12 @@ Waits for heights still being worked out and takes every body out.
 
 ```fun
 pub fun ground_streamer(
-  Terrain* terrain,
-  CellGrid grid,
-  f32 radius,
-  num quads,
+  Terrain*       terrain,
+  CellGrid       grid,
+  f32            radius,
+  num            quads,
   PhysicsEngine* physics,
-  JobSystem* workers
+  JobSystem*     workers
 ) GroundStreamer
 ```
 

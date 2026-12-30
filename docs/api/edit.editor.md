@@ -34,7 +34,7 @@ the city's plan).
 ```fun
 pub compound Pick {
   PickKind kind;
-  num index;
+  num      index;
 }
 ```
 
@@ -48,13 +48,13 @@ pub fun pick_none() Pick
 
 ```fun
 pub compound EditDoc {
-  Scene scene;
-  str path;
-  str settled;
-  str saved;
+  Scene    scene;
+  str      path;
+  str      settled;
+  str      saved;
   Vec<str> undo;
   Vec<str> redo;
-  flag changing;
+  flag     changing;
 }
 ```
 
@@ -245,11 +245,11 @@ Opens the scene at `path` for editing.
 
 ```fun
 pub compound EditOptions {
-  str scene;
+  str      scene;
   Vec<str> play;
-  str select;
-  num frames;
-  str shot;
+  str      select;
+  num      frames;
+  str      shot;
 }
 ```
 

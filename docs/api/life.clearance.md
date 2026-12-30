@@ -13,11 +13,11 @@ stalls whatever else moves them, at the cost of one lookup.
 pub compound Clearance {
   // The corner of its first cell, the smallest x and z, and how wide its
   // cells are, in metres.
-  f32 x0;
-  f32 z0;
-  f32 cell;
-  num wide;
-  num deep;
+  f32      x0;
+  f32      z0;
+  f32      cell;
+  num      wide;
+  num      deep;
   // A row of cells along x to each step along z.
   Vec<f32> room;
 }

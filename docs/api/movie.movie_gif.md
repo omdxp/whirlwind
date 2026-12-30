@@ -11,19 +11,19 @@ pattern so still parts stay still, and only what changed is stored.
 ```fun
 pub compound GifFile {
   MovieSpec spec;
-  File file;
-  num pictures;
+  File      file;
+  num       pictures;
   // What the pictures so far leave showing, three bytes a pixel.
-  u8* shown;
+  u8*       shown;
   // Each pixel's palette entry in the picture being written.
-  u8* entries;
-  num* counts;
+  u8*       entries;
+  num*      counts;
   // What the pixels in each cell come to in red, green and blue.
-  num* sums;
-  u8* nearest;
+  num*      sums;
+  u8*       nearest;
   // The code for each code followed by each entry, 0 for none yet.
-  u16* follow;
-  flag failed;
+  u16*      follow;
+  flag      failed;
 }
 ```
 

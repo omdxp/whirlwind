@@ -14,7 +14,7 @@ pub compound LaneCarLook {
   ModelId body;
   ModelId wheel;
   Vec3[4] corners;
-  f32 radius;
+  f32     radius;
 }
 ```
 

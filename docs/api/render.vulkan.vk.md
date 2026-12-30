@@ -13,7 +13,7 @@ buffer) are pointers, `raw*`; every other handle is a 64-bit value, `u64`.
 ## VK_SUCCESS
 
 ```fun
-pub const u32 VK_SUCCESS = 0;
+pub const u32 VK_SUCCESS        = 0;
 ```
 
 ## VK_SUBOPTIMAL_KHR
@@ -31,7 +31,7 @@ pub const i32 VK_ERROR_OUT_OF_DATE_KHR = -1000001004;
 ## VK_NO_TIMEOUT
 
 ```fun
-pub const u64 VK_NO_TIMEOUT = 0xFFFFFFFFFFFFFFFF;
+pub const u64 VK_NO_TIMEOUT     = 0xFFFFFFFFFFFFFFFF;
 ```
 
 ## VK_QUEUE_FAMILY_IGNORED
@@ -43,7 +43,7 @@ pub const u32 VK_QUEUE_FAMILY_IGNORED = 0xFFFFFFFF;
 ## VK_TRUE
 
 ```fun
-pub const u32 VK_TRUE = 1;
+pub const u32 VK_TRUE           = 1;
 ```
 
 ## VK_STRUCTURE_TYPE_APPLICATION_INFO
@@ -616,7 +616,7 @@ pub const u32 VK_BLEND_FACTOR_ONE_MINUS_SRC_ALPHA = 7;
 ## VK_BLEND_OP_ADD
 
 ```fun
-pub const u32 VK_BLEND_OP_ADD = 0;
+pub const u32 VK_BLEND_OP_ADD   = 0;
 ```
 
 ## VK_COLOR_COMPONENT_RGBA
@@ -694,7 +694,7 @@ pub const u32 VK_STRUCTURE_TYPE_MEMORY_BARRIER = 46;
 ## VK_WHOLE_SIZE
 
 ```fun
-pub const u64 VK_WHOLE_SIZE = 0xFFFFFFFFFFFFFFFF;
+pub const u64 VK_WHOLE_SIZE     = 0xFFFFFFFFFFFFFFFF;
 ```
 
 ## VK_ACCESS_INDIRECT_COMMAND_READ_BIT
@@ -802,13 +802,13 @@ pub const u32 VK_IMAGE_USAGE_STORAGE_BIT = 0x00000008;
 ## VK_IMAGE_TYPE_2D
 
 ```fun
-pub const u32 VK_IMAGE_TYPE_2D = 1;
+pub const u32 VK_IMAGE_TYPE_2D  = 1;
 ```
 
 ## VK_IMAGE_TYPE_3D
 
 ```fun
-pub const u32 VK_IMAGE_TYPE_3D = 2;
+pub const u32 VK_IMAGE_TYPE_3D  = 2;
 ```
 
 ## VK_IMAGE_TILING_OPTIMAL
@@ -856,7 +856,7 @@ pub const u32 VK_FILTER_NEAREST = 0;
 ## VK_FILTER_LINEAR
 
 ```fun
-pub const u32 VK_FILTER_LINEAR = 1;
+pub const u32 VK_FILTER_LINEAR  = 1;
 ```
 
 ## VK_SAMPLER_MIPMAP_MODE_NEAREST
@@ -1260,8 +1260,8 @@ pub compound VkRect2D {
 
 ```fun
 pub compound VkClearAttachment {
-  u32 aspectMask;
-  u32 colorAttachment;
+  u32    aspectMask;
+  u32    colorAttachment;
   f32[4] clearValue;
 }
 ```
@@ -1274,8 +1274,8 @@ pass being recorded, to a color or, as depth then stencil, a depth.
 ```fun
 pub compound VkClearRect {
   VkRect2D rect;
-  u32 baseArrayLayer;
-  u32 layerCount;
+  u32      baseArrayLayer;
+  u32      layerCount;
 }
 ```
 
@@ -1283,13 +1283,13 @@ pub compound VkClearRect {
 
 ```fun
 pub compound VkApplicationInfo {
-  u32 sType;
+  u32  sType;
   raw* pNext;
-  str pApplicationName;
-  u32 applicationVersion;
-  str pEngineName;
-  u32 engineVersion;
-  u32 apiVersion;
+  str  pApplicationName;
+  u32  applicationVersion;
+  str  pEngineName;
+  u32  engineVersion;
+  u32  apiVersion;
 }
 ```
 
@@ -1297,14 +1297,14 @@ pub compound VkApplicationInfo {
 
 ```fun
 pub compound VkInstanceCreateInfo {
-  u32 sType;
-  raw* pNext;
-  u32 flags;
+  u32                sType;
+  raw*               pNext;
+  u32                flags;
   VkApplicationInfo* pApplicationInfo;
-  u32 enabledLayerCount;
-  str* ppEnabledLayerNames;
-  u32 enabledExtensionCount;
-  str* ppEnabledExtensionNames;
+  u32                enabledLayerCount;
+  str*               ppEnabledLayerNames;
+  u32                enabledExtensionCount;
+  str*               ppEnabledExtensionNames;
 }
 ```
 
@@ -1313,7 +1313,7 @@ pub compound VkInstanceCreateInfo {
 ```fun
 pub compound VkExtensionProperties {
   u8[256] extensionName;
-  u32 specVersion;
+  u32     specVersion;
 }
 ```
 
@@ -1321,13 +1321,13 @@ pub compound VkExtensionProperties {
 
 ```fun
 pub compound VkPhysicalDeviceProperties {
-  u32 apiVersion;
-  u32 driverVersion;
-  u32 vendorID;
-  u32 deviceID;
-  u32 deviceType;
-  u8[256] deviceName;
-  u8[16] pipelineCacheUUID;
+  u32      apiVersion;
+  u32      driverVersion;
+  u32      vendorID;
+  u32      deviceID;
+  u32      deviceType;
+  u8[256]  deviceName;
+  u8[16]   pipelineCacheUUID;
   u64[128] rest;
 }
 ```
@@ -1340,9 +1340,9 @@ driver has the whole structure's room to write into.
 
 ```fun
 pub compound VkQueueFamilyProperties {
-  u32 queueFlags;
-  u32 queueCount;
-  u32 timestampValidBits;
+  u32        queueFlags;
+  u32        queueCount;
+  u32        timestampValidBits;
   VkExtent3D minImageTransferGranularity;
 }
 ```
@@ -1369,9 +1369,9 @@ pub compound VkMemoryHeap {
 
 ```fun
 pub compound VkPhysicalDeviceMemoryProperties {
-  u32 memoryTypeCount;
+  u32              memoryTypeCount;
   VkMemoryType[32] memoryTypes;
-  u32 memoryHeapCount;
+  u32              memoryHeapCount;
   VkMemoryHeap[16] memoryHeaps;
 }
 ```
@@ -1380,11 +1380,11 @@ pub compound VkPhysicalDeviceMemoryProperties {
 
 ```fun
 pub compound VkDeviceQueueCreateInfo {
-  u32 sType;
+  u32  sType;
   raw* pNext;
-  u32 flags;
-  u32 queueFamilyIndex;
-  u32 queueCount;
+  u32  flags;
+  u32  queueFamilyIndex;
+  u32  queueCount;
   f32* pQueuePriorities;
 }
 ```
@@ -1393,16 +1393,16 @@ pub compound VkDeviceQueueCreateInfo {
 
 ```fun
 pub compound VkDeviceCreateInfo {
-  u32 sType;
-  raw* pNext;
-  u32 flags;
-  u32 queueCreateInfoCount;
+  u32                      sType;
+  raw*                     pNext;
+  u32                      flags;
+  u32                      queueCreateInfoCount;
   VkDeviceQueueCreateInfo* pQueueCreateInfos;
-  u32 enabledLayerCount;
-  str* ppEnabledLayerNames;
-  u32 enabledExtensionCount;
-  str* ppEnabledExtensionNames;
-  raw* pEnabledFeatures;
+  u32                      enabledLayerCount;
+  str*                     ppEnabledLayerNames;
+  u32                      enabledExtensionCount;
+  str*                     ppEnabledExtensionNames;
+  raw*                     pEnabledFeatures;
 }
 ```
 
@@ -1410,9 +1410,9 @@ pub compound VkDeviceCreateInfo {
 
 ```fun
 pub compound VkPhysicalDeviceDynamicRenderingFeatures {
-  u32 sType;
+  u32  sType;
   raw* pNext;
-  u32 dynamicRendering;
+  u32  dynamicRendering;
 }
 ```
 
@@ -1420,8 +1420,8 @@ pub compound VkPhysicalDeviceDynamicRenderingFeatures {
 
 ```fun
 pub compound VkPhysicalDeviceFeatures2 {
-  u32 sType;
-  raw* pNext;
+  u32     sType;
+  raw*    pNext;
   u32[55] features;
 }
 ```
@@ -1432,8 +1432,8 @@ The core features, their 55 flags in the order Vulkan declares them.
 
 ```fun
 pub compound VkPhysicalDeviceVulkan12Features {
-  u32 sType;
-  raw* pNext;
+  u32     sType;
+  raw*    pNext;
   u32[47] features;
 }
 ```
@@ -1444,9 +1444,9 @@ Vulkan 1.2's features, its 47 flags in the order Vulkan declares them.
 
 ```fun
 pub compound VkPhysicalDeviceFragmentShaderBarycentricFeaturesKHR {
-  u32 sType;
+  u32  sType;
   raw* pNext;
-  u32 fragmentShaderBarycentric;
+  u32  fragmentShaderBarycentric;
 }
 ```
 
@@ -1454,9 +1454,9 @@ pub compound VkPhysicalDeviceFragmentShaderBarycentricFeaturesKHR {
 
 ```fun
 pub compound VkPhysicalDeviceRayQueryFeaturesKHR {
-  u32 sType;
+  u32  sType;
   raw* pNext;
-  u32 rayQuery;
+  u32  rayQuery;
 }
 ```
 
@@ -1464,13 +1464,13 @@ pub compound VkPhysicalDeviceRayQueryFeaturesKHR {
 
 ```fun
 pub compound VkPhysicalDeviceAccelerationStructureFeaturesKHR {
-  u32 sType;
+  u32  sType;
   raw* pNext;
-  u32 accelerationStructure;
-  u32 accelerationStructureCaptureReplay;
-  u32 accelerationStructureIndirectBuild;
-  u32 accelerationStructureHostCommands;
-  u32 descriptorBindingAccelerationStructureUpdateAfterBind;
+  u32  accelerationStructure;
+  u32  accelerationStructureCaptureReplay;
+  u32  accelerationStructureIndirectBuild;
+  u32  accelerationStructureHostCommands;
+  u32  descriptorBindingAccelerationStructureUpdateAfterBind;
 }
 ```
 
@@ -1478,13 +1478,13 @@ pub compound VkPhysicalDeviceAccelerationStructureFeaturesKHR {
 
 ```fun
 pub compound VkPhysicalDeviceMeshShaderFeaturesEXT {
-  u32 sType;
+  u32  sType;
   raw* pNext;
-  u32 taskShader;
-  u32 meshShader;
-  u32 multiviewMeshShader;
-  u32 primitiveFragmentShadingRateMeshShader;
-  u32 meshShaderQueries;
+  u32  taskShader;
+  u32  meshShader;
+  u32  multiviewMeshShader;
+  u32  primitiveFragmentShadingRateMeshShader;
+  u32  meshShaderQueries;
 }
 ```
 
@@ -1492,8 +1492,8 @@ pub compound VkPhysicalDeviceMeshShaderFeaturesEXT {
 
 ```fun
 pub compound VkPhysicalDeviceProperties2 {
-  u32 sType;
-  raw* pNext;
+  u32                        sType;
+  raw*                       pNext;
   VkPhysicalDeviceProperties properties;
 }
 ```
@@ -1502,36 +1502,36 @@ pub compound VkPhysicalDeviceProperties2 {
 
 ```fun
 pub compound VkPhysicalDeviceMeshShaderPropertiesEXT {
-  u32 sType;
-  raw* pNext;
-  u32 maxTaskWorkGroupTotalCount;
+  u32    sType;
+  raw*   pNext;
+  u32    maxTaskWorkGroupTotalCount;
   u32[3] maxTaskWorkGroupCount;
-  u32 maxTaskWorkGroupInvocations;
+  u32    maxTaskWorkGroupInvocations;
   u32[3] maxTaskWorkGroupSize;
-  u32 maxTaskPayloadSize;
-  u32 maxTaskSharedMemorySize;
-  u32 maxTaskPayloadAndSharedMemorySize;
-  u32 maxMeshWorkGroupTotalCount;
+  u32    maxTaskPayloadSize;
+  u32    maxTaskSharedMemorySize;
+  u32    maxTaskPayloadAndSharedMemorySize;
+  u32    maxMeshWorkGroupTotalCount;
   u32[3] maxMeshWorkGroupCount;
-  u32 maxMeshWorkGroupInvocations;
+  u32    maxMeshWorkGroupInvocations;
   u32[3] maxMeshWorkGroupSize;
-  u32 maxMeshSharedMemorySize;
-  u32 maxMeshPayloadAndSharedMemorySize;
-  u32 maxMeshOutputMemorySize;
-  u32 maxMeshPayloadAndOutputMemorySize;
-  u32 maxMeshOutputComponents;
-  u32 maxMeshOutputVertices;
-  u32 maxMeshOutputPrimitives;
-  u32 maxMeshOutputLayers;
-  u32 maxMeshMultiviewViewCount;
-  u32 meshOutputPerVertexGranularity;
-  u32 meshOutputPerPrimitiveGranularity;
-  u32 maxPreferredTaskWorkGroupInvocations;
-  u32 maxPreferredMeshWorkGroupInvocations;
-  u32 prefersLocalInvocationVertexOutput;
-  u32 prefersLocalInvocationPrimitiveOutput;
-  u32 prefersCompactVertexOutput;
-  u32 prefersCompactPrimitiveOutput;
+  u32    maxMeshSharedMemorySize;
+  u32    maxMeshPayloadAndSharedMemorySize;
+  u32    maxMeshOutputMemorySize;
+  u32    maxMeshPayloadAndOutputMemorySize;
+  u32    maxMeshOutputComponents;
+  u32    maxMeshOutputVertices;
+  u32    maxMeshOutputPrimitives;
+  u32    maxMeshOutputLayers;
+  u32    maxMeshMultiviewViewCount;
+  u32    meshOutputPerVertexGranularity;
+  u32    meshOutputPerPrimitiveGranularity;
+  u32    maxPreferredTaskWorkGroupInvocations;
+  u32    maxPreferredMeshWorkGroupInvocations;
+  u32    prefersLocalInvocationVertexOutput;
+  u32    prefersLocalInvocationPrimitiveOutput;
+  u32    prefersCompactVertexOutput;
+  u32    prefersCompactPrimitiveOutput;
 }
 ```
 
@@ -1539,16 +1539,16 @@ pub compound VkPhysicalDeviceMeshShaderPropertiesEXT {
 
 ```fun
 pub compound VkSurfaceCapabilitiesKHR {
-  u32 minImageCount;
-  u32 maxImageCount;
+  u32        minImageCount;
+  u32        maxImageCount;
   VkExtent2D currentExtent;
   VkExtent2D minImageExtent;
   VkExtent2D maxImageExtent;
-  u32 maxImageArrayLayers;
-  u32 supportedTransforms;
-  u32 currentTransform;
-  u32 supportedCompositeAlpha;
-  u32 supportedUsageFlags;
+  u32        maxImageArrayLayers;
+  u32        supportedTransforms;
+  u32        currentTransform;
+  u32        supportedCompositeAlpha;
+  u32        supportedUsageFlags;
 }
 ```
 
@@ -1565,24 +1565,24 @@ pub compound VkSurfaceFormatKHR {
 
 ```fun
 pub compound VkSwapchainCreateInfoKHR {
-  u32 sType;
-  raw* pNext;
-  u32 flags;
-  u64 surface;
-  u32 minImageCount;
-  u32 imageFormat;
-  u32 imageColorSpace;
+  u32        sType;
+  raw*       pNext;
+  u32        flags;
+  u64        surface;
+  u32        minImageCount;
+  u32        imageFormat;
+  u32        imageColorSpace;
   VkExtent2D imageExtent;
-  u32 imageArrayLayers;
-  u32 imageUsage;
-  u32 imageSharingMode;
-  u32 queueFamilyIndexCount;
-  u32* pQueueFamilyIndices;
-  u32 preTransform;
-  u32 compositeAlpha;
-  u32 presentMode;
-  u32 clipped;
-  u64 oldSwapchain;
+  u32        imageArrayLayers;
+  u32        imageUsage;
+  u32        imageSharingMode;
+  u32        queueFamilyIndexCount;
+  u32*       pQueueFamilyIndices;
+  u32        preTransform;
+  u32        compositeAlpha;
+  u32        presentMode;
+  u32        clipped;
+  u64        oldSwapchain;
 }
 ```
 
@@ -1625,9 +1625,9 @@ pub compound VkImageSubresourceLayers {
 ```fun
 pub compound VkImageBlit {
   VkImageSubresourceLayers srcSubresource;
-  VkOffset3D[2] srcOffsets;
+  VkOffset3D[2]            srcOffsets;
   VkImageSubresourceLayers dstSubresource;
-  VkOffset3D[2] dstOffsets;
+  VkOffset3D[2]            dstOffsets;
 }
 ```
 
@@ -1637,13 +1637,13 @@ A region of one image scaled into another, as two corners each.
 
 ```fun
 pub compound VkImageViewCreateInfo {
-  u32 sType;
-  raw* pNext;
-  u32 flags;
-  u64 image;
-  u32 viewType;
-  u32 format;
-  VkComponentMapping components;
+  u32                     sType;
+  raw*                    pNext;
+  u32                     flags;
+  u64                     image;
+  u32                     viewType;
+  u32                     format;
+  VkComponentMapping      components;
   VkImageSubresourceRange subresourceRange;
 }
 ```
@@ -1652,10 +1652,10 @@ pub compound VkImageViewCreateInfo {
 
 ```fun
 pub compound VkCommandPoolCreateInfo {
-  u32 sType;
+  u32  sType;
   raw* pNext;
-  u32 flags;
-  u32 queueFamilyIndex;
+  u32  flags;
+  u32  queueFamilyIndex;
 }
 ```
 
@@ -1663,11 +1663,11 @@ pub compound VkCommandPoolCreateInfo {
 
 ```fun
 pub compound VkCommandBufferAllocateInfo {
-  u32 sType;
+  u32  sType;
   raw* pNext;
-  u64 commandPool;
-  u32 level;
-  u32 commandBufferCount;
+  u64  commandPool;
+  u32  level;
+  u32  commandBufferCount;
 }
 ```
 
@@ -1675,9 +1675,9 @@ pub compound VkCommandBufferAllocateInfo {
 
 ```fun
 pub compound VkCommandBufferBeginInfo {
-  u32 sType;
+  u32  sType;
   raw* pNext;
-  u32 flags;
+  u32  flags;
   raw* pInheritanceInfo;
 }
 ```
@@ -1686,9 +1686,9 @@ pub compound VkCommandBufferBeginInfo {
 
 ```fun
 pub compound VkSemaphoreCreateInfo {
-  u32 sType;
+  u32  sType;
   raw* pNext;
-  u32 flags;
+  u32  flags;
 }
 ```
 
@@ -1696,10 +1696,10 @@ pub compound VkSemaphoreCreateInfo {
 
 ```fun
 pub compound VkSemaphoreTypeCreateInfo {
-  u32 sType;
+  u32  sType;
   raw* pNext;
-  u32 semaphoreType;
-  u64 initialValue;
+  u32  semaphoreType;
+  u64  initialValue;
 }
 ```
 
@@ -1707,11 +1707,11 @@ pub compound VkSemaphoreTypeCreateInfo {
 
 ```fun
 pub compound VkTimelineSemaphoreSubmitInfo {
-  u32 sType;
+  u32  sType;
   raw* pNext;
-  u32 waitSemaphoreValueCount;
+  u32  waitSemaphoreValueCount;
   u64* pWaitSemaphoreValues;
-  u32 signalSemaphoreValueCount;
+  u32  signalSemaphoreValueCount;
   u64* pSignalSemaphoreValues;
 }
 ```
@@ -1723,10 +1723,10 @@ submit, one per semaphore; a binary semaphore's value is ignored.
 
 ```fun
 pub compound VkSemaphoreWaitInfo {
-  u32 sType;
+  u32  sType;
   raw* pNext;
-  u32 flags;
-  u32 semaphoreCount;
+  u32  flags;
+  u32  semaphoreCount;
   u64* pSemaphores;
   u64* pValues;
 }
@@ -1736,15 +1736,15 @@ pub compound VkSemaphoreWaitInfo {
 
 ```fun
 pub compound VkSubmitInfo {
-  u32 sType;
-  raw* pNext;
-  u32 waitSemaphoreCount;
-  u64* pWaitSemaphores;
-  u32* pWaitDstStageMask;
-  u32 commandBufferCount;
+  u32   sType;
+  raw*  pNext;
+  u32   waitSemaphoreCount;
+  u64*  pWaitSemaphores;
+  u32*  pWaitDstStageMask;
+  u32   commandBufferCount;
   raw** pCommandBuffers;
-  u32 signalSemaphoreCount;
-  u64* pSignalSemaphores;
+  u32   signalSemaphoreCount;
+  u64*  pSignalSemaphores;
 }
 ```
 
@@ -1752,11 +1752,11 @@ pub compound VkSubmitInfo {
 
 ```fun
 pub compound VkPresentInfoKHR {
-  u32 sType;
+  u32  sType;
   raw* pNext;
-  u32 waitSemaphoreCount;
+  u32  waitSemaphoreCount;
   u64* pWaitSemaphores;
-  u32 swapchainCount;
+  u32  swapchainCount;
   u64* pSwapchains;
   u32* pImageIndices;
   i32* pResults;
@@ -1767,15 +1767,15 @@ pub compound VkPresentInfoKHR {
 
 ```fun
 pub compound VkImageMemoryBarrier {
-  u32 sType;
-  raw* pNext;
-  u32 srcAccessMask;
-  u32 dstAccessMask;
-  u32 oldLayout;
-  u32 newLayout;
-  u32 srcQueueFamilyIndex;
-  u32 dstQueueFamilyIndex;
-  u64 image;
+  u32                     sType;
+  raw*                    pNext;
+  u32                     srcAccessMask;
+  u32                     dstAccessMask;
+  u32                     oldLayout;
+  u32                     newLayout;
+  u32                     srcQueueFamilyIndex;
+  u32                     dstQueueFamilyIndex;
+  u64                     image;
   VkImageSubresourceRange subresourceRange;
 }
 ```
@@ -1784,15 +1784,15 @@ pub compound VkImageMemoryBarrier {
 
 ```fun
 pub compound VkRenderingAttachmentInfo {
-  u32 sType;
-  raw* pNext;
-  u64 imageView;
-  u32 imageLayout;
-  u32 resolveMode;
-  u64 resolveImageView;
-  u32 resolveImageLayout;
-  u32 loadOp;
-  u32 storeOp;
+  u32    sType;
+  raw*   pNext;
+  u64    imageView;
+  u32    imageLayout;
+  u32    resolveMode;
+  u64    resolveImageView;
+  u32    resolveImageLayout;
+  u32    loadOp;
+  u32    storeOp;
   // VkClearValue, a union; colors are four floats.
   f32[4] clearValue;
 }
@@ -1802,16 +1802,16 @@ pub compound VkRenderingAttachmentInfo {
 
 ```fun
 pub compound VkRenderingInfo {
-  u32 sType;
-  raw* pNext;
-  u32 flags;
-  VkRect2D renderArea;
-  u32 layerCount;
-  u32 viewMask;
-  u32 colorAttachmentCount;
+  u32                        sType;
+  raw*                       pNext;
+  u32                        flags;
+  VkRect2D                   renderArea;
+  u32                        layerCount;
+  u32                        viewMask;
+  u32                        colorAttachmentCount;
   VkRenderingAttachmentInfo* pColorAttachments;
   VkRenderingAttachmentInfo* pDepthAttachment;
-  raw* pStencilAttachment;
+  raw*                       pStencilAttachment;
 }
 ```
 
@@ -1819,13 +1819,13 @@ pub compound VkRenderingInfo {
 
 ```fun
 pub compound VkBufferCreateInfo {
-  u32 sType;
+  u32  sType;
   raw* pNext;
-  u32 flags;
-  u64 size;
-  u32 usage;
-  u32 sharingMode;
-  u32 queueFamilyIndexCount;
+  u32  flags;
+  u64  size;
+  u32  usage;
+  u32  sharingMode;
+  u32  queueFamilyIndexCount;
   u32* pQueueFamilyIndices;
 }
 ```
@@ -1844,10 +1844,10 @@ pub compound VkMemoryRequirements {
 
 ```fun
 pub compound VkMemoryAllocateInfo {
-  u32 sType;
+  u32  sType;
   raw* pNext;
-  u64 allocationSize;
-  u32 memoryTypeIndex;
+  u64  allocationSize;
+  u32  memoryTypeIndex;
 }
 ```
 
@@ -1855,12 +1855,12 @@ pub compound VkMemoryAllocateInfo {
 
 ```fun
 pub compound VkBufferImageCopy {
-  u64 bufferOffset;
-  u32 bufferRowLength;
-  u32 bufferImageHeight;
+  u64                      bufferOffset;
+  u32                      bufferRowLength;
+  u32                      bufferImageHeight;
   VkImageSubresourceLayers imageSubresource;
-  VkOffset3D imageOffset;
-  VkExtent3D imageExtent;
+  VkOffset3D               imageOffset;
+  VkExtent3D               imageExtent;
 }
 ```
 
@@ -1881,10 +1881,10 @@ pub compound VkViewport {
 
 ```fun
 pub compound VkShaderModuleCreateInfo {
-  u32 sType;
+  u32  sType;
   raw* pNext;
-  u32 flags;
-  u64 codeSize;
+  u32  flags;
+  u64  codeSize;
   u32* pCode;
 }
 ```
@@ -1903,12 +1903,12 @@ pub compound VkPushConstantRange {
 
 ```fun
 pub compound VkPipelineLayoutCreateInfo {
-  u32 sType;
-  raw* pNext;
-  u32 flags;
-  u32 setLayoutCount;
-  u64* pSetLayouts;
-  u32 pushConstantRangeCount;
+  u32                  sType;
+  raw*                 pNext;
+  u32                  flags;
+  u32                  setLayoutCount;
+  u64*                 pSetLayouts;
+  u32                  pushConstantRangeCount;
   VkPushConstantRange* pPushConstantRanges;
 }
 ```
@@ -1917,12 +1917,12 @@ pub compound VkPipelineLayoutCreateInfo {
 
 ```fun
 pub compound VkPipelineShaderStageCreateInfo {
-  u32 sType;
+  u32  sType;
   raw* pNext;
-  u32 flags;
-  u32 stage;
-  u64 module;
-  str pName;
+  u32  flags;
+  u32  stage;
+  u64  module;
+  str  pName;
   raw* pSpecializationInfo;
 }
 ```
@@ -1941,10 +1941,10 @@ pub compound VkSpecializationMapEntry {
 
 ```fun
 pub compound VkSpecializationInfo {
-  u32 mapEntryCount;
+  u32                       mapEntryCount;
   VkSpecializationMapEntry* pMapEntries;
-  u64 dataSize;
-  raw* pData;
+  u64                       dataSize;
+  raw*                      pData;
 }
 ```
 
@@ -1961,10 +1961,10 @@ built before are built again without compiling their shaders.
 
 ```fun
 pub compound VkPipelineCacheCreateInfo {
-  u32 sType;
+  u32  sType;
   raw* pNext;
-  u32 flags;
-  u64 initialDataSize;
+  u32  flags;
+  u64  initialDataSize;
   raw* pInitialData;
 }
 ```
@@ -1973,13 +1973,13 @@ pub compound VkPipelineCacheCreateInfo {
 
 ```fun
 pub compound VkComputePipelineCreateInfo {
-  u32 sType;
-  raw* pNext;
-  u32 flags;
+  u32                             sType;
+  raw*                            pNext;
+  u32                             flags;
   VkPipelineShaderStageCreateInfo stage;
-  u64 layout;
-  u64 basePipelineHandle;
-  i32 basePipelineIndex;
+  u64                             layout;
+  u64                             basePipelineHandle;
+  i32                             basePipelineIndex;
 }
 ```
 
@@ -1987,15 +1987,15 @@ pub compound VkComputePipelineCreateInfo {
 
 ```fun
 pub compound VkBufferMemoryBarrier {
-  u32 sType;
+  u32  sType;
   raw* pNext;
-  u32 srcAccessMask;
-  u32 dstAccessMask;
-  u32 srcQueueFamilyIndex;
-  u32 dstQueueFamilyIndex;
-  u64 buffer;
-  u64 offset;
-  u64 size;
+  u32  srcAccessMask;
+  u32  dstAccessMask;
+  u32  srcQueueFamilyIndex;
+  u32  dstQueueFamilyIndex;
+  u64  buffer;
+  u64  offset;
+  u64  size;
 }
 ```
 
@@ -2044,12 +2044,12 @@ pub compound VkVertexInputAttributeDescription {
 
 ```fun
 pub compound VkPipelineVertexInputStateCreateInfo {
-  u32 sType;
+  u32  sType;
   raw* pNext;
-  u32 flags;
-  u32 vertexBindingDescriptionCount;
+  u32  flags;
+  u32  vertexBindingDescriptionCount;
   VkVertexInputBindingDescription* pVertexBindingDescriptions;
-  u32 vertexAttributeDescriptionCount;
+  u32  vertexAttributeDescriptionCount;
   VkVertexInputAttributeDescription* pVertexAttributeDescriptions;
 }
 ```
@@ -2058,11 +2058,11 @@ pub compound VkPipelineVertexInputStateCreateInfo {
 
 ```fun
 pub compound VkPipelineInputAssemblyStateCreateInfo {
-  u32 sType;
+  u32  sType;
   raw* pNext;
-  u32 flags;
-  u32 topology;
-  u32 primitiveRestartEnable;
+  u32  flags;
+  u32  topology;
+  u32  primitiveRestartEnable;
 }
 ```
 
@@ -2070,13 +2070,13 @@ pub compound VkPipelineInputAssemblyStateCreateInfo {
 
 ```fun
 pub compound VkPipelineViewportStateCreateInfo {
-  u32 sType;
-  raw* pNext;
-  u32 flags;
-  u32 viewportCount;
+  u32         sType;
+  raw*        pNext;
+  u32         flags;
+  u32         viewportCount;
   VkViewport* pViewports;
-  u32 scissorCount;
-  VkRect2D* pScissors;
+  u32         scissorCount;
+  VkRect2D*   pScissors;
 }
 ```
 
@@ -2084,19 +2084,19 @@ pub compound VkPipelineViewportStateCreateInfo {
 
 ```fun
 pub compound VkPipelineRasterizationStateCreateInfo {
-  u32 sType;
+  u32  sType;
   raw* pNext;
-  u32 flags;
-  u32 depthClampEnable;
-  u32 rasterizerDiscardEnable;
-  u32 polygonMode;
-  u32 cullMode;
-  u32 frontFace;
-  u32 depthBiasEnable;
-  f32 depthBiasConstantFactor;
-  f32 depthBiasClamp;
-  f32 depthBiasSlopeFactor;
-  f32 lineWidth;
+  u32  flags;
+  u32  depthClampEnable;
+  u32  rasterizerDiscardEnable;
+  u32  polygonMode;
+  u32  cullMode;
+  u32  frontFace;
+  u32  depthBiasEnable;
+  f32  depthBiasConstantFactor;
+  f32  depthBiasClamp;
+  f32  depthBiasSlopeFactor;
+  f32  lineWidth;
 }
 ```
 
@@ -2104,15 +2104,15 @@ pub compound VkPipelineRasterizationStateCreateInfo {
 
 ```fun
 pub compound VkPipelineMultisampleStateCreateInfo {
-  u32 sType;
+  u32  sType;
   raw* pNext;
-  u32 flags;
-  u32 rasterizationSamples;
-  u32 sampleShadingEnable;
-  f32 minSampleShading;
+  u32  flags;
+  u32  rasterizationSamples;
+  u32  sampleShadingEnable;
+  f32  minSampleShading;
   u32* pSampleMask;
-  u32 alphaToCoverageEnable;
-  u32 alphaToOneEnable;
+  u32  alphaToCoverageEnable;
+  u32  alphaToOneEnable;
 }
 ```
 
@@ -2135,12 +2135,12 @@ pub compound VkPipelineColorBlendAttachmentState {
 
 ```fun
 pub compound VkPipelineColorBlendStateCreateInfo {
-  u32 sType;
-  raw* pNext;
-  u32 flags;
-  u32 logicOpEnable;
-  u32 logicOp;
-  u32 attachmentCount;
+  u32    sType;
+  raw*   pNext;
+  u32    flags;
+  u32    logicOpEnable;
+  u32    logicOp;
+  u32    attachmentCount;
   VkPipelineColorBlendAttachmentState* pAttachments;
   f32[4] blendConstants;
 }
@@ -2150,10 +2150,10 @@ pub compound VkPipelineColorBlendStateCreateInfo {
 
 ```fun
 pub compound VkPipelineDynamicStateCreateInfo {
-  u32 sType;
+  u32  sType;
   raw* pNext;
-  u32 flags;
-  u32 dynamicStateCount;
+  u32  flags;
+  u32  dynamicStateCount;
   u32* pDynamicStates;
 }
 ```
@@ -2162,19 +2162,19 @@ pub compound VkPipelineDynamicStateCreateInfo {
 
 ```fun
 pub compound VkPipelineDepthStencilStateCreateInfo {
-  u32 sType;
-  raw* pNext;
-  u32 flags;
-  u32 depthTestEnable;
-  u32 depthWriteEnable;
-  u32 depthCompareOp;
-  u32 depthBoundsTestEnable;
-  u32 stencilTestEnable;
+  u32    sType;
+  raw*   pNext;
+  u32    flags;
+  u32    depthTestEnable;
+  u32    depthWriteEnable;
+  u32    depthCompareOp;
+  u32    depthBoundsTestEnable;
+  u32    stencilTestEnable;
   // Two VkStencilOpStates, seven u32s each; stencil stays off.
   u32[7] front;
   u32[7] back;
-  f32 minDepthBounds;
-  f32 maxDepthBounds;
+  f32    minDepthBounds;
+  f32    maxDepthBounds;
 }
 ```
 
@@ -2182,13 +2182,13 @@ pub compound VkPipelineDepthStencilStateCreateInfo {
 
 ```fun
 pub compound VkPipelineRenderingCreateInfo {
-  u32 sType;
+  u32  sType;
   raw* pNext;
-  u32 viewMask;
-  u32 colorAttachmentCount;
+  u32  viewMask;
+  u32  colorAttachmentCount;
   u32* pColorAttachmentFormats;
-  u32 depthAttachmentFormat;
-  u32 stencilAttachmentFormat;
+  u32  depthAttachmentFormat;
+  u32  stencilAttachmentFormat;
 }
 ```
 
@@ -2196,10 +2196,10 @@ pub compound VkPipelineRenderingCreateInfo {
 
 ```fun
 pub compound VkGraphicsPipelineCreateInfo {
-  u32 sType;
+  u32  sType;
   raw* pNext;
-  u32 flags;
-  u32 stageCount;
+  u32  flags;
+  u32  stageCount;
   VkPipelineShaderStageCreateInfo* pStages;
   VkPipelineVertexInputStateCreateInfo* pVertexInputState;
   VkPipelineInputAssemblyStateCreateInfo* pInputAssemblyState;
@@ -2210,11 +2210,11 @@ pub compound VkGraphicsPipelineCreateInfo {
   raw* pDepthStencilState;
   VkPipelineColorBlendStateCreateInfo* pColorBlendState;
   VkPipelineDynamicStateCreateInfo* pDynamicState;
-  u64 layout;
-  u64 renderPass;
-  u32 subpass;
-  u64 basePipelineHandle;
-  i32 basePipelineIndex;
+  u64  layout;
+  u64  renderPass;
+  u32  subpass;
+  u64  basePipelineHandle;
+  i32  basePipelineIndex;
 }
 ```
 
@@ -2222,21 +2222,21 @@ pub compound VkGraphicsPipelineCreateInfo {
 
 ```fun
 pub compound VkImageCreateInfo {
-  u32 sType;
-  raw* pNext;
-  u32 flags;
-  u32 imageType;
-  u32 format;
+  u32        sType;
+  raw*       pNext;
+  u32        flags;
+  u32        imageType;
+  u32        format;
   VkExtent3D extent;
-  u32 mipLevels;
-  u32 arrayLayers;
-  u32 samples;
-  u32 tiling;
-  u32 usage;
-  u32 sharingMode;
-  u32 queueFamilyIndexCount;
-  u32* pQueueFamilyIndices;
-  u32 initialLayout;
+  u32        mipLevels;
+  u32        arrayLayers;
+  u32        samples;
+  u32        tiling;
+  u32        usage;
+  u32        sharingMode;
+  u32        queueFamilyIndexCount;
+  u32*       pQueueFamilyIndices;
+  u32        initialLayout;
 }
 ```
 
@@ -2244,24 +2244,24 @@ pub compound VkImageCreateInfo {
 
 ```fun
 pub compound VkSamplerCreateInfo {
-  u32 sType;
+  u32  sType;
   raw* pNext;
-  u32 flags;
-  u32 magFilter;
-  u32 minFilter;
-  u32 mipmapMode;
-  u32 addressModeU;
-  u32 addressModeV;
-  u32 addressModeW;
-  f32 mipLodBias;
-  u32 anisotropyEnable;
-  f32 maxAnisotropy;
-  u32 compareEnable;
-  u32 compareOp;
-  f32 minLod;
-  f32 maxLod;
-  u32 borderColor;
-  u32 unnormalizedCoordinates;
+  u32  flags;
+  u32  magFilter;
+  u32  minFilter;
+  u32  mipmapMode;
+  u32  addressModeU;
+  u32  addressModeV;
+  u32  addressModeW;
+  f32  mipLodBias;
+  u32  anisotropyEnable;
+  f32  maxAnisotropy;
+  u32  compareEnable;
+  u32  compareOp;
+  f32  minLod;
+  f32  maxLod;
+  u32  borderColor;
+  u32  unnormalizedCoordinates;
 }
 ```
 
@@ -2269,10 +2269,10 @@ pub compound VkSamplerCreateInfo {
 
 ```fun
 pub compound VkDescriptorSetLayoutBinding {
-  u32 binding;
-  u32 descriptorType;
-  u32 descriptorCount;
-  u32 stageFlags;
+  u32  binding;
+  u32  descriptorType;
+  u32  descriptorCount;
+  u32  stageFlags;
   u64* pImmutableSamplers;
 }
 ```
@@ -2281,10 +2281,10 @@ pub compound VkDescriptorSetLayoutBinding {
 
 ```fun
 pub compound VkDescriptorSetLayoutCreateInfo {
-  u32 sType;
-  raw* pNext;
-  u32 flags;
-  u32 bindingCount;
+  u32                           sType;
+  raw*                          pNext;
+  u32                           flags;
+  u32                           bindingCount;
   VkDescriptorSetLayoutBinding* pBindings;
 }
 ```
@@ -2302,10 +2302,10 @@ pub compound VkDescriptorPoolSize {
 
 ```fun
 pub compound VkMemoryBarrier {
-  u32 sType;
+  u32  sType;
   raw* pNext;
-  u32 srcAccessMask;
-  u32 dstAccessMask;
+  u32  srcAccessMask;
+  u32  dstAccessMask;
 }
 ```
 
@@ -2316,12 +2316,12 @@ barriers.
 
 ```fun
 pub compound VkQueryPoolCreateInfo {
-  u32 sType;
+  u32  sType;
   raw* pNext;
-  u32 flags;
-  u32 queryType;
-  u32 queryCount;
-  u32 pipelineStatistics;
+  u32  flags;
+  u32  queryType;
+  u32  queryCount;
+  u32  pipelineStatistics;
 }
 ```
 
@@ -2329,11 +2329,11 @@ pub compound VkQueryPoolCreateInfo {
 
 ```fun
 pub compound VkDescriptorPoolCreateInfo {
-  u32 sType;
-  raw* pNext;
-  u32 flags;
-  u32 maxSets;
-  u32 poolSizeCount;
+  u32                   sType;
+  raw*                  pNext;
+  u32                   flags;
+  u32                   maxSets;
+  u32                   poolSizeCount;
   VkDescriptorPoolSize* pPoolSizes;
 }
 ```
@@ -2342,10 +2342,10 @@ pub compound VkDescriptorPoolCreateInfo {
 
 ```fun
 pub compound VkDescriptorSetAllocateInfo {
-  u32 sType;
+  u32  sType;
   raw* pNext;
-  u64 descriptorPool;
-  u32 descriptorSetCount;
+  u64  descriptorPool;
+  u32  descriptorSetCount;
   u64* pSetLayouts;
 }
 ```
@@ -2364,16 +2364,16 @@ pub compound VkDescriptorImageInfo {
 
 ```fun
 pub compound VkWriteDescriptorSet {
-  u32 sType;
-  raw* pNext;
-  u64 dstSet;
-  u32 dstBinding;
-  u32 dstArrayElement;
-  u32 descriptorCount;
-  u32 descriptorType;
-  VkDescriptorImageInfo* pImageInfo;
+  u32                     sType;
+  raw*                    pNext;
+  u64                     dstSet;
+  u32                     dstBinding;
+  u32                     dstArrayElement;
+  u32                     descriptorCount;
+  u32                     descriptorType;
+  VkDescriptorImageInfo*  pImageInfo;
   VkDescriptorBufferInfo* pBufferInfo;
-  raw* pTexelBufferView;
+  raw*                    pTexelBufferView;
 }
 ```
 
@@ -2630,10 +2630,10 @@ device may ask for.
 
 ```fun
 pub compound VkMemoryAllocateFlagsInfo {
-  u32 sType;
+  u32  sType;
   raw* pNext;
-  u32 flags;
-  u32 deviceMask;
+  u32  flags;
+  u32  deviceMask;
 }
 ```
 
@@ -2641,9 +2641,9 @@ pub compound VkMemoryAllocateFlagsInfo {
 
 ```fun
 pub compound VkBufferDeviceAddressInfo {
-  u32 sType;
+  u32  sType;
   raw* pNext;
-  u64 buffer;
+  u64  buffer;
 }
 ```
 
@@ -2651,15 +2651,15 @@ pub compound VkBufferDeviceAddressInfo {
 
 ```fun
 pub compound VkAccelerationStructureGeometryTrianglesDataKHR {
-  u32 sType;
+  u32  sType;
   raw* pNext;
-  u32 vertexFormat;
-  u64 vertexData;
-  u64 vertexStride;
-  u32 maxVertex;
-  u32 indexType;
-  u64 indexData;
-  u64 transformData;
+  u32  vertexFormat;
+  u64  vertexData;
+  u64  vertexStride;
+  u32  maxVertex;
+  u32  indexType;
+  u64  indexData;
+  u64  transformData;
 }
 ```
 
@@ -2669,10 +2669,10 @@ A triangle geometry's vertices and indices, by device address.
 
 ```fun
 pub compound VkAccelerationStructureGeometryInstancesDataKHR {
-  u32 sType;
+  u32  sType;
   raw* pNext;
-  u32 arrayOfPointers;
-  u64 data;
+  u32  arrayOfPointers;
+  u64  data;
 }
 ```
 
@@ -2684,11 +2684,11 @@ Vulkan declares as a union; this is its first 32 bytes.
 
 ```fun
 pub compound VkAccelerationStructureGeometryKHR {
-  u32 sType;
+  u32  sType;
   raw* pNext;
-  u32 geometryType;
+  u32  geometryType;
   VkAccelerationStructureGeometryTrianglesDataKHR geometry;
-  u32 flags;
+  u32  flags;
 }
 ```
 
@@ -2696,17 +2696,17 @@ pub compound VkAccelerationStructureGeometryKHR {
 
 ```fun
 pub compound VkAccelerationStructureBuildGeometryInfoKHR {
-  u32 sType;
+  u32  sType;
   raw* pNext;
-  u32 type;
-  u32 flags;
-  u32 mode;
-  u64 srcAccelerationStructure;
-  u64 dstAccelerationStructure;
-  u32 geometryCount;
+  u32  type;
+  u32  flags;
+  u32  mode;
+  u64  srcAccelerationStructure;
+  u64  dstAccelerationStructure;
+  u32  geometryCount;
   VkAccelerationStructureGeometryKHR* pGeometries;
   raw* ppGeometries;
-  u64 scratchData;
+  u64  scratchData;
 }
 ```
 
@@ -2725,11 +2725,11 @@ pub compound VkAccelerationStructureBuildRangeInfoKHR {
 
 ```fun
 pub compound VkAccelerationStructureBuildSizesInfoKHR {
-  u32 sType;
+  u32  sType;
   raw* pNext;
-  u64 accelerationStructureSize;
-  u64 updateScratchSize;
-  u64 buildScratchSize;
+  u64  accelerationStructureSize;
+  u64  updateScratchSize;
+  u64  buildScratchSize;
 }
 ```
 
@@ -2737,14 +2737,14 @@ pub compound VkAccelerationStructureBuildSizesInfoKHR {
 
 ```fun
 pub compound VkAccelerationStructureCreateInfoKHR {
-  u32 sType;
+  u32  sType;
   raw* pNext;
-  u32 createFlags;
-  u64 buffer;
-  u64 offset;
-  u64 size;
-  u32 type;
-  u64 deviceAddress;
+  u32  createFlags;
+  u64  buffer;
+  u64  offset;
+  u64  size;
+  u32  type;
+  u64  deviceAddress;
 }
 ```
 
@@ -2752,9 +2752,9 @@ pub compound VkAccelerationStructureCreateInfoKHR {
 
 ```fun
 pub compound VkAccelerationStructureDeviceAddressInfoKHR {
-  u32 sType;
+  u32  sType;
   raw* pNext;
-  u64 accelerationStructure;
+  u64  accelerationStructure;
 }
 ```
 
@@ -2762,11 +2762,11 @@ pub compound VkAccelerationStructureDeviceAddressInfoKHR {
 
 ```fun
 pub compound VkCopyAccelerationStructureInfoKHR {
-  u32 sType;
+  u32  sType;
   raw* pNext;
-  u64 src;
-  u64 dst;
-  u32 mode;
+  u64  src;
+  u64  dst;
+  u32  mode;
 }
 ```
 
@@ -2774,9 +2774,9 @@ pub compound VkCopyAccelerationStructureInfoKHR {
 
 ```fun
 pub compound VkWriteDescriptorSetAccelerationStructureKHR {
-  u32 sType;
+  u32  sType;
   raw* pNext;
-  u32 accelerationStructureCount;
+  u32  accelerationStructureCount;
   u64* pAccelerationStructures;
 }
 ```
@@ -2786,9 +2786,9 @@ pub compound VkWriteDescriptorSetAccelerationStructureKHR {
 ```fun
 pub compound VkAccelerationStructureInstanceKHR {
   f32[12] transform;
-  u32 custom_index_mask;
-  u32 offset_flags;
-  u64 accelerationStructureReference;
+  u32     custom_index_mask;
+  u32     offset_flags;
+  u64     accelerationStructureReference;
 }
 ```
 
@@ -2801,11 +2801,11 @@ and the bottom level's device address.
 
 ```fun
 pub compound Vk {
-  Library lib;
+  Library                         lib;
   // Loaded only when the device was made with ray queries; see `load_ray`.
   fun(raw*, VkBufferDeviceAddressInfo*) u64 GetBufferDeviceAddress;
   fun(raw*, VkAccelerationStructureCreateInfoKHR*, raw*, u64*) i32 CreateAccelerationStructureKHR;
-  fun(raw*, u64, raw*) void DestroyAccelerationStructureKHR;
+  fun(raw*, u64, raw*) void       DestroyAccelerationStructureKHR;
   fun(raw*, u32, VkAccelerationStructureBuildGeometryInfoKHR*, u32*, VkAccelerationStructureBuildSizesInfoKHR*) void GetAccelerationStructureBuildSizesKHR;
   fun(raw*, u32, VkAccelerationStructureBuildGeometryInfoKHR*, VkAccelerationStructureBuildRangeInfoKHR**) void CmdBuildAccelerationStructuresKHR;
   fun(raw*, VkAccelerationStructureDeviceAddressInfoKHR*) u64 GetAccelerationStructureDeviceAddressKHR;
@@ -2814,109 +2814,109 @@ pub compound Vk {
   // Loaded only when the device was made with mesh shaders; see
   // `load_mesh`.
   fun(raw*, u64, u64, u32, u32) void CmdDrawMeshTasksIndirectEXT;
-  fun(raw*, str) raw* GetInstanceProcAddr;
+  fun(raw*, str) raw*             GetInstanceProcAddr;
   // Global functions, which need no instance.
-  fun(u32*) i32 EnumerateInstanceVersion;
+  fun(u32*) i32                   EnumerateInstanceVersion;
   fun(str, u32*, VkExtensionProperties*) i32 EnumerateInstanceExtensionProperties;
   fun(VkInstanceCreateInfo*, raw*, raw**) i32 CreateInstance;
   // Instance functions.
-  fun(raw*, raw*) void DestroyInstance;
-  fun(raw*, u32*, raw**) i32 EnumeratePhysicalDevices;
+  fun(raw*, raw*) void            DestroyInstance;
+  fun(raw*, u32*, raw**) i32      EnumeratePhysicalDevices;
   fun(raw*, VkPhysicalDeviceProperties*) void GetPhysicalDeviceProperties;
   fun(raw*, u32*, VkQueueFamilyProperties*) void GetPhysicalDeviceQueueFamilyProperties;
   fun(raw*, VkPhysicalDeviceMemoryProperties*) void GetPhysicalDeviceMemoryProperties;
   fun(raw*, str, u32*, VkExtensionProperties*) i32 EnumerateDeviceExtensionProperties;
   fun(raw*, VkDeviceCreateInfo*, raw*, raw**) i32 CreateDevice;
-  fun(raw*, str) raw* GetDeviceProcAddr;
-  fun(raw*, u64, raw*) void DestroySurfaceKHR;
-  fun(raw*, u32, u64, u32*) i32 GetPhysicalDeviceSurfaceSupportKHR;
+  fun(raw*, str) raw*             GetDeviceProcAddr;
+  fun(raw*, u64, raw*) void       DestroySurfaceKHR;
+  fun(raw*, u32, u64, u32*) i32   GetPhysicalDeviceSurfaceSupportKHR;
   fun(raw*, u64, VkSurfaceCapabilitiesKHR*) i32 GetPhysicalDeviceSurfaceCapabilitiesKHR;
   fun(raw*, u64, u32*, VkSurfaceFormatKHR*) i32 GetPhysicalDeviceSurfaceFormatsKHR;
-  fun(raw*, u64, u32*, u32*) i32 GetPhysicalDeviceSurfacePresentModesKHR;
+  fun(raw*, u64, u32*, u32*) i32  GetPhysicalDeviceSurfacePresentModesKHR;
   fun(raw*, VkPhysicalDeviceFeatures2*) void GetPhysicalDeviceFeatures2;
   fun(raw*, VkPhysicalDeviceProperties2*) void GetPhysicalDeviceProperties2;
   // Device functions.
-  fun(raw*, raw*) void DestroyDevice;
+  fun(raw*, raw*) void            DestroyDevice;
   fun(raw*, u32, u32, raw**) void GetDeviceQueue;
-  fun(raw*) i32 DeviceWaitIdle;
+  fun(raw*) i32                   DeviceWaitIdle;
   fun(raw*, VkSwapchainCreateInfoKHR*, raw*, u64*) i32 CreateSwapchainKHR;
-  fun(raw*, u64, raw*) void DestroySwapchainKHR;
-  fun(raw*, u64, u32*, u64*) i32 GetSwapchainImagesKHR;
+  fun(raw*, u64, raw*) void       DestroySwapchainKHR;
+  fun(raw*, u64, u32*, u64*) i32  GetSwapchainImagesKHR;
   fun(raw*, u64, u64, u64, u64, u32*) i32 AcquireNextImageKHR;
   fun(raw*, VkPresentInfoKHR*) i32 QueuePresentKHR;
   fun(raw*, VkImageViewCreateInfo*, raw*, u64*) i32 CreateImageView;
-  fun(raw*, u64, raw*) void DestroyImageView;
+  fun(raw*, u64, raw*) void       DestroyImageView;
   fun(raw*, VkCommandPoolCreateInfo*, raw*, u64*) i32 CreateCommandPool;
-  fun(raw*, u64, raw*) void DestroyCommandPool;
+  fun(raw*, u64, raw*) void       DestroyCommandPool;
   fun(raw*, VkCommandBufferAllocateInfo*, raw**) i32 AllocateCommandBuffers;
   fun(raw*, VkCommandBufferBeginInfo*) i32 BeginCommandBuffer;
-  fun(raw*) i32 EndCommandBuffer;
-  fun(raw*, u32) i32 ResetCommandBuffer;
+  fun(raw*) i32                   EndCommandBuffer;
+  fun(raw*, u32) i32              ResetCommandBuffer;
   fun(raw*, VkSemaphoreCreateInfo*, raw*, u64*) i32 CreateSemaphore;
-  fun(raw*, u64, raw*) void DestroySemaphore;
+  fun(raw*, u64, raw*) void       DestroySemaphore;
   fun(raw*, VkSemaphoreWaitInfo*, u64) i32 WaitSemaphores;
-  fun(raw*, u64, u64*) i32 GetSemaphoreCounterValue;
+  fun(raw*, u64, u64*) i32        GetSemaphoreCounterValue;
   fun(raw*, u32, VkSubmitInfo*, u64) i32 QueueSubmit;
   fun(raw*, u32, u32, u32, u32, raw*, u32, raw*, u32, VkImageMemoryBarrier*) void CmdPipelineBarrier;
   fun(raw*, VkRenderingInfo*) void CmdBeginRendering;
-  fun(raw*) void CmdEndRendering;
+  fun(raw*) void                  CmdEndRendering;
   fun(raw*, u64, u32, u64, u32, VkBufferImageCopy*) void CmdCopyImageToBuffer;
   fun(raw*, VkBufferCreateInfo*, raw*, u64*) i32 CreateBuffer;
-  fun(raw*, u64, raw*) void DestroyBuffer;
+  fun(raw*, u64, raw*) void       DestroyBuffer;
   fun(raw*, u64, VkMemoryRequirements*) void GetBufferMemoryRequirements;
   fun(raw*, VkMemoryAllocateInfo*, raw*, u64*) i32 AllocateMemory;
-  fun(raw*, u64, raw*) void FreeMemory;
-  fun(raw*, u64, u64, u64) i32 BindBufferMemory;
+  fun(raw*, u64, raw*) void       FreeMemory;
+  fun(raw*, u64, u64, u64) i32    BindBufferMemory;
   fun(raw*, u64, u64, u64, u32, raw**) i32 MapMemory;
-  fun(raw*, u64) void UnmapMemory;
+  fun(raw*, u64) void             UnmapMemory;
   fun(raw*, VkShaderModuleCreateInfo*, raw*, u64*) i32 CreateShaderModule;
-  fun(raw*, u64, raw*) void DestroyShaderModule;
+  fun(raw*, u64, raw*) void       DestroyShaderModule;
   fun(raw*, VkPipelineLayoutCreateInfo*, raw*, u64*) i32 CreatePipelineLayout;
-  fun(raw*, u64, raw*) void DestroyPipelineLayout;
+  fun(raw*, u64, raw*) void       DestroyPipelineLayout;
   fun(raw*, u64, u32, VkGraphicsPipelineCreateInfo*, raw*, u64*) i32 CreateGraphicsPipelines;
-  fun(raw*, u64, raw*) void DestroyPipeline;
-  fun(raw*, u32, u64) void CmdBindPipeline;
+  fun(raw*, u64, raw*) void       DestroyPipeline;
+  fun(raw*, u32, u64) void        CmdBindPipeline;
   fun(raw*, u32, u32, VkViewport*) void CmdSetViewport;
   fun(raw*, u32, u32, VkRect2D*) void CmdSetScissor;
   fun(raw*, u32, u32, u64*, u64*) void CmdBindVertexBuffers;
-  fun(raw*, u64, u64, u32) void CmdBindIndexBuffer;
+  fun(raw*, u64, u64, u32) void   CmdBindIndexBuffer;
   fun(raw*, u64, u32, u32, u32, raw*) void CmdPushConstants;
   fun(raw*, u32, u32, u32, u32) void CmdDraw;
   fun(raw*, u32, u32, u32, i32, u32) void CmdDrawIndexed;
   fun(raw*, u64, u64, u32, u32) void CmdDrawIndirect;
   fun(raw*, u64, u64, u32, u32) void CmdDrawIndexedIndirect;
-  fun(raw*, u64, u64) void CmdDispatchIndirect;
+  fun(raw*, u64, u64) void        CmdDispatchIndirect;
   fun(raw*, VkQueryPoolCreateInfo*, raw*, u64*) i32 CreateQueryPool;
-  fun(raw*, u64, raw*) void DestroyQueryPool;
-  fun(raw*, u64, u32, u32) void CmdResetQueryPool;
-  fun(raw*, u32, u64, u32) void CmdWriteTimestamp;
+  fun(raw*, u64, raw*) void       DestroyQueryPool;
+  fun(raw*, u64, u32, u32) void   CmdResetQueryPool;
+  fun(raw*, u32, u64, u32) void   CmdWriteTimestamp;
   fun(raw*, u64, u32, u32, u64, raw*, u64, u32) i32 GetQueryPoolResults;
   fun(raw*, u32, VkClearAttachment*, u32, VkClearRect*) void CmdClearAttachments;
   fun(raw*, u64, u32, VkComputePipelineCreateInfo*, raw*, u64*) i32 CreateComputePipelines;
   fun(raw*, VkPipelineCacheCreateInfo*, raw*, u64*) i32 CreatePipelineCache;
-  fun(raw*, u64, u64*, raw*) i32 GetPipelineCacheData;
-  fun(raw*, u64, raw*) void DestroyPipelineCache;
-  fun(raw*, u32, u32, u32) void CmdDispatch;
+  fun(raw*, u64, u64*, raw*) i32  GetPipelineCacheData;
+  fun(raw*, u64, raw*) void       DestroyPipelineCache;
+  fun(raw*, u32, u32, u32) void   CmdDispatch;
   fun(raw*, u64, u64, u64, u32) void CmdFillBuffer;
   fun(raw*, u64, u64, u32, VkBufferCopy*) void CmdCopyBuffer;
   fun(raw*, u64, u32, f32*, u32, VkImageSubresourceRange*) void CmdClearColorImage;
   fun(raw*, VkImageCreateInfo*, raw*, u64*) i32 CreateImage;
-  fun(raw*, u64, raw*) void DestroyImage;
+  fun(raw*, u64, raw*) void       DestroyImage;
   fun(raw*, u64, VkMemoryRequirements*) void GetImageMemoryRequirements;
-  fun(raw*, u64, u64, u64) i32 BindImageMemory;
+  fun(raw*, u64, u64, u64) i32    BindImageMemory;
   fun(raw*, u64, u64, u32, u32, VkBufferImageCopy*) void CmdCopyBufferToImage;
   fun(raw*, u64, u32, u64, u32, u32, VkImageBlit*, u32) void CmdBlitImage;
   fun(raw*, VkSamplerCreateInfo*, raw*, u64*) i32 CreateSampler;
-  fun(raw*, u64, raw*) void DestroySampler;
+  fun(raw*, u64, raw*) void       DestroySampler;
   fun(raw*, VkDescriptorSetLayoutCreateInfo*, raw*, u64*) i32 CreateDescriptorSetLayout;
-  fun(raw*, u64, raw*) void DestroyDescriptorSetLayout;
+  fun(raw*, u64, raw*) void       DestroyDescriptorSetLayout;
   fun(raw*, VkDescriptorPoolCreateInfo*, raw*, u64*) i32 CreateDescriptorPool;
-  fun(raw*, u64, raw*) void DestroyDescriptorPool;
+  fun(raw*, u64, raw*) void       DestroyDescriptorPool;
   fun(raw*, VkDescriptorSetAllocateInfo*, u64*) i32 AllocateDescriptorSets;
-  fun(raw*, u64, u32, u64*) i32 FreeDescriptorSets;
+  fun(raw*, u64, u32, u64*) i32   FreeDescriptorSets;
   fun(raw*, u32, VkWriteDescriptorSet*, u32, raw*) void UpdateDescriptorSets;
   fun(raw*, u32, u64, u32, u32, u64*, u32, u32*) void CmdBindDescriptorSets;
-  fun(raw*) i32 QueueWaitIdle;
+  fun(raw*) i32                   QueueWaitIdle;
   fun(raw*, u64, u32, raw**) void FreeCommandBuffers;
 }
 ```

@@ -52,7 +52,7 @@ event carries, so the engine's own traffic (replication, on
 ## NET_PROTOCOL
 
 ```fun
-pub const num NET_PROTOCOL = 0x57574E31;
+pub const num NET_PROTOCOL    = 0x57574E31;
 ```
 
 "WWN1": Whirlwind networking, first version.
@@ -60,7 +60,7 @@ pub const num NET_PROTOCOL = 0x57574E31;
 ## NET_TIMEOUT
 
 ```fun
-pub const f64 NET_TIMEOUT = 5;
+pub const f64 NET_TIMEOUT     = 5;
 ```
 
 Seconds without a packet before a peer counts as gone.
@@ -68,7 +68,7 @@ Seconds without a packet before a peer counts as gone.
 ## CHANNEL_GAME
 
 ```fun
-pub const num CHANNEL_GAME = 0;
+pub const num CHANNEL_GAME    = 0;
 ```
 
 The channel `send` uses.
@@ -84,7 +84,7 @@ The channel replication snapshots and their acknowledgements use.
 ## MAX_RELIABLE
 
 ```fun
-pub const num MAX_RELIABLE = 262144;
+pub const num MAX_RELIABLE    = 262144;
 ```
 
 The biggest reliable message, sent in pieces of `PIECE` bytes.
@@ -109,15 +109,15 @@ pub enum NetEventKind {
 pub compound NetEvent {
   NetEventKind kind;
   // Which client, on the server; always 0 on a client.
-  num peer;
+  num          peer;
   // A message's bytes, owned by the event.
-  u8* data;
-  num len;
+  u8*          data;
+  num          len;
   // Sent with `send_reliable`.
-  flag reliable;
+  flag         reliable;
   // The channel an unreliable message came on; `CHANNEL_GAME` for
   // reliable ones.
-  num channel;
+  num          channel;
 }
 ```
 
@@ -162,42 +162,42 @@ Nothing carried yet.
 
 ```fun
 pub compound Link {
-  NetAddr addr;
-  flag up;
-  f64 last_heard;
-  f64 last_sent;
-  num next_seq;
+  NetAddr           addr;
+  flag              up;
+  f64               last_heard;
+  f64               last_sent;
+  num               next_seq;
   // The newest sequence heard from the peer, and which of the 32 before
   // it were heard too.
-  num remote_seq;
-  num remote_bits;
-  flag heard_any;
+  num               remote_seq;
+  num               remote_bits;
+  flag              heard_any;
   // When each recent packet was sent, by sequence modulo the window, and
   // whether the peer has acknowledged it.
-  f64[SENT_WINDOW] sent_at;
-  num[SENT_WINDOW] sent_seq;
+  f64[SENT_WINDOW]  sent_at;
+  num[SENT_WINDOW]  sent_seq;
   flag[SENT_WINDOW] acked;
   // Round trip, smoothed, in seconds.
-  f64 rtt;
+  f64               rtt;
   // Packets the peer acknowledged, of those sent.
-  num delivered;
-  num sent;
+  num               delivered;
+  num               sent;
   // Everything sent and heard so far, in packets and bytes, as the
   // network carried them.
-  num packets_out;
-  num packets_in;
-  num bytes_out;
-  num bytes_in;
+  num               packets_out;
+  num               packets_in;
+  num               bytes_out;
+  num               bytes_in;
   // Reliable messages, once the link is up; nil before.
-  Reliable* rel;
+  Reliable*         rel;
   // Keys, once the handshake has given them; nil before.
-  Secure* sec;
+  Secure*           sec;
   // Flow control: whether the link is congested, since when conditions
   // were last bad or it last changed, and how long good conditions must
   // last before it eases off again.
-  flag congested;
-  f64 flow_since;
-  f64 recover_after;
+  flag              congested;
+  f64               flow_since;
+  f64               recover_after;
 }
 ```
 
@@ -241,16 +241,16 @@ True while the link is congested: send less down it.
 
 ```fun
 pub compound NetServer {
-  NetTransport transport;
+  NetTransport   transport;
   // One per slot; a slot whose link isn't up is free.
-  Vec<Link> clients;
-  num max_clients;
-  ByteWriter out;
+  Vec<Link>      clients;
+  num            max_clients;
+  ByteWriter     out;
   u8[MAX_PACKET] buf;
   // A received packet's payload, opened.
   u8[MAX_PACKET] plain;
   // Its lasting identity, which clients may know ahead.
-  X25519Key identity;
+  X25519Key      identity;
 }
 ```
 
@@ -363,11 +363,11 @@ in `out`. Why it failed, or "".
 
 ```fun
 pub fun net_server_open_with(
-  NetServer* out,
-  num port,
-  num max_clients,
+  NetServer*    out,
+  num           port,
+  num           max_clients,
   NetConditions conditions,
-  num seed
+  num           seed
 ) str
 ```
 
@@ -377,23 +377,23 @@ pub fun net_server_open_with(
 
 ```fun
 pub compound NetClient {
-  NetTransport transport;
-  Link server;
+  NetTransport   transport;
+  Link           server;
   // Asked to connect and not yet answered.
-  flag joining;
-  f64 joining_since;
+  flag           joining;
+  f64            joining_since;
   // The slot the server gave this client.
-  num slot;
-  ByteWriter out;
+  num            slot;
+  ByteWriter     out;
   u8[MAX_PACKET] buf;
   // A received packet's payload, opened.
   u8[MAX_PACKET] plain;
   // The server's identity: pinned ahead when `pinned`, otherwise as the
   // server gave it.
-  u8[32] server_identity;
-  flag pinned;
+  u8[32]         server_identity;
+  flag           pinned;
   // Keys made from the server's accept, awaiting its first sealed packet.
-  flag accepted;
+  flag           accepted;
 }
 ```
 
@@ -498,11 +498,11 @@ gets the client connected.
 
 ```fun
 pub fun net_client_open_pinned_with(
-  NetClient* out,
-  NetAddr server,
-  u8* identity,
+  NetClient*    out,
+  NetAddr       server,
+  u8*           identity,
   NetConditions conditions,
-  num seed
+  num           seed
 ) str
 ```
 
@@ -513,10 +513,10 @@ tests.
 
 ```fun
 pub fun net_client_open_with(
-  NetClient* out,
-  NetAddr server,
+  NetClient*    out,
+  NetAddr       server,
   NetConditions conditions,
-  num seed
+  num           seed
 ) str
 ```
 

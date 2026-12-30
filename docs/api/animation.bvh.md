@@ -17,8 +17,8 @@ pub compound Capture {
   Skeleton skeleton;
   Vec<str> names;
   AnimClip clip;
-  f32 frame_time;
-  num frames;
+  f32      frame_time;
+  num      frames;
 }
 ```
 

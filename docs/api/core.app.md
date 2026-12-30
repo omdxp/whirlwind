@@ -26,11 +26,11 @@ needs ray queries.
 
 ```fun
 pub fun loop_gfx(
-  Gfx g,
-  Color background,
-  num max_frames,
-  str screenshot,
-  f32 hz,
+  Gfx               g,
+  Color             background,
+  num               max_frames,
+  str               screenshot,
+  f32               hz,
   closure(f32) void fixed_update,
   closure(f32) void draw
 ) num

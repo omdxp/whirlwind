@@ -13,14 +13,14 @@ engine runs underneath.
 pub compound Walker {
   CharacterId body;
   // Its velocity after the last step, falling included.
-  Vec3 velocity;
+  Vec3        velocity;
   // How fast it walks, in meters a second.
-  f32 speed;
+  f32         speed;
   // How fast it leaves the ground when it jumps.
-  f32 jump_speed;
-  f32 gravity;
+  f32         jump_speed;
+  f32         gravity;
   // How quickly it reaches the speed it's asked for: higher is snappier.
-  f32 grip;
+  f32         grip;
 }
 ```
 

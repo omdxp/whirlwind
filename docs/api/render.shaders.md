@@ -24,7 +24,7 @@ batch.vert for Vulkan, as SPIR-V words.
 ## BATCH_VERT_SPV_WORDS
 
 ```fun
-pub const num BATCH_VERT_SPV_WORDS = len(BATCH_VERT_SPV_BYTES) / 4;
+pub const num  BATCH_VERT_SPV_WORDS = len(BATCH_VERT_SPV_BYTES) / 4;
 ```
 
 How many words BATCH_VERT_SPV holds.
@@ -48,7 +48,7 @@ post.vert for Vulkan, as SPIR-V words.
 ## POST_VERT_SPV_WORDS
 
 ```fun
-pub const num POST_VERT_SPV_WORDS = len(POST_VERT_SPV_BYTES) / 4;
+pub const num  POST_VERT_SPV_WORDS = len(POST_VERT_SPV_BYTES) / 4;
 ```
 
 How many words POST_VERT_SPV holds.
@@ -72,7 +72,7 @@ triangle.vert for Vulkan, as SPIR-V words.
 ## TRIANGLE_VERT_SPV_WORDS
 
 ```fun
-pub const num TRIANGLE_VERT_SPV_WORDS = len(TRIANGLE_VERT_SPV_BYTES) / 4;
+pub const num  TRIANGLE_VERT_SPV_WORDS = len(TRIANGLE_VERT_SPV_BYTES) / 4;
 ```
 
 How many words TRIANGLE_VERT_SPV holds.
@@ -96,7 +96,7 @@ batch.frag for Vulkan, as SPIR-V words.
 ## BATCH_FRAG_SPV_WORDS
 
 ```fun
-pub const num BATCH_FRAG_SPV_WORDS = len(BATCH_FRAG_SPV_BYTES) / 4;
+pub const num  BATCH_FRAG_SPV_WORDS = len(BATCH_FRAG_SPV_BYTES) / 4;
 ```
 
 How many words BATCH_FRAG_SPV holds.
@@ -120,7 +120,7 @@ post.frag for Vulkan, as SPIR-V words.
 ## POST_FRAG_SPV_WORDS
 
 ```fun
-pub const num POST_FRAG_SPV_WORDS = len(POST_FRAG_SPV_BYTES) / 4;
+pub const num  POST_FRAG_SPV_WORDS = len(POST_FRAG_SPV_BYTES) / 4;
 ```
 
 How many words POST_FRAG_SPV holds.
@@ -144,7 +144,7 @@ triangle.frag for Vulkan, as SPIR-V words.
 ## TRIANGLE_FRAG_SPV_WORDS
 
 ```fun
-pub const num TRIANGLE_FRAG_SPV_WORDS = len(TRIANGLE_FRAG_SPV_BYTES) / 4;
+pub const num  TRIANGLE_FRAG_SPV_WORDS = len(TRIANGLE_FRAG_SPV_BYTES) / 4;
 ```
 
 How many words TRIANGLE_FRAG_SPV holds.
@@ -160,7 +160,7 @@ bloom_down.frag for Vulkan, as SPIR-V words.
 ## BLOOM_DOWN_FRAG_SPV_WORDS
 
 ```fun
-pub const num BLOOM_DOWN_FRAG_SPV_WORDS = len(BLOOM_DOWN_FRAG_SPV_BYTES) / 4;
+pub const num  BLOOM_DOWN_FRAG_SPV_WORDS = len(BLOOM_DOWN_FRAG_SPV_BYTES) / 4;
 ```
 
 How many words BLOOM_DOWN_FRAG_SPV holds.
@@ -176,7 +176,7 @@ bloom_up.frag for Vulkan, as SPIR-V words.
 ## BLOOM_UP_FRAG_SPV_WORDS
 
 ```fun
-pub const num BLOOM_UP_FRAG_SPV_WORDS = len(BLOOM_UP_FRAG_SPV_BYTES) / 4;
+pub const num  BLOOM_UP_FRAG_SPV_WORDS = len(BLOOM_UP_FRAG_SPV_BYTES) / 4;
 ```
 
 How many words BLOOM_UP_FRAG_SPV holds.
@@ -192,7 +192,7 @@ camera.frag for Vulkan, as SPIR-V words.
 ## CAMERA_FRAG_SPV_WORDS
 
 ```fun
-pub const num CAMERA_FRAG_SPV_WORDS = len(CAMERA_FRAG_SPV_BYTES) / 4;
+pub const num  CAMERA_FRAG_SPV_WORDS = len(CAMERA_FRAG_SPV_BYTES) / 4;
 ```
 
 How many words CAMERA_FRAG_SPV holds.
@@ -208,7 +208,7 @@ cloud_noise.comp for Vulkan, as SPIR-V words.
 ## CLOUD_NOISE_COMP_SPV_WORDS
 
 ```fun
-pub const num CLOUD_NOISE_COMP_SPV_WORDS = len(CLOUD_NOISE_COMP_SPV_BYTES) / 4;
+pub const num  CLOUD_NOISE_COMP_SPV_WORDS = len(CLOUD_NOISE_COMP_SPV_BYTES) / 4;
 ```
 
 How many words CLOUD_NOISE_COMP_SPV holds.
@@ -224,7 +224,7 @@ clouds_over.frag for Vulkan, as SPIR-V words.
 ## CLOUDS_OVER_FRAG_SPV_WORDS
 
 ```fun
-pub const num CLOUDS_OVER_FRAG_SPV_WORDS = len(CLOUDS_OVER_FRAG_SPV_BYTES) / 4;
+pub const num  CLOUDS_OVER_FRAG_SPV_WORDS = len(CLOUDS_OVER_FRAG_SPV_BYTES) / 4;
 ```
 
 How many words CLOUDS_OVER_FRAG_SPV holds.
@@ -240,7 +240,7 @@ clouds_view.comp for Vulkan, as SPIR-V words.
 ## CLOUDS_VIEW_COMP_SPV_WORDS
 
 ```fun
-pub const num CLOUDS_VIEW_COMP_SPV_WORDS = len(CLOUDS_VIEW_COMP_SPV_BYTES) / 4;
+pub const num  CLOUDS_VIEW_COMP_SPV_WORDS = len(CLOUDS_VIEW_COMP_SPV_BYTES) / 4;
 ```
 
 How many words CLOUDS_VIEW_COMP_SPV holds.
@@ -256,7 +256,7 @@ cluster.comp for Vulkan, as SPIR-V words.
 ## CLUSTER_COMP_SPV_WORDS
 
 ```fun
-pub const num CLUSTER_COMP_SPV_WORDS = len(CLUSTER_COMP_SPV_BYTES) / 4;
+pub const num  CLUSTER_COMP_SPV_WORDS = len(CLUSTER_COMP_SPV_BYTES) / 4;
 ```
 
 How many words CLUSTER_COMP_SPV holds.
@@ -272,7 +272,7 @@ depth_cut.frag for Vulkan, as SPIR-V words.
 ## DEPTH_CUT_FRAG_SPV_WORDS
 
 ```fun
-pub const num DEPTH_CUT_FRAG_SPV_WORDS = len(DEPTH_CUT_FRAG_SPV_BYTES) / 4;
+pub const num  DEPTH_CUT_FRAG_SPV_WORDS = len(DEPTH_CUT_FRAG_SPV_BYTES) / 4;
 ```
 
 How many words DEPTH_CUT_FRAG_SPV holds.
@@ -288,7 +288,7 @@ expand.comp for Vulkan, as SPIR-V words.
 ## EXPAND_COMP_SPV_WORDS
 
 ```fun
-pub const num EXPAND_COMP_SPV_WORDS = len(EXPAND_COMP_SPV_BYTES) / 4;
+pub const num  EXPAND_COMP_SPV_WORDS = len(EXPAND_COMP_SPV_BYTES) / 4;
 ```
 
 How many words EXPAND_COMP_SPV holds.
@@ -304,7 +304,7 @@ exposure.comp for Vulkan, as SPIR-V words.
 ## EXPOSURE_COMP_SPV_WORDS
 
 ```fun
-pub const num EXPOSURE_COMP_SPV_WORDS = len(EXPOSURE_COMP_SPV_BYTES) / 4;
+pub const num  EXPOSURE_COMP_SPV_WORDS = len(EXPOSURE_COMP_SPV_BYTES) / 4;
 ```
 
 How many words EXPOSURE_COMP_SPV holds.
@@ -320,7 +320,7 @@ fall.frag for Vulkan, as SPIR-V words.
 ## FALL_FRAG_SPV_WORDS
 
 ```fun
-pub const num FALL_FRAG_SPV_WORDS = len(FALL_FRAG_SPV_BYTES) / 4;
+pub const num  FALL_FRAG_SPV_WORDS = len(FALL_FRAG_SPV_BYTES) / 4;
 ```
 
 How many words FALL_FRAG_SPV holds.
@@ -336,7 +336,7 @@ fall.frag for Vulkan with ray queries, as SPIR-V words.
 ## FALL_FRAG_RQ_SPV_WORDS
 
 ```fun
-pub const num FALL_FRAG_RQ_SPV_WORDS = len(FALL_FRAG_RQ_SPV_BYTES) / 4;
+pub const num  FALL_FRAG_RQ_SPV_WORDS = len(FALL_FRAG_RQ_SPV_BYTES) / 4;
 ```
 
 How many words FALL_FRAG_RQ_SPV holds.
@@ -352,7 +352,7 @@ fall.vert for Vulkan, as SPIR-V words.
 ## FALL_VERT_SPV_WORDS
 
 ```fun
-pub const num FALL_VERT_SPV_WORDS = len(FALL_VERT_SPV_BYTES) / 4;
+pub const num  FALL_VERT_SPV_WORDS = len(FALL_VERT_SPV_BYTES) / 4;
 ```
 
 How many words FALL_VERT_SPV holds.
@@ -368,7 +368,7 @@ fall.vert for Vulkan with ray queries, as SPIR-V words.
 ## FALL_VERT_RQ_SPV_WORDS
 
 ```fun
-pub const num FALL_VERT_RQ_SPV_WORDS = len(FALL_VERT_RQ_SPV_BYTES) / 4;
+pub const num  FALL_VERT_RQ_SPV_WORDS = len(FALL_VERT_RQ_SPV_BYTES) / 4;
 ```
 
 How many words FALL_VERT_RQ_SPV holds.
@@ -384,7 +384,7 @@ flare.frag for Vulkan, as SPIR-V words.
 ## FLARE_FRAG_SPV_WORDS
 
 ```fun
-pub const num FLARE_FRAG_SPV_WORDS = len(FLARE_FRAG_SPV_BYTES) / 4;
+pub const num  FLARE_FRAG_SPV_WORDS = len(FLARE_FRAG_SPV_BYTES) / 4;
 ```
 
 How many words FLARE_FRAG_SPV holds.
@@ -400,7 +400,7 @@ fog.comp for Vulkan, as SPIR-V words.
 ## FOG_COMP_SPV_WORDS
 
 ```fun
-pub const num FOG_COMP_SPV_WORDS = len(FOG_COMP_SPV_BYTES) / 4;
+pub const num  FOG_COMP_SPV_WORDS = len(FOG_COMP_SPV_BYTES) / 4;
 ```
 
 How many words FOG_COMP_SPV holds.
@@ -416,7 +416,7 @@ fog.comp for Vulkan with ray queries, as SPIR-V words.
 ## FOG_COMP_RQ_SPV_WORDS
 
 ```fun
-pub const num FOG_COMP_RQ_SPV_WORDS = len(FOG_COMP_RQ_SPV_BYTES) / 4;
+pub const num  FOG_COMP_RQ_SPV_WORDS = len(FOG_COMP_RQ_SPV_BYTES) / 4;
 ```
 
 How many words FOG_COMP_RQ_SPV holds.
@@ -432,7 +432,7 @@ fog.frag for Vulkan, as SPIR-V words.
 ## FOG_FRAG_SPV_WORDS
 
 ```fun
-pub const num FOG_FRAG_SPV_WORDS = len(FOG_FRAG_SPV_BYTES) / 4;
+pub const num  FOG_FRAG_SPV_WORDS = len(FOG_FRAG_SPV_BYTES) / 4;
 ```
 
 How many words FOG_FRAG_SPV holds.
@@ -448,7 +448,7 @@ gi_project.comp for Vulkan, as SPIR-V words.
 ## GI_PROJECT_COMP_SPV_WORDS
 
 ```fun
-pub const num GI_PROJECT_COMP_SPV_WORDS = len(GI_PROJECT_COMP_SPV_BYTES) / 4;
+pub const num  GI_PROJECT_COMP_SPV_WORDS = len(GI_PROJECT_COMP_SPV_BYTES) / 4;
 ```
 
 How many words GI_PROJECT_COMP_SPV holds.
@@ -464,7 +464,7 @@ gi_store.comp for Vulkan, as SPIR-V words.
 ## GI_STORE_COMP_SPV_WORDS
 
 ```fun
-pub const num GI_STORE_COMP_SPV_WORDS = len(GI_STORE_COMP_SPV_BYTES) / 4;
+pub const num  GI_STORE_COMP_SPV_WORDS = len(GI_STORE_COMP_SPV_BYTES) / 4;
 ```
 
 How many words GI_STORE_COMP_SPV holds.
@@ -480,7 +480,7 @@ gi_trace.comp for Vulkan, as SPIR-V words.
 ## GI_TRACE_COMP_SPV_WORDS
 
 ```fun
-pub const num GI_TRACE_COMP_SPV_WORDS = len(GI_TRACE_COMP_SPV_BYTES) / 4;
+pub const num  GI_TRACE_COMP_SPV_WORDS = len(GI_TRACE_COMP_SPV_BYTES) / 4;
 ```
 
 How many words GI_TRACE_COMP_SPV holds.
@@ -496,7 +496,7 @@ mesh.frag for Vulkan, as SPIR-V words.
 ## MESH_FRAG_SPV_WORDS
 
 ```fun
-pub const num MESH_FRAG_SPV_WORDS = len(MESH_FRAG_SPV_BYTES) / 4;
+pub const num  MESH_FRAG_SPV_WORDS = len(MESH_FRAG_SPV_BYTES) / 4;
 ```
 
 How many words MESH_FRAG_SPV holds.
@@ -512,7 +512,7 @@ mesh.frag for Vulkan with ray queries, as SPIR-V words.
 ## MESH_FRAG_RQ_SPV_WORDS
 
 ```fun
-pub const num MESH_FRAG_RQ_SPV_WORDS = len(MESH_FRAG_RQ_SPV_BYTES) / 4;
+pub const num  MESH_FRAG_RQ_SPV_WORDS = len(MESH_FRAG_RQ_SPV_BYTES) / 4;
 ```
 
 How many words MESH_FRAG_RQ_SPV holds.
@@ -528,7 +528,7 @@ mesh.frag for Vulkan for virtual meshes, as SPIR-V words.
 ## MESH_FRAG_LAYERED_SPV_WORDS
 
 ```fun
-pub const num MESH_FRAG_LAYERED_SPV_WORDS = len(MESH_FRAG_LAYERED_SPV_BYTES) / 4;
+pub const num  MESH_FRAG_LAYERED_SPV_WORDS = len(MESH_FRAG_LAYERED_SPV_BYTES) / 4;
 ```
 
 How many words MESH_FRAG_LAYERED_SPV holds.
@@ -544,7 +544,7 @@ mesh.frag for Vulkan for virtual meshes with ray queries, as SPIR-V words.
 ## MESH_FRAG_LAYERED_RQ_SPV_WORDS
 
 ```fun
-pub const num MESH_FRAG_LAYERED_RQ_SPV_WORDS = len(MESH_FRAG_LAYERED_RQ_SPV_BYTES) / 4;
+pub const num  MESH_FRAG_LAYERED_RQ_SPV_WORDS = len(MESH_FRAG_LAYERED_RQ_SPV_BYTES) / 4;
 ```
 
 How many words MESH_FRAG_LAYERED_RQ_SPV holds.
@@ -560,7 +560,7 @@ mesh.frag for Vulkan after mesh shaders, as SPIR-V words.
 ## MESH_FRAG_MESH_SPV_WORDS
 
 ```fun
-pub const num MESH_FRAG_MESH_SPV_WORDS = len(MESH_FRAG_MESH_SPV_BYTES) / 4;
+pub const num  MESH_FRAG_MESH_SPV_WORDS = len(MESH_FRAG_MESH_SPV_BYTES) / 4;
 ```
 
 How many words MESH_FRAG_MESH_SPV holds.
@@ -576,7 +576,7 @@ mesh.frag for Vulkan after mesh shaders with ray queries, as SPIR-V words.
 ## MESH_FRAG_MESH_RQ_SPV_WORDS
 
 ```fun
-pub const num MESH_FRAG_MESH_RQ_SPV_WORDS = len(MESH_FRAG_MESH_RQ_SPV_BYTES) / 4;
+pub const num  MESH_FRAG_MESH_RQ_SPV_WORDS = len(MESH_FRAG_MESH_RQ_SPV_BYTES) / 4;
 ```
 
 How many words MESH_FRAG_MESH_RQ_SPV holds.
@@ -592,7 +592,7 @@ mesh.frag for Vulkan cut by alpha, as SPIR-V words.
 ## MESH_FRAG_MASKED_SPV_WORDS
 
 ```fun
-pub const num MESH_FRAG_MASKED_SPV_WORDS = len(MESH_FRAG_MASKED_SPV_BYTES) / 4;
+pub const num  MESH_FRAG_MASKED_SPV_WORDS = len(MESH_FRAG_MASKED_SPV_BYTES) / 4;
 ```
 
 How many words MESH_FRAG_MASKED_SPV holds.
@@ -608,7 +608,7 @@ mesh.frag for Vulkan cut by alpha with ray queries, as SPIR-V words.
 ## MESH_FRAG_MASKED_RQ_SPV_WORDS
 
 ```fun
-pub const num MESH_FRAG_MASKED_RQ_SPV_WORDS = len(MESH_FRAG_MASKED_RQ_SPV_BYTES) / 4;
+pub const num  MESH_FRAG_MASKED_RQ_SPV_WORDS = len(MESH_FRAG_MASKED_RQ_SPV_BYTES) / 4;
 ```
 
 How many words MESH_FRAG_MASKED_RQ_SPV holds.
@@ -624,7 +624,7 @@ mesh.vert for Vulkan, as SPIR-V words.
 ## MESH_VERT_SPV_WORDS
 
 ```fun
-pub const num MESH_VERT_SPV_WORDS = len(MESH_VERT_SPV_BYTES) / 4;
+pub const num  MESH_VERT_SPV_WORDS = len(MESH_VERT_SPV_BYTES) / 4;
 ```
 
 How many words MESH_VERT_SPV holds.
@@ -640,7 +640,7 @@ motion.frag for Vulkan, as SPIR-V words.
 ## MOTION_FRAG_SPV_WORDS
 
 ```fun
-pub const num MOTION_FRAG_SPV_WORDS = len(MOTION_FRAG_SPV_BYTES) / 4;
+pub const num  MOTION_FRAG_SPV_WORDS = len(MOTION_FRAG_SPV_BYTES) / 4;
 ```
 
 How many words MOTION_FRAG_SPV holds.
@@ -656,7 +656,7 @@ motion.vert for Vulkan, as SPIR-V words.
 ## MOTION_VERT_SPV_WORDS
 
 ```fun
-pub const num MOTION_VERT_SPV_WORDS = len(MOTION_VERT_SPV_BYTES) / 4;
+pub const num  MOTION_VERT_SPV_WORDS = len(MOTION_VERT_SPV_BYTES) / 4;
 ```
 
 How many words MOTION_VERT_SPV holds.
@@ -672,7 +672,7 @@ ocean.frag for Vulkan, as SPIR-V words.
 ## OCEAN_FRAG_SPV_WORDS
 
 ```fun
-pub const num OCEAN_FRAG_SPV_WORDS = len(OCEAN_FRAG_SPV_BYTES) / 4;
+pub const num  OCEAN_FRAG_SPV_WORDS = len(OCEAN_FRAG_SPV_BYTES) / 4;
 ```
 
 How many words OCEAN_FRAG_SPV holds.
@@ -688,7 +688,7 @@ ocean.frag for Vulkan with ray queries, as SPIR-V words.
 ## OCEAN_FRAG_RQ_SPV_WORDS
 
 ```fun
-pub const num OCEAN_FRAG_RQ_SPV_WORDS = len(OCEAN_FRAG_RQ_SPV_BYTES) / 4;
+pub const num  OCEAN_FRAG_RQ_SPV_WORDS = len(OCEAN_FRAG_RQ_SPV_BYTES) / 4;
 ```
 
 How many words OCEAN_FRAG_RQ_SPV holds.
@@ -704,7 +704,7 @@ ocean.vert for Vulkan, as SPIR-V words.
 ## OCEAN_VERT_SPV_WORDS
 
 ```fun
-pub const num OCEAN_VERT_SPV_WORDS = len(OCEAN_VERT_SPV_BYTES) / 4;
+pub const num  OCEAN_VERT_SPV_WORDS = len(OCEAN_VERT_SPV_BYTES) / 4;
 ```
 
 How many words OCEAN_VERT_SPV holds.
@@ -720,7 +720,7 @@ ocean_fft.comp for Vulkan, as SPIR-V words.
 ## OCEAN_FFT_COMP_SPV_WORDS
 
 ```fun
-pub const num OCEAN_FFT_COMP_SPV_WORDS = len(OCEAN_FFT_COMP_SPV_BYTES) / 4;
+pub const num  OCEAN_FFT_COMP_SPV_WORDS = len(OCEAN_FFT_COMP_SPV_BYTES) / 4;
 ```
 
 How many words OCEAN_FFT_COMP_SPV holds.
@@ -736,7 +736,7 @@ ocean_finish.comp for Vulkan, as SPIR-V words.
 ## OCEAN_FINISH_COMP_SPV_WORDS
 
 ```fun
-pub const num OCEAN_FINISH_COMP_SPV_WORDS = len(OCEAN_FINISH_COMP_SPV_BYTES) / 4;
+pub const num  OCEAN_FINISH_COMP_SPV_WORDS = len(OCEAN_FINISH_COMP_SPV_BYTES) / 4;
 ```
 
 How many words OCEAN_FINISH_COMP_SPV holds.
@@ -752,7 +752,7 @@ ocean_grid.comp for Vulkan, as SPIR-V words.
 ## OCEAN_GRID_COMP_SPV_WORDS
 
 ```fun
-pub const num OCEAN_GRID_COMP_SPV_WORDS = len(OCEAN_GRID_COMP_SPV_BYTES) / 4;
+pub const num  OCEAN_GRID_COMP_SPV_WORDS = len(OCEAN_GRID_COMP_SPV_BYTES) / 4;
 ```
 
 How many words OCEAN_GRID_COMP_SPV holds.
@@ -768,7 +768,7 @@ ocean_update.comp for Vulkan, as SPIR-V words.
 ## OCEAN_UPDATE_COMP_SPV_WORDS
 
 ```fun
-pub const num OCEAN_UPDATE_COMP_SPV_WORDS = len(OCEAN_UPDATE_COMP_SPV_BYTES) / 4;
+pub const num  OCEAN_UPDATE_COMP_SPV_WORDS = len(OCEAN_UPDATE_COMP_SPV_BYTES) / 4;
 ```
 
 How many words OCEAN_UPDATE_COMP_SPV holds.
@@ -784,7 +784,7 @@ particles.comp for Vulkan, as SPIR-V words.
 ## PARTICLES_COMP_SPV_WORDS
 
 ```fun
-pub const num PARTICLES_COMP_SPV_WORDS = len(PARTICLES_COMP_SPV_BYTES) / 4;
+pub const num  PARTICLES_COMP_SPV_WORDS = len(PARTICLES_COMP_SPV_BYTES) / 4;
 ```
 
 How many words PARTICLES_COMP_SPV holds.
@@ -800,7 +800,7 @@ particles.frag for Vulkan, as SPIR-V words.
 ## PARTICLES_FRAG_SPV_WORDS
 
 ```fun
-pub const num PARTICLES_FRAG_SPV_WORDS = len(PARTICLES_FRAG_SPV_BYTES) / 4;
+pub const num  PARTICLES_FRAG_SPV_WORDS = len(PARTICLES_FRAG_SPV_BYTES) / 4;
 ```
 
 How many words PARTICLES_FRAG_SPV holds.
@@ -816,7 +816,7 @@ particles.vert for Vulkan, as SPIR-V words.
 ## PARTICLES_VERT_SPV_WORDS
 
 ```fun
-pub const num PARTICLES_VERT_SPV_WORDS = len(PARTICLES_VERT_SPV_BYTES) / 4;
+pub const num  PARTICLES_VERT_SPV_WORDS = len(PARTICLES_VERT_SPV_BYTES) / 4;
 ```
 
 How many words PARTICLES_VERT_SPV holds.
@@ -832,7 +832,7 @@ pathtrace.comp for Vulkan, as SPIR-V words.
 ## PATHTRACE_COMP_SPV_WORDS
 
 ```fun
-pub const num PATHTRACE_COMP_SPV_WORDS = len(PATHTRACE_COMP_SPV_BYTES) / 4;
+pub const num  PATHTRACE_COMP_SPV_WORDS = len(PATHTRACE_COMP_SPV_BYTES) / 4;
 ```
 
 How many words PATHTRACE_COMP_SPV holds.
@@ -848,7 +848,7 @@ pyramid.comp for Vulkan, as SPIR-V words.
 ## PYRAMID_COMP_SPV_WORDS
 
 ```fun
-pub const num PYRAMID_COMP_SPV_WORDS = len(PYRAMID_COMP_SPV_BYTES) / 4;
+pub const num  PYRAMID_COMP_SPV_WORDS = len(PYRAMID_COMP_SPV_BYTES) / 4;
 ```
 
 How many words PYRAMID_COMP_SPV holds.
@@ -864,7 +864,7 @@ pyramid_vis.comp for Vulkan, as SPIR-V words.
 ## PYRAMID_VIS_COMP_SPV_WORDS
 
 ```fun
-pub const num PYRAMID_VIS_COMP_SPV_WORDS = len(PYRAMID_VIS_COMP_SPV_BYTES) / 4;
+pub const num  PYRAMID_VIS_COMP_SPV_WORDS = len(PYRAMID_VIS_COMP_SPV_BYTES) / 4;
 ```
 
 How many words PYRAMID_VIS_COMP_SPV holds.
@@ -880,7 +880,7 @@ reference.frag for Vulkan, as SPIR-V words.
 ## REFERENCE_FRAG_SPV_WORDS
 
 ```fun
-pub const num REFERENCE_FRAG_SPV_WORDS = len(REFERENCE_FRAG_SPV_BYTES) / 4;
+pub const num  REFERENCE_FRAG_SPV_WORDS = len(REFERENCE_FRAG_SPV_BYTES) / 4;
 ```
 
 How many words REFERENCE_FRAG_SPV holds.
@@ -896,7 +896,7 @@ river.frag for Vulkan, as SPIR-V words.
 ## RIVER_FRAG_SPV_WORDS
 
 ```fun
-pub const num RIVER_FRAG_SPV_WORDS = len(RIVER_FRAG_SPV_BYTES) / 4;
+pub const num  RIVER_FRAG_SPV_WORDS = len(RIVER_FRAG_SPV_BYTES) / 4;
 ```
 
 How many words RIVER_FRAG_SPV holds.
@@ -912,7 +912,7 @@ river.frag for Vulkan with ray queries, as SPIR-V words.
 ## RIVER_FRAG_RQ_SPV_WORDS
 
 ```fun
-pub const num RIVER_FRAG_RQ_SPV_WORDS = len(RIVER_FRAG_RQ_SPV_BYTES) / 4;
+pub const num  RIVER_FRAG_RQ_SPV_WORDS = len(RIVER_FRAG_RQ_SPV_BYTES) / 4;
 ```
 
 How many words RIVER_FRAG_RQ_SPV holds.
@@ -928,7 +928,7 @@ river.vert for Vulkan, as SPIR-V words.
 ## RIVER_VERT_SPV_WORDS
 
 ```fun
-pub const num RIVER_VERT_SPV_WORDS = len(RIVER_VERT_SPV_BYTES) / 4;
+pub const num  RIVER_VERT_SPV_WORDS = len(RIVER_VERT_SPV_BYTES) / 4;
 ```
 
 How many words RIVER_VERT_SPV holds.
@@ -944,7 +944,7 @@ river_behind.frag for Vulkan, as SPIR-V words.
 ## RIVER_BEHIND_FRAG_SPV_WORDS
 
 ```fun
-pub const num RIVER_BEHIND_FRAG_SPV_WORDS = len(RIVER_BEHIND_FRAG_SPV_BYTES) / 4;
+pub const num  RIVER_BEHIND_FRAG_SPV_WORDS = len(RIVER_BEHIND_FRAG_SPV_BYTES) / 4;
 ```
 
 How many words RIVER_BEHIND_FRAG_SPV holds.
@@ -960,7 +960,7 @@ river_flow.comp for Vulkan, as SPIR-V words.
 ## RIVER_FLOW_COMP_SPV_WORDS
 
 ```fun
-pub const num RIVER_FLOW_COMP_SPV_WORDS = len(RIVER_FLOW_COMP_SPV_BYTES) / 4;
+pub const num  RIVER_FLOW_COMP_SPV_WORDS = len(RIVER_FLOW_COMP_SPV_BYTES) / 4;
 ```
 
 How many words RIVER_FLOW_COMP_SPV holds.
@@ -976,7 +976,7 @@ river_ripple.comp for Vulkan, as SPIR-V words.
 ## RIVER_RIPPLE_COMP_SPV_WORDS
 
 ```fun
-pub const num RIVER_RIPPLE_COMP_SPV_WORDS = len(RIVER_RIPPLE_COMP_SPV_BYTES) / 4;
+pub const num  RIVER_RIPPLE_COMP_SPV_WORDS = len(RIVER_RIPPLE_COMP_SPV_BYTES) / 4;
 ```
 
 How many words RIVER_RIPPLE_COMP_SPV holds.
@@ -992,7 +992,7 @@ river_spray.comp for Vulkan, as SPIR-V words.
 ## RIVER_SPRAY_COMP_SPV_WORDS
 
 ```fun
-pub const num RIVER_SPRAY_COMP_SPV_WORDS = len(RIVER_SPRAY_COMP_SPV_BYTES) / 4;
+pub const num  RIVER_SPRAY_COMP_SPV_WORDS = len(RIVER_SPRAY_COMP_SPV_BYTES) / 4;
 ```
 
 How many words RIVER_SPRAY_COMP_SPV holds.
@@ -1008,7 +1008,7 @@ river_spray.frag for Vulkan, as SPIR-V words.
 ## RIVER_SPRAY_FRAG_SPV_WORDS
 
 ```fun
-pub const num RIVER_SPRAY_FRAG_SPV_WORDS = len(RIVER_SPRAY_FRAG_SPV_BYTES) / 4;
+pub const num  RIVER_SPRAY_FRAG_SPV_WORDS = len(RIVER_SPRAY_FRAG_SPV_BYTES) / 4;
 ```
 
 How many words RIVER_SPRAY_FRAG_SPV holds.
@@ -1024,7 +1024,7 @@ river_spray.frag for Vulkan with ray queries, as SPIR-V words.
 ## RIVER_SPRAY_FRAG_RQ_SPV_WORDS
 
 ```fun
-pub const num RIVER_SPRAY_FRAG_RQ_SPV_WORDS = len(RIVER_SPRAY_FRAG_RQ_SPV_BYTES) / 4;
+pub const num  RIVER_SPRAY_FRAG_RQ_SPV_WORDS = len(RIVER_SPRAY_FRAG_RQ_SPV_BYTES) / 4;
 ```
 
 How many words RIVER_SPRAY_FRAG_RQ_SPV holds.
@@ -1040,7 +1040,7 @@ river_spray.vert for Vulkan, as SPIR-V words.
 ## RIVER_SPRAY_VERT_SPV_WORDS
 
 ```fun
-pub const num RIVER_SPRAY_VERT_SPV_WORDS = len(RIVER_SPRAY_VERT_SPV_BYTES) / 4;
+pub const num  RIVER_SPRAY_VERT_SPV_WORDS = len(RIVER_SPRAY_VERT_SPV_BYTES) / 4;
 ```
 
 How many words RIVER_SPRAY_VERT_SPV holds.
@@ -1056,7 +1056,7 @@ river_under.frag for Vulkan, as SPIR-V words.
 ## RIVER_UNDER_FRAG_SPV_WORDS
 
 ```fun
-pub const num RIVER_UNDER_FRAG_SPV_WORDS = len(RIVER_UNDER_FRAG_SPV_BYTES) / 4;
+pub const num  RIVER_UNDER_FRAG_SPV_WORDS = len(RIVER_UNDER_FRAG_SPV_BYTES) / 4;
 ```
 
 How many words RIVER_UNDER_FRAG_SPV holds.
@@ -1072,7 +1072,7 @@ river_under.frag for Vulkan with ray queries, as SPIR-V words.
 ## RIVER_UNDER_FRAG_RQ_SPV_WORDS
 
 ```fun
-pub const num RIVER_UNDER_FRAG_RQ_SPV_WORDS = len(RIVER_UNDER_FRAG_RQ_SPV_BYTES) / 4;
+pub const num  RIVER_UNDER_FRAG_RQ_SPV_WORDS = len(RIVER_UNDER_FRAG_RQ_SPV_BYTES) / 4;
 ```
 
 How many words RIVER_UNDER_FRAG_RQ_SPV holds.
@@ -1088,7 +1088,7 @@ shadow.vert for Vulkan, as SPIR-V words.
 ## SHADOW_VERT_SPV_WORDS
 
 ```fun
-pub const num SHADOW_VERT_SPV_WORDS = len(SHADOW_VERT_SPV_BYTES) / 4;
+pub const num  SHADOW_VERT_SPV_WORDS = len(SHADOW_VERT_SPV_BYTES) / 4;
 ```
 
 How many words SHADOW_VERT_SPV holds.
@@ -1104,7 +1104,7 @@ shadow.vert for Vulkan cut by alpha, as SPIR-V words.
 ## SHADOW_VERT_MASKED_SPV_WORDS
 
 ```fun
-pub const num SHADOW_VERT_MASKED_SPV_WORDS = len(SHADOW_VERT_MASKED_SPV_BYTES) / 4;
+pub const num  SHADOW_VERT_MASKED_SPV_WORDS = len(SHADOW_VERT_MASKED_SPV_BYTES) / 4;
 ```
 
 How many words SHADOW_VERT_MASKED_SPV holds.
@@ -1120,7 +1120,7 @@ shadow_masked.frag for Vulkan, as SPIR-V words.
 ## SHADOW_MASKED_FRAG_SPV_WORDS
 
 ```fun
-pub const num SHADOW_MASKED_FRAG_SPV_WORDS = len(SHADOW_MASKED_FRAG_SPV_BYTES) / 4;
+pub const num  SHADOW_MASKED_FRAG_SPV_WORDS = len(SHADOW_MASKED_FRAG_SPV_BYTES) / 4;
 ```
 
 How many words SHADOW_MASKED_FRAG_SPV holds.
@@ -1136,7 +1136,7 @@ skin.comp for Vulkan, as SPIR-V words.
 ## SKIN_COMP_SPV_WORDS
 
 ```fun
-pub const num SKIN_COMP_SPV_WORDS = len(SKIN_COMP_SPV_BYTES) / 4;
+pub const num  SKIN_COMP_SPV_WORDS = len(SKIN_COMP_SPV_BYTES) / 4;
 ```
 
 How many words SKIN_COMP_SPV holds.
@@ -1152,7 +1152,7 @@ sky.frag for Vulkan, as SPIR-V words.
 ## SKY_FRAG_SPV_WORDS
 
 ```fun
-pub const num SKY_FRAG_SPV_WORDS = len(SKY_FRAG_SPV_BYTES) / 4;
+pub const num  SKY_FRAG_SPV_WORDS = len(SKY_FRAG_SPV_BYTES) / 4;
 ```
 
 How many words SKY_FRAG_SPV holds.
@@ -1168,7 +1168,7 @@ sky.vert for Vulkan, as SPIR-V words.
 ## SKY_VERT_SPV_WORDS
 
 ```fun
-pub const num SKY_VERT_SPV_WORDS = len(SKY_VERT_SPV_BYTES) / 4;
+pub const num  SKY_VERT_SPV_WORDS = len(SKY_VERT_SPV_BYTES) / 4;
 ```
 
 How many words SKY_VERT_SPV holds.
@@ -1184,7 +1184,7 @@ sky_ambient.comp for Vulkan, as SPIR-V words.
 ## SKY_AMBIENT_COMP_SPV_WORDS
 
 ```fun
-pub const num SKY_AMBIENT_COMP_SPV_WORDS = len(SKY_AMBIENT_COMP_SPV_BYTES) / 4;
+pub const num  SKY_AMBIENT_COMP_SPV_WORDS = len(SKY_AMBIENT_COMP_SPV_BYTES) / 4;
 ```
 
 How many words SKY_AMBIENT_COMP_SPV holds.
@@ -1200,7 +1200,7 @@ sky_blur.comp for Vulkan, as SPIR-V words.
 ## SKY_BLUR_COMP_SPV_WORDS
 
 ```fun
-pub const num SKY_BLUR_COMP_SPV_WORDS = len(SKY_BLUR_COMP_SPV_BYTES) / 4;
+pub const num  SKY_BLUR_COMP_SPV_WORDS = len(SKY_BLUR_COMP_SPV_BYTES) / 4;
 ```
 
 How many words SKY_BLUR_COMP_SPV holds.
@@ -1216,7 +1216,7 @@ sky_clouds.comp for Vulkan, as SPIR-V words.
 ## SKY_CLOUDS_COMP_SPV_WORDS
 
 ```fun
-pub const num SKY_CLOUDS_COMP_SPV_WORDS = len(SKY_CLOUDS_COMP_SPV_BYTES) / 4;
+pub const num  SKY_CLOUDS_COMP_SPV_WORDS = len(SKY_CLOUDS_COMP_SPV_BYTES) / 4;
 ```
 
 How many words SKY_CLOUDS_COMP_SPV holds.
@@ -1232,7 +1232,7 @@ sky_multiscatter.comp for Vulkan, as SPIR-V words.
 ## SKY_MULTISCATTER_COMP_SPV_WORDS
 
 ```fun
-pub const num SKY_MULTISCATTER_COMP_SPV_WORDS = len(SKY_MULTISCATTER_COMP_SPV_BYTES) / 4;
+pub const num  SKY_MULTISCATTER_COMP_SPV_WORDS = len(SKY_MULTISCATTER_COMP_SPV_BYTES) / 4;
 ```
 
 How many words SKY_MULTISCATTER_COMP_SPV holds.
@@ -1248,7 +1248,7 @@ sky_transmittance.comp for Vulkan, as SPIR-V words.
 ## SKY_TRANSMITTANCE_COMP_SPV_WORDS
 
 ```fun
-pub const num SKY_TRANSMITTANCE_COMP_SPV_WORDS = len(SKY_TRANSMITTANCE_COMP_SPV_BYTES) / 4;
+pub const num  SKY_TRANSMITTANCE_COMP_SPV_WORDS = len(SKY_TRANSMITTANCE_COMP_SPV_BYTES) / 4;
 ```
 
 How many words SKY_TRANSMITTANCE_COMP_SPV holds.
@@ -1264,7 +1264,7 @@ sky_view.comp for Vulkan, as SPIR-V words.
 ## SKY_VIEW_COMP_SPV_WORDS
 
 ```fun
-pub const num SKY_VIEW_COMP_SPV_WORDS = len(SKY_VIEW_COMP_SPV_BYTES) / 4;
+pub const num  SKY_VIEW_COMP_SPV_WORDS = len(SKY_VIEW_COMP_SPV_BYTES) / 4;
 ```
 
 How many words SKY_VIEW_COMP_SPV holds.
@@ -1280,7 +1280,7 @@ taa.frag for Vulkan, as SPIR-V words.
 ## TAA_FRAG_SPV_WORDS
 
 ```fun
-pub const num TAA_FRAG_SPV_WORDS = len(TAA_FRAG_SPV_BYTES) / 4;
+pub const num  TAA_FRAG_SPV_WORDS = len(TAA_FRAG_SPV_BYTES) / 4;
 ```
 
 How many words TAA_FRAG_SPV holds.
@@ -1296,7 +1296,7 @@ tonemap.frag for Vulkan, as SPIR-V words.
 ## TONEMAP_FRAG_SPV_WORDS
 
 ```fun
-pub const num TONEMAP_FRAG_SPV_WORDS = len(TONEMAP_FRAG_SPV_BYTES) / 4;
+pub const num  TONEMAP_FRAG_SPV_WORDS = len(TONEMAP_FRAG_SPV_BYTES) / 4;
 ```
 
 How many words TONEMAP_FRAG_SPV holds.
@@ -1312,7 +1312,7 @@ vcull.comp for Vulkan, as SPIR-V words.
 ## VCULL_COMP_SPV_WORDS
 
 ```fun
-pub const num VCULL_COMP_SPV_WORDS = len(VCULL_COMP_SPV_BYTES) / 4;
+pub const num  VCULL_COMP_SPV_WORDS = len(VCULL_COMP_SPV_BYTES) / 4;
 ```
 
 How many words VCULL_COMP_SPV holds.
@@ -1328,7 +1328,7 @@ vis.frag for Vulkan, as SPIR-V words.
 ## VIS_FRAG_SPV_WORDS
 
 ```fun
-pub const num VIS_FRAG_SPV_WORDS = len(VIS_FRAG_SPV_BYTES) / 4;
+pub const num  VIS_FRAG_SPV_WORDS = len(VIS_FRAG_SPV_BYTES) / 4;
 ```
 
 How many words VIS_FRAG_SPV holds.
@@ -1344,7 +1344,7 @@ vis.frag for Vulkan after mesh shaders, as SPIR-V words.
 ## VIS_FRAG_MESH_SPV_WORDS
 
 ```fun
-pub const num VIS_FRAG_MESH_SPV_WORDS = len(VIS_FRAG_MESH_SPV_BYTES) / 4;
+pub const num  VIS_FRAG_MESH_SPV_WORDS = len(VIS_FRAG_MESH_SPV_BYTES) / 4;
 ```
 
 How many words VIS_FRAG_MESH_SPV holds.
@@ -1360,7 +1360,7 @@ vis.mesh for Vulkan, as SPIR-V words.
 ## VIS_MESH_SPV_WORDS
 
 ```fun
-pub const num VIS_MESH_SPV_WORDS = len(VIS_MESH_SPV_BYTES) / 4;
+pub const num  VIS_MESH_SPV_WORDS = len(VIS_MESH_SPV_BYTES) / 4;
 ```
 
 How many words VIS_MESH_SPV holds.
@@ -1376,7 +1376,7 @@ vis.vert for Vulkan, as SPIR-V words.
 ## VIS_VERT_SPV_WORDS
 
 ```fun
-pub const num VIS_VERT_SPV_WORDS = len(VIS_VERT_SPV_BYTES) / 4;
+pub const num  VIS_VERT_SPV_WORDS = len(VIS_VERT_SPV_BYTES) / 4;
 ```
 
 How many words VIS_VERT_SPV holds.
@@ -1392,7 +1392,7 @@ vis_plain.vert for Vulkan, as SPIR-V words.
 ## VIS_PLAIN_VERT_SPV_WORDS
 
 ```fun
-pub const num VIS_PLAIN_VERT_SPV_WORDS = len(VIS_PLAIN_VERT_SPV_BYTES) / 4;
+pub const num  VIS_PLAIN_VERT_SPV_WORDS = len(VIS_PLAIN_VERT_SPV_BYTES) / 4;
 ```
 
 How many words VIS_PLAIN_VERT_SPV holds.
@@ -1408,7 +1408,7 @@ vis_shade.frag for Vulkan, as SPIR-V words.
 ## VIS_SHADE_FRAG_SPV_WORDS
 
 ```fun
-pub const num VIS_SHADE_FRAG_SPV_WORDS = len(VIS_SHADE_FRAG_SPV_BYTES) / 4;
+pub const num  VIS_SHADE_FRAG_SPV_WORDS = len(VIS_SHADE_FRAG_SPV_BYTES) / 4;
 ```
 
 How many words VIS_SHADE_FRAG_SPV holds.
@@ -1424,7 +1424,7 @@ vis_shade.frag for Vulkan with ray queries, as SPIR-V words.
 ## VIS_SHADE_FRAG_RQ_SPV_WORDS
 
 ```fun
-pub const num VIS_SHADE_FRAG_RQ_SPV_WORDS = len(VIS_SHADE_FRAG_RQ_SPV_BYTES) / 4;
+pub const num  VIS_SHADE_FRAG_RQ_SPV_WORDS = len(VIS_SHADE_FRAG_RQ_SPV_BYTES) / 4;
 ```
 
 How many words VIS_SHADE_FRAG_RQ_SPV holds.
@@ -1440,7 +1440,7 @@ vis_shade.vert for Vulkan, as SPIR-V words.
 ## VIS_SHADE_VERT_SPV_WORDS
 
 ```fun
-pub const num VIS_SHADE_VERT_SPV_WORDS = len(VIS_SHADE_VERT_SPV_BYTES) / 4;
+pub const num  VIS_SHADE_VERT_SPV_WORDS = len(VIS_SHADE_VERT_SPV_BYTES) / 4;
 ```
 
 How many words VIS_SHADE_VERT_SPV holds.
@@ -1456,7 +1456,7 @@ vmesh.mesh for Vulkan, as SPIR-V words.
 ## VMESH_MESH_SPV_WORDS
 
 ```fun
-pub const num VMESH_MESH_SPV_WORDS = len(VMESH_MESH_SPV_BYTES) / 4;
+pub const num  VMESH_MESH_SPV_WORDS = len(VMESH_MESH_SPV_BYTES) / 4;
 ```
 
 How many words VMESH_MESH_SPV holds.
@@ -1472,7 +1472,7 @@ vmesh.vert for Vulkan, as SPIR-V words.
 ## VMESH_VERT_SPV_WORDS
 
 ```fun
-pub const num VMESH_VERT_SPV_WORDS = len(VMESH_VERT_SPV_BYTES) / 4;
+pub const num  VMESH_VERT_SPV_WORDS = len(VMESH_VERT_SPV_BYTES) / 4;
 ```
 
 How many words VMESH_VERT_SPV holds.
@@ -1488,7 +1488,7 @@ vmesh_indexed.vert for Vulkan, as SPIR-V words.
 ## VMESH_INDEXED_VERT_SPV_WORDS
 
 ```fun
-pub const num VMESH_INDEXED_VERT_SPV_WORDS = len(VMESH_INDEXED_VERT_SPV_BYTES) / 4;
+pub const num  VMESH_INDEXED_VERT_SPV_WORDS = len(VMESH_INDEXED_VERT_SPV_BYTES) / 4;
 ```
 
 How many words VMESH_INDEXED_VERT_SPV holds.
@@ -1504,7 +1504,7 @@ vraster.comp for Vulkan, as SPIR-V words.
 ## VRASTER_COMP_SPV_WORDS
 
 ```fun
-pub const num VRASTER_COMP_SPV_WORDS = len(VRASTER_COMP_SPV_BYTES) / 4;
+pub const num  VRASTER_COMP_SPV_WORDS = len(VRASTER_COMP_SPV_BYTES) / 4;
 ```
 
 How many words VRASTER_COMP_SPV holds.
@@ -1520,7 +1520,7 @@ vshadow.mesh for Vulkan, as SPIR-V words.
 ## VSHADOW_MESH_SPV_WORDS
 
 ```fun
-pub const num VSHADOW_MESH_SPV_WORDS = len(VSHADOW_MESH_SPV_BYTES) / 4;
+pub const num  VSHADOW_MESH_SPV_WORDS = len(VSHADOW_MESH_SPV_BYTES) / 4;
 ```
 
 How many words VSHADOW_MESH_SPV holds.
@@ -1536,7 +1536,7 @@ vshadow.vert for Vulkan, as SPIR-V words.
 ## VSHADOW_VERT_SPV_WORDS
 
 ```fun
-pub const num VSHADOW_VERT_SPV_WORDS = len(VSHADOW_VERT_SPV_BYTES) / 4;
+pub const num  VSHADOW_VERT_SPV_WORDS = len(VSHADOW_VERT_SPV_BYTES) / 4;
 ```
 
 How many words VSHADOW_VERT_SPV holds.
@@ -1552,7 +1552,7 @@ vshadow_indexed.vert for Vulkan, as SPIR-V words.
 ## VSHADOW_INDEXED_VERT_SPV_WORDS
 
 ```fun
-pub const num VSHADOW_INDEXED_VERT_SPV_WORDS = len(VSHADOW_INDEXED_VERT_SPV_BYTES) / 4;
+pub const num  VSHADOW_INDEXED_VERT_SPV_WORDS = len(VSHADOW_INDEXED_VERT_SPV_BYTES) / 4;
 ```
 
 How many words VSHADOW_INDEXED_VERT_SPV holds.

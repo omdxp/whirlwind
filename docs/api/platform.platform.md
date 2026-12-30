@@ -9,20 +9,20 @@ input, and time.
 
 ```fun
 pub compound Window {
-  raw* handle;
-  GL gl;
+  raw*     handle;
+  GL       gl;
   // Wheel movement during the last `poll`, the text typed, and the keys
   // pressed, each repeat a key makes as it's held counted again.
-  f64 scroll;
-  str typed;
+  f64      scroll;
+  str      typed;
   Vec<i32> pressed;
   // Whether the mouse is held, hidden and free to move without end; where
   // it was at the last `poll`, and how far it moved during it.
-  flag held;
-  f64 was_x;
-  f64 was_y;
-  f32 moved_x;
-  f32 moved_y;
+  flag     held;
+  f64      was_x;
+  f64      was_y;
+  f32      moved_x;
+  f32      moved_y;
 }
 ```
 
@@ -157,12 +157,12 @@ Closes the window and shuts GLFW down.
 
 ```fun
 pub fun window_open(
-  i32 width,
-  i32 height,
-  str title,
+  i32  width,
+  i32  height,
+  str  title,
   flag vsync,
   flag visible = true,
-  flag bare = false
+  flag bare    = false
 ) Result<Window, str>
 ```
 
@@ -176,9 +176,9 @@ frames; one not `visible` is drawn into without being shown, and one
 
 ```fun
 pub fun window_open_vulkan(
-  i32 width,
-  i32 height,
-  str title,
+  i32  width,
+  i32  height,
+  str  title,
   raw* get_instance_proc_addr,
   flag visible,
   flag bare = false

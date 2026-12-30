@@ -16,7 +16,7 @@ over a second or so rather than at once.
 ## BLOOM_LEVELS
 
 ```fun
-pub const num BLOOM_LEVELS = 6;
+pub const num BLOOM_LEVELS     = 6;
 ```
 
 Levels in the bloom chain: the first half the frame's size, each after
@@ -25,7 +25,7 @@ half the one before.
 ## EXPOSURE_LEVEL
 
 ```fun
-pub const num EXPOSURE_LEVEL = 4;
+pub const num EXPOSURE_LEVEL   = 4;
 ```
 
 The level the exposure is measured from: small enough to read whole in
@@ -36,8 +36,8 @@ one workgroup, large enough that a small bright thing still counts.
 ```fun
 pub compound BloomPush {
   f32[2] texel;
-  f32 first;
-  f32 pad;
+  f32    first;
+  f32    pad;
 }
 ```
 
@@ -48,11 +48,11 @@ texture coordinates, and for a step down whether it's the first.
 
 ```fun
 pub compound Flare {
-  f32 x;
-  f32 y;
-  f32 aspect;
+  f32  x;
+  f32  y;
+  f32  aspect;
   Vec3 light;
-  f32 strength;
+  f32  strength;
 }
 ```
 
@@ -116,30 +116,30 @@ No camera of its own: exposure from the frame, no blur or vignetting.
 
 ```fun
 pub compound Lens {
-  VkContext* ctx;
+  VkContext*  ctx;
   // Drawing a step down and a step up the chain, each from the one level
   // it reads, bound through `texture_layout`.
   GpuPipeline down_pipe;
   GpuPipeline up_pipe;
   // Measuring and keeping the exposure, and tone mapping, each with a set
   // per frame slot.
-  u64 exposure_layout;
+  u64         exposure_layout;
   GpuPipeline exposure_pipe;
-  u64 tone_layout;
+  u64         tone_layout;
   GpuPipeline tone_pipe;
   // The camera's depth of field and motion blur, a set per frame slot.
-  u64 camera_layout;
+  u64         camera_layout;
   GpuPipeline camera_pipe;
-  u64[2] camera_sets;
+  u64[2]      camera_sets;
   // The sun's flare, a set per frame slot laid out as the camera's.
   GpuPipeline flare_pipe;
-  u64[2] flare_sets;
-  u64 pool;
-  u64[2] exposure_sets;
-  u64[2] tone_sets;
-  u64 sampler;
+  u64[2]      flare_sets;
+  u64         pool;
+  u64[2]      exposure_sets;
+  u64[2]      tone_sets;
+  u64         sampler;
   // The exposure kept between frames and the luminance last measured.
-  GpuBuffer state;
+  GpuBuffer   state;
 }
 ```
 
@@ -168,14 +168,14 @@ toward it, `dt` seconds after the last frame.
 
 ```fun
 pub record_camera(
-  u64 scene,
-  u64 depth,
+  u64        scene,
+  u64        depth,
   CameraLens camera,
-  Mat4 reproject,
-  f32 near,
-  f32 far,
-  u32 width,
-  u32 height
+  Mat4       reproject,
+  f32        near,
+  f32        far,
+  u32        width,
+  u32        height
 )
 ```
 

@@ -13,14 +13,14 @@ or, when the scene names neither, a plain box the size of its body.
 ```fun
 pub compound Avatar {
   // Drawn as a box: no model, no clips.
-  flag boxed;
-  MeshId box;
-  Vec3 box_size;
-  Model* model;
-  ModelId gpu;
+  flag            boxed;
+  MeshId          box;
+  Vec3            box_size;
+  Model*          model;
+  ModelId         gpu;
   // From the model's own space to feet at the origin, its height tall.
-  Mat4 stand;
-  num joints;
+  Mat4            stand;
+  num             joints;
   // Moved by motion matching: every frame of the capture to match from,
   // shared by every player drawn this way; nil otherwise.
   MotionDatabase* motion;
@@ -65,10 +65,10 @@ pub free(SceneRenderer* r)
 
 ```fun
 pub compound Mover {
-  Animator* clips;
+  Animator*      clips;
   MotionMatcher* matched;
-  Skeleton* skeleton;
-  Steering steering;
+  Skeleton*      skeleton;
+  Steering       steering;
 }
 ```
 

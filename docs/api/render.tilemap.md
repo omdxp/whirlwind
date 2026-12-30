@@ -17,12 +17,12 @@ No tile: drawn as nothing and never solid.
 
 ```fun
 pub compound Tilemap {
-  num width;
-  num height;
+  num       width;
+  num       height;
   // World units per tile side.
-  f32 tile;
+  f32       tile;
   // Atlas cell per tile, row by row, or `EMPTY`.
-  Vec<num> cells;
+  Vec<num>  cells;
   // Which atlas cells block movement, indexed by cell.
   Vec<flag> solid;
 }

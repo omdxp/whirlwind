@@ -11,7 +11,7 @@ default, or "vulkan".
 pub compound GfxHost {
   GlGfx gl;
   VkGfx vk;
-  flag vulkan;
+  flag  vulkan;
 }
 ```
 

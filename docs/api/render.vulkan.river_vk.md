@@ -14,51 +14,51 @@ the world laid over with the water between (`river_under.frag`).
 
 ```fun
 pub compound River {
-  VkContext* ctx;
+  VkContext*   ctx;
   // The simulation's set, one a frame slot; and the set the water's drawn
   // with, two a slot: over what's behind it, and over it all from under.
-  u64 layout;
-  u64 draw_layout;
-  u64 pool;
-  u64[2] sets;
-  u64[4] draw_sets;
-  GpuPipeline flow_pipe;
-  GpuPipeline ripple_pipe;
-  GpuPipeline spray_pipe;
-  GpuPipeline behind_pipe;
-  GpuPipeline surface_pipe;
-  GpuPipeline ribbon_pipe;
-  GpuPipeline drops_pipe;
-  GpuPipeline under_pipe;
+  u64          layout;
+  u64          draw_layout;
+  u64          pool;
+  u64[2]       sets;
+  u64[4]       draw_sets;
+  GpuPipeline  flow_pipe;
+  GpuPipeline  ripple_pipe;
+  GpuPipeline  spray_pipe;
+  GpuPipeline  behind_pipe;
+  GpuPipeline  surface_pipe;
+  GpuPipeline  ribbon_pipe;
+  GpuPipeline  drops_pipe;
+  GpuPipeline  under_pipe;
   GpuBuffer[2] blocks;
-  GpuBuffer bed;
-  GpuBuffer drops;
+  GpuBuffer    bed;
+  GpuBuffer    drops;
   // The flow's state twice, what's drawn of it, the tile with every
   // level, and the patch twice.
-  GpuImage state_a;
-  GpuImage state_b;
-  GpuImage show_a;
-  GpuImage show_b;
-  GpuImage tile;
-  u64 tile_top;
-  GpuImage patch_a;
-  GpuImage patch_b;
-  u64 smooth;
-  u64 wrapping;
-  RiverBlock block;
-  num nx;
-  num nz;
+  GpuImage     state_a;
+  GpuImage     state_b;
+  GpuImage     show_a;
+  GpuImage     show_b;
+  GpuImage     tile;
+  u64          tile_top;
+  GpuImage     patch_a;
+  GpuImage     patch_b;
+  u64          smooth;
+  u64          wrapping;
+  RiverBlock   block;
+  num          nx;
+  num          nz;
   // The patch's corner in its own cells, and whether it's been placed.
-  num patch_x;
-  num patch_z;
-  flag placed;
-  num warm;
-  flag started;
-  f32 seconds;
-  f32 last_seconds;
-  num splash_count;
-  num hull_count;
-  num emitter_count;
+  num          patch_x;
+  num          patch_z;
+  flag         placed;
+  num          warm;
+  flag         started;
+  f32          seconds;
+  f32          last_seconds;
+  num          splash_count;
+  num          hull_count;
+  num          emitter_count;
 }
 ```
 
@@ -177,10 +177,10 @@ pub free()
 ```fun
 pub fun river_new(
   VkContext* c,
-  RiverBed* bed,
-  u64 frame_layout,
-  u64 material_layout,
-  flag traced
+  RiverBed*  bed,
+  u64        frame_layout,
+  u64        material_layout,
+  flag       traced
 ) Result<River*, str>
 ```
 

@@ -69,7 +69,7 @@ pub const num MAX_VIRTUAL_VERTICES = 1 << 23;
 ## MAX_PICKED
 
 ```fun
-pub const num MAX_PICKED = 1 << 19;
+pub const num MAX_PICKED        = 1 << 19;
 ```
 
 Clusters a frame can pick in each phase, and copies of virtual meshes
@@ -78,7 +78,7 @@ it can draw.
 ## MAX_INDICES
 
 ```fun
-pub const num MAX_INDICES = 1 << 25;
+pub const num MAX_INDICES       = 1 << 25;
 ```
 
 Triangle indices a frame's phases can expand into, together.
@@ -86,13 +86,13 @@ Triangle indices a frame's phases can expand into, together.
 ## MAX_COPIES
 
 ```fun
-pub const num MAX_COPIES = 65535;
+pub const num MAX_COPIES        = 65535;
 ```
 
 ## MAX_SEEN
 
 ```fun
-pub const num MAX_SEEN = 1 << 27;
+pub const num MAX_SEEN          = 1 << 27;
 ```
 
 Clusters of copies whose visibility is remembered between frames;
@@ -111,20 +111,20 @@ marks a page not loaded, or a cluster with no children.
 
 ```fun
 pub compound GpuVirtualMesh {
-  num first_cluster;
-  num cluster_count;
-  num first_page;
-  num page_count;
-  Vec3 center;
-  f32 radius;
+  num           first_cluster;
+  num           cluster_count;
+  num           first_page;
+  num           page_count;
+  Vec3          center;
+  f32           radius;
   // Where its clusters came from, in order of their parents' errors;
   // and how far from `center` any of its clusters' parents' spheres
   // reaches, which can be past `radius`, as merged spheres are.
   VirtualPages* source;
-  f32 reach;
+  f32           reach;
   // Its bottom level at full detail in the scene's acceleration
   // structures, -1 where rays aren't traced.
-  num blas;
+  num           blas;
 }
 ```
 
@@ -136,12 +136,12 @@ its pages, loaded as needed; and a sphere holding all of it.
 ```fun
 pub compound VirtualCopy {
   GpuVirtualMesh* mesh;
-  u32 instance;
-  Vec3 center;
-  f32 radius;
-  f32 scale;
+  u32             instance;
+  Vec3            center;
+  f32             radius;
+  f32             scale;
   // How many times finer than plain its clusters are kept.
-  f32 detail;
+  f32             detail;
 }
 ```
 
@@ -153,119 +153,119 @@ scaled, and how many times finer than plain its clusters are kept.
 
 ```fun
 pub compound GpuVirtualGeometry {
-  VkContext* ctx;
-  GpuBuffer clusters;
-  GpuBuffer corners;
-  GpuBuffer vertices;
-  Ranges cluster_slots;
-  Ranges corner_slots;
-  Ranges vertex_slots;
+  VkContext*        ctx;
+  GpuBuffer         clusters;
+  GpuBuffer         corners;
+  GpuBuffer         vertices;
+  Ranges            cluster_slots;
+  Ranges            corner_slots;
+  Ranges            vertex_slots;
   // How many clusters, corners and vertices the pool holds: as many as
   // it's meant to, or as one storage buffer binding can on a device
   // allowing fewer.
-  num cluster_room;
-  num corner_room;
-  num vertex_room;
+  num               cluster_room;
+  num               corner_room;
+  num               vertex_room;
   // The clusters picked this frame, each phase's in its own part, and
   // the draws drawing them, written by the culling passes; the draws are
   // host-visible so the counts can be read.
-  GpuBuffer picked;
-  GpuBuffer draw;
+  GpuBuffer         picked;
+  GpuBuffer         draw;
   // Whether each cluster of each copy was seen, a bit each.
-  GpuBuffer seen;
+  GpuBuffer         seen;
   // Expanding picked clusters into indices: its state, the indices, the
   // indexed draws, and the dispatches over each phase's clusters.
-  GpuBuffer expansion;
-  GpuBuffer indices;
-  GpuBuffer indexed_draws;
-  GpuBuffer dispatch_args;
-  GpuPipeline expand_pipe;
-  GpuPipeline indexed_pipe;
-  GpuPipeline indexed_shadow_pipe;
+  GpuBuffer         expansion;
+  GpuBuffer         indices;
+  GpuBuffer         indexed_draws;
+  GpuBuffer         dispatch_args;
+  GpuPipeline       expand_pipe;
+  GpuPipeline       indexed_pipe;
+  GpuPipeline       indexed_shadow_pipe;
   // Where the GPU has mesh shaders, each picked cluster is drawn whole by a
   // workgroup of one instead, its own vertices placed once, with no
   // expansion: lit, into the visibility buffer, and into a shadow cascade.
-  flag meshes;
-  GpuPipeline mesh_pipe;
-  GpuPipeline mesh_vis_pipe;
-  GpuPipeline mesh_shadow_pipe;
+  flag              meshes;
+  GpuPipeline       mesh_pipe;
+  GpuPipeline       mesh_vis_pipe;
+  GpuPipeline       mesh_shadow_pipe;
   // Each frame slot's copy of the draws as the frame before it left
   // them, read once the slot's frame is done; and the counts read from
   // it, a phase each.
-  GpuBuffer[2] counts;
-  u32[PHASES] last_counts;
-  DepthPyramid* pyramid;
+  GpuBuffer[2]      counts;
+  u32[PHASES]       last_counts;
+  DepthPyramid*     pyramid;
   // Each frame slot's runs of clusters to test, as (copy, first cluster),
   // a table each for the camera and each cascade; and how many runs each
   // table has this frame.
-  GpuBuffer[2] chunk_buffers;
-  num[4] chunk_counts;
+  GpuBuffer[2]      chunk_buffers;
+  num[4]            chunk_counts;
   // Each frame slot's copies.
-  GpuBuffer[2] copy_buffers;
-  u64 layout;
-  u64 pool;
-  u64[2] sets;
-  GpuPipeline cull_pipe;
-  GpuPipeline draw_pipe;
+  GpuBuffer[2]      copy_buffers;
+  u64               layout;
+  u64               pool;
+  u64[2]            sets;
+  GpuPipeline       cull_pipe;
+  GpuPipeline       draw_pipe;
   // Draws a cascade's picked clusters' depth into the shadow map.
-  GpuPipeline shadow_pipe;
-  Vec<VirtualCopy> copies;
+  GpuPipeline       shadow_pipe;
+  Vec<VirtualCopy>  copies;
   // The most pixels a cluster's error may cover, and the most shadow
   // map texels: the shadow map is filtered over several texels, which
   // hides more.
-  f32 threshold;
-  f32 shadow_threshold;
+  f32               threshold;
+  f32               shadow_threshold;
   // Whether what's hidden behind nearer things is left out.
-  flag occlusion;
+  flag              occlusion;
   // Whether the picked clusters are drawn into a visibility buffer and
   // shaded from it: the buffer, the size it's for, what each frame slot's
   // set has bound, and the pipelines drawing into it and shading from it.
-  flag visibility;
-  GpuBuffer vis;
-  u32 vis_width;
-  u32 vis_height;
-  u64[2] vis_bound;
-  GpuPipeline vis_pipe;
-  GpuPipeline vis_plain_pipe;
-  GpuPipeline shade_pipe;
+  flag              visibility;
+  GpuBuffer         vis;
+  u32               vis_width;
+  u32               vis_height;
+  u64[2]            vis_bound;
+  GpuPipeline       vis_pipe;
+  GpuPipeline       vis_plain_pipe;
+  GpuPipeline       shade_pipe;
   // Whether the camera's smallest clusters are rasterized by a compute
   // shader, and the pipeline doing it.
-  flag software;
-  GpuPipeline raster_pipe;
+  flag              software;
+  GpuPipeline       raster_pipe;
   // Where each page is loaded, as the shaders read it; and the frames
   // the shaders last wanted and used each page, read back.
-  GpuBuffer page_table;
-  GpuBuffer wanted;
-  GpuBuffer used;
-  Ranges page_slots;
-  Vec<PageData> pages;
-  Residency residency;
+  GpuBuffer         page_table;
+  GpuBuffer         wanted;
+  GpuBuffer         used;
+  Ranges            page_slots;
+  Vec<PageData>     pages;
+  Residency         residency;
   // Whether a page read had no run of free room long enough this frame.
-  flag cramped;
-  num frame;
+  flag              cramped;
+  num               frame;
   // Each frame slot's staging buffer, and this frame's copies out of it
   // into the corners, the vertices and the page table.
-  GpuBuffer[2] staging;
-  num staged;
+  GpuBuffer[2]      staging;
+  num               staged;
   Vec<VkBufferCopy> to_corners;
   Vec<VkBufferCopy> to_vertices;
   Vec<VkBufferCopy> to_table;
   // Reads one page at a time: on Windows, reads of one file mustn't
   // overlap.
   // Whether it's said a frame picked more clusters than there's room for.
-  flag told_full;
+  flag              told_full;
   // Whether the expansion's state has been cleared once, so the counts
   // copied out of it are a frame's, never what its memory held before.
-  flag expansion_cleared;
-  JobSystem* loader;
-  LoaderShared* shared;
+  flag              expansion_cleared;
+  JobSystem*        loader;
+  LoaderShared*     shared;
   // Reads back but not placed yet, for want of room this frame; and how
   // many were placed this frame.
-  Vec<PageRead> waiting;
-  num placed;
+  Vec<PageRead>     waiting;
+  num               placed;
   // This frame's page table changes, one per page, the last made for a
   // page standing: its number, first corner and first vertex.
-  Vec<u32> table_changes;
+  Vec<u32>          table_changes;
 }
 ```
 
@@ -360,16 +360,16 @@ together.
 
 ```fun
 pub record_shadow_cull(
-  u64 frame_set,
-  f32 pixels_per_unit,
-  u32 width,
-  u32 height,
-  Vec3 eye,
-  Mat4 view_proj,
+  u64   frame_set,
+  f32   pixels_per_unit,
+  u32   width,
+  u32   height,
+  Vec3  eye,
+  Mat4  view_proj,
   Mat4* light_vps,
-  num cascades,
-  num shadow_size,
-  num redraw
+  num   cascades,
+  num   shadow_size,
+  num   redraw
 ) str
 ```
 
@@ -459,8 +459,8 @@ Frees everything, once the GPU is done with it.
 ```fun
 pub fun gpu_virtual_geometry_new(
   VkContext* c,
-  u64 frame_layout,
-  u64 material_layout
+  u64        frame_layout,
+  u64        material_layout
 ) Result<GpuVirtualGeometry*, str>
 ```
 

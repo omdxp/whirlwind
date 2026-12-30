@@ -14,7 +14,7 @@ breakage's go too.
 ## MAX_DEBRIS
 
 ```fun
-pub const num MAX_DEBRIS = 512;
+pub const num MAX_DEBRIS  = 512;
 ```
 
 How many pieces may be in the world at once.
@@ -31,11 +31,11 @@ How far from every viewer resting pieces are let go, in metres.
 
 ```fun
 pub compound Breakable {
-  num block;
-  f32 strength;
-  Vec<Piece> pieces;
-  flag broken;
-  num broke_at;
+  num         block;
+  f32         strength;
+  Vec<Piece>  pieces;
+  flag        broken;
+  num         broke_at;
   Vec<BodyId> bodies;
 }
 ```
@@ -49,10 +49,10 @@ once broken, each piece's body.
 ```fun
 pub compound Breakables {
   Vec<Breakable> items;
-  Vec<Hit> hits;
+  Vec<Hit>       hits;
   // Breakages so far, and pieces in the world now.
-  num broken;
-  num debris;
+  num            broken;
+  num            debris;
 }
 ```
 

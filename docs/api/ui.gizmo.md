@@ -16,9 +16,9 @@ pub compound View {
   Mat4 view_proj;
   Mat4 inverse;
   Vec3 eye;
-  f32 near;
-  f32 width;
-  f32 height;
+  f32  near;
+  f32  width;
+  f32  height;
 }
 ```
 
@@ -142,7 +142,7 @@ How far point `x, y` lies from the segment `ax, ay`-`bx, by`.
 
 ```fun
 pub compound Lines {
-  Gfx g;
+  Gfx   g;
   Tex2D white;
 }
 ```
@@ -229,20 +229,20 @@ whether it can be turned and sized at all.
 ```fun
 pub compound Gizmo {
   GizmoMode mode;
-  num hot;
-  num held;
+  num       hot;
+  num       held;
   // Set the frame a handle is grabbed, for the tool to remember what came
   // before for undo.
-  flag grabbed;
-  Held start;
-  f32 start_s;
-  f32 start_angle;
-  f32 angle;
-  Vec3 start_hit;
-  f32 press_x;
+  flag      grabbed;
+  Held      start;
+  f32       start_s;
+  f32       start_angle;
+  f32       angle;
+  Vec3      start_hit;
+  f32       press_x;
   // Snapping: metres for moving and sizing, degrees for turning.
-  f32 step;
-  f32 angle_step;
+  f32       step;
+  f32       angle_step;
 }
 ```
 

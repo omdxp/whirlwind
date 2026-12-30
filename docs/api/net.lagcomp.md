@@ -19,9 +19,9 @@ lagging deliberately buys nothing past that.
 pub compound PoseHistory {
   Vec<PoseFrame> ring;
   // The newest tick recorded.
-  num newest;
+  num            newest;
   // The furthest back a moment may be rewound, in ticks.
-  num max_rewind;
+  num            max_rewind;
 }
 ```
 

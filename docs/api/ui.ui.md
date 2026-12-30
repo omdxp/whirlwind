@@ -13,34 +13,34 @@ caller gives, which must stay the same from frame to frame.
 
 ```fun
 pub compound Ui {
-  Gfx g;
+  Gfx            g;
   // The mouse this frame and last, and its left button.
-  f32 mx;
-  f32 my;
-  f32 last_mx;
-  f32 last_my;
-  flag down;
-  flag pressed;
-  flag released;
+  f32            mx;
+  f32            my;
+  f32            last_mx;
+  f32            last_my;
+  flag           down;
+  flag           pressed;
+  flag           released;
   // The widget the mouse is pressing, and where the press began; the
   // field being typed into, its text and whether the press became a drag.
-  num active;
-  f32 press_x;
-  f32 press_y;
-  flag dragging;
-  num focus;
-  StringBuilder edit;
-  flag commit;
+  num            active;
+  f32            press_x;
+  f32            press_y;
+  flag           dragging;
+  num            focus;
+  StringBuilder  edit;
+  flag           commit;
   // The panel being laid out: its left edge, width, and the next row's top.
-  f32 x;
-  f32 y;
-  f32 width;
+  f32            x;
+  f32            y;
+  f32            width;
   // The panels drawn this frame, so the mouse over one is the tool's and
   // not the world's.
   Vec<Rectangle> areas;
   // Whether the mouse was over a panel when the frame began, or any
   // widget is being used.
-  flag over;
+  flag           over;
 }
 ```
 

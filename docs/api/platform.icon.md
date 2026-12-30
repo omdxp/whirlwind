@@ -10,7 +10,7 @@ and not a window's, so there it's left to the bundle it's in.
 ## ICON_FILE
 
 ```fun
-pub const str ICON_FILE = "assets/icon.png";
+pub const str    ICON_FILE  = "assets/icon.png";
 ```
 
 Where a game's own icon is looked for, among the files it ships with: a

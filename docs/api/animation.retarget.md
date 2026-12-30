@@ -17,7 +17,7 @@ pub compound Retarget {
   Skeleton* source;
   Skeleton* target;
   // For each target joint, its partner among the source's, or -1.
-  Vec<num> partner;
+  Vec<num>  partner;
   // For each target joint, the turn that lays it as its partner lies at
   // rest, and its own turn in the world at rest; for each source joint,
   // its turn in the world at rest.
@@ -25,24 +25,24 @@ pub compound Retarget {
   Vec<Quat> target_rest;
   Vec<Quat> source_rest;
   // Target joints, parents before children.
-  Vec<num> order;
-  num source_hips;
-  num target_hips;
+  Vec<num>  order;
+  num       source_hips;
+  num       target_hips;
   // Target leg length over source leg length.
-  f32 scale;
+  f32       scale;
   // For each target joint pointed along its partner rather than turned as
   // it is, the target joint at the far end of its bone, and the source's,
   // or -1; and the bone's way in the world at rest.
-  Vec<num> point_to;
-  Vec<num> source_point_to;
+  Vec<num>  point_to;
+  Vec<num>  source_point_to;
   Vec<Vec3> rest_way;
   // Whether a target joint holds its rest turn from its parent, whatever
   // its partner does.
   Vec<flag> held;
   // For a pointed forearm, the hand and thumb whose turn about the
   // forearm is set so the thumb leads, or -1.
-  Vec<num> twist_hand;
-  Vec<num> twist_thumb;
+  Vec<num>  twist_hand;
+  Vec<num>  twist_thumb;
 }
 ```
 
@@ -118,14 +118,14 @@ The rotation in matrix `m`, its scale taken out.
 pub fun retarget_new(
   Skeleton* source,
   Vec<str>* source_names,
-  Model* target,
+  Model*    target,
   Vec<str>* pairs,
   Vec<str>* realign,
-  str hips,
-  str source_hips,
-  str foot,
-  str source_foot,
-  Vec3 forward
+  str       hips,
+  str       source_hips,
+  str       foot,
+  str       source_foot,
+  Vec3      forward
 ) Retarget
 ```
 

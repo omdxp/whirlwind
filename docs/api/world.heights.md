@@ -10,11 +10,11 @@ stands on it or flies over it.
 ```fun
 pub compound LandHeights {
   Vec<f32> at;
-  f32 x0;
-  f32 z0;
-  f32 step;
-  num nx;
-  num nz;
+  f32      x0;
+  f32      z0;
+  f32      step;
+  num      nx;
+  num      nz;
 }
 ```
 

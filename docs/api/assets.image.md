@@ -9,8 +9,8 @@ from.
 
 ```fun
 pub compound Image {
-  num width;
-  num height;
+  num     width;
+  num     height;
   Vec<u8> rgba;
 }
 ```

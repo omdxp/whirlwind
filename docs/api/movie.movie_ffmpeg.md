@@ -10,15 +10,15 @@ is kept in a file beside and joined on once the pictures end.
 
 ```fun
 pub compound FfmpegFile {
-  MovieSpec spec;
-  str path;
+  MovieSpec                     spec;
+  str                           path;
   // The pictures alone, until the sound is joined on.
-  str silent;
-  Vec<i16> samples;
-  Library c;
-  raw* pipe;
+  str                           silent;
+  Vec<i16>                      samples;
+  Library                       c;
+  raw*                          pipe;
   fun(raw*, u64, u64, raw*) u64 write;
-  fun(raw*) i32 close;
+  fun(raw*) i32                 close;
 }
 ```
 

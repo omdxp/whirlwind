@@ -16,7 +16,7 @@ fades out over a moment, so nothing pops.
 ## FEATURES
 
 ```fun
-pub const num FEATURES = 27;
+pub const num FEATURES     = 27;
 ```
 
 Features a frame is described by: each foot's position and velocity,
@@ -27,21 +27,21 @@ on the ground.
 
 ```fun
 pub compound MotionDatabase {
-  Vec<Capture> captures;
+  Vec<Capture>  captures;
   // For each row of features: its capture and its frame there, whether a
   // search may land on it, and its features, `FEATURES` floats a row,
   // scaled so each group counts as much as its weight.
-  Vec<num> capture_of;
-  Vec<num> frame_of;
-  Vec<flag> landable;
-  Vec<f32> features;
+  Vec<num>      capture_of;
+  Vec<num>      frame_of;
+  Vec<flag>     landable;
+  Vec<f32>      features;
   // What each feature had taken from it and was divided by.
   f32[FEATURES] mean;
   f32[FEATURES] spread;
   // The joints the features read, the same in every capture.
-  num hips;
-  num left_foot;
-  num right_foot;
+  num           hips;
+  num           left_foot;
+  num           right_foot;
 }
 ```
 
@@ -122,8 +122,8 @@ joints named as 100STYLE names them; why it couldn't, as an error.
 pub compound Steering {
   Vec3 velocity;
   Vec3 wanted;
-  f32 facing;
-  f32 wanted_facing;
+  f32  facing;
+  f32  wanted_facing;
 }
 ```
 
@@ -136,16 +136,16 @@ wanted, angles round y from +z.
 ```fun
 pub compound MotionMatcher {
   MotionDatabase* db;
-  num row;
-  f32 between;
-  f32 since_search;
-  Pose pose;
-  Pose sampled;
-  Vec<Quat> turn_left;
-  Vec3 hips_left;
+  num             row;
+  f32             between;
+  f32             since_search;
+  Pose            pose;
+  Pose            sampled;
+  Vec<Quat>       turn_left;
+  Vec3            hips_left;
   // Searches made, and jumps taken.
-  num searches;
-  num jumps;
+  num             searches;
+  num             jumps;
 }
 ```
 

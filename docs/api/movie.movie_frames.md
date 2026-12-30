@@ -9,16 +9,16 @@ for editors and encoders that take frames, losing nothing.
 
 ```fun
 pub compound FrameFiles {
-  MovieSpec spec;
+  MovieSpec  spec;
   // Files are named `stem`, a number and `.png`.
-  str stem;
-  str sound_path;
-  num pictures;
-  Vec<i16> samples;
+  str        stem;
+  str        sound_path;
+  num        pictures;
+  Vec<i16>   samples;
   JobSystem* workers;
   JobCounter writing;
   // Set by a worker whose file couldn't be written.
-  flag failed;
+  flag       failed;
 }
 ```
 

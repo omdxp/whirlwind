@@ -20,7 +20,7 @@ sends, so a handover changes only which server moves it.
 ## TICK_SECONDS
 
 ```fun
-pub const f64 TICK_SECONDS = 1.0 / 30.0;
+pub const f64 TICK_SECONDS     = 1.0 / 30.0;
 ```
 
 Snapshots a second.
@@ -28,7 +28,7 @@ Snapshots a second.
 ## STEP_SECONDS
 
 ```fun
-pub const f64 STEP_SECONDS = 1.0 / 60.0;
+pub const f64 STEP_SECONDS     = 1.0 / 60.0;
 ```
 
 Simulation steps a second.
@@ -36,7 +36,7 @@ Simulation steps a second.
 ## PLAYER_ID
 
 ```fun
-pub const num PLAYER_ID = 100000;
+pub const num PLAYER_ID        = 100000;
 ```
 
 Network ids: crates by their place in the level, players above these by
@@ -46,13 +46,13 @@ in the scene.
 ## RIDE_ID
 
 ```fun
-pub const num RIDE_ID = 200000;
+pub const num RIDE_ID          = 200000;
 ```
 
 ## BROKEN_ID
 
 ```fun
-pub const num BROKEN_ID = 290000;
+pub const num BROKEN_ID        = 290000;
 ```
 
 The scene's breakables: whether each has broken, by its place among
@@ -61,19 +61,19 @@ them, and each piece of one that has, `PIECES_EACH` ids a breakable.
 ## PIECE_ID
 
 ```fun
-pub const num PIECE_ID = 300000;
+pub const num PIECE_ID         = 300000;
 ```
 
 ## PIECES_EACH
 
 ```fun
-pub const num PIECES_EACH = 64;
+pub const num PIECES_EACH      = 64;
 ```
 
 ## GROUND_RADIUS
 
 ```fun
-pub const f32 GROUND_RADIUS = 200;
+pub const f32 GROUND_RADIUS    = 200;
 ```
 
 On a scene's terrain: how far around each player the server keeps the
@@ -83,13 +83,13 @@ player's the same way, so it predicts where the server will hold it.
 ## GROUND_QUADS
 
 ```fun
-pub const num GROUND_QUADS = 64;
+pub const num GROUND_QUADS     = 64;
 ```
 
 ## GROUND_AHEAD
 
 ```fun
-pub const f32 GROUND_AHEAD = 4;
+pub const f32 GROUND_AHEAD     = 4;
 ```
 
 How far ahead a player's ground must be loaded for it to walk on.
@@ -97,7 +97,7 @@ How far ahead a player's ground must be loaded for it to walk on.
 ## PLAYER_SPAN
 
 ```fun
-pub const num PLAYER_SPAN = 4096;
+pub const num PLAYER_SPAN      = 4096;
 ```
 
 Player numbers each region gives out: region `k` numbers its players
@@ -106,7 +106,7 @@ from `k * PLAYER_SPAN`.
 ## HANDOVER
 
 ```fun
-pub const f32 HANDOVER = 2;
+pub const f32 HANDOVER         = 2;
 ```
 
 How far past a region's line a player or crate goes before it's handed
@@ -115,7 +115,7 @@ over, so one walking along the line isn't handed back and forth.
 ## STAND_IN_REACH
 
 ```fun
-pub const f32 STAND_IN_REACH = 6;
+pub const f32 STAND_IN_REACH   = 6;
 ```
 
 How near a neighbour's region what a server moves must be for the
@@ -125,13 +125,13 @@ without news of it.
 ## STAND_IN_LASTS
 
 ```fun
-pub const f64 STAND_IN_LASTS = 0.5;
+pub const f64 STAND_IN_LASTS   = 0.5;
 ```
 
 ## REGION_REACH
 
 ```fun
-pub const f32 REGION_REACH = 60;
+pub const f32 REGION_REACH     = 60;
 ```
 
 How near a region a client's player must be for the client to connect
@@ -194,11 +194,11 @@ What a message on the game channel is, its first byte.
 
 ```fun
 pub compound PlayerInput {
-  num seq;
+  num  seq;
   Vec3 wish;
   flag jump;
-  f32 throttle;
-  f32 steer;
+  f32  throttle;
+  f32  steer;
   flag brake;
   flag get_in;
 }
@@ -234,24 +234,24 @@ a neighbouring region's server.
 
 ```fun
 pub compound Player {
-  num number;
-  num token;
+  num              number;
+  num              token;
   // Its client's connection here, -1 until it has one.
-  num peer;
+  num              peer;
   // When it came, so one whose client never connects here is let go.
-  f64 since;
+  f64              since;
   // On terrain, a player arrives before its walker exists: it's placed at
   // `spawn` once the ground there is loaded.
-  flag placed;
-  Vec3 spawn;
-  Vec3 arrive_velocity;
-  Walker walker;
+  flag             placed;
+  Vec3             spawn;
+  Vec3             arrive_velocity;
+  Walker           walker;
   // The scene car it drives, or -1 walking.
-  num riding;
+  num              riding;
   Vec<PlayerInput> queue;
   // The input it's moving by, and the newest one received.
-  PlayerInput current;
-  num newest;
+  PlayerInput      current;
+  num              newest;
 }
 ```
 
@@ -275,67 +275,67 @@ pub fun read_ride(Blob b, VehicleState* s, num* driver) flag
 
 ```fun
 pub compound GameServer {
-  NetServer net;
-  ReplicationServer rep;
-  Vec<Peer> peers;
-  Vec<Player> players;
-  num seats;
-  Vec<NetEvent> events;
-  f64 next_send;
+  NetServer            net;
+  ReplicationServer    rep;
+  Vec<Peer>            peers;
+  Vec<Player>          players;
+  num                  seats;
+  Vec<NetEvent>        events;
+  f64                  next_send;
   // The regions the world is cut into, and which of them this server
   // moves; a link to each other region's server, by region.
-  RegionMap regions;
-  num region;
-  Vec<RegionLink> links;
+  RegionMap            regions;
+  num                  region;
+  Vec<RegionLink>      links;
   // The level's crates: whether this server moves each, by its place in
   // the level, and when a neighbour last said where one it moves is.
-  Vec<flag> moves_crate;
-  Vec<f64> crate_seen;
-  Vec<StandIn> stand_ins;
+  Vec<flag>            moves_crate;
+  Vec<f64>             crate_seen;
+  Vec<StandIn>         stand_ins;
   // The scene's cars, by their place in the scene.
-  Vec<Ride> rides;
-  num rides_handed;
+  Vec<Ride>            rides;
+  num                  rides_handed;
   // The scene's breakables, and whether each one's breaking is told to
   // the neighbours yet, by their place among them.
-  Breakables breaks;
-  Vec<flag> told;
+  Breakables           breaks;
+  Vec<flag>            told;
   // The city's cars and walkers this server moves, the traffic nearest
   // the players standing in its world, and the players they mind; nil when
   // the scene's city has none.
-  CitySim* city;
-  TrafficStandIns traffic;
-  Vec<Vec3> minding;
-  Vec<Obstacle> obstacles;
+  CitySim*             city;
+  TrafficStandIns      traffic;
+  Vec<Vec3>            minding;
+  Vec<Obstacle>        obstacles;
   // Players handed over and taken in, and crates, cars and walkers
   // handed over.
-  num handed;
-  num taken;
-  num crates_handed;
-  num cars_handed;
-  num people_handed;
-  num next_player;
-  Rand rng;
+  num                  handed;
+  num                  taken;
+  num                  crates_handed;
+  num                  cars_handed;
+  num                  people_handed;
+  num                  next_player;
+  Rand                 rng;
   // On a scene's terrain, the ground streamed around every player, and
   // where they are for it; nil without terrain.
-  Terrain* terrain;
-  JobSystem* workers;
-  GroundStreamer* ground;
-  Vec<CellViewer> viewers;
-  num most_cells;
-  f32 sank;
+  Terrain*             terrain;
+  JobSystem*           workers;
+  GroundStreamer*      ground;
+  Vec<CellViewer>      viewers;
+  num                  most_cells;
+  f32                  sank;
   // Every player's body and pace, from the scene.
-  f32 body_height;
-  f32 body_radius;
-  f32 walk_speed;
-  f32 jump_speed;
-  f32 grip;
+  f32                  body_height;
+  f32                  body_radius;
+  f32                  walk_speed;
+  f32                  jump_speed;
+  f32                  grip;
   // When listed in a directory: where, under what name, and how; nil
   // when not. Regions find each other there.
   DirectoryMatchmaker* mm;
-  ServerListing listing;
-  str name;
-  f64 next_look;
-  flag table_changed;
+  ServerListing        listing;
+  str                  name;
+  f64                  next_look;
+  flag                 table_changed;
 }
 ```
 
@@ -391,11 +391,11 @@ Why it couldn't, or "".
 ```fun
 pub serve(
   PhysicsEngine* p,
-  Scene* scene,
-  Vec<Block>* level,
-  ByteWriter* w,
-  f32 interest,
-  flag frozen
+  Scene*         scene,
+  Vec<Block>*    level,
+  ByteWriter*    w,
+  f32            interest,
+  flag           frozen
 )
 ```
 
@@ -558,39 +558,39 @@ round.
 
 ```fun
 pub compound Predictor {
-  PhysicsEngine* world;
+  PhysicsEngine*  world;
   // On a scene's terrain, the ground around your player; nil without.
-  Terrain* terrain;
-  JobSystem* workers;
+  Terrain*        terrain;
+  JobSystem*      workers;
   GroundStreamer* ground;
   Vec<CellViewer> viewers;
-  Walker walker;
-  flag ready;
+  Walker          walker;
+  flag            ready;
   // The snapshot last caught up with, and the region whose it was.
-  num known;
-  num known_region;
+  num             known;
+  num             known_region;
   // Added to where it's drawn, shrinking to nothing.
-  Vec3 offset;
+  Vec3            offset;
   // How far off the last correction found it, and the worst, in meters.
-  f32 last_error;
-  f32 worst_error;
+  f32             last_error;
+  f32             worst_error;
   // Snapshots caught up with.
-  num caught_up;
+  num             caught_up;
   // Whether the player drives a car, as the server last said; its walker
   // waits meanwhile, and the car is predicted instead: which of the
   // scene's it is, driven in this world as the server will drive it.
-  flag riding;
-  flag has_car;
-  num car_index;
-  Vehicle car;
+  flag            riding;
+  flag            has_car;
+  num             car_index;
+  Vehicle         car;
   // The traffic nearest the car as the servers last had it, standing in
   // this world as boxes for the car to meet as the server's meets it.
-  Vec<BodyId> traffic;
-  Vec<CityPose> traffic_seen;
+  Vec<BodyId>     traffic;
+  Vec<CityPose>   traffic_seen;
   // The still breakables standing in this world, by their place among the
   // scene's breakables; each taken out once a server says it broke.
-  Vec<num> breakables;
-  Vec<BodyId> breakable_bodies;
+  Vec<num>        breakables;
+  Vec<BodyId>     breakable_bodies;
 }
 ```
 
@@ -659,15 +659,15 @@ How far behind the newest snapshot the world is drawn, in seconds.
 
 ```fun
 pub fun game_server_open(
-  GameServer* server,
+  GameServer*    server,
   PhysicsEngine* p,
-  Scene* scene,
-  Vec<Block>* level,
-  num region,
-  num port,
-  num seats,
-  NetConditions link,
-  num seed
+  Scene*         scene,
+  Vec<Block>*    level,
+  num            region,
+  num            port,
+  num            seats,
+  NetConditions  link,
+  num            seed
 ) str
 ```
 
@@ -682,10 +682,10 @@ randomness from `seed`. Why it couldn't, or "".
 
 ```fun
 pub compound SeenPlayer {
-  num number;
+  num  number;
   Vec3 at;
   Vec3 velocity;
-  num riding;
+  num  riding;
 }
 ```
 
@@ -698,21 +698,21 @@ Another player as a client draws it, and the scene car it drives, or
 pub compound GameClient {
   Vec<RegionView*> views;
   // Which of `views` moves this client's player, -1 until welcomed.
-  num owner;
-  num number;
-  num token;
-  RegionMap regions;
+  num              owner;
+  num              number;
+  num              token;
+  RegionMap        regions;
   Vec<RegionPlace> places;
   // Where its player was last sent as being, kept while it's between
   // servers; false before it was ever sent.
-  flag located;
-  Vec3 at;
-  NetConditions link;
-  num seed;
-  ByteWriter out;
+  flag             located;
+  Vec3             at;
+  NetConditions    link;
+  num              seed;
+  ByteWriter       out;
   Vec<PlayerInput> sent;
   // The next input's number.
-  num next_seq;
+  num              next_seq;
 }
 ```
 
@@ -925,8 +925,8 @@ a directory listed it under. Why it couldn't, or "".
 ```fun
 pub compound RegionHost {
   PhysicsEngine* p;
-  Vec<Block> level;
-  GameServer server;
+  Vec<Block>     level;
+  GameServer     server;
 }
 ```
 
@@ -938,7 +938,7 @@ One region's server, in a physics world of its own holding the scene.
 pub compound WorldHost {
   Vec<RegionHost*> hosts;
   DirectoryServer* directory;
-  ByteWriter w;
+  ByteWriter       w;
 }
 ```
 
@@ -1015,15 +1015,15 @@ Whether every server is linked to every other region's.
 
 ```fun
 pub fun world_host_open(
-  WorldHost* wh,
-  Scene* scene,
-  num region,
-  num port,
-  num seats,
+  WorldHost*    wh,
+  Scene*        scene,
+  num           region,
+  num           port,
+  num           seats,
   NetConditions link,
-  num seed,
-  str directory,
-  str name
+  num           seed,
+  str           directory,
+  str           name
 ) str
 ```
 

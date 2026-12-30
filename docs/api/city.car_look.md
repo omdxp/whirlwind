@@ -12,8 +12,8 @@ world and one a server moves.
 ```fun
 pub compound CarLook {
   SceneRenderer* r;
-  MeshId body;
-  MeshId wheel;
+  MeshId         body;
+  MeshId         wheel;
 }
 ```
 

@@ -18,10 +18,10 @@ pub const u32 VIRTUAL_TEXTURE_SIZE = 1024;
 
 ```fun
 pub compound VirtualTextures {
-  VkContext* ctx;
+  VkContext*    ctx;
   // Base colour in sRGB, then metal-roughness and normal.
-  GpuImage[3] arrays;
-  num capacity;
+  GpuImage[3]   arrays;
+  num           capacity;
   // What each layer holds and how many materials read it.
   Vec<LayerUse> used;
 }

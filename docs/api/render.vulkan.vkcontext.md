@@ -18,7 +18,7 @@ Frames the CPU records ahead of the GPU.
 ## HDR_FORMAT
 
 ```fun
-pub const u32 HDR_FORMAT = VK_FORMAT_R16G16B16A16_SFLOAT;
+pub const u32 HDR_FORMAT       = VK_FORMAT_R16G16B16A16_SFLOAT;
 ```
 
 What the 3D world is drawn into: linear light, brighter than white
@@ -30,8 +30,8 @@ allowed, tone mapped for the window once the frame is whole.
 pub enum HeldKind {
   Images = 0,
   Meshes = 1,
-  Rays = 2,
-  Data = 3,
+  Rays   = 2,
+  Data   = 3,
   Shared = 4,
 }
 ```
@@ -43,7 +43,7 @@ What GPU memory is held for.
 ```fun
 pub compound GpuHeld {
   num[5] bytes;
-  num all;
+  num    all;
 }
 ```
 
@@ -51,65 +51,65 @@ pub compound GpuHeld {
 
 ```fun
 pub compound VkContext {
-  Vk vk;
+  Vk                            vk;
   // Pipelines built before, kept from run to run in `PIPELINE_CACHE`
   // beside the executable, so a run builds them without compiling their
   // shaders again; 0 without one.
-  u64 pipeline_cache;
-  raw* instance;
-  u64 surface;
-  raw* physical;
-  raw* device;
-  raw* queue;
-  u32 queue_family;
+  u64                           pipeline_cache;
+  raw*                          instance;
+  u64                           surface;
+  raw*                          physical;
+  raw*                          device;
+  raw*                          queue;
+  u32                           queue_family;
   // The GPU's name and the Vulkan version its driver offers, and the
   // nanoseconds one count of its timestamps is.
-  str device_name;
-  u32 api_version;
-  f32 timestamp_ns;
+  str                           device_name;
+  u32                           api_version;
+  f32                           timestamp_ns;
   // The most bytes one storage buffer binding may span.
-  num storage_range;
+  num                           storage_range;
   // What the GPU offers beyond the baseline, and so which paths it takes.
-  GpuCaps caps;
+  GpuCaps                       caps;
   // How many invocations the GPU prefers a mesh shader's workgroup to
   // have, 0 when it doesn't say.
-  u32 mesh_preferred_threads;
+  u32                           mesh_preferred_threads;
   VkPhysicalDeviceMemoryProperties memory;
-  raw* window;
-  flag vsync;
-  u64 swapchain;
-  u32 format;
-  VkExtent2D extent;
-  u32 image_count;
-  u64[8] images;
-  u64[8] views;
+  raw*                          window;
+  flag                          vsync;
+  u64                           swapchain;
+  u32                           format;
+  VkExtent2D                    extent;
+  u32                           image_count;
+  u64[8]                        images;
+  u64[8]                        views;
   // Signaled when an image's rendering is done; one per image, since an
   // image can't be presented twice before it comes back.
-  u64[8] render_done;
+  u64[8]                        render_done;
   // Given each frame's pixels as it's finished, while set: four bytes
   // each, `width` by `height`, blue first when `bgra`, top row first.
   fun(u8*, num, num, flag) void taker;
   // Where they are copied back to, kept from frame to frame.
-  GpuBuffer taken;
+  GpuBuffer                     taken;
   // What it holds now and the most it has held, kind by kind, in bytes.
-  GpuHeld held;
-  GpuHeld most;
+  GpuHeld                       held;
+  GpuHeld                       most;
   // Whether frames can be copied back for screenshots.
-  flag readable;
-  u64 pool;
-  raw * [2] cmds;
-  u64[2] image_ready;
+  flag                          readable;
+  u64                           pool;
+  raw*[2]                       cmds;
+  u64[2]                        image_ready;
   // Counts the GPU's finished submits: every submit signals the next
   // value, so a value reached means everything up to that submit is done.
-  u64 timeline;
-  u64 submitted;
+  u64                           timeline;
+  u64                           submitted;
   // The value each frame slot's last submit signals.
-  u64[2] slot_done;
+  u64[2]                        slot_done;
   // Frees waiting for the GPU to finish the work that used them.
-  Vec<Retired> retired;
-  num frame;
-  u32 image_index;
-  flag frame_open;
+  Vec<Retired>                  retired;
+  num                           frame;
+  u32                           image_index;
+  flag                          frame_open;
 }
 ```
 
@@ -118,13 +118,13 @@ pub compound VkContext {
 ```fun
 pub barrier(
   raw* cmd,
-  u64 image,
-  u32 old_layout,
-  u32 new_layout,
-  u32 src_access,
-  u32 dst_access,
-  u32 src_stage,
-  u32 dst_stage
+  u64  image,
+  u32  old_layout,
+  u32  new_layout,
+  u32  src_access,
+  u32  dst_access,
+  u32  src_stage,
+  u32  dst_stage
 )
 ```
 
@@ -134,15 +134,15 @@ Records a layout change for color image `image`.
 
 ```fun
 pub image_barrier(
-  raw* cmd,
-  u64 image,
+  raw*                    cmd,
+  u64                     image,
   VkImageSubresourceRange range,
-  u32 old_layout,
-  u32 new_layout,
-  u32 src_access,
-  u32 dst_access,
-  u32 src_stage,
-  u32 dst_stage
+  u32                     old_layout,
+  u32                     new_layout,
+  u32                     src_access,
+  u32                     dst_access,
+  u32                     src_stage,
+  u32                     dst_stage
 )
 ```
 
@@ -491,11 +491,11 @@ Orders all memory accesses `src_access` at `src_stage` before those
 ```fun
 pub buffer_barrier(
   raw* cmd,
-  u64 buffer,
-  u32 src_access,
-  u32 dst_access,
-  u32 src_stage,
-  u32 dst_stage
+  u64  buffer,
+  u32  src_access,
+  u32  dst_access,
+  u32  src_stage,
+  u32  dst_stage
 )
 ```
 
@@ -536,7 +536,7 @@ Waits for the GPU and destroys everything, the instance last.
 pub compound Retired {
   // The timeline value after which it runs; 0 while that is the frame
   // being recorded, not yet submitted.
-  u64 after;
+  u64            after;
   closure() void run;
 }
 ```
@@ -587,13 +587,13 @@ and how many mip levels it has.
 
 ```fun
 pub compound GpuBuffer {
-  u64 buffer;
-  u64 memory;
-  raw* mapped;
-  u64 size;
+  u64      buffer;
+  u64      memory;
+  raw*     mapped;
+  u64      size;
   // What it's counted as holding, and how much with its alignment.
   HeldKind held;
-  u64 taken;
+  u64      taken;
 }
 ```
 
@@ -605,8 +605,8 @@ reach it, or nil.
 ```fun
 pub compound Readback {
   GpuBuffer buf;
-  u32 width;
-  u32 height;
+  u32       width;
+  u32       height;
 }
 ```
 

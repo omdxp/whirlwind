@@ -53,11 +53,11 @@ Whether `a` writes the resource.
 
 ```fun
 pub compound RgUse {
-  num image;
+  num      image;
   RgAccess access;
   // For a color write: whether to clear first, and to what.
-  flag clear;
-  f32[4] color;
+  flag     clear;
+  f32[4]   color;
 }
 ```
 
@@ -67,7 +67,7 @@ One resource a pass uses.
 
 ```fun
 pub compound RgPass {
-  str name;
+  str        name;
   Vec<RgUse> uses;
 }
 ```
@@ -76,10 +76,10 @@ pub compound RgPass {
 
 ```fun
 pub compound RgImage {
-  str name;
-  flag backbuffer;
-  flag buffer;
-  flag depth;
+  str      name;
+  flag     backbuffer;
+  flag     buffer;
+  flag     depth;
   // Its last use, carried over to the next frame.
   RgAccess last;
 }
@@ -92,8 +92,8 @@ a buffer.
 
 ```fun
 pub compound RgTransition {
-  num pass;
-  num image;
+  num      pass;
+  num      image;
   RgAccess from;
   RgAccess to;
 }
@@ -106,11 +106,11 @@ pass `pass` runs.
 
 ```fun
 pub compound RenderGraph {
-  Vec<RgImage> images;
-  Vec<RgPass> passes;
+  Vec<RgImage>      images;
+  Vec<RgPass>       passes;
   // Filled by `plan`: the passes to run, in order, and the transitions
   // before each.
-  Vec<num> order;
+  Vec<num>          order;
   Vec<RgTransition> transitions;
 }
 ```

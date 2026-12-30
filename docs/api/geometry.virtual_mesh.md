@@ -39,9 +39,9 @@ Clusters put together to be simplified at once.
 ```fun
 pub compound VirtualMesh {
   ClusterSet set;
-  num levels;
+  num        levels;
   // Pages in all; the last holds the coarsest clusters.
-  num page_count;
+  num        page_count;
 }
 ```
 
@@ -92,8 +92,8 @@ pub free()
 ```fun
 pub compound DetailView {
   Vec3 eye;
-  f32 pixels_per_unit;
-  f32 threshold;
+  f32  pixels_per_unit;
+  f32  threshold;
 }
 ```
 

@@ -12,10 +12,10 @@ store doesn't splinter into pieces too small to reuse.
 ```fun
 pub compound Ranges {
   // Slots in all.
-  num capacity;
+  num        capacity;
   // Slots past `end` have never been handed out; the free runs before it
   // are in order of where they start.
-  num end;
+  num        end;
   Vec<Range> free_runs;
 }
 ```

@@ -21,14 +21,14 @@ and slower to follow change.
 
 ```fun
 pub compound Taa {
-  VkContext* ctx;
+  VkContext*  ctx;
   GpuPipeline pipe;
-  u64 set_layout;
-  u64 pool;
+  u64         set_layout;
+  u64         pool;
   // One set a frame in flight, written each frame while its frame is
   // being recorded, when nothing uses it.
-  u64[2] sets;
-  u64 sampler;
+  u64[2]      sets;
+  u64         sampler;
 }
 ```
 
@@ -36,14 +36,14 @@ pub compound Taa {
 
 ```fun
 pub record(
-  u64 current,
-  u64 depth,
-  u64 history,
-  u64 motion,
-  Mat4 reproject,
-  flag has_history,
+  u64     current,
+  u64     depth,
+  u64     history,
+  u64     motion,
+  Mat4    reproject,
+  flag    has_history,
   Vector2 jitter,
-  flag upscaled,
+  flag    upscaled,
   Vector2 planes
 )
 ```

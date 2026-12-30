@@ -11,7 +11,7 @@ rays trace.
 ## OCEAN_WATER
 
 ```fun
-pub const f32[4] OCEAN_WATER = [0.012, 0.045, 0.06, 0.07];
+pub const f32[4] OCEAN_WATER  = [0.012, 0.045, 0.06, 0.07];
 ```
 
 The light deep water gives back, linear, and its roughness, as
@@ -21,41 +21,45 @@ The light deep water gives back, linear, and its roughness, as
 
 ```fun
 pub compound Ocean {
-  VkContext* ctx;
+  VkContext*  ctx;
   // The simulation's set: the spectrum, two images to write, the same
   // sampled, the grid's vertices and the third image to write; and the set
   // the sea is drawn with, the three images sampled.
-  u64 layout;
-  u64 draw_layout;
-  u64 pool;
-  u64 set;
-  u64 draw_set;
+  u64         layout;
+  u64         draw_layout;
+  u64         pool;
+  u64         set;
+  u64         draw_set;
   GpuPipeline update_pipe;
   GpuPipeline fft_pipe;
   GpuPipeline finish_pipe;
   GpuPipeline grid_pipe;
   GpuPipeline draw_pipe;
-  GpuBuffer spectrum;
+  GpuBuffer   spectrum;
   // How far each point moves with the foam in w, the slopes and
   // stretches, and the slopes' squares and product, each with a view of
   // its top level alone for writing.
-  GpuImage waves;
-  GpuImage slopes;
-  GpuImage moments;
-  u64 waves_top;
-  u64 slopes_top;
-  u64 moments_top;
-  u64 sampler;
-  GpuBuffer vertices;
-  GpuBuffer indices;
-  u32 index_count;
+  GpuImage    waves;
+  GpuImage    slopes;
+  GpuImage    moments;
+  u64         waves_top;
+  u64         slopes_top;
+  u64         moments_top;
+  u64         sampler;
+  GpuBuffer   vertices;
+  GpuBuffer   indices;
+  u32         index_count;
   // This frame's sea: its height, the wind, the time, and the time last
   // frame, for the foam to fade by.
-  f32 level;
-  f32 wind_x;
-  f32 wind_z;
-  f32 seconds;
-  f32 last_seconds;
+  f32         level;
+  f32         wind_x;
+  f32         wind_z;
+  f32         seconds;
+  f32         last_seconds;
+  // The whirlpool in it, as `whirl.glsl` has it, and how far round it's
+  // turned.
+  f32[4]      whirl;
+  f32         turned;
 }
 ```
 
@@ -67,6 +71,15 @@ pub set(f32 level, f32 wind_x, f32 wind_z, f32 seconds)
 
 This frame's sea: at height `level`, waves raised by `wind` (x and z,
 metres a second), `seconds` into their motion.
+
+### Ocean.set_whirl
+
+```fun
+pub set_whirl(f32 x, f32 z, f32 radius, f32 strength, f32 turned)
+```
+
+The whirlpool in it, its middle at `x` and `z`, `radius` across half of
+it, `strength` of all it can be, `turned` radians round.
 
 ### Ocean.slopes_view
 

@@ -27,12 +27,12 @@ What rain falls on.
 pub compound RainHeard {
   Vec<RainPlace>[KINDS] places;
   // Each kind's held voice, or -1, and the far wash's.
-  num[KINDS] voices;
-  num wash;
+  num[KINDS]            voices;
+  num                   wash;
   // How near each is, 0 to 1: as last looked, and as heard.
-  f32[KINDS] near;
-  f32[KINDS] heard;
-  num frame;
+  f32[KINDS]            near;
+  f32[KINDS]            heard;
+  num                   frame;
 }
 ```
 

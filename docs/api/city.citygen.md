@@ -70,14 +70,14 @@ carriageway, and the width of the pavement each side.
 
 ```fun
 pub compound Lot {
-  f32 x0;
-  f32 z0;
-  f32 x1;
-  f32 z1;
-  LotUse holds;
-  num storeys;
+  f32          x0;
+  f32          z0;
+  f32          x1;
+  f32          z1;
+  LotUse       holds;
+  num          storeys;
   CityMaterial wall;
-  num facing;
+  num          facing;
 }
 ```
 
@@ -90,10 +90,10 @@ toward -z, 1 toward +x, 2 toward +z, 3 toward -x.
 
 ```fun
 pub compound LotEdit {
-  f32 x;
-  f32 z;
-  LotUse holds;
-  num storeys;
+  f32          x;
+  f32          z;
+  LotUse       holds;
+  num          storeys;
   CityMaterial wall;
 }
 ```
@@ -116,11 +116,11 @@ A still box of the city, for physics: from corner `lo` to corner `hi`.
 
 ```fun
 pub compound CityPlan {
-  u32 seed;
-  f32 half_size;
+  u32         seed;
+  f32         half_size;
   Vec<Street> across;
   Vec<Street> along;
-  Vec<Lot> lots;
+  Vec<Lot>    lots;
 }
 ```
 

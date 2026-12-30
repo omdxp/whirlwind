@@ -12,19 +12,19 @@ moving boxes, so a car the player drives bumps into them.
 
 ```fun
 pub compound CityLife {
-  SceneRenderer* r;
-  Traffic traffic;
-  Crowd crowd;
-  MeshId body;
-  MeshId wheels;
-  MeshId person;
-  MeshId head;
-  Vec<Obstacle> obstacles;
+  SceneRenderer*  r;
+  Traffic         traffic;
+  Crowd           crowd;
+  MeshId          body;
+  MeshId          wheels;
+  MeshId          person;
+  MeshId          head;
+  Vec<Obstacle>   obstacles;
   // The world the nearest cars stand in, nil until they do, and the boxes
   // they stand in as round where.
-  PhysicsEngine* world;
+  PhysicsEngine*  world;
   TrafficStandIns standing;
-  Vec<Vec3> near;
+  Vec<Vec3>       near;
 }
 ```
 

@@ -36,7 +36,7 @@ pub shape NetComponent {
 
 ```fun
 pub compound ComponentSync {
-  num kind;
+  num                  kind;
   // Writes entity `e`'s component; false when it has none.
   closure(Entity, ByteWriter*) flag write;
   // Reads a component for `e` from the reader, adding or replacing it.
@@ -62,14 +62,14 @@ both sides agree on.
 
 ```fun
 pub compound NetSyncServer {
-  Vec<ComponentSync> kinds;
+  Vec<ComponentSync>          kinds;
   // Ids published last tick, sorted, to tell which are gone.
-  Vec<num> sent;
-  ByteWriter blob;
-  ByteWriter part;
+  Vec<num>                    sent;
+  ByteWriter                  blob;
+  ByteWriter                  part;
   // Where an entity is, for interest management; none places nothing.
   closure(Entity, Vec3*) flag place;
-  flag has_place;
+  flag                        has_place;
 }
 ```
 
@@ -117,8 +117,8 @@ pub fun net_sync_server() NetSyncServer
 pub compound NetSyncClient {
   Vec<ComponentSync> kinds;
   // By server id, sorted.
-  Vec<Mirror> mirrors;
-  num applied;
+  Vec<Mirror>        mirrors;
+  num                applied;
 }
 ```
 

@@ -11,8 +11,8 @@ kept in two, as music does.
 ```fun
 pub compound Wav {
   Vec<i16> samples;
-  num channels;
-  num rate;
+  num      channels;
+  num      rate;
 }
 ```
 

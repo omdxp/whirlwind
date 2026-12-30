@@ -28,7 +28,7 @@ pub compound MeshData {
   // Shapes it can blend toward, such as a face's expressions: for each
   // of `targets` shapes, for each vertex, how far its position and its
   // normal move at the shape's full weight, six floats.
-  num targets;
+  num      targets;
   Vec<f32> morphs;
 }
 ```
@@ -193,12 +193,12 @@ metres from its source, for water flowing down it to scroll by.
 pub fun hair_mesh(
   Vec3* roots,
   Vec3* normals,
-  num count,
-  Vec3 comb,
-  f32 length,
-  f32 width,
-  num segments,
-  u32 seed
+  num   count,
+  Vec3  comb,
+  f32   length,
+  f32   width,
+  num   segments,
+  u32   seed
 ) MeshData
 ```
 

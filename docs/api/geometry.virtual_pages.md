@@ -21,10 +21,10 @@ read from the file when it's wanted.
 
 ```fun
 pub compound PageInfo {
-  num corner_count;
-  num vertex_count;
+  num      corner_count;
+  num      vertex_count;
   Vec<num> parents;
-  num offset;
+  num      offset;
 }
 ```
 
@@ -57,21 +57,21 @@ three numbers into those, a byte each.
 pub compound VirtualPages {
   // Every cluster, with `page` and `child_page` set; and where each
   // one's corners start in its page.
-  Vec<Cluster> clusters;
-  Vec<num> page_corners;
+  Vec<Cluster>  clusters;
+  Vec<num>      page_corners;
   Vec<PageInfo> pages;
-  num levels;
+  num           levels;
   // A sphere holding all of it.
-  Vec3 center;
-  f32 radius;
+  Vec3          center;
+  f32           radius;
   // Every page's data, each at its offset: here, or in `file` from
   // `data_start` on when opened from one, and where it starts in the file
   // at `path`.
-  Vec<u8> data;
-  File file;
-  num data_start;
-  str path;
-  num offset;
+  Vec<u8>       data;
+  File          file;
+  num           data_start;
+  str           path;
+  num           offset;
 }
 ```
 

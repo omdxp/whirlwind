@@ -12,10 +12,10 @@ keeps thousands of sprites cheap.
 ```fun
 pub compound Atlas {
   Tex2D texture;
-  num cols;
-  num rows;
-  f32 cell_w;
-  f32 cell_h;
+  num   cols;
+  num   rows;
+  f32   cell_w;
+  f32   cell_h;
 }
 ```
 
@@ -59,9 +59,9 @@ An atlas over `texture` with `cols` by `rows` cells.
 
 ```fun
 pub compound Anim {
-  num first;
-  num count;
-  f32 fps;
+  num  first;
+  num  count;
+  f32  fps;
   flag looping;
 }
 ```

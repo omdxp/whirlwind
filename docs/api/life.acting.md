@@ -73,28 +73,28 @@ there, turned from its own rest.
 
 ```fun
 pub compound Actor {
-  Takes* takes;
-  Doing doing;
-  num take;
-  f32 at;
+  Takes*       takes;
+  Doing        doing;
+  num          take;
+  f32          at;
   // How far what's played now has faded in over how the body was when it
   // started, and that.
-  f32 faded;
+  f32          faded;
   Quat[JOINTS] before;
   // How the body was as last posed, and whether it has been: until then
   // there's nothing to fade in from.
   Quat[JOINTS] now;
-  flag posed;
+  flag         posed;
   // Where the hips last sat, once they have.
-  flag sat;
-  Vec3 sat_at;
-  Vec3 sat_from;
+  flag         sat;
+  Vec3         sat_at;
+  Vec3         sat_from;
   // Where each joint is in the body's skeleton, and its rest.
-  num[JOINTS] joints;
+  num[JOINTS]  joints;
   Quat[JOINTS] rests;
   // How much of it all shows: less than all over someone walking.
-  f32 share;
-  Rand rng;
+  f32          share;
+  Rand         rng;
 }
 ```
 
@@ -145,13 +145,13 @@ pub fun actor_new(Takes* takes, Model* body, num seed) Actor
 ```fun
 pub compound Company {
   Vec<num> who;
-  flag trading;
-  num speaker;
-  num beat;
-  f32 left;
-  num looks_at;
-  f32 look_left;
-  Rand rng;
+  flag     trading;
+  num      speaker;
+  num      beat;
+  f32      left;
+  num      looks_at;
+  f32      look_left;
+  Rand     rng;
 }
 ```
 

@@ -31,16 +31,16 @@ pub fun job_counter() JobCounter
 pub compound JobSystem {
   // Queues, one per worker thread and one for the threads outside them
   // (index 0) that submit and wait.
-  num queue_count;
-  WorkerQueue* queues;
+  num                   queue_count;
+  WorkerQueue*          queues;
   Vec<RuntimeAsyncTask> threads;
   // Where outside submissions go next, round robin.
-  Atomic<num> next;
+  Atomic<num>           next;
   // Jobs queued and not yet taken, and the sleep of workers with none.
-  Atomic<num> queued;
-  Mutex sleep_lock;
-  CondVar wake;
-  Atomic<num> stopping;
+  Atomic<num>           queued;
+  Mutex                 sleep_lock;
+  CondVar               wake;
+  Atomic<num>           stopping;
 }
 ```
 

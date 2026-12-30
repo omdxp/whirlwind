@@ -13,20 +13,20 @@ little.
 
 ```fun
 pub compound Pedestrian {
-  num i;
-  num j;
-  num side;
-  f32 along;
-  num way;
-  f32 inset;
+  num  i;
+  num  j;
+  num  side;
+  f32  along;
+  num  way;
+  f32  inset;
   flag crossing;
-  f32 across;
+  f32  across;
   flag waiting;
-  f32 pace;
-  f32 speed;
+  f32  pace;
+  f32  speed;
   Vec3 shirt;
-  f32 height;
-  f32 owed;
+  f32  height;
+  f32  owed;
   flag away;
   flag gone;
 }
@@ -49,8 +49,8 @@ once nothing's said of them lately.
 ```fun
 pub compound Crowd {
   Vec<Pedestrian> people;
-  Rand rng;
-  num steps;
+  Rand            rng;
+  num             steps;
 }
 ```
 

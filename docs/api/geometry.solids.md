@@ -16,11 +16,11 @@ pub compound Solids {
   // The grid: its first corner, its cells' size and how many each way, and
   // for each where its things start in `held`. A triangle is held by its
   // number, a pillar by its own after all the triangles.
-  f32 x0;
-  f32 z0;
-  f32 cell;
-  num nx;
-  num nz;
+  f32      x0;
+  f32      z0;
+  f32      cell;
+  num      nx;
+  num      nz;
   Vec<u32> starts;
   Vec<u32> held;
 }

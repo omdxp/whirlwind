@@ -14,16 +14,16 @@ same ones each time it loads.
 pub compound TerrainLook {
   // Quads a side of a loaded cell's tile, and of the coarse tile every
   // cell shows until then.
-  num fine_quads;
-  num coarse_quads;
+  num       fine_quads;
+  num       coarse_quads;
   // How deep the walls round each tile hang, hiding the gaps where a
   // fine tile meets a coarse one.
-  f32 skirt;
-  Vec3 grass;
+  f32       skirt;
+  Vec3      grass;
   // Copies of `rock` scattered over each loaded cell; none without one.
-  flag has_rock;
+  flag      has_rock;
   VirtualId rock;
-  num rocks_per_cell;
+  num       rocks_per_cell;
 }
 ```
 
@@ -42,18 +42,18 @@ Ground drawn at 64 and 16 quads a cell, green, with no rocks.
 ```fun
 pub compound TerrainView {
   SceneRenderer* r;
-  Terrain* terrain;
-  JobSystem* workers;
-  TerrainLook look;
-  CellStreamer streamer;
-  MeshId* coarse;
+  Terrain*       terrain;
+  JobSystem*     workers;
+  TerrainLook    look;
+  CellStreamer   streamer;
+  MeshId*        coarse;
   // Where each cell's middle is, to draw its tile there.
-  Mat4* placed;
-  ViewCell* cells;
-  TilesDone* arrived;
+  Mat4*          placed;
+  ViewCell*      cells;
+  TilesDone*     arrived;
   // Cells loaded and freed so far.
-  num loads;
-  num unloads;
+  num            loads;
+  num            unloads;
 }
 ```
 
@@ -96,11 +96,11 @@ Waits for tiles still building, then frees everything, the view too.
 ```fun
 pub fun terrain_view(
   SceneRenderer* r,
-  Terrain* terrain,
-  CellGrid grid,
-  f32 radius,
-  JobSystem* workers,
-  TerrainLook look
+  Terrain*       terrain,
+  CellGrid       grid,
+  f32            radius,
+  JobSystem*     workers,
+  TerrainLook    look
 ) Result<TerrainView*, str>
 ```
 

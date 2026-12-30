@@ -65,3 +65,11 @@ pub center() Vec3
 ```fun
 pub radius() f32
 ```
+
+## sphere_box
+
+```fun
+pub fun sphere_box() SphereBox
+```
+
+A box with nothing held yet.

@@ -45,7 +45,7 @@ their penumbrae widen with distance from what casts them.
 ## MAX_LIGHTS
 
 ```fun
-pub const num MAX_LIGHTS = 1024;
+pub const num MAX_LIGHTS        = 1024;
 ```
 
 Point lights a frame can have.
@@ -53,13 +53,13 @@ Point lights a frame can have.
 ## PROBE_FACE
 
 ```fun
-pub const num PROBE_FACE = 16;
+pub const num PROBE_FACE        = 16;
 ```
 
 ## MAX_REFLECTIONS
 
 ```fun
-pub const num MAX_REFLECTIONS = 4;
+pub const num MAX_REFLECTIONS   = 4;
 ```
 
 Reflection probes at most, and the size of each face they capture, in
@@ -68,7 +68,7 @@ texels; `surface.glsl` reads them as these.
 ## REFLECTION_FACE
 
 ```fun
-pub const num REFLECTION_FACE = 128;
+pub const num REFLECTION_FACE   = 128;
 ```
 
 ## SHADOW_SIZE
@@ -84,27 +84,27 @@ side.
 
 ```fun
 pub compound GpuMesh {
-  GpuBuffer vertices;
-  GpuBuffer indices;
-  u32 index_count;
+  GpuBuffer      vertices;
+  GpuBuffer      indices;
+  u32            index_count;
   // A sphere holding every vertex, as center and radius, for culling.
-  f32[4] bounds;
+  f32[4]         bounds;
   // Where its vertices start in `vertices`, in bytes.
-  u64 vertex_offset;
-  u32 vertex_count;
+  u64            vertex_offset;
+  u32            vertex_count;
   // For a skinned mesh, where its rest vertices start in the skinning's
   // shared buffers, -1 for a rigid one; and for a shaped one, where its
   // shape offsets start there and how many shapes it has, -1 and 0 for
   // none.
-  num skin_first;
-  num shape_first;
-  num shapes;
+  num            skin_first;
+  num            shape_first;
+  num            shapes;
   // Where each copy of it drawn last frame was, for motion vectors;
   // shared with the bent copies of a skinned mesh made from it.
   MotionHistory* motion;
   // Its bottom level in the scene's acceleration structures, -1 where
   // rays aren't traced.
-  num blas;
+  num            blas;
 }
 ```
 
@@ -114,27 +114,27 @@ A mesh's vertices and indices in GPU memory.
 
 ```fun
 pub compound GpuMaterial {
-  u64 set;
-  num traced;
+  u64                    set;
+  num                    traced;
   u64[MATERIAL_TEXTURES] views;
-  num layer;
-  f32[4] base;
-  f32[4] emissive;
-  f32[4] params;
-  f32[4] look;
+  num                    layer;
+  f32[4]                 base;
+  f32[4]                 emissive;
+  f32[4]                 params;
+  f32[4]                 look;
   // The base colour texture's mean linear colour, and in w the
   // metal-roughness texture's mean metalness, for rays that shade what they
   // meet without reading its textures; 1 for none.
-  f32[4] mean;
+  f32[4]                 mean;
   // The emission texture's mean linear colour, for the same rays; 1 for
   // none.
-  f32[4] glow_mean;
+  f32[4]                 glow_mean;
   // Where alpha below this leaves no surface, or 0; and whether both sides
   // are drawn.
-  f32 cutoff;
-  flag double_sided;
+  f32                    cutoff;
+  flag                   double_sided;
   // How many times finer virtual geometry keeps it.
-  f32 detail;
+  f32                    detail;
 }
 ```
 
@@ -147,18 +147,18 @@ textures (-1 for none); and its factors.
 
 ```fun
 pub compound GpuModel {
-  Vec<GpuMesh> meshes;
+  Vec<GpuMesh>        meshes;
   // Each mesh's next lighter version, as its model lists them.
-  Vec<Lighter> lighter;
-  Vec<GpuImage> images;
+  Vec<Lighter>        lighter;
+  Vec<GpuImage>       images;
   // Where each of `images` is among those shared.
-  Vec<num> shared;
-  Vec<GpuMaterial> materials;
-  Vec<ModelPart> parts;
+  Vec<num>            shared;
+  Vec<GpuMaterial>    materials;
+  Vec<ModelPart>      parts;
   Vec<GpuVirtualPart> virtuals;
   // A sphere round all its plain parts.
-  Vec3 middle;
-  f32 radius;
+  Vec3                middle;
+  f32                 radius;
 }
 ```
 
@@ -170,240 +170,240 @@ parts.
 
 ```fun
 pub compound Render3D {
-  VkContext* ctx;
+  VkContext*              ctx;
   // The acceleration structures shadows are traced through, nil where the
   // GPU takes the shadow maps.
-  SceneAccel* accel;
-  GpuPipeline pipe;
+  SceneAccel*             accel;
+  GpuPipeline             pipe;
   // Drawing where copies that moved were last frame, and the frame's
   // number for their histories.
-  GpuPipeline motion_pipe;
-  num motion_frame;
+  GpuPipeline             motion_pipe;
+  num                     motion_frame;
   // `pipe` drawing both sides, for light probes to tell when they're
   // inside something.
-  GpuPipeline probe_pipe;
+  GpuPipeline             probe_pipe;
   // `pipe` for copies whose material alpha cuts: both sides, and nothing
   // where alpha falls below the cutoff. Light probes draw them through it
   // too.
-  GpuPipeline masked_pipe;
+  GpuPipeline             masked_pipe;
   // The camera's view draws every copy's depth first, through these, and
   // then shades only what's nearest at each pixel, through the two after:
   // a tree's leaves lie many deep, each shaded with rays of its own.
-  GpuPipeline depth_pipe;
-  GpuPipeline depth_masked_pipe;
-  GpuPipeline seen_pipe;
-  GpuPipeline seen_masked_pipe;
-  u64 frame_layout;
-  u64 frame_pool;
+  GpuPipeline             depth_pipe;
+  GpuPipeline             depth_masked_pipe;
+  GpuPipeline             seen_pipe;
+  GpuPipeline             seen_masked_pipe;
+  u64                     frame_layout;
+  u64                     frame_pool;
   // One uniform buffer and descriptor set per frame slot.
-  GpuBuffer[2] frames;
-  u64[2] frame_sets;
+  GpuBuffer[2]            frames;
+  u64[2]                  frame_sets;
   // Each frame slot's instance buffer, and how many instances this frame
   // has written to it.
-  GpuBuffer[2] instance_buffers;
-  num instance_count;
+  GpuBuffer[2]            instance_buffers;
+  num                     instance_count;
   // Each frame slot's point lights, and the cluster lists shared by all.
-  GpuBuffer[2] light_buffers;
-  Vec<PointLightData> lights;
-  GpuBuffer cluster_counts;
-  GpuBuffer cluster_lists;
-  GpuPipeline cluster_pipe;
+  GpuBuffer[2]            light_buffers;
+  Vec<PointLightData>     lights;
+  GpuBuffer               cluster_counts;
+  GpuBuffer               cluster_lists;
+  GpuPipeline             cluster_pipe;
   // Fog drawn through a volume, or nil where it couldn't be set up and
   // the fog is drawn over each surface instead.
-  FogVolume* fog_volume;
+  FogVolume*              fog_volume;
   // The sky Earth's atmosphere gives, drawn when `physical_sky` is on.
-  Sky* sky;
-  flag physical_sky;
+  Sky*                    sky;
+  flag                    physical_sky;
   // How much of its stars are out.
-  f32 stars_shown;
+  f32                     stars_shown;
   // The colour of the land under the sky beyond what's drawn, linear.
-  Vec3 land;
+  Vec3                    land;
   // How much of that sky clouds cover, 0 for none, and how far they've
   // drifted, in metres; the clouds as the camera sees them, half the
   // frame's width and height, the pass marching them, and the buffer each
   // frame slot's sets point at.
-  f32 cloud_cover;
-  Vec3 cloud_drift;
+  f32                     cloud_cover;
+  Vec3                    cloud_drift;
   // A physical camera, when its f-number isn't 0: its shutter, seconds,
   // its film speed, and the distance it focuses at, metres.
-  f32 f_number;
-  f32 shutter;
-  f32 iso;
-  f32 focus;
+  f32                     f_number;
+  f32                     shutter;
+  f32                     iso;
+  f32                     focus;
   // How what's shown is graded.
-  Grade look_graded;
+  Grade                   look_graded;
   // How strongly the sun flares in the lens.
-  f32 flares;
+  f32                     flares;
   // How much water is on the lens, 0 to 1, and the seconds it's run.
-  f32 lens_water;
-  f32 lens_water_for;
+  f32                     lens_water;
+  f32                     lens_water_for;
   // How much of the signal the picture's sent by is lost, and the seconds.
-  f32 signal_lost;
-  f32 signal_for;
+  f32                     signal_lost;
+  f32                     signal_for;
   // The sea, set up the first time it's drawn, whether it's drawn this
   // frame, and how: its height, the wind's x and z, and the time.
-  Ocean* ocean;
+  Ocean*                  ocean;
   // The first of the sea's slots in the textures path tracing reads.
-  num sea_textures;
-  flag ocean_drawn;
+  num                     sea_textures;
+  flag                    ocean_drawn;
   // Running water, once there's a bed for it; whether it's drawn this
   // frame, and the ribbon it goes on as past where it's simulated.
-  River* river;
-  flag river_drawn;
-  GpuMesh* river_beyond;
-  f32[4] sea;
-  GpuBuffer cloud_view;
-  u32 cloud_view_w;
-  u32 cloud_view_h;
-  GpuPipeline clouds_pipe;
-  u64[2] cloud_view_bound;
+  River*                  river;
+  flag                    river_drawn;
+  GpuMesh*                river_beyond;
+  f32[4]                  sea;
+  GpuBuffer               cloud_view;
+  u32                     cloud_view_w;
+  u32                     cloud_view_h;
+  GpuPipeline             clouds_pipe;
+  u64[2]                  cloud_view_bound;
   // The world path traced rather than drawn, as a reference, where rays
   // are traced; what it was last frame, byte for byte, to start gathering
   // again when anything changes; and its length.
-  Reference* reference;
-  flag path_traced;
-  u8* last_scene;
-  num last_scene_len;
+  Reference*              reference;
+  flag                    path_traced;
+  u8*                     last_scene;
+  num                     last_scene_len;
   // Light probes: what each holds, the uniform buffer and set each face
   // captured this frame draws with (frame slot by face), the grid saying
   // where they are, the ones picked to capture this frame, and the
   // pipeline folding captures into what they hold.
-  flag gi;
-  GpuBuffer probe_buffer;
+  flag                    gi;
+  GpuBuffer               probe_buffer;
   // What shading reads of the probes: their harmonics in four volume
   // textures, one texel a probe, sampled wrapping round.
   GpuImage[PROBE_VOLUMES] probe_volumes;
-  u64 probe_sampler;
-  GpuBuffer[60] probe_frames;
-  u64[60] probe_sets;
-  ProbeGrid probe_grid;
-  Vec<num> picked;
-  GpuPipeline gi_pipe;
-  u64 gi_layout;
-  u64 gi_pool;
-  u64[2] gi_sets;
+  u64                     probe_sampler;
+  GpuBuffer[60]           probe_frames;
+  u64[60]                 probe_sets;
+  ProbeGrid               probe_grid;
+  Vec<num>                picked;
+  GpuPipeline             gi_pipe;
+  u64                     gi_layout;
+  u64                     gi_pool;
+  u64[2]                  gi_sets;
   // Where rays are traced, probes gathered by them instead: the gathering
   // pass's own set and the folding pass's, each frame slot's, the probes
   // picked, and what each gathered.
-  GpuPipeline trace_probe_pipe;
-  GpuPipeline store_probe_pipe;
-  u64 trace_probe_layout;
-  u64 store_probe_layout;
-  u64 trace_probe_pool;
-  u64[2] trace_probe_sets;
-  u64[2] store_probe_sets;
-  GpuBuffer[2] picked_buffers;
-  GpuBuffer gathered;
+  GpuPipeline             trace_probe_pipe;
+  GpuPipeline             store_probe_pipe;
+  u64                     trace_probe_layout;
+  u64                     store_probe_layout;
+  u64                     trace_probe_pool;
+  u64[2]                  trace_probe_sets;
+  u64[2]                  store_probe_sets;
+  GpuBuffer[2]            picked_buffers;
+  GpuBuffer               gathered;
   // Instances and draw calls the camera's pass drew last frame.
-  num drawn;
-  num calls;
-  Mat4 view_proj;
+  num                     drawn;
+  num                     calls;
+  Mat4                    view_proj;
   // Temporal anti-aliasing: on, the frames drawn so far with it, the
   // camera of the frame before (without its nudge) and whether there is
   // one, and this frame's clip space to the last's.
-  flag taa;
+  flag                    taa;
   // The share of the window's width and height the world is drawn at,
   // anti-aliasing filling in the rest over frames.
-  f32 render_scale;
-  num taa_frame;
-  Mat4 prev_view_proj;
+  f32                     render_scale;
+  num                     taa_frame;
+  Mat4                    prev_view_proj;
   // What the camera sees, from `view_proj`.
-  Frustum view;
-  flag has_prev;
-  Mat4 reproject;
-  Vector2 jitter;
-  u64 material_layout;
-  u64 material_pool;
-  u64 sampler;
+  Frustum                 view;
+  flag                    has_prev;
+  Mat4                    reproject;
+  Vector2                 jitter;
+  u64                     material_layout;
+  u64                     material_pool;
+  u64                     sampler;
   // What a material without a texture samples: white for colors and
   // factors, and a normal pointing straight out.
-  GpuImage white;
-  GpuImage flat;
+  GpuImage                white;
+  GpuImage                flat;
   // Every material's four textures as path tracing reads them, the plain
   // ones first; the first slots of groups freed with their models, to use
   // again; and how many times they changed, for each frame slot's set to
   // catch up with.
-  Vec<u64> traced_views;
-  Vec<u32> traced_layouts;
-  Vec<num> traced_free;
-  num traced_version;
+  Vec<u64>                traced_views;
+  Vec<u32>                traced_layouts;
+  Vec<num>                traced_free;
+  num                     traced_version;
   // The version of the traced textures each frame slot's set points at.
-  num[2] frame_texture_versions;
+  num[2]                  frame_texture_versions;
   // Last frame as anti-aliasing kept it, or 0 for none this frame, and
   // the view each frame slot's sets point at.
-  u64 last_frame;
-  u64[2] last_frame_written;
+  u64                     last_frame;
+  u64[2]                  last_frame_written;
   // The reflection probes' boxes, which is captured next, their faces'
   // image, or 0 for none this frame, and the view each frame slot's sets
   // point at.
-  Vec<ReflectionBox> reflections;
-  num reflection_next;
-  u64 reflection_view;
-  u64[2] reflection_written;
-  u64 plain_set;
+  Vec<ReflectionBox>      reflections;
+  num                     reflection_next;
+  u64                     reflection_view;
+  u64[2]                  reflection_written;
+  u64                     plain_set;
   // Draws depth alone, from the light, into the shadow map; and the same
   // for copies whose material alpha cuts, cut as they're drawn.
-  GpuPipeline shadow_pipe;
-  GpuPipeline shadow_masked_pipe;
+  GpuPipeline             shadow_pipe;
+  GpuPipeline             shadow_masked_pipe;
   // Draws the sky behind everything else.
-  GpuPipeline sky_pipe;
+  GpuPipeline             sky_pipe;
   // What comes down from the sky, mixed over the frame, and whether that's
   // left for after this frame's anti-aliasing.
-  GpuPipeline fall_pipe;
-  flag falls_last;
+  GpuPipeline             fall_pipe;
+  flag                    falls_last;
   // Whether it's said a skinned part was left out for want of room.
-  flag told_unbent;
+  flag                    told_unbent;
   // Whether it's said a virtual mesh's material found no texture layer.
-  flag told_unlayered;
+  flag                    told_unlayered;
   // The clouds over what's drawn, from above their base.
-  GpuPipeline clouds_over_pipe;
+  GpuPipeline             clouds_over_pipe;
   // Decodes models' images, once one with any is uploaded.
-  JobSystem* decoders;
+  JobSystem*              decoders;
   // The images models hold, whichever of them read each.
-  Vec<SharedImage> shared;
-  u64 shadow_sampler;
+  Vec<SharedImage>        shared;
+  u64                     shadow_sampler;
   // The shadow maps each frame slot's descriptor set samples: the one
   // drawn every frame, and the one kept.
-  u64[2] shadow_views;
-  u64[2] kept_views;
+  u64[2]                  shadow_views;
+  u64[2]                  kept_views;
   // Where the cascades stay put, and what the kept map holds: each
   // cascade's view as drawn, the virtual meshes' draws it was drawn
   // with, the kept map it was drawn into, and which cascades this frame
   // draws again.
-  CascadeAnchors anchors;
-  Mat4[3] kept_cascades;
-  num kept_draws;
-  u64 kept_image;
-  num redraw;
-  Cascades cascades;
+  CascadeAnchors          anchors;
+  Mat4[3]                 kept_cascades;
+  num                     kept_draws;
+  u64                     kept_image;
+  num                     redraw;
+  Cascades                cascades;
   // The way the sun's light travels, and its colour: above the air with
   // the atmosphere on, as it reaches the ground otherwise.
-  Vec3 sun;
-  Vec3 sun_color;
+  Vec3                    sun;
+  Vec3                    sun_color;
   // How far shadows reach, or 0 for the whole view.
-  f32 shadow_reach;
-  FrameBlock block;
-  Vec<MeshDraw> draws;
+  f32                     shadow_reach;
+  FrameBlock              block;
+  Vec<MeshDraw>           draws;
   // What `MeshId` and `ModelId` handles index: each mesh and model where it
   // stays put while frames queue draws of it, nil once unloaded.
-  Vec<GpuMesh*> meshes;
-  Vec<GpuModel*> models;
-  GpuSkinning* skinning;
+  Vec<GpuMesh*>           meshes;
+  Vec<GpuModel*>          models;
+  GpuSkinning*            skinning;
   // This frame's bent copies of skinned meshes, drawn like any other.
   GpuMesh[MAX_BENT_DRAWS] bent_meshes;
-  num bent_count;
+  num                     bent_count;
   // Virtual meshes, in the pool they share, the copies queued of them
   // this frame, and what `VirtualId` handles index, nil once unloaded.
-  GpuVirtualGeometry* virtual_geometry;
-  Vec<VirtualDraw> virtual_draws;
+  GpuVirtualGeometry*     virtual_geometry;
+  Vec<VirtualDraw>        virtual_draws;
   // Frames whose draws have been queued so far.
-  num queued_frames;
-  Vec<GpuVirtualMesh*> virtual_meshes;
+  num                     queued_frames;
+  Vec<GpuVirtualMesh*>    virtual_meshes;
   // Virtual meshes' textures, and the material set reading them.
-  VirtualTextures* virtual_textures;
-  u64 virtual_set;
+  VirtualTextures*        virtual_textures;
+  u64                     virtual_set;
   // One over the tangent of half the vertical field of view.
-  f32 focal;
+  f32                     focal;
 }
 ```
 
@@ -1203,6 +1203,12 @@ pub hull(Mat4 world, f32 length, f32* widths)
 pub draw_ocean(f32 level, Vec3 wind, f32 seconds)
 ```
 
+### Render3D.whirlpool
+
+```fun
+pub whirlpool(Vec3 at, f32 radius, f32 strength, f32 turned)
+```
+
 ### Render3D.clouds
 
 ```fun
@@ -1316,11 +1322,11 @@ pub draw_material(MeshId mesh, ModelId model, num material, Mat4 world)
 ```fun
 pub draw_skinned(
   ModelId model,
-  Mat4 world,
-  Mat4* joints,
-  num count,
-  f32* shapes,
-  num shape_count
+  Mat4    world,
+  Mat4*   joints,
+  num     count,
+  f32*    shapes,
+  num     shape_count
 )
 ```
 

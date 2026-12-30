@@ -11,11 +11,11 @@ itself, and it bumps off what's solid.
 
 ```fun
 pub compound DroneInput {
-  f32 forward;
-  f32 right;
-  f32 up;
-  f32 turn;
-  f32 tilt;
+  f32  forward;
+  f32  right;
+  f32  up;
+  f32  turn;
+  f32  tilt;
   flag fast;
 }
 ```
@@ -32,25 +32,25 @@ pub compound Drone {
   Vec3 velocity;
   // Which way its camera's turned to look and which way it does yet: yaw
   // 0 faces -z, growing toward +x, and pitch 0 is level.
-  f32 yaw;
-  f32 pitch;
-  f32 looks_yaw;
-  f32 looks_pitch;
+  f32  yaw;
+  f32  pitch;
+  f32  looks_yaw;
+  f32  looks_pitch;
   // How far the picture leans.
-  f32 roll;
+  f32  roll;
   // Its speed along the ground, and with `fast` asked for.
-  f32 speed;
-  f32 fast_speed;
+  f32  speed;
+  f32  fast_speed;
   // How quickly it takes up the speed it's asked for, a second.
-  f32 grip;
+  f32  grip;
   // How big it is, from its middle.
-  f32 radius;
+  f32  radius;
   // How hard its rotors work, 1 hanging still.
-  f32 power;
+  f32  power;
   // How hard it last hit something, 0 to 1, dying away.
-  f32 hit;
+  f32  hit;
   // The seconds it's flown.
-  f32 flown;
+  f32  flown;
 }
 ```
 

@@ -12,13 +12,13 @@ and so does a city's ground, every pavement, building and tree trunk.
 ```fun
 pub compound Block {
   BodyId body;
-  Vec3 half;
-  Vec3 color;
-  f32 metallic;
-  f32 roughness;
-  flag moves;
-  flag shown;
-  flag gone;
+  Vec3   half;
+  Vec3   color;
+  f32    metallic;
+  f32    roughness;
+  flag   moves;
+  flag   shown;
+  flag   gone;
 }
 ```
 
@@ -76,9 +76,9 @@ Takes every box of `level` out of the world, leaving it empty.
 ```fun
 pub compound Poses {
   BodyId* ids;
-  Vec3* positions;
-  Quat* rotations;
-  num count;
+  Vec3*   positions;
+  Quat*   rotations;
+  num     count;
 }
 ```
 

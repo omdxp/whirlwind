@@ -31,18 +31,18 @@ reach.
 
 ```fun
 pub compound Rollback {
-  num players;
-  num local;
+  num                       players;
+  num                       local;
   closure(ByteWriter*) void save;
   closure(ByteReader*) void load;
-  closure(num*) void step;
+  closure(num*) void        step;
   // The next frame to run.
-  num frame;
+  num                       frame;
   // The earliest frame whose guessed input turned out wrong, or -1.
-  num redo_from;
-  Vec<FrameRecord> ring;
+  num                       redo_from;
+  Vec<FrameRecord>          ring;
   // Frames run again by corrections, all told.
-  num replayed;
+  num                       replayed;
 }
 ```
 
@@ -75,11 +75,11 @@ pub free()
 
 ```fun
 pub fun rollback_new(
-  num players,
-  num local,
+  num                       players,
+  num                       local,
   closure(ByteWriter*) void save,
   closure(ByteReader*) void load,
-  closure(num*) void step
+  closure(num*) void        step
 ) Rollback
 ```
 

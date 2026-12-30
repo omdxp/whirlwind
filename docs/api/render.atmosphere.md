@@ -13,7 +13,7 @@ the sun's own light needs, and where the sun is at a time of day.
 ## GROUND_KM
 
 ```fun
-pub const f32 GROUND_KM = 6360;
+pub const f32 GROUND_KM       = 6360;
 ```
 
 The ground's radius and the top of the air, in kilometres.
@@ -21,7 +21,7 @@ The ground's radius and the top of the air, in kilometres.
 ## TOP_KM
 
 ```fun
-pub const f32 TOP_KM = 6460;
+pub const f32 TOP_KM          = 6460;
 ```
 
 ## extinction_at

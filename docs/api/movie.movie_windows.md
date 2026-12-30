@@ -11,26 +11,26 @@ through the tables of functions COM gives them.
 
 ```fun
 pub compound WindowsMovie {
-  MovieSpec spec;
+  MovieSpec           spec;
   // The picture as encoded: both sides even, as video's half-size colour
   // needs.
-  num width;
-  num height;
-  Library platform;
-  Library files;
-  fun() i32 shutdown;
-  fun(raw**) i32 new_type;
-  fun(raw**) i32 new_sample;
+  num                 width;
+  num                 height;
+  Library             platform;
+  Library             files;
+  fun() i32           shutdown;
+  fun(raw**) i32      new_type;
+  fun(raw**) i32      new_sample;
   fun(u32, raw**) i32 new_buffer;
-  raw* writer;
-  u32 pictures;
-  u32 sounds;
+  raw*                writer;
+  u32                 pictures;
+  u32                 sounds;
   // How many pictures and samples of sound have gone in.
-  num shown;
-  num heard;
-  JobSystem* workers;
+  num                 shown;
+  num                 heard;
+  JobSystem*          workers;
   // The first call that failed, 0 while none has.
-  i32 failed;
+  i32                 failed;
 }
 ```
 

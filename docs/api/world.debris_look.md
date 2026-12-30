@@ -14,9 +14,9 @@ pub compound DebrisLook {
   SceneRenderer* r;
   // The breakables, broken in this program's own world when played
   // alone, and a mesh for each of their pieces, in order.
-  Breakables breaks;
-  Vec<MeshId> meshes;
-  Vec<flag> uploaded;
+  Breakables     breaks;
+  Vec<MeshId>    meshes;
+  Vec<flag>      uploaded;
 }
 ```
 

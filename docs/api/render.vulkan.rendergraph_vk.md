@@ -12,12 +12,12 @@ outside any.
 
 ```fun
 pub compound VkGraphImage {
-  u64 buffer;
-  u64 image;
-  u64 memory;
-  u64 view;
-  u32 width;
-  u32 height;
+  u64        buffer;
+  u64        image;
+  u64        memory;
+  u64        view;
+  u32        width;
+  u32        height;
   GpuTexture texture;
 }
 ```
@@ -29,22 +29,22 @@ samples it through; or, for a buffer resource, the buffer it names.
 
 ```fun
 pub compound VkRenderGraph {
-  VkContext* ctx;
-  VkQuads* quads;
-  RenderGraph graph;
+  VkContext*          ctx;
+  VkQuads*            quads;
+  RenderGraph         graph;
   // One per graph image, by the same index; unused for the backbuffer.
-  Vec<VkGraphImage> targets;
+  Vec<VkGraphImage>   targets;
   // One per pass this frame, by the same index.
   Vec<closure() void> records;
   // When profiling: each frame slot's timestamps, two a pass, and the
   // names of the passes it timed; and the time each pass has taken, in
   // total, by name.
-  flag profiling;
-  u64[2] timers;
-  Vec<str>[2] timed;
-  Vec<PassTime> times;
+  flag                profiling;
+  u64[2]              timers;
+  Vec<str>[2]         timed;
+  Vec<PassTime>       times;
   // The time each pass took in the latest frame read back, in order.
-  Vec<PassTime> latest;
+  Vec<PassTime>       latest;
 }
 ```
 

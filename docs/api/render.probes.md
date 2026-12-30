@@ -15,14 +15,14 @@ the least recently captured. Nothing here touches the GPU.
 ```fun
 pub compound ProbeGrid {
   // Probes along x, y and z, and how far apart they are.
-  num nx;
-  num ny;
-  num nz;
-  f32 spacing;
+  num  nx;
+  num  ny;
+  num  nz;
+  f32  spacing;
   // The world grid position of the box's first corner.
-  num ox;
-  num oy;
-  num oz;
+  num  ox;
+  num  oy;
+  num  oz;
   flag placed;
   // Per stored probe: the world grid position it was captured at, and
   // the frame it was, or -1 when it holds nothing for where it stands.
@@ -30,7 +30,7 @@ pub compound ProbeGrid {
   num* held_y;
   num* held_z;
   num* captured;
-  num frame;
+  num  frame;
 }
 ```
 

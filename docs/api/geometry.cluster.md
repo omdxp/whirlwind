@@ -21,13 +21,13 @@ pub const num CLUSTER_TRIANGLES = 124;
 ## CLUSTER_VERTICES
 
 ```fun
-pub const num CLUSTER_VERTICES = 128;
+pub const num CLUSTER_VERTICES  = 128;
 ```
 
 ## NO_PARENT
 
 ```fun
-pub const f32 NO_PARENT = 1e30;
+pub const f32 NO_PARENT         = 1e30;
 ```
 
 The parent error of a cluster nothing coarser was made from.
@@ -37,37 +37,37 @@ The parent error of a cluster nothing coarser was made from.
 ```fun
 pub compound Cluster {
   // Its vertices, as mesh vertex numbers, in `ClusterSet.vertices`.
-  num first_vertex;
-  num vertex_count;
+  num  first_vertex;
+  num  vertex_count;
   // Its triangles, three numbers each counting into its own vertices, in
   // `ClusterSet.triangles`.
-  num first_triangle;
-  num triangle_count;
+  num  first_triangle;
+  num  triangle_count;
   Vec3 center;
-  f32 radius;
+  f32  radius;
   // The average way its triangles face, and the sine of the widest angle
   // any strays from it; above 1 when they spread too wide to cull by.
   Vec3 axis;
-  f32 spread;
+  f32  spread;
   // How far its surface may be from the full-detail mesh, measured over
   // the sphere given; 0 at full detail.
-  f32 error;
+  f32  error;
   Vec3 error_center;
-  f32 error_radius;
+  f32  error_radius;
   // The same for the coarser clusters made from it, `NO_PARENT` when
   // there are none.
-  f32 parent_error;
+  f32  parent_error;
   Vec3 parent_center;
-  f32 parent_radius;
+  f32  parent_radius;
   // How many times simplified: 0 at full detail.
-  num level;
+  num  level;
   // The most its surface may be from the full-detail mesh: `error` is the
   // largest any one level moved it, this what all of them may add up to.
-  f32 off;
+  f32  off;
   // The page it's loaded in, and the page of the clusters it was made
   // from, -1 when it's at full detail; see `virtual_mesh`.
-  num page;
-  num child_page;
+  num  page;
+  num  child_page;
 }
 ```
 
@@ -85,8 +85,8 @@ can be seen from there.
 ```fun
 pub compound ClusterSet {
   Vec<Cluster> clusters;
-  Vec<u32> vertices;
-  Vec<u8> triangles;
+  Vec<u32>     vertices;
+  Vec<u8>      triangles;
 }
 ```
 

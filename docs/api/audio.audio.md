@@ -44,47 +44,47 @@ A loaded sound, ready to play. A buffer of 0 plays as silence.
 
 ```fun
 pub compound Audio {
-  Library lib;
-  raw* device;
-  raw* context;
+  Library                      lib;
+  raw*                         device;
+  raw*                         context;
   // Sources sounds play through, reused once they finish; and which of
   // the looping ones are held.
-  u32[VOICES] voices;
-  flag[VOICES] held;
+  u32[VOICES]                  voices;
+  flag[VOICES]                 held;
   // The voices heard clear however muffled the rest are.
-  flag[VOICES] clear;
+  flag[VOICES]                 clear;
   // The filter that muffles, 0 where OpenAL has none, and how muffled
   // everything is now, from 0 to 1.
-  u32 filter;
+  u32                          filter;
   // The filter a voice muffled alone is given, set again for each.
-  u32 own_filter;
-  f32 muffled;
+  u32                          own_filter;
+  f32                          muffled;
   // False when no OpenAL or no audio device was found.
-  flag ready;
-  fun(str) raw* alcOpenDevice;
-  fun(raw*, raw*) raw* alcCreateContext;
-  fun(raw*) u8 alcMakeContextCurrent;
-  fun(raw*) void alcDestroyContext;
-  fun(raw*) u8 alcCloseDevice;
-  fun(i32, u32*) void alGenBuffers;
-  fun(i32, u32*) void alDeleteBuffers;
+  flag                         ready;
+  fun(str) raw*                alcOpenDevice;
+  fun(raw*, raw*) raw*         alcCreateContext;
+  fun(raw*) u8                 alcMakeContextCurrent;
+  fun(raw*) void               alcDestroyContext;
+  fun(raw*) u8                 alcCloseDevice;
+  fun(i32, u32*) void          alGenBuffers;
+  fun(i32, u32*) void          alDeleteBuffers;
   fun(u32, i32, raw*, i32, i32) void alBufferData;
-  fun(i32, u32*) void alGenSources;
-  fun(i32, u32*) void alDeleteSources;
-  fun(u32, i32, i32) void alSourcei;
-  fun(u32, i32, f32) void alSourcef;
-  fun(u32, i32, i32*) void alGetSourcei;
-  fun(u32) void alSourcePlay;
-  fun(u32) void alSourceStop;
+  fun(i32, u32*) void          alGenSources;
+  fun(i32, u32*) void          alDeleteSources;
+  fun(u32, i32, i32) void      alSourcei;
+  fun(u32, i32, f32) void      alSourcef;
+  fun(u32, i32, i32*) void     alGetSourcei;
+  fun(u32) void                alSourcePlay;
+  fun(u32) void                alSourceStop;
   fun(u32, i32, f32, f32, f32) void alSource3f;
   fun(i32, f32, f32, f32) void alListener3f;
-  fun(i32, f32*) void alListenerfv;
-  fun(i32) void alDistanceModel;
-  fun(f32) void alDopplerFactor;
-  fun(i32, u32*) void alGenFilters;
-  fun(i32, u32*) void alDeleteFilters;
-  fun(u32, i32, i32) void alFilteri;
-  fun(u32, i32, f32) void alFilterf;
+  fun(i32, f32*) void          alListenerfv;
+  fun(i32) void                alDistanceModel;
+  fun(f32) void                alDopplerFactor;
+  fun(i32, u32*) void          alGenFilters;
+  fun(i32, u32*) void          alDeleteFilters;
+  fun(u32, i32, i32) void      alFilteri;
+  fun(u32, i32, f32) void      alFilterf;
 }
 ```
 

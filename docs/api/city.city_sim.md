@@ -13,7 +13,7 @@ so everyone sees the same city.
 ## CAR_ID
 
 ```fun
-pub const num CAR_ID = 1000000;
+pub const num CAR_ID        = 1000000;
 ```
 
 Network ids: cars from `CAR_ID` by their place in the traffic, walkers
@@ -22,13 +22,13 @@ from `PERSON_ID` by theirs.
 ## PERSON_ID
 
 ```fun
-pub const num PERSON_ID = 2000000;
+pub const num PERSON_ID     = 2000000;
 ```
 
 ## CITY_SPAN
 
 ```fun
-pub const num CITY_SPAN = 1000000;
+pub const num CITY_SPAN     = 1000000;
 ```
 
 Ids each kind may take.
@@ -36,7 +36,7 @@ Ids each kind may take.
 ## CARS_SENT
 
 ```fun
-pub const f32 CARS_SENT = 150;
+pub const f32 CARS_SENT     = 150;
 ```
 
 How far from a player cars and walkers are sent, in metres.
@@ -44,7 +44,7 @@ How far from a player cars and walkers are sent, in metres.
 ## PEOPLE_SENT
 
 ```fun
-pub const f32 PEOPLE_SENT = 70;
+pub const f32 PEOPLE_SENT   = 70;
 ```
 
 ## TrafficStandIns
@@ -52,7 +52,7 @@ pub const f32 PEOPLE_SENT = 70;
 ```fun
 pub compound TrafficStandIns {
   Vec<BodyId> boxes;
-  Vec<num> standing_for;
+  Vec<num>    standing_for;
 }
 ```
 
@@ -109,8 +109,8 @@ facing `facing`.
 ```fun
 pub compound CitySim {
   CityPlan plan;
-  Traffic traffic;
-  Crowd crowd;
+  Traffic  traffic;
+  Crowd    crowd;
   // When a neighbour last said where each car and walker it moves is.
   Vec<f64> car_heard;
   Vec<f64> person_heard;

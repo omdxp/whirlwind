@@ -54,12 +54,12 @@ How a game is played: alone, hosting it for others, or joining a host.
 ```fun
 pub compound NetPlay {
   NetMode mode;
-  num port;
-  num seats;
-  str address;
-  str directory;
-  str name;
-  num region;
+  num     port;
+  num     seats;
+  str     address;
+  str     directory;
+  str     name;
+  num     region;
 }
 ```
 
@@ -93,9 +93,9 @@ The most players a game seats.
 pub compound PlayerControl {
   Vec3 wish;
   flag jump;
-  f32 turn;
-  f32 throttle;
-  f32 steer;
+  f32  turn;
+  f32  throttle;
+  f32  steer;
   flag hand_brake;
   flag get_in;
 }
@@ -113,74 +113,74 @@ before each step, for gameplay to change.
 ```fun
 pub compound Game {
   // Its name, over the frame.
-  str title;
-  Gfx gfx;
-  SceneRenderer* renderer;
+  str             title;
+  Gfx             gfx;
+  SceneRenderer*  renderer;
   // The models the scene's props show, and its city.
-  PropModels props;
-  CityScene city;
-  PhysicsEngine* physics;
+  PropModels      props;
+  CityScene       city;
+  PhysicsEngine*  physics;
   // How many bodies the physics world was opened with room for.
-  num body_room;
+  num             body_room;
   // The scene's cars and their paint, the one the player drives or -1,
   // how far the player has driven, and what a car is drawn with.
-  Vec<Vehicle> cars;
-  Vec<Vec3> car_colors;
-  num driving;
-  f32 driven;
-  CarLook car_look;
+  Vec<Vehicle>    cars;
+  Vec<Vec3>       car_colors;
+  num             driving;
+  f32             driven;
+  CarLook         car_look;
   // The scene's breakable boxes and how their pieces are drawn.
-  DebrisLook debris;
+  DebrisLook      debris;
   // The scene as last loaded, and where it's read from.
-  Scene scene;
-  str scene_path;
-  Vec<Block> level;
-  Poses poses;
-  Walker player;
-  Avatar avatar;
-  Mover* moves;
-  Mat4* skin;
-  MeshId cube;
+  Scene           scene;
+  str             scene_path;
+  Vec<Block>      level;
+  Poses           poses;
+  Walker          player;
+  Avatar          avatar;
+  Mover*          moves;
+  Mat4*           skin;
+  MeshId          cube;
   // The camera's heading round the player, and the way the player last
   // walked, kept while it stands.
-  f32 yaw;
-  f32 facing;
-  PlayerControl control;
+  f32             yaw;
+  f32             facing;
+  PlayerControl   control;
   // Lines gameplay adds under the title this frame, and why the scene
   // last failed to reload, shown until it does.
-  Vec<str> notes;
-  str reload_error;
+  Vec<str>        notes;
+  str             reload_error;
   // Fixed steps and frames so far, and how many times the scene file has
   // been reloaded.
-  num steps;
-  num frames;
-  num reloads;
+  num             steps;
+  num             frames;
+  num             reloads;
   // Played together: the servers this program hosts, if it does, each
   // with its own world and level; this player's client, nil when playing
   // alone; the prediction of its own player and where that's drawn; and
   // every other player as last drawn, and how each is posed and facing,
   // by the slot each was given.
-  NetPlay net;
-  WorldHost* server;
-  GameClient* client;
-  Predictor* predicted;
-  Vec3 drawn;
+  NetPlay         net;
+  WorldHost*      server;
+  GameClient*     client;
+  Predictor*      predicted;
+  Vec3            drawn;
   Vec<SeenPlayer> seen;
-  PlayerSlots slots;
+  PlayerSlots     slots;
   // The city's cars and walkers as the servers sent them.
-  Vec<CityPose> cars_seen;
-  Vec<CityPose> people_seen;
-  Vec<Mover*> others;
-  Vec<f32> others_facing;
+  Vec<CityPose>   cars_seen;
+  Vec<CityPose>   people_seen;
+  Vec<Mover*>     others;
+  Vec<f32>        others_facing;
   // The window's host, for the GPU's pass times; whether the profiler is
   // drawn over the frame, as F3 switches it, and whether F3 was down the
   // frame before; and what the network had carried by then.
-  GfxHost* host;
-  flag profile_shown;
-  flag f3_down;
-  NetTraffic traffic_seen;
+  GfxHost*        host;
+  flag            profile_shown;
+  flag            f3_down;
+  NetTraffic      traffic_seen;
   // The mods playing along, each in its own sandbox.
-  ModRuntime* mods;
+  ModRuntime*     mods;
 }
 ```
 
@@ -289,12 +289,12 @@ What makes a game a particular one.
 
 ```fun
 pub compound GameStats {
-  num frames;
-  f64 seconds;
+  num  frames;
+  f64  seconds;
   Vec3 at;
-  f32 driven;
-  num broken;
-  str error;
+  f32  driven;
+  num  broken;
+  str  error;
 }
 ```
 
@@ -306,12 +306,12 @@ how far they drove, how many things broke, and why it couldn't run, or
 
 ```fun
 pub compound RunOptions {
-  num frames;
+  num  frames;
   flag uncapped;
-  str shot;
-  str trace;
+  str  shot;
+  str  trace;
   flag profile;
-  str mods;
+  str  mods;
 }
 ```
 

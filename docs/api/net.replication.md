@@ -39,7 +39,7 @@ everything else for a client without a focus.
 ## MAX_PARTS
 
 ```fun
-pub const num MAX_PARTS = 8;
+pub const num MAX_PARTS     = 8;
 ```
 
 The most packets one snapshot is sent in.
@@ -60,15 +60,15 @@ One replicated object's state: its network id and bytes.
 
 ```fun
 pub compound ReplicationServer {
-  num tick;
-  Snapshot current;
-  Vec<PeerView> peers;
+  num             tick;
+  Snapshot        current;
+  Vec<PeerView>   peers;
   // Placed objects, by id.
-  Vec<Placed> places;
+  Vec<Placed>     places;
   // A snapshot's parts as they're written.
   Vec<ByteWriter> outs;
   // The size of the last snapshot sent to each client, for tests and tools.
-  Vec<num> last_size;
+  Vec<num>        last_size;
 }
 ```
 
@@ -199,15 +199,15 @@ when there's nothing later yet.
 
 ```fun
 pub compound ReplicationClient {
-  History got;
+  History    got;
   // The parts of the snapshot arriving now, by part, and its tick, or -1.
-  num gathering;
-  Vec<Blob> parts;
+  num        gathering;
+  Vec<Blob>  parts;
   // The newest snapshot rebuilt, or -1 before any.
-  num latest;
+  num        latest;
   // When the newest arrived, by the monotonic clock, and its size as sent.
-  f64 latest_at;
-  num last_bytes;
+  f64        latest_at;
+  num        last_bytes;
   ByteWriter out;
 }
 ```

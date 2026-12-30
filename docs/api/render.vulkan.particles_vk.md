@@ -11,17 +11,17 @@ one indirect draw, so the CPU never learns how many there are to draw.
 
 ```fun
 pub compound GpuParticles {
-  VkContext* ctx;
-  num count;
-  GpuBuffer state;
-  GpuBuffer quads;
-  GpuBuffer draws;
-  u64 set_layout;
-  u64 pool;
-  u64 set;
+  VkContext*  ctx;
+  num         count;
+  GpuBuffer   state;
+  GpuBuffer   quads;
+  GpuBuffer   draws;
+  u64         set_layout;
+  u64         pool;
+  u64         set;
   GpuPipeline simulate_pipe;
   GpuPipeline draw_pipe;
-  f32 time;
+  f32         time;
 }
 ```
 

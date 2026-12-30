@@ -36,10 +36,10 @@ A network as good as the link underneath.
 
 ```fun
 pub compound SimTransport {
-  UdpTransport link;
+  UdpTransport  link;
   NetConditions conditions;
-  Rand rng;
-  Vec<Delayed> waiting;
+  Rand          rng;
+  Vec<Delayed>  waiting;
 }
 ```
 
@@ -72,9 +72,9 @@ pub close()
 ```fun
 pub fun sim_transport_open(
   SimTransport* out,
-  num port,
+  num           port,
   NetConditions conditions,
-  num seed
+  num           seed
 ) str
 ```
 

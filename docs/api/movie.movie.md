@@ -10,13 +10,13 @@ picks it by the file's name.
 
 ```fun
 pub compound MovieSpec {
-  num width;
-  num height;
-  num fps;
-  str codec;
-  f64 megabits;
+  num  width;
+  num  height;
+  num  fps;
+  str  codec;
+  f64  megabits;
   flag sound;
-  num rate;
+  num  rate;
 }
 ```
 

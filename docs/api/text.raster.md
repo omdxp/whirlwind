@@ -12,8 +12,8 @@ segment counts up or down by the way it runs.
 
 ```fun
 pub compound Raster {
-  num width;
-  num height;
+  num      width;
+  num      height;
   // Area added per pixel, with room past the end for a last write.
   Vec<f32> acc;
 }

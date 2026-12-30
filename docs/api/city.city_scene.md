@@ -12,23 +12,23 @@ rebuilding only what an edit changed.
 
 ```fun
 pub compound CityScene {
-  SceneRenderer* r;
+  SceneRenderer*  r;
   // The city drawn, as the scene had it when its view opened; nil plan
   // and view without one.
-  SceneCity drawn;
-  CityPlan* plan;
-  CityView* view;
-  JobSystem* workers;
+  SceneCity       drawn;
+  CityPlan*       plan;
+  CityView*       view;
+  JobSystem*      workers;
   // The city's materials, uploaded once the first city opens.
-  ModelId looks;
-  flag has_looks;
+  ModelId         looks;
+  flag            has_looks;
   Vec<CellViewer> viewers;
   // Whether it has cars and people at all, and those it has; nil for
   // none.
-  flag lively;
-  CityLife* life;
-  Vec<Vec3> eyes;
-  Vec<Obstacle> obstacles;
+  flag            lively;
+  CityLife*       life;
+  Vec<Vec3>       eyes;
+  Vec<Obstacle>   obstacles;
 }
 ```
 

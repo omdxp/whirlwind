@@ -126,31 +126,31 @@ pub compound ModelMaterial {
   // Base color and alpha, multiplied by the base color texture.
   f32[4] color;
   // Multiplied by the blue and green of the metallic-roughness texture.
-  f32 metallic;
-  f32 roughness;
+  f32    metallic;
+  f32    roughness;
   // Light given off, multiplied by the emissive texture.
   f32[3] emissive;
   // How strongly the normal texture bends the surface.
-  f32 normal_scale;
-  num base_texture;
-  num metal_rough_texture;
-  num normal_texture;
-  num emissive_texture;
+  f32    normal_scale;
+  num    base_texture;
+  num    metal_rough_texture;
+  num    normal_texture;
+  num    emissive_texture;
   // What the surface is, and its parameters.
-  Look look;
+  Look   look;
   f32[4] look_params;
   // Cloth's sheen color, in red, green and blue, and roughness, in alpha,
   // multiplying its look parameters.
-  num sheen_texture;
+  num    sheen_texture;
   // Where alpha below this leaves no surface at all, as hair cut from a
   // card is; 0 for a surface alpha doesn't cut.
-  f32 alpha_cutoff;
+  f32    alpha_cutoff;
   // Whether both sides are drawn, its back lit as its front.
-  flag double_sided;
+  flag   double_sided;
   // How many times finer than plain surfaces virtual geometry keeps it,
   // as foliage of fine needles and leaves wants to keep its outline: 1
   // for a plain surface.
-  f32 detail;
+  f32    detail;
 }
 ```
 
@@ -162,9 +162,9 @@ linear; each texture is an index into `images`, or -1 for none.
 ```fun
 pub compound ModelPart {
   // Index into `meshes`.
-  num mesh;
+  num  mesh;
   // Index into `materials`, or -1 for the default.
-  num material;
+  num  material;
   // Where the mesh sits in the model. A skinned mesh ignores it: its
   // joints place it.
   Mat4 world;
@@ -190,10 +190,10 @@ strays from the mesh as it was made.
 
 ```fun
 pub compound VirtualPart {
-  num material;
+  num           material;
   VirtualPages* pages;
-  Vec3 lo;
-  Vec3 hi;
+  Vec3          lo;
+  Vec3          hi;
 }
 ```
 
@@ -225,13 +225,13 @@ pub fun joint_pose_identity() JointPose
 ```fun
 pub compound Skeleton {
   // Each joint's parent among the joints, -1 for a root.
-  Vec<num> parents;
+  Vec<num>       parents;
   // From the model's space into each joint's own, as the mesh was bound.
-  Vec<Mat4> inverse_bind;
+  Vec<Mat4>      inverse_bind;
   // Each joint's pose when no clip moves it.
   Vec<JointPose> rest;
   // Where the roots hang in the model.
-  Mat4 base;
+  Mat4           base;
 }
 ```
 
@@ -256,23 +256,23 @@ pub const num CHANNEL_ROTATION = 1;
 ## CHANNEL_SCALE
 
 ```fun
-pub const num CHANNEL_SCALE = 2;
+pub const num CHANNEL_SCALE    = 2;
 ```
 
 ## CHANNEL_WEIGHTS
 
 ```fun
-pub const num CHANNEL_WEIGHTS = 3;
+pub const num CHANNEL_WEIGHTS  = 3;
 ```
 
 ## AnimChannel
 
 ```fun
 pub compound AnimChannel {
-  num joint;
-  num path;
+  num      joint;
+  num      path;
   // Holds each value until the next key rather than easing between them.
-  flag step;
+  flag     step;
   Vec<f32> times;
   Vec<f32> values;
 }
@@ -286,8 +286,8 @@ weights has a float a key for each shape, and no joint.
 
 ```fun
 pub compound AnimClip {
-  str name;
-  f32 duration;
+  str              name;
+  f32              duration;
   Vec<AnimChannel> channels;
 }
 ```
@@ -298,23 +298,23 @@ A named animation: the channels moving joints, `duration` seconds long.
 
 ```fun
 pub compound Model {
-  Vec<MeshData> meshes;
+  Vec<MeshData>      meshes;
   // Each mesh's next lighter version, as `lighten` made them; empty when
   // none were made.
-  Vec<Lighter> lighter;
-  Vec<ModelImage> images;
+  Vec<Lighter>       lighter;
+  Vec<ModelImage>    images;
   Vec<ModelMaterial> materials;
-  Vec<ModelPart> parts;
+  Vec<ModelPart>     parts;
   // A skeleton has joints only when the model is skinned.
-  Skeleton skeleton;
-  Vec<AnimClip> clips;
+  Skeleton           skeleton;
+  Vec<AnimClip>      clips;
   // The names of the shapes its shaped meshes blend toward, in order.
-  Vec<str> shapes;
+  Vec<str>           shapes;
   // Each joint's name, in the skeleton's order, "" for one with none.
-  Vec<str> joint_names;
+  Vec<str>           joint_names;
   // Its parts drawn through virtualized geometry, as `virtualize` made
   // them.
-  Vec<VirtualPart> virtuals;
+  Vec<VirtualPart>   virtuals;
 }
 ```
 

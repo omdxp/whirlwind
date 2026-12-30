@@ -38,9 +38,9 @@ middle and full size, turned as the prop is.
 ```fun
 pub compound PropModels {
   SceneRenderer* renderer;
-  Vec<str> paths;
-  Vec<Model*> models;
-  Vec<ModelId> ids;
+  Vec<str>       paths;
+  Vec<Model*>    models;
+  Vec<ModelId>   ids;
 }
 ```
 

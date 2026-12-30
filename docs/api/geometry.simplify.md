@@ -22,14 +22,14 @@ vertex on one only ever sliding along it, as hair's cards need.
 
 ```fun
 pub fun simplify(
-  MeshData* m,
-  Vec<num>* weld,
-  Vec<u32>* indices,
+  MeshData*  m,
+  Vec<num>*  weld,
+  Vec<u32>*  indices,
   Vec<flag>* locked,
-  num target,
-  f32 max_error,
-  Vec<u32>* out,
-  flag slides = false
+  num        target,
+  f32        max_error,
+  Vec<u32>*  out,
+  flag       slides = false
 ) f32
 ```
 

@@ -35,18 +35,18 @@ pub compound BakedGlyph {
 ```fun
 pub compound BakedFont {
   // The em size it was baked at, in pixels.
-  f32 size;
+  f32             size;
   // From one line's top to the next's, at the baked size.
-  f32 line_height;
+  f32             line_height;
   Vec<BakedGlyph> glyphs;
   // Kerning between glyph pairs, at the baked size, by `left * 65536 +
   // right` codepoints; empty when the font has none.
-  Vec<num> kern_keys;
-  Vec<f32> kern_values;
-  num atlas_width;
-  num atlas_height;
+  Vec<num>        kern_keys;
+  Vec<f32>        kern_values;
+  num             atlas_width;
+  num             atlas_height;
   // White, with coverage in alpha.
-  u8* rgba;
+  u8*             rgba;
 }
 ```
 

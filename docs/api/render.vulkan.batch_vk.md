@@ -22,10 +22,10 @@ Quads a frame can draw in all; further ones that frame are dropped.
 
 ```fun
 pub compound VkTexture {
-  u64 image;
-  u64 memory;
-  u64 view;
-  u64 set;
+  u64  image;
+  u64  memory;
+  u64  view;
+  u64  set;
   // False for an image someone else owns, lent to the batch to sample.
   flag owned;
 }
@@ -37,11 +37,11 @@ A texture uploaded to the GPU, and the descriptor set that samples it.
 
 ```fun
 pub compound QuadOp {
-  flag projection;
+  flag    projection;
   f32[16] matrix;
-  u32 texture;
-  num first;
-  num quads;
+  u32     texture;
+  num     first;
+  num     quads;
 }
 ```
 
@@ -52,25 +52,25 @@ quads from `first` on with `texture`.
 
 ```fun
 pub compound VkQuads {
-  VkContext* ctx;
-  GpuPipeline pipe;
-  u64 set_layout;
-  u64 pool;
-  u64 sampler;
-  GpuBuffer indices;
-  GpuBuffer[2] frames;
+  VkContext*     ctx;
+  GpuPipeline    pipe;
+  u64            set_layout;
+  u64            pool;
+  u64            sampler;
+  GpuBuffer      indices;
+  GpuBuffer[2]   frames;
   // Quads already in this frame's vertex buffer.
-  num used;
+  num            used;
   // Quads the last frame had to drop for want of room.
-  num dropped;
+  num            dropped;
   // False while there is no frame to draw into, as while minimized.
-  flag live;
-  u32 bound;
-  Vec<QuadOp> ops;
+  flag           live;
+  u32            bound;
+  Vec<QuadOp>    ops;
   // Slot `i` holds texture id `i + 1`; a freed slot has an image of 0.
   Vec<VkTexture> textures;
-  GpuTexture white;
-  GpuTexture font;
+  GpuTexture     white;
+  GpuTexture     font;
 }
 ```
 

@@ -25,30 +25,30 @@ The most levels a pyramid has: enough for a frame 32768 texels across.
 
 ```fun
 pub compound DepthPyramid {
-  VkContext* ctx;
-  GpuImage image;
+  VkContext*  ctx;
+  GpuImage    image;
   // A view of each level alone, for writing it and reading it to make
   // the next.
-  u64[16] level_views;
-  u64 sampler;
+  u64[16]     level_views;
+  u64         sampler;
   // Building: a set per frame slot and level, holding what the level is
   // made from and the level itself.
-  u64 build_layout;
-  u64 build_pool;
-  u64[32] build_sets;
+  u64         build_layout;
+  u64         build_pool;
+  u64[32]     build_sets;
   GpuPipeline build_pipe;
   // Making the first level from the depth image and a visibility buffer
   // together, once `use_visibility` has set it up.
   GpuPipeline vis_pipe;
   // Reading: a set per frame slot with the whole pyramid, for tests.
-  u64 read_layout;
-  u64[2] read_sets;
+  u64         read_layout;
+  u64[2]      read_sets;
   // What each slot's sets were last written for, so they're rewritten
   // only when the depth image or the pyramid is remade, and only while
   // that slot's frame is being recorded, when nothing uses them.
-  u64[2] slot_depth;
-  u64[2] slot_image;
-  u64[2] slot_read_image;
+  u64[2]      slot_depth;
+  u64[2]      slot_image;
+  u64[2]      slot_read_image;
 }
 ```
 

@@ -15,17 +15,17 @@ on any physics engine behind the port.
 ```fun
 pub compound VehicleDesc {
   Vec3 half;
-  f32 mass;
-  f32 wheel_radius;
-  f32 axle;
-  f32 track;
-  f32 rest;
-  f32 bounce;
-  f32 drive;
-  f32 brake;
-  f32 max_steer;
-  f32 grip;
-  f32 top_speed;
+  f32  mass;
+  f32  wheel_radius;
+  f32  axle;
+  f32  track;
+  f32  rest;
+  f32  bounce;
+  f32  drive;
+  f32  brake;
+  f32  max_steer;
+  f32  grip;
+  f32  top_speed;
 }
 ```
 
@@ -51,12 +51,12 @@ second flat out.
 
 ```fun
 pub compound Vehicle {
-  BodyId body;
+  BodyId      body;
   VehicleDesc desc;
-  f32 steer;
-  f32[4] rolled;
-  f32[4] reach;
-  flag[4] grounded;
+  f32         steer;
+  f32[4]      rolled;
+  f32[4]      reach;
+  flag[4]     grounded;
 }
 ```
 
@@ -145,11 +145,11 @@ How near a car a player must stand to get in, in metres.
 
 ```fun
 pub compound VehicleState {
-  Vec3 at;
-  Quat turn;
-  Vec3 velocity;
-  Vec3 spin;
-  f32 steer;
+  Vec3   at;
+  Quat   turn;
+  Vec3   velocity;
+  Vec3   spin;
+  f32    steer;
   f32[4] rolled;
   f32[4] reach;
 }

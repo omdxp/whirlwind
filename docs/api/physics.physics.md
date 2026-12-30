@@ -37,8 +37,8 @@ How a body moves: never, only where it's put, or under forces.
 
 ```fun
 pub compound Heights {
-  num samples;
-  f32 spacing;
+  num  samples;
+  f32  spacing;
   f32* values;
 }
 ```
@@ -76,17 +76,17 @@ first height is at its position.
 ```fun
 pub compound BodyDesc {
   Collider collider;
-  Vec3 position;
-  Quat rotation;
-  Motion motion;
+  Vec3     position;
+  Quat     rotation;
+  Motion   motion;
   // Velocity it starts with.
-  Vec3 velocity;
+  Vec3     velocity;
   // From 0 (ice) up; 0.5 is wood on wood.
-  f32 friction;
+  f32      friction;
   // From 0 (no bounce) to 1 (bounces back as fast as it hit).
-  f32 restitution;
+  f32      restitution;
   // In kilograms; 0 works it out from the collider as if it were water.
-  f32 mass;
+  f32      mass;
 }
 ```
 
@@ -121,16 +121,16 @@ pub compound CharacterDesc {
   // Where its feet are.
   Vec3 position;
   // From its feet to the top of its head, and its girth's radius.
-  f32 height;
-  f32 radius;
+  f32  height;
+  f32  radius;
   // The steepest ground it can stand on, in radians.
-  f32 max_slope;
+  f32  max_slope;
   // The highest step it walks up without jumping.
-  f32 step_height;
+  f32  step_height;
   // Its weight, in kilograms, and the most force it pushes what it walks
   // into with, in newtons.
-  f32 mass;
-  f32 strength;
+  f32  mass;
+  f32  strength;
 }
 ```
 
@@ -148,11 +148,11 @@ with up to 600 N.
 
 ```fun
 pub compound RayHit {
-  flag hit;
+  flag   hit;
   BodyId body;
-  Vec3 point;
+  Vec3   point;
   // How far along the ray it hit, from 0 at its start to 1 at its end.
-  f32 fraction;
+  f32    fraction;
 }
 ```
 
@@ -164,9 +164,9 @@ Where a ray first met a body. `hit` is false when it met none.
 pub compound Hit {
   BodyId a;
   BodyId b;
-  Vec3 point;
-  Vec3 normal;
-  f32 speed;
+  Vec3   point;
+  Vec3   normal;
+  f32    speed;
 }
 ```
 

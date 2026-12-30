@@ -19,18 +19,18 @@ compiler is still writing is never opened.
 ```fun
 pub compound HotLibrary {
   // The library as the build writes it.
-  str built;
-  Library lib;
-  flag loaded;
+  str       built;
+  Library   lib;
+  flag      loaded;
   // The copy that is open, deleted once a newer one replaces it.
-  str copy;
+  str       copy;
   // Loads so far; each copy is named after its own.
-  num generation;
+  num       generation;
   FileWatch watch;
   // A rebuild was seen and is waiting for the file to settle.
-  flag pending;
+  flag      pending;
   // Why the last load failed, or "".
-  str error;
+  str       error;
 }
 ```
 

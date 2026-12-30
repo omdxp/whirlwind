@@ -92,13 +92,13 @@ joint: from the mesh as bound to where the joint has moved it.
 
 ```fun
 pub compound AnimState {
-  str name;
+  str      name;
   Vec<num> clips;
   Vec<f32> at;
   // The parameter blending them; "" for a single clip.
-  str param;
-  f32 speed;
-  flag loops;
+  str      param;
+  f32      speed;
+  flag     loops;
 }
 ```
 
@@ -109,12 +109,12 @@ parameter, each placed at the parameter's value where it plays alone.
 
 ```fun
 pub compound AnimTransition {
-  num from;
-  num to;
-  str param;
+  num  from;
+  num  to;
+  str  param;
   flag below;
-  f32 value;
-  f32 fade;
+  f32  value;
+  f32  fade;
 }
 ```
 
@@ -125,22 +125,22 @@ above `value`, or below it when `below`, fading over `fade` seconds.
 
 ```fun
 pub compound Animator {
-  Model* model;
-  Vec<AnimState> states;
+  Model*              model;
+  Vec<AnimState>      states;
   Vec<AnimTransition> transitions;
-  Map<str, f32> params;
-  num current;
-  num previous;
+  Map<str, f32>       params;
+  num                 current;
+  num                 previous;
   // How far through a cycle each state is, from 0 to 1: blended clips
   // share it, so a walk and a run stay in step.
-  f32 phase;
-  f32 previous_phase;
+  f32                 phase;
+  f32                 previous_phase;
   // Seconds into the crossfade from `previous`, and how long it lasts.
-  f32 fading;
-  f32 fade_length;
-  Pose a;
-  Pose b;
-  Pose pose;
+  f32                 fading;
+  f32                 fade_length;
+  Pose                a;
+  Pose                b;
+  Pose                pose;
 }
 ```
 

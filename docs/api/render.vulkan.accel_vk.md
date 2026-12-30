@@ -67,39 +67,39 @@ read textures.
 
 ```fun
 pub compound SceneAccel {
-  VkContext* ctx;
+  VkContext*         ctx;
   // What `add` returns indexes, nil once removed.
-  Vec<StaticBlas*> statics;
-  Vec<num> waiting;
+  Vec<StaticBlas*>   statics;
+  Vec<num>           waiting;
   SkinnedBlas[MAX_TRACED_BENT + 1] skinned;
   // For this frame's copies, the first slot left holding each mesh, and
   // the slots no copy used last frame.
-  Map<num, num> holding;
-  Vec<num> idle;
+  Map<num, num>      holding;
+  Vec<num>           idle;
   // Whether those are this frame's yet.
-  flag sorted;
-  Vec<SkinnedJob> jobs;
-  CompactQueries[2] queries;
+  flag               sorted;
+  Vec<SkinnedJob>    jobs;
+  CompactQueries[2]  queries;
   // The same for what's built while loading, outside any frame; and what
   // those waiting hold with what building them takes.
-  CompactQueries loading;
-  u64 waiting_size;
+  CompactQueries     loading;
+  u64                waiting_size;
   // The top level, how many instances it has room for, and each frame
   // slot's instances, written by the CPU.
-  Accel top;
-  num top_capacity;
-  u64 top_scratch;
-  GpuBuffer[2] instance_buffers;
-  num instance_capacity;
+  Accel              top;
+  num                top_capacity;
+  u64                top_scratch;
+  GpuBuffer[2]       instance_buffers;
+  num                instance_capacity;
   Vec<VkAccelerationStructureInstanceKHR> instances;
   // Each instance's surface and triangles, in the same order, for each
   // frame slot.
-  GpuBuffer[2] surface_buffers;
+  GpuBuffer[2]       surface_buffers;
   Vec<TraceInstance> surfaces;
   // How many instances this frame's top level is built over.
-  num frame_count;
+  num                frame_count;
   // Scratch memory for every build a pass records, grown as needed.
-  GpuBuffer scratch;
+  GpuBuffer          scratch;
 }
 ```
 

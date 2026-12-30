@@ -38,35 +38,35 @@ Floats per vertex: position, texture coordinate, color.
 ## BYTES_PER_VERTEX
 
 ```fun
-pub const num BYTES_PER_VERTEX = 32;
+pub const num BYTES_PER_VERTEX  = 32;
 ```
 
 ## SpriteBatch
 
 ```fun
 pub compound SpriteBatch {
-  QuadSink sink;
+  QuadSink      sink;
   // The sink's own memory, freed with the batch.
-  raw* sink_memory;
-  f32* verts;
+  raw*          sink_memory;
+  f32*          verts;
   // Quads waiting in `verts`, and how many fit.
-  num count;
-  num capacity;
-  u32 texture;
+  num           count;
+  num           capacity;
+  u32           texture;
   // A single white texel, so plain rectangles share the sprite path.
-  GpuTexture white;
+  GpuTexture    white;
   // The font's glyph atlas, 16 by 8 glyphs of 8 by 8 pixels.
-  GpuTexture font;
+  GpuTexture    font;
   // Draw calls and quads since `begin`.
-  num draw_calls;
-  num quads;
+  num           draw_calls;
+  num           quads;
   // The TrueType face text is drawn in, or nil for the built-in 8 by 8
   // glyphs, and the sizes it has been baked at so far.
-  TtfFont* face;
+  TtfFont*      face;
   Vec<FaceSize> sizes;
   // Physical pixels to a screen unit: 2 on most high-density displays.
   // Faces bake at their size times this, so text stays sharp.
-  f32 pixel_scale;
+  f32           pixel_scale;
 }
 ```
 
@@ -108,16 +108,16 @@ Ends the frame.
 ```fun
 pub sprite(
   GpuTexture tex,
-  f32 sx,
-  f32 sy,
-  f32 sw,
-  f32 sh,
-  f32 x,
-  f32 y,
-  f32 w,
-  f32 h,
-  f32 degrees,
-  Color tint
+  f32        sx,
+  f32        sy,
+  f32        sw,
+  f32        sh,
+  f32        x,
+  f32        y,
+  f32        w,
+  f32        h,
+  f32        degrees,
+  Color      tint
 )
 ```
 
@@ -198,9 +198,9 @@ corners. The caller frees them.
 
 ```fun
 pub fun sprite_batch_new(
-  QuadSink sink,
-  raw* sink_memory,
-  num capacity,
+  QuadSink   sink,
+  raw*       sink_memory,
+  num        capacity,
   GpuTexture white,
   GpuTexture font
 ) SpriteBatch

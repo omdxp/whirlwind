@@ -11,16 +11,16 @@ keeps answering.
 
 ```fun
 pub compound Loading {
-  Gfx gfx;
-  Color behind;
-  Color ink;
+  Gfx       gfx;
+  Color     behind;
+  Color     ink;
   // The line, a height of 1 from its foot at y 0 and with x 0 in the
   // middle, the nearer the brighter by z; a bar where it's empty.
   Vec<Vec3> line;
   // How much is ready, and how much of that is shown yet.
-  f32 ready;
-  f32 shown;
-  f64 drawn_at;
+  f32       ready;
+  f32       shown;
+  f64       drawn_at;
 }
 ```
 
@@ -44,9 +44,9 @@ pub free()
 
 ```fun
 pub fun loading(
-  Gfx gfx,
+  Gfx   gfx,
   Color behind = rgba(9, 9, 11, 255),
-  Color ink = rgba(255, 196, 41, 255)
+  Color ink    = rgba(255, 196, 41, 255)
 ) Loading
 ```
 

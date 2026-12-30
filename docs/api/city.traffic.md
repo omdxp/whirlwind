@@ -16,26 +16,26 @@ the same steps move them the same on every machine.
 
 ```fun
 pub compound RoadNet {
-  Vec<f32> xs;
-  Vec<f32> zs;
+  Vec<f32>      xs;
+  Vec<f32>      zs;
   // Half the width of each street's carriageway, and of its pavements.
-  Vec<f32> x_half;
-  Vec<f32> z_half;
-  Vec<f32> x_pave;
-  Vec<f32> z_pave;
+  Vec<f32>      x_half;
+  Vec<f32>      z_half;
+  Vec<f32>      x_pave;
+  Vec<f32>      z_pave;
   // How far each street runs: one across from z `x_from` to `x_to`, one
   // along from x `z_from` to `z_to`.
-  Vec<f32> x_from;
-  Vec<f32> x_to;
-  Vec<f32> z_from;
-  Vec<f32> z_to;
-  num nx;
-  num nz;
+  Vec<f32>      x_from;
+  Vec<f32>      x_to;
+  Vec<f32>      z_from;
+  Vec<f32>      z_to;
+  num           nx;
+  num           nz;
   // Whether crossings have signals; without, cars take turns through
   // each, one at a time, as at a stop.
-  flag lights;
+  flag          lights;
   // Where each crossing's signal starts its cycle, in seconds.
-  Vec<f32> offsets;
+  Vec<f32>      offsets;
   // A network that isn't a grid has its lanes laid out here instead, each
   // along a curve of its own, and nothing above; empty for a grid.
   Vec<RoadLane> laid;
@@ -175,10 +175,10 @@ pub free()
 
 ```fun
 pub compound RoadLane {
-  num from;
-  num to;
+  num       from;
+  num       to;
   Vec<Vec3> points;
-  Vec<f32> along;
+  Vec<f32>  along;
 }
 ```
 
@@ -272,15 +272,15 @@ Which way direction `d` heads, and its right hand.
 
 ```fun
 pub compound Car {
-  num lane;
-  f32 s;
-  f32 v;
-  f32 v0;
-  num next;
+  num  lane;
+  f32  s;
+  f32  v;
+  f32  v0;
+  num  next;
   flag turning;
-  f32 ts;
+  f32  ts;
   Vec3 color;
-  f32 owed;
+  f32  owed;
   flag away;
   flag gone;
 }
@@ -297,7 +297,7 @@ behind it to follow, and `gone` once nothing's said of it lately.
 
 ```fun
 pub compound CityPose {
-  num index;
+  num  index;
   Vec3 at;
   Vec3 facing;
   flag raised;
@@ -312,7 +312,7 @@ it stands, which way it faces, and whether it's up on the pavement.
 ```fun
 pub compound Obstacle {
   Vec3 at;
-  f32 radius;
+  f32  radius;
 }
 ```
 
@@ -322,11 +322,11 @@ Something cars stop for: where it stands and how wide it is.
 
 ```fun
 pub compound Traffic {
-  RoadNet net;
+  RoadNet  net;
   Vec<Car> cars;
-  Rand rng;
-  f32 seconds;
-  num steps;
+  Rand     rng;
+  f32      seconds;
+  num      steps;
   // Cars in order of lane and distance along it, a turning car past its
   // lane's end; the first of each lane's run in it.
   Vec<num> order;

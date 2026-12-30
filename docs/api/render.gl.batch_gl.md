@@ -9,13 +9,13 @@ buffer refilled for each draw, and an index buffer shared by every quad.
 
 ```fun
 pub compound GlQuads {
-  GL* gl;
-  u32 program;
-  u32 vao;
-  u32 vbo;
-  u32 ibo;
-  i32 projection_at;
-  i32 texture_at;
+  GL*        gl;
+  u32        program;
+  u32        vao;
+  u32        vbo;
+  u32        ibo;
+  i32        projection_at;
+  i32        texture_at;
   GpuTexture white;
   GpuTexture font;
 }

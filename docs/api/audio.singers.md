@@ -12,13 +12,13 @@ quite the pitch it was, so nothing about them sounds like a loop.
 
 ```fun
 pub compound Singers {
-  Vec<Sound> calls;
+  Vec<Sound>   calls;
   Vec<Species> species;
-  Vec<Vec3> perches;
-  Vec<Singer> singing;
-  num[6] lately;
-  num next;
-  Rand rng;
+  Vec<Vec3>    perches;
+  Vec<Singer>  singing;
+  num[6]       lately;
+  num          next;
+  Rand         rng;
 }
 ```
 

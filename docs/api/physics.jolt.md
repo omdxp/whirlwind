@@ -1758,7 +1758,7 @@ pub compound JPH_Quat {
 ```fun
 pub compound JPH_Plane {
   JPH_Vec3 normal;
-  f32 distance;
+  f32      distance;
 }
 ```
 
@@ -1813,7 +1813,7 @@ pub compound JPH_Triangle {
   JPH_Vec3 v1;
   JPH_Vec3 v2;
   JPH_Vec3 v3;
-  u32 materialIndex;
+  u32      materialIndex;
 }
 ```
 
@@ -1843,7 +1843,7 @@ pub compound JPH_IndexedTriangle {
 
 ```fun
 pub compound JPH_MassProperties {
-  f32 mass;
+  f32      mass;
   JPH_Mat4 inertia;
 }
 ```
@@ -1854,7 +1854,7 @@ pub compound JPH_MassProperties {
 pub compound JPH_SoftVertex {
   JPH_Vec3 position;
   JPH_Vec3 velocity;
-  f32 invMass;
+  f32      invMass;
 }
 ```
 
@@ -1873,12 +1873,12 @@ pub compound JPH_SoftFace {
 
 ```fun
 pub compound JPH_ContactSettings {
-  f32 combinedFriction;
-  f32 combinedRestitution;
-  f32 invMassScale1;
-  f32 invInertiaScale1;
-  f32 invMassScale2;
-  f32 invInertiaScale2;
+  f32      combinedFriction;
+  f32      combinedRestitution;
+  f32      invMassScale1;
+  f32      invInertiaScale1;
+  f32      invMassScale2;
+  f32      invInertiaScale2;
   JPH_Bool isSensor;
   JPH_Vec3 relativeLinearSurfaceVelocity;
   JPH_Vec3 relativeAngularSurfaceVelocity;
@@ -1889,11 +1889,11 @@ pub compound JPH_ContactSettings {
 
 ```fun
 pub compound JPH_CollideSettingsBase {
-  JPH_ActiveEdgeMode activeEdgeMode;
+  JPH_ActiveEdgeMode   activeEdgeMode;
   JPH_CollectFacesMode collectFacesMode;
-  f32 collisionTolerance;
-  f32 penetrationTolerance;
-  JPH_Vec3 activeEdgeMovementDirection;
+  f32                  collisionTolerance;
+  f32                  penetrationTolerance;
+  JPH_Vec3             activeEdgeMovementDirection;
 }
 ```
 
@@ -1902,8 +1902,8 @@ pub compound JPH_CollideSettingsBase {
 ```fun
 pub compound JPH_CollideShapeSettings {
   JPH_CollideSettingsBase base;
-  f32 maxSeparationDistance;
-  JPH_BackFaceMode backFaceMode;
+  f32                     maxSeparationDistance;
+  JPH_BackFaceMode        backFaceMode;
 }
 ```
 
@@ -1912,10 +1912,10 @@ pub compound JPH_CollideShapeSettings {
 ```fun
 pub compound JPH_ShapeCastSettings {
   JPH_CollideSettingsBase base;
-  JPH_BackFaceMode backFaceModeTriangles;
-  JPH_BackFaceMode backFaceModeConvex;
-  flag useShrunkenShapeAndConvexRadius;
-  flag returnDeepestPoint;
+  JPH_BackFaceMode        backFaceModeTriangles;
+  JPH_BackFaceMode        backFaceModeConvex;
+  flag                    useShrunkenShapeAndConvexRadius;
+  flag                    returnDeepestPoint;
 }
 ```
 
@@ -1925,7 +1925,7 @@ pub compound JPH_ShapeCastSettings {
 pub compound JPH_RayCastSettings {
   JPH_BackFaceMode backFaceModeTriangles;
   JPH_BackFaceMode backFaceModeConvex;
-  flag treatConvexAsSolid;
+  flag             treatConvexAsSolid;
 }
 ```
 
@@ -1934,8 +1934,8 @@ pub compound JPH_RayCastSettings {
 ```fun
 pub compound JPH_SpringSettings {
   JPH_SpringMode mode;
-  f32 frequencyOrStiffness;
-  f32 damping;
+  f32            frequencyOrStiffness;
+  f32            damping;
 }
 ```
 
@@ -1944,10 +1944,10 @@ pub compound JPH_SpringSettings {
 ```fun
 pub compound JPH_MotorSettings {
   JPH_SpringSettings springSettings;
-  f32 minForceLimit;
-  f32 maxForceLimit;
-  f32 minTorqueLimit;
-  f32 maxTorqueLimit;
+  f32                minForceLimit;
+  f32                maxForceLimit;
+  f32                minTorqueLimit;
+  f32                maxTorqueLimit;
 }
 ```
 
@@ -1955,9 +1955,9 @@ pub compound JPH_MotorSettings {
 
 ```fun
 pub compound JPH_SubShapeIDPair {
-  JPH_BodyID Body1ID;
+  JPH_BodyID     Body1ID;
   JPH_SubShapeID subShapeID1;
-  JPH_BodyID Body2ID;
+  JPH_BodyID     Body2ID;
   JPH_SubShapeID subShapeID2;
 }
 ```
@@ -1967,7 +1967,7 @@ pub compound JPH_SubShapeIDPair {
 ```fun
 pub compound JPH_BroadPhaseCastResult {
   JPH_BodyID bodyID;
-  f32 fraction;
+  f32        fraction;
 }
 ```
 
@@ -1975,8 +1975,8 @@ pub compound JPH_BroadPhaseCastResult {
 
 ```fun
 pub compound JPH_RayCastResult {
-  JPH_BodyID bodyID;
-  f32 fraction;
+  JPH_BodyID     bodyID;
+  f32            fraction;
   JPH_SubShapeID subShapeID2;
 }
 ```
@@ -1985,7 +1985,7 @@ pub compound JPH_RayCastResult {
 
 ```fun
 pub compound JPH_CollidePointResult {
-  JPH_BodyID bodyID;
+  JPH_BodyID     bodyID;
   JPH_SubShapeID subShapeID2;
 }
 ```
@@ -1994,17 +1994,17 @@ pub compound JPH_CollidePointResult {
 
 ```fun
 pub compound JPH_CollideShapeResult {
-  JPH_Vec3 contactPointOn1;
-  JPH_Vec3 contactPointOn2;
-  JPH_Vec3 penetrationAxis;
-  f32 penetrationDepth;
+  JPH_Vec3       contactPointOn1;
+  JPH_Vec3       contactPointOn2;
+  JPH_Vec3       penetrationAxis;
+  f32            penetrationDepth;
   JPH_SubShapeID subShapeID1;
   JPH_SubShapeID subShapeID2;
-  JPH_BodyID bodyID2;
-  u32 shape1FaceCount;
-  JPH_Vec3* shape1Faces;
-  u32 shape2FaceCount;
-  JPH_Vec3* shape2Faces;
+  JPH_BodyID     bodyID2;
+  u32            shape1FaceCount;
+  JPH_Vec3*      shape1Faces;
+  u32            shape2FaceCount;
+  JPH_Vec3*      shape2Faces;
 }
 ```
 
@@ -2012,15 +2012,15 @@ pub compound JPH_CollideShapeResult {
 
 ```fun
 pub compound JPH_ShapeCastResult {
-  JPH_Vec3 contactPointOn1;
-  JPH_Vec3 contactPointOn2;
-  JPH_Vec3 penetrationAxis;
-  f32 penetrationDepth;
+  JPH_Vec3       contactPointOn1;
+  JPH_Vec3       contactPointOn2;
+  JPH_Vec3       penetrationAxis;
+  f32            penetrationDepth;
   JPH_SubShapeID subShapeID1;
   JPH_SubShapeID subShapeID2;
-  JPH_BodyID bodyID2;
-  f32 fraction;
-  flag isBackFaceHit;
+  JPH_BodyID     bodyID2;
+  f32            fraction;
+  flag           isBackFaceHit;
 }
 ```
 
@@ -2028,26 +2028,26 @@ pub compound JPH_ShapeCastResult {
 
 ```fun
 pub compound JPH_DrawSettings {
-  flag drawGetSupportFunction;
-  flag drawSupportDirection;
-  flag drawGetSupportingFace;
-  flag drawShape;
-  flag drawShapeWireframe;
-  JPH_BodyManager_ShapeColor drawShapeColor;
-  flag drawBoundingBox;
-  flag drawCenterOfMassTransform;
-  flag drawWorldTransform;
-  flag drawVelocity;
-  flag drawMassAndInertia;
-  flag drawSleepStats;
-  flag drawSoftBodyVertices;
-  flag drawSoftBodyVertexVelocities;
-  flag drawSoftBodyEdgeConstraints;
-  flag drawSoftBodyBendConstraints;
-  flag drawSoftBodyVolumeConstraints;
-  flag drawSoftBodySkinConstraints;
-  flag drawSoftBodyLRAConstraints;
-  flag drawSoftBodyPredictedBounds;
+  flag                        drawGetSupportFunction;
+  flag                        drawSupportDirection;
+  flag                        drawGetSupportingFace;
+  flag                        drawShape;
+  flag                        drawShapeWireframe;
+  JPH_BodyManager_ShapeColor  drawShapeColor;
+  flag                        drawBoundingBox;
+  flag                        drawCenterOfMassTransform;
+  flag                        drawWorldTransform;
+  flag                        drawVelocity;
+  flag                        drawMassAndInertia;
+  flag                        drawSleepStats;
+  flag                        drawSoftBodyVertices;
+  flag                        drawSoftBodyVertexVelocities;
+  flag                        drawSoftBodyEdgeConstraints;
+  flag                        drawSoftBodyBendConstraints;
+  flag                        drawSoftBodyVolumeConstraints;
+  flag                        drawSoftBodySkinConstraints;
+  flag                        drawSoftBodyLRAConstraints;
+  flag                        drawSoftBodyPredictedBounds;
   JPH_SoftBodyConstraintColor drawSoftBodyConstraintColor;
 }
 ```
@@ -2056,7 +2056,7 @@ pub compound JPH_DrawSettings {
 
 ```fun
 pub compound JPH_SupportingFace {
-  u32 count;
+  u32          count;
   JPH_Vec3[32] vertices;
 }
 ```
@@ -2065,8 +2065,8 @@ pub compound JPH_SupportingFace {
 
 ```fun
 pub compound JPH_CollisionGroup {
-  JPH_GroupFilter* groupFilter;
-  JPH_CollisionGroupID groupID;
+  JPH_GroupFilter*        groupFilter;
+  JPH_CollisionGroupID    groupID;
   JPH_CollisionSubGroupID subGroupID;
 }
 ```
@@ -2154,11 +2154,11 @@ pub compound JPH_CollisionEstimationResult {
   JPH_Vec3 frictionPoint;
   JPH_Vec3 tangent1;
   JPH_Vec3 tangent2;
-  f32 frictionImpulse1;
-  f32 frictionImpulse2;
-  f32 angularFrictionImpulse;
-  u32 contactImpulseCount;
-  f32* contactImpulses;
+  f32      frictionImpulse1;
+  f32      frictionImpulse2;
+  f32      angularFrictionImpulse;
+  u32      contactImpulseCount;
+  f32*     contactImpulses;
 }
 ```
 
@@ -2167,11 +2167,11 @@ pub compound JPH_CollisionEstimationResult {
 ```fun
 pub compound JPH_ConstraintSettings {
   flag enabled;
-  u32 constraintPriority;
-  u32 numVelocityStepsOverride;
-  u32 numPositionStepsOverride;
-  f32 drawConstraintSize;
-  u64 userData;
+  u32  constraintPriority;
+  u32  numVelocityStepsOverride;
+  u32  numPositionStepsOverride;
+  f32  drawConstraintSize;
+  u64  userData;
 }
 ```
 
@@ -2180,14 +2180,14 @@ pub compound JPH_ConstraintSettings {
 ```fun
 pub compound JPH_FixedConstraintSettings {
   JPH_ConstraintSettings base;
-  JPH_ConstraintSpace space;
-  flag autoDetectPoint;
-  JPH_RVec3 point1;
-  JPH_Vec3 axisX1;
-  JPH_Vec3 axisY1;
-  JPH_RVec3 point2;
-  JPH_Vec3 axisX2;
-  JPH_Vec3 axisY2;
+  JPH_ConstraintSpace    space;
+  flag                   autoDetectPoint;
+  JPH_RVec3              point1;
+  JPH_Vec3               axisX1;
+  JPH_Vec3               axisY1;
+  JPH_RVec3              point2;
+  JPH_Vec3               axisX2;
+  JPH_Vec3               axisY2;
 }
 ```
 
@@ -2196,12 +2196,12 @@ pub compound JPH_FixedConstraintSettings {
 ```fun
 pub compound JPH_DistanceConstraintSettings {
   JPH_ConstraintSettings base;
-  JPH_ConstraintSpace space;
-  JPH_RVec3 point1;
-  JPH_RVec3 point2;
-  f32 minDistance;
-  f32 maxDistance;
-  JPH_SpringSettings limitsSpringSettings;
+  JPH_ConstraintSpace    space;
+  JPH_RVec3              point1;
+  JPH_RVec3              point2;
+  f32                    minDistance;
+  f32                    maxDistance;
+  JPH_SpringSettings     limitsSpringSettings;
 }
 ```
 
@@ -2210,9 +2210,9 @@ pub compound JPH_DistanceConstraintSettings {
 ```fun
 pub compound JPH_PointConstraintSettings {
   JPH_ConstraintSettings base;
-  JPH_ConstraintSpace space;
-  JPH_RVec3 point1;
-  JPH_RVec3 point2;
+  JPH_ConstraintSpace    space;
+  JPH_RVec3              point1;
+  JPH_RVec3              point2;
 }
 ```
 
@@ -2221,18 +2221,18 @@ pub compound JPH_PointConstraintSettings {
 ```fun
 pub compound JPH_HingeConstraintSettings {
   JPH_ConstraintSettings base;
-  JPH_ConstraintSpace space;
-  JPH_RVec3 point1;
-  JPH_Vec3 hingeAxis1;
-  JPH_Vec3 normalAxis1;
-  JPH_RVec3 point2;
-  JPH_Vec3 hingeAxis2;
-  JPH_Vec3 normalAxis2;
-  f32 limitsMin;
-  f32 limitsMax;
-  JPH_SpringSettings limitsSpringSettings;
-  f32 maxFrictionTorque;
-  JPH_MotorSettings motorSettings;
+  JPH_ConstraintSpace    space;
+  JPH_RVec3              point1;
+  JPH_Vec3               hingeAxis1;
+  JPH_Vec3               normalAxis1;
+  JPH_RVec3              point2;
+  JPH_Vec3               hingeAxis2;
+  JPH_Vec3               normalAxis2;
+  f32                    limitsMin;
+  f32                    limitsMax;
+  JPH_SpringSettings     limitsSpringSettings;
+  f32                    maxFrictionTorque;
+  JPH_MotorSettings      motorSettings;
 }
 ```
 
@@ -2241,19 +2241,19 @@ pub compound JPH_HingeConstraintSettings {
 ```fun
 pub compound JPH_SliderConstraintSettings {
   JPH_ConstraintSettings base;
-  JPH_ConstraintSpace space;
-  flag autoDetectPoint;
-  JPH_RVec3 point1;
-  JPH_Vec3 sliderAxis1;
-  JPH_Vec3 normalAxis1;
-  JPH_RVec3 point2;
-  JPH_Vec3 sliderAxis2;
-  JPH_Vec3 normalAxis2;
-  f32 limitsMin;
-  f32 limitsMax;
-  JPH_SpringSettings limitsSpringSettings;
-  f32 maxFrictionForce;
-  JPH_MotorSettings motorSettings;
+  JPH_ConstraintSpace    space;
+  flag                   autoDetectPoint;
+  JPH_RVec3              point1;
+  JPH_Vec3               sliderAxis1;
+  JPH_Vec3               normalAxis1;
+  JPH_RVec3              point2;
+  JPH_Vec3               sliderAxis2;
+  JPH_Vec3               normalAxis2;
+  f32                    limitsMin;
+  f32                    limitsMax;
+  JPH_SpringSettings     limitsSpringSettings;
+  f32                    maxFrictionForce;
+  JPH_MotorSettings      motorSettings;
 }
 ```
 
@@ -2262,12 +2262,12 @@ pub compound JPH_SliderConstraintSettings {
 ```fun
 pub compound JPH_ConeConstraintSettings {
   JPH_ConstraintSettings base;
-  JPH_ConstraintSpace space;
-  JPH_RVec3 point1;
-  JPH_Vec3 twistAxis1;
-  JPH_RVec3 point2;
-  JPH_Vec3 twistAxis2;
-  f32 halfConeAngle;
+  JPH_ConstraintSpace    space;
+  JPH_RVec3              point1;
+  JPH_Vec3               twistAxis1;
+  JPH_RVec3              point2;
+  JPH_Vec3               twistAxis2;
+  f32                    halfConeAngle;
 }
 ```
 
@@ -2276,21 +2276,21 @@ pub compound JPH_ConeConstraintSettings {
 ```fun
 pub compound JPH_SwingTwistConstraintSettings {
   JPH_ConstraintSettings base;
-  JPH_ConstraintSpace space;
-  JPH_RVec3 position1;
-  JPH_Vec3 twistAxis1;
-  JPH_Vec3 planeAxis1;
-  JPH_RVec3 position2;
-  JPH_Vec3 twistAxis2;
-  JPH_Vec3 planeAxis2;
-  JPH_SwingType swingType;
-  f32 normalHalfConeAngle;
-  f32 planeHalfConeAngle;
-  f32 twistMinAngle;
-  f32 twistMaxAngle;
-  f32 maxFrictionTorque;
-  JPH_MotorSettings swingMotorSettings;
-  JPH_MotorSettings twistMotorSettings;
+  JPH_ConstraintSpace    space;
+  JPH_RVec3              position1;
+  JPH_Vec3               twistAxis1;
+  JPH_Vec3               planeAxis1;
+  JPH_RVec3              position2;
+  JPH_Vec3               twistAxis2;
+  JPH_Vec3               planeAxis2;
+  JPH_SwingType          swingType;
+  f32                    normalHalfConeAngle;
+  f32                    planeHalfConeAngle;
+  f32                    twistMinAngle;
+  f32                    twistMaxAngle;
+  f32                    maxFrictionTorque;
+  JPH_MotorSettings      swingMotorSettings;
+  JPH_MotorSettings      twistMotorSettings;
 }
 ```
 
@@ -2299,19 +2299,19 @@ pub compound JPH_SwingTwistConstraintSettings {
 ```fun
 pub compound JPH_SixDOFConstraintSettings {
   JPH_ConstraintSettings base;
-  JPH_ConstraintSpace space;
-  JPH_RVec3 position1;
-  JPH_Vec3 axisX1;
-  JPH_Vec3 axisY1;
-  JPH_RVec3 position2;
-  JPH_Vec3 axisX2;
-  JPH_Vec3 axisY2;
-  f32[6] maxFriction;
-  JPH_SwingType swingType;
-  f32[6] limitMin;
-  f32[6] limitMax;
-  JPH_SpringSettings[3] limitsSpringSettings;
-  JPH_MotorSettings[6] motorSettings;
+  JPH_ConstraintSpace    space;
+  JPH_RVec3              position1;
+  JPH_Vec3               axisX1;
+  JPH_Vec3               axisY1;
+  JPH_RVec3              position2;
+  JPH_Vec3               axisX2;
+  JPH_Vec3               axisY2;
+  f32[6]                 maxFriction;
+  JPH_SwingType          swingType;
+  f32[6]                 limitMin;
+  f32[6]                 limitMax;
+  JPH_SpringSettings[3]  limitsSpringSettings;
+  JPH_MotorSettings[6]   motorSettings;
 }
 ```
 
@@ -2320,10 +2320,10 @@ pub compound JPH_SixDOFConstraintSettings {
 ```fun
 pub compound JPH_GearConstraintSettings {
   JPH_ConstraintSettings base;
-  JPH_ConstraintSpace space;
-  JPH_Vec3 hingeAxis1;
-  JPH_Vec3 hingeAxis2;
-  f32 ratio;
+  JPH_ConstraintSpace    space;
+  JPH_Vec3               hingeAxis1;
+  JPH_Vec3               hingeAxis2;
+  f32                    ratio;
 }
 ```
 
@@ -2332,8 +2332,8 @@ pub compound JPH_GearConstraintSettings {
 ```fun
 pub compound JPH_BodyLockRead {
   JPH_BodyLockInterface* lockInterface;
-  JPH_SharedMutex* mutex;
-  JPH_Body* body;
+  JPH_SharedMutex*       mutex;
+  JPH_Body*              body;
 }
 ```
 
@@ -2342,8 +2342,8 @@ pub compound JPH_BodyLockRead {
 ```fun
 pub compound JPH_BodyLockWrite {
   JPH_BodyLockInterface* lockInterface;
-  JPH_SharedMutex* mutex;
-  JPH_Body* body;
+  JPH_SharedMutex*       mutex;
+  JPH_Body*              body;
 }
 ```
 
@@ -2353,9 +2353,9 @@ pub compound JPH_BodyLockWrite {
 pub compound JPH_ExtendedUpdateSettings {
   JPH_Vec3 stickToFloorStepDown;
   JPH_Vec3 walkStairsStepUp;
-  f32 walkStairsMinStepForward;
-  f32 walkStairsStepForwardTest;
-  f32 walkStairsCosAngleForwardContact;
+  f32      walkStairsMinStepForward;
+  f32      walkStairsStepForwardTest;
+  f32      walkStairsCosAngleForwardContact;
   JPH_Vec3 walkStairsStepDownExtra;
 }
 ```
@@ -2364,10 +2364,10 @@ pub compound JPH_ExtendedUpdateSettings {
 
 ```fun
 pub compound JPH_CharacterBaseSettings {
-  JPH_Vec3 up;
-  JPH_Plane supportingVolume;
-  f32 maxSlopeAngle;
-  flag enhancedInternalEdgeRemoval;
+  JPH_Vec3   up;
+  JPH_Plane  supportingVolume;
+  f32        maxSlopeAngle;
+  flag       enhancedInternalEdgeRemoval;
   JPH_Shape* shape_;
 }
 ```
@@ -2377,11 +2377,11 @@ pub compound JPH_CharacterBaseSettings {
 ```fun
 pub compound JPH_CharacterSettings {
   JPH_CharacterBaseSettings base;
-  JPH_ObjectLayer layer;
-  f32 mass;
-  f32 friction;
-  f32 gravityFactor;
-  JPH_AllowedDOFs allowedDOFs;
+  JPH_ObjectLayer           layer;
+  f32                       mass;
+  f32                       friction;
+  f32                       gravityFactor;
+  JPH_AllowedDOFs           allowedDOFs;
 }
 ```
 
@@ -2390,23 +2390,23 @@ pub compound JPH_CharacterSettings {
 ```fun
 pub compound JPH_CharacterVirtualSettings {
   JPH_CharacterBaseSettings base;
-  JPH_CharacterID ID;
-  f32 mass;
-  f32 maxStrength;
-  JPH_Vec3 shapeOffset;
-  JPH_BackFaceMode backFaceMode;
-  f32 predictiveContactDistance;
-  u32 maxCollisionIterations;
-  u32 maxConstraintIterations;
-  f32 minTimeRemaining;
-  f32 collisionTolerance;
-  f32 characterPadding;
-  u32 maxNumHits;
-  f32 hitReductionCosMaxAngle;
-  f32 penetrationRecoverySpeed;
-  JPH_Shape* innerBodyShape;
-  JPH_BodyID innerBodyIDOverride;
-  JPH_ObjectLayer innerBodyLayer;
+  JPH_CharacterID           ID;
+  f32                       mass;
+  f32                       maxStrength;
+  JPH_Vec3                  shapeOffset;
+  JPH_BackFaceMode          backFaceMode;
+  f32                       predictiveContactDistance;
+  u32                       maxCollisionIterations;
+  u32                       maxConstraintIterations;
+  f32                       minTimeRemaining;
+  f32                       collisionTolerance;
+  f32                       characterPadding;
+  u32                       maxNumHits;
+  f32                       hitReductionCosMaxAngle;
+  f32                       penetrationRecoverySpeed;
+  JPH_Shape*                innerBodyShape;
+  JPH_BodyID                innerBodyIDOverride;
+  JPH_ObjectLayer           innerBodyLayer;
 }
 ```
 
@@ -2423,25 +2423,25 @@ pub compound JPH_CharacterContactSettings {
 
 ```fun
 pub compound JPH_CharacterContact {
-  u64 hash;
-  JPH_BodyID bodyB;
-  JPH_CharacterID characterIDB;
-  JPH_SubShapeID subShapeIDB;
-  JPH_RVec3 position;
-  JPH_Vec3 linearVelocity;
-  JPH_Vec3 contactNormal;
-  JPH_Vec3 surfaceNormal;
-  f32 distance;
-  f32 fraction;
-  JPH_MotionType motionTypeB;
-  flag isSensorB;
+  u64                   hash;
+  JPH_BodyID            bodyB;
+  JPH_CharacterID       characterIDB;
+  JPH_SubShapeID        subShapeIDB;
+  JPH_RVec3             position;
+  JPH_Vec3              linearVelocity;
+  JPH_Vec3              contactNormal;
+  JPH_Vec3              surfaceNormal;
+  f32                   distance;
+  f32                   fraction;
+  JPH_MotionType        motionTypeB;
+  flag                  isSensorB;
   JPH_CharacterVirtual* characterB;
-  u64 userData;
-  JPH_PhysicsMaterial* material;
-  flag hadCollision;
-  flag wasDiscarded;
-  flag canPushCharacter;
-  flag isBackFacingContact;
+  u64                   userData;
+  JPH_PhysicsMaterial*  material;
+  flag                  hadCollision;
+  flag                  wasDiscarded;
+  flag                  canPushCharacter;
+  flag                  isBackFacingContact;
 }
 ```
 
@@ -2489,11 +2489,11 @@ pub compound JobSystemThreadPoolConfig {
 
 ```fun
 pub compound JPH_JobSystemConfig {
-  raw* context;
-  JPH_QueueJobCallback queueJob;
+  raw*                  context;
+  JPH_QueueJobCallback  queueJob;
   JPH_QueueJobsCallback queueJobs;
-  u32 maxConcurrency;
-  u32 maxBarriers;
+  u32                   maxConcurrency;
+  u32                   maxBarriers;
 }
 ```
 
@@ -2507,12 +2507,12 @@ pub als JPH_TireMaxImpulseCallback = fun(raw*, u32, f32*, f32*, f32, f32, f32, f
 
 ```fun
 pub compound JPH_PhysicsSystemSettings {
-  u32 maxBodies;
-  u32 numBodyMutexes;
-  u32 maxBodyPairs;
-  u32 maxContactConstraints;
+  u32                           maxBodies;
+  u32                           numBodyMutexes;
+  u32                           maxBodyPairs;
+  u32                           maxContactConstraints;
   JPH_BroadPhaseLayerInterface* broadPhaseLayerInterface;
-  JPH_ObjectLayerPairFilter* objectLayerPairFilter;
+  JPH_ObjectLayerPairFilter*    objectLayerPairFilter;
   JPH_ObjectVsBroadPhaseLayerFilter* objectVsBroadPhaseLayerFilter;
 }
 ```
@@ -2521,25 +2521,25 @@ pub compound JPH_PhysicsSystemSettings {
 
 ```fun
 pub compound JPH_PhysicsSettings {
-  i32 maxInFlightBodyPairs;
-  i32 stepListenersBatchSize;
-  i32 stepListenerBatchesPerJob;
-  f32 baumgarte;
-  f32 speculativeContactDistance;
-  f32 penetrationSlop;
-  f32 linearCastThreshold;
-  f32 linearCastMaxPenetration;
-  f32 manifoldTolerance;
-  f32 maxPenetrationDistance;
-  f32 bodyPairCacheMaxDeltaPositionSq;
-  f32 bodyPairCacheCosMaxDeltaRotationDiv2;
-  f32 contactNormalCosMaxDeltaRotation;
-  f32 contactPointPreserveLambdaMaxDistSq;
-  u32 numVelocitySteps;
-  u32 numPositionSteps;
-  f32 minVelocityForRestitution;
-  f32 timeBeforeSleep;
-  f32 pointVelocitySleepThreshold;
+  i32  maxInFlightBodyPairs;
+  i32  stepListenersBatchSize;
+  i32  stepListenerBatchesPerJob;
+  f32  baumgarte;
+  f32  speculativeContactDistance;
+  f32  penetrationSlop;
+  f32  linearCastThreshold;
+  f32  linearCastMaxPenetration;
+  f32  manifoldTolerance;
+  f32  maxPenetrationDistance;
+  f32  bodyPairCacheMaxDeltaPositionSq;
+  f32  bodyPairCacheCosMaxDeltaRotationDiv2;
+  f32  contactNormalCosMaxDeltaRotation;
+  f32  contactPointPreserveLambdaMaxDistSq;
+  u32  numVelocitySteps;
+  u32  numPositionSteps;
+  f32  minVelocityForRestitution;
+  f32  timeBeforeSleep;
+  f32  pointVelocitySleepThreshold;
   flag deterministicSimulation;
   flag constraintWarmStart;
   flag useBodyPairContactCache;
@@ -2554,9 +2554,9 @@ pub compound JPH_PhysicsSettings {
 
 ```fun
 pub compound JPH_PhysicsStepListenerContext {
-  f32 deltaTime;
-  JPH_Bool isFirstStep;
-  JPH_Bool isLastStep;
+  f32                deltaTime;
+  JPH_Bool           isFirstStep;
+  JPH_Bool           isLastStep;
   JPH_PhysicsSystem* physicsSystem;
 }
 ```
@@ -2590,7 +2590,7 @@ pub compound JPH_ObjectLayerFilter_Procs {
 ```fun
 pub compound JPH_BodyFilter_Procs {
   fun(raw*, JPH_BodyID) flag ShouldCollide;
-  fun(raw*, JPH_Body*) flag ShouldCollideLocked;
+  fun(raw*, JPH_Body*) flag  ShouldCollideLocked;
 }
 ```
 
@@ -2700,14 +2700,14 @@ pub compound JPH_VehicleAntiRollBar {
 
 ```fun
 pub compound JPH_VehicleConstraintSettings {
-  JPH_ConstraintSettings base;
-  JPH_Vec3 up;
-  JPH_Vec3 forward;
-  f32 maxPitchRollAngle;
-  u32 wheelsCount;
-  JPH_WheelSettings** wheels;
-  u32 antiRollBarsCount;
-  JPH_VehicleAntiRollBar* antiRollBars;
+  JPH_ConstraintSettings         base;
+  JPH_Vec3                       up;
+  JPH_Vec3                       forward;
+  f32                            maxPitchRollAngle;
+  u32                            wheelsCount;
+  JPH_WheelSettings**            wheels;
+  u32                            antiRollBarsCount;
+  JPH_VehicleAntiRollBar*        antiRollBars;
   JPH_VehicleControllerSettings* controller;
 }
 ```
@@ -2716,12 +2716,12 @@ pub compound JPH_VehicleConstraintSettings {
 
 ```fun
 pub compound JPH_VehicleEngineSettings {
-  f32 maxTorque;
-  f32 minRPM;
-  f32 maxRPM;
+  f32              maxTorque;
+  f32              minRPM;
+  f32              maxRPM;
   JPH_LinearCurve* normalizedTorque;
-  f32 inertia;
-  f32 angularDamping;
+  f32              inertia;
+  f32              angularDamping;
 }
 ```
 
@@ -2760,13 +2760,13 @@ pub const JPH_TrackSide JPH_TrackSide_Right = 1;
 
 ```fun
 pub compound JPH_VehicleTrackSettings {
-  u32 drivenWheel;
+  u32  drivenWheel;
   u32* wheels;
-  u32 wheelsCount;
-  f32 inertia;
-  f32 angularDamping;
-  f32 maxBrakeTorque;
-  f32 differentialRatio;
+  u32  wheelsCount;
+  f32  inertia;
+  f32  angularDamping;
+  f32  maxBrakeTorque;
+  f32  differentialRatio;
 }
 ```
 
@@ -2774,13 +2774,13 @@ pub compound JPH_VehicleTrackSettings {
 
 ```fun
 pub compound Jolt {
-  Library library;
+  Library                         library;
   fun(JobSystemThreadPoolConfig*) JPH_JobSystem* JobSystemThreadPool_Create;
   fun(JPH_JobSystemConfig*) JPH_JobSystem* JobSystemCallback_Create;
-  fun(JPH_JobSystem*) void JobSystem_Destroy;
-  fun() flag Init;
-  fun() void Shutdown;
-  fun(JPH_TraceFunc) void SetTraceHandler;
+  fun(JPH_JobSystem*) void        JobSystem_Destroy;
+  fun() flag                      Init;
+  fun() void                      Shutdown;
+  fun(JPH_TraceFunc) void         SetTraceHandler;
   fun(JPH_AssertFailureFunc) void SetAssertFailureHandler;
   fun(JPH_CollideShapeResult*) void CollideShapeResult_FreeMembers;
   fun(JPH_CollisionEstimationResult*) void CollisionEstimationResult_FreeMembers;
@@ -2791,9 +2791,9 @@ pub compound Jolt {
   fun(JPH_BroadPhaseLayerInterface*, JPH_ObjectLayer, JPH_BroadPhaseLayer) void BroadPhaseLayerInterfaceTable_MapObjectToBroadPhaseLayer;
   fun(JPH_ObjectLayerPairFilter*) void ObjectLayerPairFilter_Destroy;
   fun() JPH_ObjectLayerPairFilter* ObjectLayerPairFilterMask_Create;
-  fun(u32, u32) JPH_ObjectLayer ObjectLayerPairFilterMask_GetObjectLayer;
-  fun(JPH_ObjectLayer) u32 ObjectLayerPairFilterMask_GetGroup;
-  fun(JPH_ObjectLayer) u32 ObjectLayerPairFilterMask_GetMask;
+  fun(u32, u32) JPH_ObjectLayer   ObjectLayerPairFilterMask_GetObjectLayer;
+  fun(JPH_ObjectLayer) u32        ObjectLayerPairFilterMask_GetGroup;
+  fun(JPH_ObjectLayer) u32        ObjectLayerPairFilterMask_GetMask;
   fun(u32) JPH_ObjectLayerPairFilter* ObjectLayerPairFilterTable_Create;
   fun(JPH_ObjectLayerPairFilter*, JPH_ObjectLayer, JPH_ObjectLayer) void ObjectLayerPairFilterTable_DisableCollision;
   fun(JPH_ObjectLayerPairFilter*, JPH_ObjectLayer, JPH_ObjectLayer) void ObjectLayerPairFilterTable_EnableCollision;
@@ -2801,12 +2801,12 @@ pub compound Jolt {
   fun(JPH_ObjectVsBroadPhaseLayerFilter*) void ObjectVsBroadPhaseLayerFilter_Destroy;
   fun(JPH_BroadPhaseLayerInterface*) JPH_ObjectVsBroadPhaseLayerFilter* ObjectVsBroadPhaseLayerFilterMask_Create;
   fun(JPH_BroadPhaseLayerInterface*, u32, JPH_ObjectLayerPairFilter*, u32) JPH_ObjectVsBroadPhaseLayerFilter* ObjectVsBroadPhaseLayerFilterTable_Create;
-  fun(JPH_DrawSettings*) void DrawSettings_InitDefault;
+  fun(JPH_DrawSettings*) void     DrawSettings_InitDefault;
   fun(JPH_PhysicsSystemSettings*) JPH_PhysicsSystem* PhysicsSystem_Create;
-  fun(JPH_PhysicsSystem*) void PhysicsSystem_Destroy;
+  fun(JPH_PhysicsSystem*) void    PhysicsSystem_Destroy;
   fun(JPH_PhysicsSystem*, JPH_PhysicsSettings*) void PhysicsSystem_SetPhysicsSettings;
   fun(JPH_PhysicsSystem*, JPH_PhysicsSettings*) void PhysicsSystem_GetPhysicsSettings;
-  fun(JPH_PhysicsSystem*) void PhysicsSystem_OptimizeBroadPhase;
+  fun(JPH_PhysicsSystem*) void    PhysicsSystem_OptimizeBroadPhase;
   fun(JPH_PhysicsSystem*, f32, i32, JPH_JobSystem*) JPH_PhysicsUpdateError PhysicsSystem_Update;
   fun(JPH_PhysicsSystem*) JPH_BodyInterface* PhysicsSystem_GetBodyInterface;
   fun(JPH_PhysicsSystem*) JPH_BodyInterface* PhysicsSystem_GetBodyInterfaceNoLock;
@@ -2819,10 +2819,10 @@ pub compound Jolt {
   fun(JPH_PhysicsSystem*, JPH_BodyActivationListener*) void PhysicsSystem_SetBodyActivationListener;
   fun(JPH_PhysicsSystem*, JPH_SimShapeFilter*) void PhysicsSystem_SetSimShapeFilter;
   fun(JPH_PhysicsSystem*, JPH_BodyID, JPH_BodyID) flag PhysicsSystem_WereBodiesInContact;
-  fun(JPH_PhysicsSystem*) u32 PhysicsSystem_GetNumBodies;
+  fun(JPH_PhysicsSystem*) u32     PhysicsSystem_GetNumBodies;
   fun(JPH_PhysicsSystem*, JPH_BodyType) u32 PhysicsSystem_GetNumActiveBodies;
-  fun(JPH_PhysicsSystem*) u32 PhysicsSystem_GetMaxBodies;
-  fun(JPH_PhysicsSystem*) u32 PhysicsSystem_GetNumConstraints;
+  fun(JPH_PhysicsSystem*) u32     PhysicsSystem_GetMaxBodies;
+  fun(JPH_PhysicsSystem*) u32     PhysicsSystem_GetNumConstraints;
   fun(JPH_PhysicsSystem*, JPH_Vec3*) void PhysicsSystem_SetGravity;
   fun(JPH_PhysicsSystem*, JPH_Vec3*) void PhysicsSystem_GetGravity;
   fun(JPH_PhysicsSystem*, JPH_Constraint*) void PhysicsSystem_AddConstraint;
@@ -2843,46 +2843,46 @@ pub compound Jolt {
   fun(JPH_PhysicsStepListener_Procs*) void PhysicsStepListener_SetProcs;
   fun(raw*) JPH_PhysicsStepListener* PhysicsStepListener_Create;
   fun(JPH_PhysicsStepListener*) void PhysicsStepListener_Destroy;
-  fun(f32) f32 Math_Sin;
-  fun(f32) f32 Math_Cos;
+  fun(f32) f32                    Math_Sin;
+  fun(f32) f32                    Math_Cos;
   fun(JPH_Vec3*, JPH_Vec3*, JPH_Quat*) void Quat_FromTo;
   fun(JPH_Quat*, JPH_Vec3*, f32*) void Quat_GetAxisAngle;
-  fun(JPH_Quat*, JPH_Vec3*) void Quat_GetEulerAngles;
-  fun(JPH_Quat*, JPH_Vec3*) void Quat_RotateAxisX;
-  fun(JPH_Quat*, JPH_Vec3*) void Quat_RotateAxisY;
-  fun(JPH_Quat*, JPH_Vec3*) void Quat_RotateAxisZ;
-  fun(JPH_Quat*, JPH_Quat*) void Quat_Inversed;
-  fun(JPH_Quat*, JPH_Quat*) void Quat_GetPerpendicular;
-  fun(JPH_Quat*, JPH_Vec3*) f32 Quat_GetRotationAngle;
-  fun(JPH_Vec3*, JPH_Quat*) void Quat_FromEulerAngles;
+  fun(JPH_Quat*, JPH_Vec3*) void  Quat_GetEulerAngles;
+  fun(JPH_Quat*, JPH_Vec3*) void  Quat_RotateAxisX;
+  fun(JPH_Quat*, JPH_Vec3*) void  Quat_RotateAxisY;
+  fun(JPH_Quat*, JPH_Vec3*) void  Quat_RotateAxisZ;
+  fun(JPH_Quat*, JPH_Quat*) void  Quat_Inversed;
+  fun(JPH_Quat*, JPH_Quat*) void  Quat_GetPerpendicular;
+  fun(JPH_Quat*, JPH_Vec3*) f32   Quat_GetRotationAngle;
+  fun(JPH_Vec3*, JPH_Quat*) void  Quat_FromEulerAngles;
   fun(JPH_Quat*, JPH_Quat*, JPH_Quat*) void Quat_Add;
   fun(JPH_Quat*, JPH_Quat*, JPH_Quat*) void Quat_Subtract;
   fun(JPH_Quat*, JPH_Quat*, JPH_Quat*) void Quat_Multiply;
   fun(JPH_Quat*, f32, JPH_Quat*) void Quat_MultiplyScalar;
   fun(JPH_Quat*, f32, JPH_Quat*) void Quat_DivideScalar;
   fun(JPH_Quat*, JPH_Quat*, f32*) void Quat_Dot;
-  fun(JPH_Quat*, JPH_Quat*) void Quat_Conjugated;
+  fun(JPH_Quat*, JPH_Quat*) void  Quat_Conjugated;
   fun(JPH_Quat*, JPH_Vec3*, JPH_Quat*) void Quat_GetTwist;
   fun(JPH_Quat*, JPH_Quat*, JPH_Quat*) void Quat_GetSwingTwist;
   fun(JPH_Quat*, JPH_Quat*, f32, JPH_Quat*) void Quat_Lerp;
   fun(JPH_Quat*, JPH_Quat*, f32, JPH_Quat*) void Quat_Slerp;
   fun(JPH_Quat*, JPH_Vec3*, JPH_Vec3*) void Quat_Rotate;
   fun(JPH_Quat*, JPH_Vec3*, JPH_Vec3*) void Quat_InverseRotate;
-  fun(JPH_Vec3*) void Vec3_AxisX;
-  fun(JPH_Vec3*) void Vec3_AxisY;
-  fun(JPH_Vec3*) void Vec3_AxisZ;
+  fun(JPH_Vec3*) void             Vec3_AxisX;
+  fun(JPH_Vec3*) void             Vec3_AxisY;
+  fun(JPH_Vec3*) void             Vec3_AxisZ;
   fun(JPH_Vec3*, JPH_Vec3*, f32) flag Vec3_IsClose;
-  fun(JPH_Vec3*, f32) flag Vec3_IsNearZero;
-  fun(JPH_Vec3*, f32) flag Vec3_IsNormalized;
-  fun(JPH_Vec3*) flag Vec3_IsNaN;
-  fun(JPH_Vec3*, JPH_Vec3*) void Vec3_Negate;
-  fun(JPH_Vec3*, JPH_Vec3*) void Vec3_Normalized;
+  fun(JPH_Vec3*, f32) flag        Vec3_IsNearZero;
+  fun(JPH_Vec3*, f32) flag        Vec3_IsNormalized;
+  fun(JPH_Vec3*) flag             Vec3_IsNaN;
+  fun(JPH_Vec3*, JPH_Vec3*) void  Vec3_Negate;
+  fun(JPH_Vec3*, JPH_Vec3*) void  Vec3_Normalized;
   fun(JPH_Vec3*, JPH_Vec3*, JPH_Vec3*) void Vec3_Cross;
-  fun(JPH_Vec3*, JPH_Vec3*) void Vec3_Abs;
-  fun(JPH_Vec3*) f32 Vec3_Length;
-  fun(JPH_Vec3*) f32 Vec3_LengthSquared;
+  fun(JPH_Vec3*, JPH_Vec3*) void  Vec3_Abs;
+  fun(JPH_Vec3*) f32              Vec3_Length;
+  fun(JPH_Vec3*) f32              Vec3_LengthSquared;
   fun(JPH_Vec3*, JPH_Vec3*, f32*) void Vec3_DotProduct;
-  fun(JPH_Vec3*, JPH_Vec3*) void Vec3_Normalize;
+  fun(JPH_Vec3*, JPH_Vec3*) void  Vec3_Normalize;
   fun(JPH_Vec3*, JPH_Vec3*, JPH_Vec3*) void Vec3_Add;
   fun(JPH_Vec3*, JPH_Vec3*, JPH_Vec3*) void Vec3_Subtract;
   fun(JPH_Vec3*, JPH_Vec3*, JPH_Vec3*) void Vec3_Multiply;
@@ -2890,57 +2890,57 @@ pub compound Jolt {
   fun(JPH_Mat4*, JPH_Vec3*, JPH_Vec3*) void Vec3_MultiplyMatrix;
   fun(JPH_Vec3*, JPH_Vec3*, JPH_Vec3*) void Vec3_Divide;
   fun(JPH_Vec3*, f32, JPH_Vec3*) void Vec3_DivideScalar;
-  fun(JPH_Vec3*, JPH_Vec3*) void Vec3_GetNormalizedPerpendicular;
+  fun(JPH_Vec3*, JPH_Vec3*) void  Vec3_GetNormalizedPerpendicular;
   fun(JPH_Mat4*, JPH_Mat4*, JPH_Mat4*) void Mat4_Add;
   fun(JPH_Mat4*, JPH_Mat4*, JPH_Mat4*) void Mat4_Subtract;
   fun(JPH_Mat4*, JPH_Mat4*, JPH_Mat4*) void Mat4_Multiply;
   fun(JPH_Mat4*, f32, JPH_Mat4*) void Mat4_MultiplyScalar;
-  fun(JPH_Mat4*) void Mat4_Zero;
-  fun(JPH_Mat4*) void Mat4_Identity;
-  fun(JPH_Mat4*, JPH_Quat*) void Mat4_Rotation;
+  fun(JPH_Mat4*) void             Mat4_Zero;
+  fun(JPH_Mat4*) void             Mat4_Identity;
+  fun(JPH_Mat4*, JPH_Quat*) void  Mat4_Rotation;
   fun(JPH_Mat4*, JPH_Vec3*, f32) void Mat4_Rotation2;
-  fun(JPH_Mat4*, JPH_Vec3*) void Mat4_Translation;
+  fun(JPH_Mat4*, JPH_Vec3*) void  Mat4_Translation;
   fun(JPH_Mat4*, JPH_Quat*, JPH_Vec3*) void Mat4_RotationTranslation;
   fun(JPH_Mat4*, JPH_Quat*, JPH_Vec3*) void Mat4_InverseRotationTranslation;
-  fun(JPH_Mat4*, JPH_Vec3*) void Mat4_Scale;
-  fun(JPH_Mat4*, JPH_Mat4*) void Mat4_Transposed;
-  fun(JPH_Mat4*, JPH_Mat4*) void Mat4_Inversed;
-  fun(JPH_Mat4*, JPH_Vec3*) void Mat4_GetAxisX;
-  fun(JPH_Mat4*, JPH_Vec3*) void Mat4_GetAxisY;
-  fun(JPH_Mat4*, JPH_Vec3*) void Mat4_GetAxisZ;
-  fun(JPH_Mat4*, JPH_Vec3*) void Mat4_GetTranslation;
-  fun(JPH_Mat4*, JPH_Quat*) void Mat4_GetQuaternion;
+  fun(JPH_Mat4*, JPH_Vec3*) void  Mat4_Scale;
+  fun(JPH_Mat4*, JPH_Mat4*) void  Mat4_Transposed;
+  fun(JPH_Mat4*, JPH_Mat4*) void  Mat4_Inversed;
+  fun(JPH_Mat4*, JPH_Vec3*) void  Mat4_GetAxisX;
+  fun(JPH_Mat4*, JPH_Vec3*) void  Mat4_GetAxisY;
+  fun(JPH_Mat4*, JPH_Vec3*) void  Mat4_GetAxisZ;
+  fun(JPH_Mat4*, JPH_Vec3*) void  Mat4_GetTranslation;
+  fun(JPH_Mat4*, JPH_Quat*) void  Mat4_GetQuaternion;
   fun(str, u32) JPH_PhysicsMaterial* PhysicsMaterial_Create;
-  fun(JPH_PhysicsMaterial*) void PhysicsMaterial_Destroy;
-  fun(JPH_PhysicsMaterial*) str PhysicsMaterial_GetDebugName;
-  fun(JPH_PhysicsMaterial*) u32 PhysicsMaterial_GetDebugColor;
-  fun(JPH_GroupFilter*) void GroupFilter_Destroy;
+  fun(JPH_PhysicsMaterial*) void  PhysicsMaterial_Destroy;
+  fun(JPH_PhysicsMaterial*) str   PhysicsMaterial_GetDebugName;
+  fun(JPH_PhysicsMaterial*) u32   PhysicsMaterial_GetDebugColor;
+  fun(JPH_GroupFilter*) void      GroupFilter_Destroy;
   fun(JPH_GroupFilter*, JPH_CollisionGroup*, JPH_CollisionGroup*) flag GroupFilter_CanCollide;
-  fun(u32) JPH_GroupFilterTable* GroupFilterTable_Create;
+  fun(u32) JPH_GroupFilterTable*  GroupFilterTable_Create;
   fun(JPH_GroupFilterTable*, JPH_CollisionSubGroupID, JPH_CollisionSubGroupID) void GroupFilterTable_DisableCollision;
   fun(JPH_GroupFilterTable*, JPH_CollisionSubGroupID, JPH_CollisionSubGroupID) void GroupFilterTable_EnableCollision;
   fun(JPH_GroupFilterTable*, JPH_CollisionSubGroupID, JPH_CollisionSubGroupID) flag GroupFilterTable_IsCollisionEnabled;
-  fun(JPH_ShapeSettings*) void ShapeSettings_Destroy;
-  fun(JPH_ShapeSettings*) u64 ShapeSettings_GetUserData;
+  fun(JPH_ShapeSettings*) void    ShapeSettings_Destroy;
+  fun(JPH_ShapeSettings*) u64     ShapeSettings_GetUserData;
   fun(JPH_ShapeSettings*, u64) void ShapeSettings_SetUserData;
   fun(JPH_Shape*, JPH_DebugRenderer*, JPH_RMat4*, JPH_Vec3*, JPH_Color, flag, flag) void Shape_Draw;
-  fun(JPH_Shape*) void Shape_Destroy;
-  fun(JPH_Shape*) JPH_ShapeType Shape_GetType;
+  fun(JPH_Shape*) void            Shape_Destroy;
+  fun(JPH_Shape*) JPH_ShapeType   Shape_GetType;
   fun(JPH_Shape*) JPH_ShapeSubType Shape_GetSubType;
-  fun(JPH_Shape*) u64 Shape_GetUserData;
-  fun(JPH_Shape*, u64) void Shape_SetUserData;
-  fun(JPH_Shape*) flag Shape_MustBeStatic;
+  fun(JPH_Shape*) u64             Shape_GetUserData;
+  fun(JPH_Shape*, u64) void       Shape_SetUserData;
+  fun(JPH_Shape*) flag            Shape_MustBeStatic;
   fun(JPH_Shape*, JPH_Vec3*) void Shape_GetCenterOfMass;
   fun(JPH_Shape*, JPH_AABox*) void Shape_GetLocalBounds;
-  fun(JPH_Shape*) u32 Shape_GetSubShapeIDBitsRecursive;
+  fun(JPH_Shape*) u32             Shape_GetSubShapeIDBitsRecursive;
   fun(JPH_Shape*, JPH_RMat4*, JPH_Vec3*, JPH_AABox*) void Shape_GetWorldSpaceBounds;
-  fun(JPH_Shape*) f32 Shape_GetInnerRadius;
+  fun(JPH_Shape*) f32             Shape_GetInnerRadius;
   fun(JPH_Shape*, JPH_MassProperties*) void Shape_GetMassProperties;
   fun(JPH_Shape*, JPH_SubShapeID, JPH_SubShapeID*) JPH_Shape* Shape_GetLeafShape;
   fun(JPH_Shape*, JPH_SubShapeID) JPH_PhysicsMaterial* Shape_GetMaterial;
   fun(JPH_Shape*, JPH_SubShapeID, JPH_Vec3*, JPH_Vec3*) void Shape_GetSurfaceNormal;
   fun(JPH_Shape*, JPH_SubShapeID, JPH_Vec3*, JPH_Vec3*, JPH_Mat4*, JPH_SupportingFace*) void Shape_GetSupportingFace;
-  fun(JPH_Shape*) f32 Shape_GetVolume;
+  fun(JPH_Shape*) f32             Shape_GetVolume;
   fun(JPH_Shape*, JPH_Vec3*) flag Shape_IsValidScale;
   fun(JPH_Shape*, JPH_Vec3*, JPH_Vec3*) void Shape_MakeScaleValid;
   fun(JPH_Shape*, JPH_Vec3*) JPH_Shape* Shape_ScaleShape;
@@ -2950,41 +2950,41 @@ pub compound Jolt {
   fun(JPH_Shape*, JPH_Vec3*, JPH_CollisionCollectorType, JPH_CollidePointResultCallback, raw*, JPH_ShapeFilter*) flag Shape_CollidePoint2;
   fun(JPH_ConvexShapeSettings*) f32 ConvexShapeSettings_GetDensity;
   fun(JPH_ConvexShapeSettings*, f32) void ConvexShapeSettings_SetDensity;
-  fun(JPH_ConvexShape*) f32 ConvexShape_GetDensity;
+  fun(JPH_ConvexShape*) f32       ConvexShape_GetDensity;
   fun(JPH_ConvexShape*, f32) void ConvexShape_SetDensity;
   fun(JPH_Vec3*, f32) JPH_BoxShapeSettings* BoxShapeSettings_Create;
   fun(JPH_BoxShapeSettings*) JPH_BoxShape* BoxShapeSettings_CreateShape;
   fun(JPH_Vec3*, f32) JPH_BoxShape* BoxShape_Create;
   fun(JPH_BoxShape*, JPH_Vec3*) void BoxShape_GetHalfExtent;
-  fun(JPH_BoxShape*) f32 BoxShape_GetConvexRadius;
+  fun(JPH_BoxShape*) f32          BoxShape_GetConvexRadius;
   fun(f32) JPH_SphereShapeSettings* SphereShapeSettings_Create;
   fun(JPH_SphereShapeSettings*) JPH_SphereShape* SphereShapeSettings_CreateShape;
   fun(JPH_SphereShapeSettings*) f32 SphereShapeSettings_GetRadius;
   fun(JPH_SphereShapeSettings*, f32) void SphereShapeSettings_SetRadius;
-  fun(f32) JPH_SphereShape* SphereShape_Create;
-  fun(JPH_SphereShape*) f32 SphereShape_GetRadius;
+  fun(f32) JPH_SphereShape*       SphereShape_Create;
+  fun(JPH_SphereShape*) f32       SphereShape_GetRadius;
   fun(JPH_Plane*, JPH_PhysicsMaterial*, f32) JPH_PlaneShapeSettings* PlaneShapeSettings_Create;
   fun(JPH_PlaneShapeSettings*) JPH_PlaneShape* PlaneShapeSettings_CreateShape;
   fun(JPH_Plane*, JPH_PhysicsMaterial*, f32) JPH_PlaneShape* PlaneShape_Create;
   fun(JPH_PlaneShape*, JPH_Plane*) void PlaneShape_GetPlane;
-  fun(JPH_PlaneShape*) f32 PlaneShape_GetHalfExtent;
+  fun(JPH_PlaneShape*) f32        PlaneShape_GetHalfExtent;
   fun(JPH_Vec3*, JPH_Vec3*, JPH_Vec3*, f32) JPH_TriangleShapeSettings* TriangleShapeSettings_Create;
   fun(JPH_TriangleShapeSettings*) JPH_TriangleShape* TriangleShapeSettings_CreateShape;
   fun(JPH_Vec3*, JPH_Vec3*, JPH_Vec3*, f32) JPH_TriangleShape* TriangleShape_Create;
-  fun(JPH_TriangleShape*) f32 TriangleShape_GetConvexRadius;
+  fun(JPH_TriangleShape*) f32     TriangleShape_GetConvexRadius;
   fun(JPH_TriangleShape*, JPH_Vec3*) void TriangleShape_GetVertex1;
   fun(JPH_TriangleShape*, JPH_Vec3*) void TriangleShape_GetVertex2;
   fun(JPH_TriangleShape*, JPH_Vec3*) void TriangleShape_GetVertex3;
   fun(f32, f32) JPH_CapsuleShapeSettings* CapsuleShapeSettings_Create;
   fun(JPH_CapsuleShapeSettings*) JPH_CapsuleShape* CapsuleShapeSettings_CreateShape;
   fun(f32, f32) JPH_CapsuleShape* CapsuleShape_Create;
-  fun(JPH_CapsuleShape*) f32 CapsuleShape_GetRadius;
-  fun(JPH_CapsuleShape*) f32 CapsuleShape_GetHalfHeightOfCylinder;
+  fun(JPH_CapsuleShape*) f32      CapsuleShape_GetRadius;
+  fun(JPH_CapsuleShape*) f32      CapsuleShape_GetHalfHeightOfCylinder;
   fun(f32, f32, f32) JPH_CylinderShapeSettings* CylinderShapeSettings_Create;
   fun(JPH_CylinderShapeSettings*) JPH_CylinderShape* CylinderShapeSettings_CreateShape;
   fun(f32, f32) JPH_CylinderShape* CylinderShape_Create;
-  fun(JPH_CylinderShape*) f32 CylinderShape_GetRadius;
-  fun(JPH_CylinderShape*) f32 CylinderShape_GetHalfHeight;
+  fun(JPH_CylinderShape*) f32     CylinderShape_GetRadius;
+  fun(JPH_CylinderShape*) f32     CylinderShape_GetHalfHeight;
   fun(f32, f32, f32, f32, JPH_PhysicsMaterial*) JPH_TaperedCylinderShapeSettings* TaperedCylinderShapeSettings_Create;
   fun(JPH_TaperedCylinderShapeSettings*) JPH_TaperedCylinderShape* TaperedCylinderShapeSettings_CreateShape;
   fun(JPH_TaperedCylinderShape*) f32 TaperedCylinderShape_GetTopRadius;
@@ -2993,9 +2993,9 @@ pub compound Jolt {
   fun(JPH_TaperedCylinderShape*) f32 TaperedCylinderShape_GetHalfHeight;
   fun(JPH_Vec3*, u32, f32) JPH_ConvexHullShapeSettings* ConvexHullShapeSettings_Create;
   fun(JPH_ConvexHullShapeSettings*) JPH_ConvexHullShape* ConvexHullShapeSettings_CreateShape;
-  fun(JPH_ConvexHullShape*) u32 ConvexHullShape_GetNumPoints;
+  fun(JPH_ConvexHullShape*) u32   ConvexHullShape_GetNumPoints;
   fun(JPH_ConvexHullShape*, u32, JPH_Vec3*) void ConvexHullShape_GetPoint;
-  fun(JPH_ConvexHullShape*) u32 ConvexHullShape_GetNumFaces;
+  fun(JPH_ConvexHullShape*) u32   ConvexHullShape_GetNumFaces;
   fun(JPH_ConvexHullShape*, u32) u32 ConvexHullShape_GetNumVerticesInFace;
   fun(JPH_ConvexHullShape*, u32, u32, u32*) u32 ConvexHullShape_GetFaceVertices;
   fun(JPH_Triangle*, u32) JPH_MeshShapeSettings* MeshShapeSettings_Create;
@@ -3031,14 +3031,14 @@ pub compound Jolt {
   fun(JPH_HeightFieldShapeSettings*) f32 HeightFieldShapeSettings_GetActiveEdgeCosThresholdAngle;
   fun(JPH_HeightFieldShapeSettings*, f32) void HeightFieldShapeSettings_SetActiveEdgeCosThresholdAngle;
   fun(JPH_HeightFieldShapeSettings*) JPH_HeightFieldShape* HeightFieldShapeSettings_CreateShape;
-  fun(JPH_HeightFieldShape*) u32 HeightFieldShape_GetSampleCount;
-  fun(JPH_HeightFieldShape*) u32 HeightFieldShape_GetBlockSize;
+  fun(JPH_HeightFieldShape*) u32  HeightFieldShape_GetSampleCount;
+  fun(JPH_HeightFieldShape*) u32  HeightFieldShape_GetBlockSize;
   fun(JPH_HeightFieldShape*, u32, u32) JPH_PhysicsMaterial* HeightFieldShape_GetMaterial;
   fun(JPH_HeightFieldShape*, u32, u32, JPH_Vec3*) void HeightFieldShape_GetPosition;
   fun(JPH_HeightFieldShape*, u32, u32) flag HeightFieldShape_IsNoCollision;
   fun(JPH_HeightFieldShape*, JPH_Vec3*, JPH_Vec3*, JPH_SubShapeID*) flag HeightFieldShape_ProjectOntoSurface;
-  fun(JPH_HeightFieldShape*) f32 HeightFieldShape_GetMinHeightValue;
-  fun(JPH_HeightFieldShape*) f32 HeightFieldShape_GetMaxHeightValue;
+  fun(JPH_HeightFieldShape*) f32  HeightFieldShape_GetMinHeightValue;
+  fun(JPH_HeightFieldShape*) f32  HeightFieldShape_GetMaxHeightValue;
   fun(f32, f32, f32) JPH_TaperedCapsuleShapeSettings* TaperedCapsuleShapeSettings_Create;
   fun(JPH_TaperedCapsuleShapeSettings*) JPH_TaperedCapsuleShape* TaperedCapsuleShapeSettings_CreateShape;
   fun(JPH_TaperedCapsuleShape*) f32 TaperedCapsuleShape_GetTopRadius;
@@ -3046,7 +3046,7 @@ pub compound Jolt {
   fun(JPH_TaperedCapsuleShape*) f32 TaperedCapsuleShape_GetHalfHeight;
   fun(JPH_CompoundShapeSettings*, JPH_Vec3*, JPH_Quat*, JPH_ShapeSettings*, u32) void CompoundShapeSettings_AddShape;
   fun(JPH_CompoundShapeSettings*, JPH_Vec3*, JPH_Quat*, JPH_Shape*, u32) void CompoundShapeSettings_AddShape2;
-  fun(JPH_CompoundShape*) u32 CompoundShape_GetNumSubShapes;
+  fun(JPH_CompoundShape*) u32     CompoundShape_GetNumSubShapes;
   fun(JPH_CompoundShape*, u32, JPH_Shape**, JPH_Vec3*, JPH_Quat*, u32*) void CompoundShape_GetSubShape;
   fun(JPH_CompoundShape*, JPH_SubShapeID, JPH_SubShapeID*) u32 CompoundShape_GetSubShapeIndexFromID;
   fun() JPH_StaticCompoundShapeSettings* StaticCompoundShapeSettings_Create;
@@ -3192,25 +3192,25 @@ pub compound Jolt {
   fun(JPH_SoftBodyCreationSettings*, flag) void SoftBodyCreationSettings_SetAllowSleeping;
   fun(JPH_SoftBodyCreationSettings*) flag SoftBodyCreationSettings_GetFacesDoubleSided;
   fun(JPH_SoftBodyCreationSettings*, flag) void SoftBodyCreationSettings_SetFacesDoubleSided;
-  fun(JPH_Constraint*) void Constraint_Destroy;
+  fun(JPH_Constraint*) void       Constraint_Destroy;
   fun(JPH_Constraint*) JPH_ConstraintType Constraint_GetType;
   fun(JPH_Constraint*) JPH_ConstraintSubType Constraint_GetSubType;
-  fun(JPH_Constraint*) u32 Constraint_GetConstraintPriority;
-  fun(JPH_Constraint*, u32) void Constraint_SetConstraintPriority;
-  fun(JPH_Constraint*) u32 Constraint_GetNumVelocityStepsOverride;
-  fun(JPH_Constraint*, u32) void Constraint_SetNumVelocityStepsOverride;
-  fun(JPH_Constraint*) u32 Constraint_GetNumPositionStepsOverride;
-  fun(JPH_Constraint*, u32) void Constraint_SetNumPositionStepsOverride;
-  fun(JPH_Constraint*) flag Constraint_GetEnabled;
+  fun(JPH_Constraint*) u32        Constraint_GetConstraintPriority;
+  fun(JPH_Constraint*, u32) void  Constraint_SetConstraintPriority;
+  fun(JPH_Constraint*) u32        Constraint_GetNumVelocityStepsOverride;
+  fun(JPH_Constraint*, u32) void  Constraint_SetNumVelocityStepsOverride;
+  fun(JPH_Constraint*) u32        Constraint_GetNumPositionStepsOverride;
+  fun(JPH_Constraint*, u32) void  Constraint_SetNumPositionStepsOverride;
+  fun(JPH_Constraint*) flag       Constraint_GetEnabled;
   fun(JPH_Constraint*, flag) void Constraint_SetEnabled;
-  fun(JPH_Constraint*) u64 Constraint_GetUserData;
-  fun(JPH_Constraint*, u64) void Constraint_SetUserData;
+  fun(JPH_Constraint*) u64        Constraint_GetUserData;
+  fun(JPH_Constraint*, u64) void  Constraint_SetUserData;
   fun(JPH_Constraint*, JPH_BodyID, JPH_Vec3*) void Constraint_NotifyShapeChanged;
-  fun(JPH_Constraint*) void Constraint_ResetWarmStart;
-  fun(JPH_Constraint*) flag Constraint_IsActive;
-  fun(JPH_Constraint*, f32) void Constraint_SetupVelocityConstraint;
-  fun(JPH_Constraint*, f32) void Constraint_WarmStartVelocityConstraint;
-  fun(JPH_Constraint*, f32) flag Constraint_SolveVelocityConstraint;
+  fun(JPH_Constraint*) void       Constraint_ResetWarmStart;
+  fun(JPH_Constraint*) flag       Constraint_IsActive;
+  fun(JPH_Constraint*, f32) void  Constraint_SetupVelocityConstraint;
+  fun(JPH_Constraint*, f32) void  Constraint_WarmStartVelocityConstraint;
+  fun(JPH_Constraint*, f32) flag  Constraint_SolveVelocityConstraint;
   fun(JPH_Constraint*, f32, f32) flag Constraint_SolvePositionConstraint;
   fun(JPH_TwoBodyConstraint*) JPH_Body* TwoBodyConstraint_GetBody1;
   fun(JPH_TwoBodyConstraint*) JPH_Body* TwoBodyConstraint_GetBody2;
@@ -3247,59 +3247,59 @@ pub compound Jolt {
   fun(JPH_HingeConstraint*, JPH_Vec3*) void HingeConstraint_GetLocalSpaceHingeAxis2;
   fun(JPH_HingeConstraint*, JPH_Vec3*) void HingeConstraint_GetLocalSpaceNormalAxis1;
   fun(JPH_HingeConstraint*, JPH_Vec3*) void HingeConstraint_GetLocalSpaceNormalAxis2;
-  fun(JPH_HingeConstraint*) f32 HingeConstraint_GetCurrentAngle;
+  fun(JPH_HingeConstraint*) f32   HingeConstraint_GetCurrentAngle;
   fun(JPH_HingeConstraint*, f32) void HingeConstraint_SetMaxFrictionTorque;
-  fun(JPH_HingeConstraint*) f32 HingeConstraint_GetMaxFrictionTorque;
+  fun(JPH_HingeConstraint*) f32   HingeConstraint_GetMaxFrictionTorque;
   fun(JPH_HingeConstraint*, JPH_MotorSettings*) void HingeConstraint_SetMotorSettings;
   fun(JPH_HingeConstraint*, JPH_MotorSettings*) void HingeConstraint_GetMotorSettings;
   fun(JPH_HingeConstraint*, JPH_MotorState) void HingeConstraint_SetMotorState;
   fun(JPH_HingeConstraint*) JPH_MotorState HingeConstraint_GetMotorState;
   fun(JPH_HingeConstraint*, f32) void HingeConstraint_SetTargetAngularVelocity;
-  fun(JPH_HingeConstraint*) f32 HingeConstraint_GetTargetAngularVelocity;
+  fun(JPH_HingeConstraint*) f32   HingeConstraint_GetTargetAngularVelocity;
   fun(JPH_HingeConstraint*, f32) void HingeConstraint_SetTargetAngle;
-  fun(JPH_HingeConstraint*) f32 HingeConstraint_GetTargetAngle;
+  fun(JPH_HingeConstraint*) f32   HingeConstraint_GetTargetAngle;
   fun(JPH_HingeConstraint*, f32, f32) void HingeConstraint_SetLimits;
-  fun(JPH_HingeConstraint*) f32 HingeConstraint_GetLimitsMin;
-  fun(JPH_HingeConstraint*) f32 HingeConstraint_GetLimitsMax;
-  fun(JPH_HingeConstraint*) flag HingeConstraint_HasLimits;
+  fun(JPH_HingeConstraint*) f32   HingeConstraint_GetLimitsMin;
+  fun(JPH_HingeConstraint*) f32   HingeConstraint_GetLimitsMax;
+  fun(JPH_HingeConstraint*) flag  HingeConstraint_HasLimits;
   fun(JPH_HingeConstraint*, JPH_SpringSettings*) void HingeConstraint_GetLimitsSpringSettings;
   fun(JPH_HingeConstraint*, JPH_SpringSettings*) void HingeConstraint_SetLimitsSpringSettings;
   fun(JPH_HingeConstraint*, JPH_Vec3*) void HingeConstraint_GetTotalLambdaPosition;
   fun(JPH_HingeConstraint*, f32*) void HingeConstraint_GetTotalLambdaRotation;
-  fun(JPH_HingeConstraint*) f32 HingeConstraint_GetTotalLambdaRotationLimits;
-  fun(JPH_HingeConstraint*) f32 HingeConstraint_GetTotalLambdaMotor;
+  fun(JPH_HingeConstraint*) f32   HingeConstraint_GetTotalLambdaRotationLimits;
+  fun(JPH_HingeConstraint*) f32   HingeConstraint_GetTotalLambdaMotor;
   fun(JPH_SliderConstraintSettings*) void SliderConstraintSettings_Init;
   fun(JPH_SliderConstraintSettings*, JPH_Vec3*) void SliderConstraintSettings_SetSliderAxis;
   fun(JPH_SliderConstraintSettings*, JPH_Body*, JPH_Body*) JPH_SliderConstraint* SliderConstraint_Create;
   fun(JPH_SliderConstraint*, JPH_SliderConstraintSettings*) void SliderConstraint_GetSettings;
-  fun(JPH_SliderConstraint*) f32 SliderConstraint_GetCurrentPosition;
+  fun(JPH_SliderConstraint*) f32  SliderConstraint_GetCurrentPosition;
   fun(JPH_SliderConstraint*, f32) void SliderConstraint_SetMaxFrictionForce;
-  fun(JPH_SliderConstraint*) f32 SliderConstraint_GetMaxFrictionForce;
+  fun(JPH_SliderConstraint*) f32  SliderConstraint_GetMaxFrictionForce;
   fun(JPH_SliderConstraint*, JPH_MotorSettings*) void SliderConstraint_SetMotorSettings;
   fun(JPH_SliderConstraint*, JPH_MotorSettings*) void SliderConstraint_GetMotorSettings;
   fun(JPH_SliderConstraint*, JPH_MotorState) void SliderConstraint_SetMotorState;
   fun(JPH_SliderConstraint*) JPH_MotorState SliderConstraint_GetMotorState;
   fun(JPH_SliderConstraint*, f32) void SliderConstraint_SetTargetVelocity;
-  fun(JPH_SliderConstraint*) f32 SliderConstraint_GetTargetVelocity;
+  fun(JPH_SliderConstraint*) f32  SliderConstraint_GetTargetVelocity;
   fun(JPH_SliderConstraint*, f32) void SliderConstraint_SetTargetPosition;
-  fun(JPH_SliderConstraint*) f32 SliderConstraint_GetTargetPosition;
+  fun(JPH_SliderConstraint*) f32  SliderConstraint_GetTargetPosition;
   fun(JPH_SliderConstraint*, f32, f32) void SliderConstraint_SetLimits;
-  fun(JPH_SliderConstraint*) f32 SliderConstraint_GetLimitsMin;
-  fun(JPH_SliderConstraint*) f32 SliderConstraint_GetLimitsMax;
+  fun(JPH_SliderConstraint*) f32  SliderConstraint_GetLimitsMin;
+  fun(JPH_SliderConstraint*) f32  SliderConstraint_GetLimitsMax;
   fun(JPH_SliderConstraint*) flag SliderConstraint_HasLimits;
   fun(JPH_SliderConstraint*, JPH_SpringSettings*) void SliderConstraint_GetLimitsSpringSettings;
   fun(JPH_SliderConstraint*, JPH_SpringSettings*) void SliderConstraint_SetLimitsSpringSettings;
   fun(JPH_SliderConstraint*, f32*) void SliderConstraint_GetTotalLambdaPosition;
-  fun(JPH_SliderConstraint*) f32 SliderConstraint_GetTotalLambdaPositionLimits;
+  fun(JPH_SliderConstraint*) f32  SliderConstraint_GetTotalLambdaPositionLimits;
   fun(JPH_SliderConstraint*, JPH_Vec3*) void SliderConstraint_GetTotalLambdaRotation;
-  fun(JPH_SliderConstraint*) f32 SliderConstraint_GetTotalLambdaMotor;
+  fun(JPH_SliderConstraint*) f32  SliderConstraint_GetTotalLambdaMotor;
   fun(JPH_ConeConstraintSettings*) void ConeConstraintSettings_Init;
   fun(JPH_ConeConstraintSettings*, JPH_Body*, JPH_Body*) JPH_ConeConstraint* ConeConstraint_Create;
   fun(JPH_ConeConstraint*, JPH_ConeConstraintSettings*) void ConeConstraint_GetSettings;
   fun(JPH_ConeConstraint*, f32) void ConeConstraint_SetHalfConeAngle;
-  fun(JPH_ConeConstraint*) f32 ConeConstraint_GetCosHalfConeAngle;
+  fun(JPH_ConeConstraint*) f32    ConeConstraint_GetCosHalfConeAngle;
   fun(JPH_ConeConstraint*, JPH_Vec3*) void ConeConstraint_GetTotalLambdaPosition;
-  fun(JPH_ConeConstraint*) f32 ConeConstraint_GetTotalLambdaRotation;
+  fun(JPH_ConeConstraint*) f32    ConeConstraint_GetTotalLambdaRotation;
   fun(JPH_SwingTwistConstraintSettings*) void SwingTwistConstraintSettings_Init;
   fun(JPH_SwingTwistConstraintSettings*, JPH_Body*, JPH_Body*) JPH_SwingTwistConstraint* SwingTwistConstraint_Create;
   fun(JPH_SwingTwistConstraint*, JPH_SwingTwistConstraintSettings*) void SwingTwistConstraint_GetSettings;
@@ -3350,7 +3350,7 @@ pub compound Jolt {
   fun(JPH_GearConstraintSettings*, JPH_Body*, JPH_Body*) JPH_GearConstraint* GearConstraint_Create;
   fun(JPH_GearConstraint*, JPH_GearConstraintSettings*) void GearConstraint_GetSettings;
   fun(JPH_GearConstraint*, JPH_Constraint*, JPH_Constraint*) void GearConstraint_SetConstraints;
-  fun(JPH_GearConstraint*) f32 GearConstraint_GetTotalLambda;
+  fun(JPH_GearConstraint*) f32    GearConstraint_GetTotalLambda;
   fun(JPH_BodyInterface*, JPH_BodyID) void BodyInterface_DestroyBody;
   fun(JPH_BodyInterface*, JPH_BodyCreationSettings*, JPH_Activation) JPH_BodyID BodyInterface_CreateAndAddBody;
   fun(JPH_BodyInterface*, JPH_BodyCreationSettings*) JPH_Body* BodyInterface_CreateBody;
@@ -3444,11 +3444,11 @@ pub compound Jolt {
   fun(JPH_BodyLockMultiWrite*, u32) JPH_Body* BodyLockMultiWrite_GetBody;
   fun(JPH_MotionProperties*) JPH_AllowedDOFs MotionProperties_GetAllowedDOFs;
   fun(JPH_MotionProperties*, f32) void MotionProperties_SetLinearDamping;
-  fun(JPH_MotionProperties*) f32 MotionProperties_GetLinearDamping;
+  fun(JPH_MotionProperties*) f32  MotionProperties_GetLinearDamping;
   fun(JPH_MotionProperties*, f32) void MotionProperties_SetAngularDamping;
-  fun(JPH_MotionProperties*) f32 MotionProperties_GetAngularDamping;
+  fun(JPH_MotionProperties*) f32  MotionProperties_GetAngularDamping;
   fun(JPH_MotionProperties*, JPH_AllowedDOFs, JPH_MassProperties*) void MotionProperties_SetMassProperties;
-  fun(JPH_MotionProperties*) f32 MotionProperties_GetInverseMassUnchecked;
+  fun(JPH_MotionProperties*) f32  MotionProperties_GetInverseMassUnchecked;
   fun(JPH_MotionProperties*, f32) void MotionProperties_SetInverseMass;
   fun(JPH_MotionProperties*, JPH_Vec3*) void MotionProperties_GetInverseInertiaDiagonal;
   fun(JPH_MotionProperties*, JPH_Quat*) void MotionProperties_GetInertiaRotation;
@@ -3475,67 +3475,67 @@ pub compound Jolt {
   fun(JPH_NarrowPhaseQuery*, JPH_Shape*, JPH_Vec3*, JPH_RMat4*, JPH_CollideShapeSettings*, JPH_RVec3*, JPH_CollisionCollectorType, JPH_CollideShapeResultCallback, raw*, JPH_BroadPhaseLayerFilter*, JPH_ObjectLayerFilter*, JPH_BodyFilter*, JPH_ShapeFilter*) flag NarrowPhaseQuery_CollideShape2;
   fun(JPH_NarrowPhaseQuery*, JPH_Shape*, JPH_RMat4*, JPH_Vec3*, JPH_ShapeCastSettings*, JPH_RVec3*, JPH_CastShapeCollectorCallback, raw*, JPH_BroadPhaseLayerFilter*, JPH_ObjectLayerFilter*, JPH_BodyFilter*, JPH_ShapeFilter*) flag NarrowPhaseQuery_CastShape;
   fun(JPH_NarrowPhaseQuery*, JPH_Shape*, JPH_RMat4*, JPH_Vec3*, JPH_ShapeCastSettings*, JPH_RVec3*, JPH_CollisionCollectorType, JPH_CastShapeResultCallback, raw*, JPH_BroadPhaseLayerFilter*, JPH_ObjectLayerFilter*, JPH_BodyFilter*, JPH_ShapeFilter*) flag NarrowPhaseQuery_CastShape2;
-  fun(JPH_Body*) JPH_BodyID Body_GetID;
-  fun(JPH_Body*) JPH_BodyType Body_GetBodyType;
-  fun(JPH_Body*) flag Body_IsRigidBody;
-  fun(JPH_Body*) flag Body_IsSoftBody;
-  fun(JPH_Body*) flag Body_IsActive;
-  fun(JPH_Body*) flag Body_IsStatic;
-  fun(JPH_Body*) flag Body_IsKinematic;
-  fun(JPH_Body*) flag Body_IsDynamic;
-  fun(JPH_Body*) flag Body_CanBeKinematicOrDynamic;
-  fun(JPH_Body*, flag) void Body_SetIsSensor;
-  fun(JPH_Body*) flag Body_IsSensor;
-  fun(JPH_Body*, flag) void Body_SetCollideKinematicVsNonDynamic;
-  fun(JPH_Body*) flag Body_GetCollideKinematicVsNonDynamic;
-  fun(JPH_Body*, flag) void Body_SetUseManifoldReduction;
-  fun(JPH_Body*) flag Body_GetUseManifoldReduction;
-  fun(JPH_Body*, JPH_Body*) flag Body_GetUseManifoldReductionWithBody;
-  fun(JPH_Body*, flag) void Body_SetApplyGyroscopicForce;
-  fun(JPH_Body*) flag Body_GetApplyGyroscopicForce;
-  fun(JPH_Body*, flag) void Body_SetEnhancedInternalEdgeRemoval;
-  fun(JPH_Body*) flag Body_GetEnhancedInternalEdgeRemoval;
-  fun(JPH_Body*, JPH_Body*) flag Body_GetEnhancedInternalEdgeRemovalWithBody;
-  fun(JPH_Body*) JPH_MotionType Body_GetMotionType;
+  fun(JPH_Body*) JPH_BodyID       Body_GetID;
+  fun(JPH_Body*) JPH_BodyType     Body_GetBodyType;
+  fun(JPH_Body*) flag             Body_IsRigidBody;
+  fun(JPH_Body*) flag             Body_IsSoftBody;
+  fun(JPH_Body*) flag             Body_IsActive;
+  fun(JPH_Body*) flag             Body_IsStatic;
+  fun(JPH_Body*) flag             Body_IsKinematic;
+  fun(JPH_Body*) flag             Body_IsDynamic;
+  fun(JPH_Body*) flag             Body_CanBeKinematicOrDynamic;
+  fun(JPH_Body*, flag) void       Body_SetIsSensor;
+  fun(JPH_Body*) flag             Body_IsSensor;
+  fun(JPH_Body*, flag) void       Body_SetCollideKinematicVsNonDynamic;
+  fun(JPH_Body*) flag             Body_GetCollideKinematicVsNonDynamic;
+  fun(JPH_Body*, flag) void       Body_SetUseManifoldReduction;
+  fun(JPH_Body*) flag             Body_GetUseManifoldReduction;
+  fun(JPH_Body*, JPH_Body*) flag  Body_GetUseManifoldReductionWithBody;
+  fun(JPH_Body*, flag) void       Body_SetApplyGyroscopicForce;
+  fun(JPH_Body*) flag             Body_GetApplyGyroscopicForce;
+  fun(JPH_Body*, flag) void       Body_SetEnhancedInternalEdgeRemoval;
+  fun(JPH_Body*) flag             Body_GetEnhancedInternalEdgeRemoval;
+  fun(JPH_Body*, JPH_Body*) flag  Body_GetEnhancedInternalEdgeRemovalWithBody;
+  fun(JPH_Body*) JPH_MotionType   Body_GetMotionType;
   fun(JPH_Body*, JPH_MotionType) void Body_SetMotionType;
   fun(JPH_Body*) JPH_BroadPhaseLayer Body_GetBroadPhaseLayer;
-  fun(JPH_Body*) JPH_ObjectLayer Body_GetObjectLayer;
+  fun(JPH_Body*) JPH_ObjectLayer  Body_GetObjectLayer;
   fun(JPH_Body*, JPH_CollisionGroup*) void Body_GetCollisionGroup;
   fun(JPH_Body*, JPH_CollisionGroup*) void Body_SetCollisionGroup;
-  fun(JPH_Body*) flag Body_GetAllowSleeping;
-  fun(JPH_Body*, flag) void Body_SetAllowSleeping;
-  fun(JPH_Body*) void Body_ResetSleepTimer;
-  fun(JPH_Body*) f32 Body_GetFriction;
-  fun(JPH_Body*, f32) void Body_SetFriction;
-  fun(JPH_Body*) f32 Body_GetRestitution;
-  fun(JPH_Body*, f32) void Body_SetRestitution;
-  fun(JPH_Body*, JPH_Vec3*) void Body_GetLinearVelocity;
-  fun(JPH_Body*, JPH_Vec3*) void Body_SetLinearVelocity;
-  fun(JPH_Body*, JPH_Vec3*) void Body_SetLinearVelocityClamped;
-  fun(JPH_Body*, JPH_Vec3*) void Body_GetAngularVelocity;
-  fun(JPH_Body*, JPH_Vec3*) void Body_SetAngularVelocity;
-  fun(JPH_Body*, JPH_Vec3*) void Body_SetAngularVelocityClamped;
+  fun(JPH_Body*) flag             Body_GetAllowSleeping;
+  fun(JPH_Body*, flag) void       Body_SetAllowSleeping;
+  fun(JPH_Body*) void             Body_ResetSleepTimer;
+  fun(JPH_Body*) f32              Body_GetFriction;
+  fun(JPH_Body*, f32) void        Body_SetFriction;
+  fun(JPH_Body*) f32              Body_GetRestitution;
+  fun(JPH_Body*, f32) void        Body_SetRestitution;
+  fun(JPH_Body*, JPH_Vec3*) void  Body_GetLinearVelocity;
+  fun(JPH_Body*, JPH_Vec3*) void  Body_SetLinearVelocity;
+  fun(JPH_Body*, JPH_Vec3*) void  Body_SetLinearVelocityClamped;
+  fun(JPH_Body*, JPH_Vec3*) void  Body_GetAngularVelocity;
+  fun(JPH_Body*, JPH_Vec3*) void  Body_SetAngularVelocity;
+  fun(JPH_Body*, JPH_Vec3*) void  Body_SetAngularVelocityClamped;
   fun(JPH_Body*, JPH_Vec3*, JPH_Vec3*) void Body_GetPointVelocityCOM;
   fun(JPH_Body*, JPH_RVec3*, JPH_Vec3*) void Body_GetPointVelocity;
-  fun(JPH_Body*, JPH_Vec3*) void Body_AddForce;
+  fun(JPH_Body*, JPH_Vec3*) void  Body_AddForce;
   fun(JPH_Body*, JPH_Vec3*, JPH_RVec3*) void Body_AddForceAtPosition;
-  fun(JPH_Body*, JPH_Vec3*) void Body_AddTorque;
-  fun(JPH_Body*, JPH_Vec3*) void Body_GetAccumulatedForce;
-  fun(JPH_Body*, JPH_Vec3*) void Body_GetAccumulatedTorque;
-  fun(JPH_Body*) void Body_ResetForce;
-  fun(JPH_Body*) void Body_ResetTorque;
-  fun(JPH_Body*) void Body_ResetMotion;
-  fun(JPH_Body*, JPH_Mat4*) void Body_GetInverseInertia;
-  fun(JPH_Body*, JPH_Vec3*) void Body_AddImpulse;
+  fun(JPH_Body*, JPH_Vec3*) void  Body_AddTorque;
+  fun(JPH_Body*, JPH_Vec3*) void  Body_GetAccumulatedForce;
+  fun(JPH_Body*, JPH_Vec3*) void  Body_GetAccumulatedTorque;
+  fun(JPH_Body*) void             Body_ResetForce;
+  fun(JPH_Body*) void             Body_ResetTorque;
+  fun(JPH_Body*) void             Body_ResetMotion;
+  fun(JPH_Body*, JPH_Mat4*) void  Body_GetInverseInertia;
+  fun(JPH_Body*, JPH_Vec3*) void  Body_AddImpulse;
   fun(JPH_Body*, JPH_Vec3*, JPH_RVec3*) void Body_AddImpulseAtPosition;
-  fun(JPH_Body*, JPH_Vec3*) void Body_AddAngularImpulse;
+  fun(JPH_Body*, JPH_Vec3*) void  Body_AddAngularImpulse;
   fun(JPH_Body*, JPH_RVec3*, JPH_Quat*, f32) void Body_MoveKinematic;
   fun(JPH_Body*, JPH_RVec3*, JPH_Vec3*, f32, f32, f32, JPH_Vec3*, JPH_Vec3*, f32) flag Body_ApplyBuoyancyImpulse;
-  fun(JPH_Body*) flag Body_IsInBroadPhase;
-  fun(JPH_Body*) flag Body_IsCollisionCacheInvalid;
-  fun(JPH_Body*) JPH_Shape* Body_GetShape;
+  fun(JPH_Body*) flag             Body_IsInBroadPhase;
+  fun(JPH_Body*) flag             Body_IsCollisionCacheInvalid;
+  fun(JPH_Body*) JPH_Shape*       Body_GetShape;
   fun(JPH_Body*, JPH_RVec3*) void Body_GetPosition;
-  fun(JPH_Body*, JPH_Quat*) void Body_GetRotation;
+  fun(JPH_Body*, JPH_Quat*) void  Body_GetRotation;
   fun(JPH_Body*, JPH_RMat4*) void Body_GetWorldTransform;
   fun(JPH_Body*, JPH_RVec3*) void Body_GetCenterOfMassPosition;
   fun(JPH_Body*, JPH_RMat4*) void Body_GetCenterOfMassTransform;
@@ -3544,10 +3544,10 @@ pub compound Jolt {
   fun(JPH_Body*, JPH_SubShapeID, JPH_RVec3*, JPH_Vec3*) void Body_GetWorldSpaceSurfaceNormal;
   fun(JPH_Body*) JPH_MotionProperties* Body_GetMotionProperties;
   fun(JPH_Body*) JPH_MotionProperties* Body_GetMotionPropertiesUnchecked;
-  fun(JPH_Body*, u64) void Body_SetUserData;
-  fun(JPH_Body*) u64 Body_GetUserData;
-  fun() JPH_Body* Body_GetFixedToWorldBody;
-  fun(JPH_Body*) u32 Body_GetSoftBodyVertexCount;
+  fun(JPH_Body*, u64) void        Body_SetUserData;
+  fun(JPH_Body*) u64              Body_GetUserData;
+  fun() JPH_Body*                 Body_GetFixedToWorldBody;
+  fun(JPH_Body*) u32              Body_GetSoftBodyVertexCount;
   fun(JPH_Body*, u32, JPH_Vec3*) void Body_GetSoftBodyVertexPosition;
   fun(JPH_Body*, JPH_Vec3*, u32, u32*) void Body_GetSoftBodyVertexPositions;
   fun(JPH_BroadPhaseLayerFilter_Procs*) void BroadPhaseLayerFilter_SetProcs;
@@ -3557,60 +3557,60 @@ pub compound Jolt {
   fun(raw*) JPH_ObjectLayerFilter* ObjectLayerFilter_Create;
   fun(JPH_ObjectLayerFilter*) void ObjectLayerFilter_Destroy;
   fun(JPH_BodyFilter_Procs*) void BodyFilter_SetProcs;
-  fun(raw*) JPH_BodyFilter* BodyFilter_Create;
-  fun(JPH_BodyFilter*) void BodyFilter_Destroy;
+  fun(raw*) JPH_BodyFilter*       BodyFilter_Create;
+  fun(JPH_BodyFilter*) void       BodyFilter_Destroy;
   fun(JPH_ShapeFilter_Procs*) void ShapeFilter_SetProcs;
-  fun(raw*) JPH_ShapeFilter* ShapeFilter_Create;
-  fun(JPH_ShapeFilter*) void ShapeFilter_Destroy;
+  fun(raw*) JPH_ShapeFilter*      ShapeFilter_Create;
+  fun(JPH_ShapeFilter*) void      ShapeFilter_Destroy;
   fun(JPH_ShapeFilter*) JPH_BodyID ShapeFilter_GetBodyID2;
   fun(JPH_ShapeFilter*, JPH_BodyID) void ShapeFilter_SetBodyID2;
   fun(JPH_SimShapeFilter_Procs*) void SimShapeFilter_SetProcs;
-  fun(raw*) JPH_SimShapeFilter* SimShapeFilter_Create;
-  fun(JPH_SimShapeFilter*) void SimShapeFilter_Destroy;
+  fun(raw*) JPH_SimShapeFilter*   SimShapeFilter_Create;
+  fun(JPH_SimShapeFilter*) void   SimShapeFilter_Destroy;
   fun(JPH_ContactListener_Procs*) void ContactListener_SetProcs;
-  fun(raw*) JPH_ContactListener* ContactListener_Create;
-  fun(JPH_ContactListener*) void ContactListener_Destroy;
+  fun(raw*) JPH_ContactListener*  ContactListener_Create;
+  fun(JPH_ContactListener*) void  ContactListener_Destroy;
   fun(JPH_BodyActivationListener_Procs*) void BodyActivationListener_SetProcs;
   fun(raw*) JPH_BodyActivationListener* BodyActivationListener_Create;
   fun(JPH_BodyActivationListener*) void BodyActivationListener_Destroy;
   fun(JPH_BodyDrawFilter_Procs*) void BodyDrawFilter_SetProcs;
-  fun(raw*) JPH_BodyDrawFilter* BodyDrawFilter_Create;
-  fun(JPH_BodyDrawFilter*) void BodyDrawFilter_Destroy;
+  fun(raw*) JPH_BodyDrawFilter*   BodyDrawFilter_Create;
+  fun(JPH_BodyDrawFilter*) void   BodyDrawFilter_Destroy;
   fun(JPH_ContactManifold*, JPH_Vec3*) void ContactManifold_GetWorldSpaceNormal;
-  fun(JPH_ContactManifold*) f32 ContactManifold_GetPenetrationDepth;
+  fun(JPH_ContactManifold*) f32   ContactManifold_GetPenetrationDepth;
   fun(JPH_ContactManifold*) JPH_SubShapeID ContactManifold_GetSubShapeID1;
   fun(JPH_ContactManifold*) JPH_SubShapeID ContactManifold_GetSubShapeID2;
-  fun(JPH_ContactManifold*) u32 ContactManifold_GetPointCount;
+  fun(JPH_ContactManifold*) u32   ContactManifold_GetPointCount;
   fun(JPH_ContactManifold*, u32, JPH_RVec3*) void ContactManifold_GetWorldSpaceContactPointOn1;
   fun(JPH_ContactManifold*, u32, JPH_RVec3*) void ContactManifold_GetWorldSpaceContactPointOn2;
-  fun(JPH_CharacterBase*) void CharacterBase_Destroy;
-  fun(JPH_CharacterBase*) f32 CharacterBase_GetCosMaxSlopeAngle;
+  fun(JPH_CharacterBase*) void    CharacterBase_Destroy;
+  fun(JPH_CharacterBase*) f32     CharacterBase_GetCosMaxSlopeAngle;
   fun(JPH_CharacterBase*, f32) void CharacterBase_SetMaxSlopeAngle;
   fun(JPH_CharacterBase*, JPH_Vec3*) void CharacterBase_GetUp;
   fun(JPH_CharacterBase*, JPH_Vec3*) void CharacterBase_SetUp;
   fun(JPH_CharacterBase*, JPH_Vec3*) flag CharacterBase_IsSlopeTooSteep;
   fun(JPH_CharacterBase*) JPH_Shape* CharacterBase_GetShape;
   fun(JPH_CharacterBase*) JPH_GroundState CharacterBase_GetGroundState;
-  fun(JPH_CharacterBase*) flag CharacterBase_IsSupported;
+  fun(JPH_CharacterBase*) flag    CharacterBase_IsSupported;
   fun(JPH_CharacterBase*, JPH_RVec3*) void CharacterBase_GetGroundPosition;
   fun(JPH_CharacterBase*, JPH_Vec3*) void CharacterBase_GetGroundNormal;
   fun(JPH_CharacterBase*, JPH_Vec3*) void CharacterBase_GetGroundVelocity;
   fun(JPH_CharacterBase*) JPH_PhysicsMaterial* CharacterBase_GetGroundMaterial;
   fun(JPH_CharacterBase*) JPH_BodyID CharacterBase_GetGroundBodyId;
   fun(JPH_CharacterBase*) JPH_SubShapeID CharacterBase_GetGroundSubShapeId;
-  fun(JPH_CharacterBase*) u64 CharacterBase_GetGroundUserData;
+  fun(JPH_CharacterBase*) u64     CharacterBase_GetGroundUserData;
   fun(JPH_CharacterSettings*) void CharacterSettings_Init;
   fun(JPH_CharacterSettings*, JPH_RVec3*, JPH_Quat*, u64, JPH_PhysicsSystem*) JPH_Character* Character_Create;
   fun(JPH_Character*, JPH_Activation, flag) void Character_AddToPhysicsSystem;
-  fun(JPH_Character*, flag) void Character_RemoveFromPhysicsSystem;
-  fun(JPH_Character*, flag) void Character_Activate;
+  fun(JPH_Character*, flag) void  Character_RemoveFromPhysicsSystem;
+  fun(JPH_Character*, flag) void  Character_Activate;
   fun(JPH_Character*, f32, flag) void Character_PostSimulation;
   fun(JPH_Character*, JPH_Vec3*, JPH_Vec3*, flag) void Character_SetLinearAndAngularVelocity;
   fun(JPH_Character*, JPH_Vec3*) void Character_GetLinearVelocity;
   fun(JPH_Character*, JPH_Vec3*, flag) void Character_SetLinearVelocity;
   fun(JPH_Character*, JPH_Vec3*, flag) void Character_AddLinearVelocity;
   fun(JPH_Character*, JPH_Vec3*, flag) void Character_AddImpulse;
-  fun(JPH_Character*) JPH_BodyID Character_GetBodyID;
+  fun(JPH_Character*) JPH_BodyID  Character_GetBodyID;
   fun(JPH_Character*, JPH_RVec3*, JPH_Quat*, flag) void Character_GetPositionAndRotation;
   fun(JPH_Character*, JPH_RVec3*, JPH_Quat*, JPH_Activation, flag) void Character_SetPositionAndRotation;
   fun(JPH_Character*, JPH_RVec3*, flag) void Character_GetPosition;
@@ -3635,23 +3635,23 @@ pub compound Jolt {
   fun(JPH_CharacterVirtual*, JPH_Quat*) void CharacterVirtual_SetRotation;
   fun(JPH_CharacterVirtual*, JPH_RMat4*) void CharacterVirtual_GetWorldTransform;
   fun(JPH_CharacterVirtual*, JPH_RMat4*) void CharacterVirtual_GetCenterOfMassTransform;
-  fun(JPH_CharacterVirtual*) f32 CharacterVirtual_GetMass;
+  fun(JPH_CharacterVirtual*) f32  CharacterVirtual_GetMass;
   fun(JPH_CharacterVirtual*, f32) void CharacterVirtual_SetMass;
-  fun(JPH_CharacterVirtual*) f32 CharacterVirtual_GetMaxStrength;
+  fun(JPH_CharacterVirtual*) f32  CharacterVirtual_GetMaxStrength;
   fun(JPH_CharacterVirtual*, f32) void CharacterVirtual_SetMaxStrength;
-  fun(JPH_CharacterVirtual*) f32 CharacterVirtual_GetPenetrationRecoverySpeed;
+  fun(JPH_CharacterVirtual*) f32  CharacterVirtual_GetPenetrationRecoverySpeed;
   fun(JPH_CharacterVirtual*, f32) void CharacterVirtual_SetPenetrationRecoverySpeed;
   fun(JPH_CharacterVirtual*) flag CharacterVirtual_GetEnhancedInternalEdgeRemoval;
   fun(JPH_CharacterVirtual*, flag) void CharacterVirtual_SetEnhancedInternalEdgeRemoval;
-  fun(JPH_CharacterVirtual*) f32 CharacterVirtual_GetCharacterPadding;
-  fun(JPH_CharacterVirtual*) u32 CharacterVirtual_GetMaxNumHits;
+  fun(JPH_CharacterVirtual*) f32  CharacterVirtual_GetCharacterPadding;
+  fun(JPH_CharacterVirtual*) u32  CharacterVirtual_GetMaxNumHits;
   fun(JPH_CharacterVirtual*, u32) void CharacterVirtual_SetMaxNumHits;
-  fun(JPH_CharacterVirtual*) f32 CharacterVirtual_GetHitReductionCosMaxAngle;
+  fun(JPH_CharacterVirtual*) f32  CharacterVirtual_GetHitReductionCosMaxAngle;
   fun(JPH_CharacterVirtual*, f32) void CharacterVirtual_SetHitReductionCosMaxAngle;
   fun(JPH_CharacterVirtual*) flag CharacterVirtual_GetMaxHitsExceeded;
   fun(JPH_CharacterVirtual*, JPH_Vec3*) void CharacterVirtual_GetShapeOffset;
   fun(JPH_CharacterVirtual*, JPH_Vec3*) void CharacterVirtual_SetShapeOffset;
-  fun(JPH_CharacterVirtual*) u64 CharacterVirtual_GetUserData;
+  fun(JPH_CharacterVirtual*) u64  CharacterVirtual_GetUserData;
   fun(JPH_CharacterVirtual*, u64) void CharacterVirtual_SetUserData;
   fun(JPH_CharacterVirtual*) JPH_BodyID CharacterVirtual_GetInnerBodyID;
   fun(JPH_CharacterVirtual*, JPH_Vec3*, JPH_Vec3*) void CharacterVirtual_CancelVelocityTowardsSteepSlopes;
@@ -3666,7 +3666,7 @@ pub compound Jolt {
   fun(JPH_CharacterVirtual*) void CharacterVirtual_UpdateGroundVelocity;
   fun(JPH_CharacterVirtual*, JPH_Shape*, f32, JPH_ObjectLayer, JPH_PhysicsSystem*, JPH_BodyFilter*, JPH_ShapeFilter*) flag CharacterVirtual_SetShape;
   fun(JPH_CharacterVirtual*, JPH_Shape*) void CharacterVirtual_SetInnerBodyShape;
-  fun(JPH_CharacterVirtual*) u32 CharacterVirtual_GetNumActiveContacts;
+  fun(JPH_CharacterVirtual*) u32  CharacterVirtual_GetNumActiveContacts;
   fun(JPH_CharacterVirtual*, u32, JPH_CharacterContact*) void CharacterVirtual_GetActiveContact;
   fun(JPH_CharacterVirtual*, JPH_BodyID) flag CharacterVirtual_HasCollidedWithBody;
   fun(JPH_CharacterVirtual*, JPH_CharacterID) flag CharacterVirtual_HasCollidedWith;
@@ -3684,9 +3684,9 @@ pub compound Jolt {
   fun(JPH_Vec3*, JPH_Shape*, JPH_Shape*, JPH_Vec3*, JPH_Vec3*, JPH_Mat4*, JPH_Mat4*, JPH_ShapeCastSettings*, JPH_CastShapeCollectorCallback, raw*, JPH_ShapeFilter*) flag CollisionDispatch_CastShapeVsShapeLocalSpace;
   fun(JPH_Vec3*, JPH_Shape*, JPH_Shape*, JPH_Vec3*, JPH_Vec3*, JPH_Mat4*, JPH_Mat4*, JPH_ShapeCastSettings*, JPH_CastShapeCollectorCallback, raw*, JPH_ShapeFilter*) flag CollisionDispatch_CastShapeVsShapeWorldSpace;
   fun(JPH_DebugRenderer_Procs*) void DebugRenderer_SetProcs;
-  fun(raw*) JPH_DebugRenderer* DebugRenderer_Create;
-  fun(JPH_DebugRenderer*) void DebugRenderer_Destroy;
-  fun(JPH_DebugRenderer*) void DebugRenderer_NextFrame;
+  fun(raw*) JPH_DebugRenderer*    DebugRenderer_Create;
+  fun(JPH_DebugRenderer*) void    DebugRenderer_Destroy;
+  fun(JPH_DebugRenderer*) void    DebugRenderer_NextFrame;
   fun(JPH_DebugRenderer*, JPH_RVec3*) void DebugRenderer_SetCameraPos;
   fun(JPH_DebugRenderer*, JPH_RVec3*, JPH_RVec3*, JPH_Color) void DebugRenderer_DrawLine;
   fun(JPH_DebugRenderer*, JPH_AABox*, JPH_Color) void DebugRenderer_DrawWireBox;
@@ -3710,33 +3710,33 @@ pub compound Jolt {
   fun(JPH_DebugRenderer*, JPH_RMat4*, f32, f32, f32, f32, f32, JPH_Color, JPH_DebugRenderer_CastShadow, JPH_DebugRenderer_DrawMode) void DebugRenderer_DrawSwingPyramidLimits;
   fun(JPH_DebugRenderer*, JPH_RVec3*, f32, JPH_Vec3*, JPH_Vec3*, f32, f32, JPH_Color, JPH_DebugRenderer_CastShadow, JPH_DebugRenderer_DrawMode) void DebugRenderer_DrawPie;
   fun(JPH_DebugRenderer*, JPH_RMat4*, f32, f32, f32, f32, JPH_Color, JPH_DebugRenderer_CastShadow, JPH_DebugRenderer_DrawMode) void DebugRenderer_DrawTaperedCylinder;
-  fun() JPH_Skeleton* Skeleton_Create;
-  fun(JPH_Skeleton*) void Skeleton_Destroy;
-  fun(JPH_Skeleton*, str) u32 Skeleton_AddJoint;
+  fun() JPH_Skeleton*             Skeleton_Create;
+  fun(JPH_Skeleton*) void         Skeleton_Destroy;
+  fun(JPH_Skeleton*, str) u32     Skeleton_AddJoint;
   fun(JPH_Skeleton*, str, i32) u32 Skeleton_AddJoint2;
   fun(JPH_Skeleton*, str, str) u32 Skeleton_AddJoint3;
-  fun(JPH_Skeleton*) i32 Skeleton_GetJointCount;
+  fun(JPH_Skeleton*) i32          Skeleton_GetJointCount;
   fun(JPH_Skeleton*, i32, JPH_SkeletonJoint*) void Skeleton_GetJoint;
-  fun(JPH_Skeleton*, str) i32 Skeleton_GetJointIndex;
-  fun(JPH_Skeleton*) void Skeleton_CalculateParentJointIndices;
-  fun(JPH_Skeleton*) flag Skeleton_AreJointsCorrectlyOrdered;
-  fun() JPH_SkeletonPose* SkeletonPose_Create;
-  fun(JPH_SkeletonPose*) void SkeletonPose_Destroy;
+  fun(JPH_Skeleton*, str) i32     Skeleton_GetJointIndex;
+  fun(JPH_Skeleton*) void         Skeleton_CalculateParentJointIndices;
+  fun(JPH_Skeleton*) flag         Skeleton_AreJointsCorrectlyOrdered;
+  fun() JPH_SkeletonPose*         SkeletonPose_Create;
+  fun(JPH_SkeletonPose*) void     SkeletonPose_Destroy;
   fun(JPH_SkeletonPose*, JPH_Skeleton*) void SkeletonPose_SetSkeleton;
   fun(JPH_SkeletonPose*) JPH_Skeleton* SkeletonPose_GetSkeleton;
   fun(JPH_SkeletonPose*, JPH_RVec3*) void SkeletonPose_SetRootOffset;
   fun(JPH_SkeletonPose*, JPH_RVec3*) void SkeletonPose_GetRootOffset;
-  fun(JPH_SkeletonPose*) i32 SkeletonPose_GetJointCount;
+  fun(JPH_SkeletonPose*) i32      SkeletonPose_GetJointCount;
   fun(JPH_SkeletonPose*, i32, JPH_Vec3*, JPH_Quat*) void SkeletonPose_GetJointState;
   fun(JPH_SkeletonPose*, i32, JPH_Vec3*, JPH_Quat*) void SkeletonPose_SetJointState;
   fun(JPH_SkeletonPose*, i32, JPH_Mat4*) void SkeletonPose_GetJointMatrix;
   fun(JPH_SkeletonPose*, i32, JPH_Mat4*) void SkeletonPose_SetJointMatrix;
   fun(JPH_SkeletonPose*, JPH_Mat4*, i32) void SkeletonPose_GetJointMatrices;
   fun(JPH_SkeletonPose*, JPH_Mat4*, i32) void SkeletonPose_SetJointMatrices;
-  fun(JPH_SkeletonPose*) void SkeletonPose_CalculateJointMatrices;
-  fun(JPH_SkeletonPose*) void SkeletonPose_CalculateJointStates;
+  fun(JPH_SkeletonPose*) void     SkeletonPose_CalculateJointMatrices;
+  fun(JPH_SkeletonPose*) void     SkeletonPose_CalculateJointStates;
   fun(JPH_SkeletonPose*, JPH_Mat4*) void SkeletonPose_CalculateLocalSpaceJointMatrices;
-  fun() JPH_SkeletalAnimation* SkeletalAnimation_Create;
+  fun() JPH_SkeletalAnimation*    SkeletalAnimation_Create;
   fun(JPH_SkeletalAnimation*) void SkeletalAnimation_Destroy;
   fun(JPH_SkeletalAnimation*) f32 SkeletalAnimation_GetDuration;
   fun(JPH_SkeletalAnimation*) flag SkeletalAnimation_IsLooping;
@@ -3746,8 +3746,8 @@ pub compound Jolt {
   fun(JPH_SkeletalAnimation*) i32 SkeletalAnimation_GetAnimatedJointCount;
   fun(JPH_SkeletalAnimation*, str) void SkeletalAnimation_AddAnimatedJoint;
   fun(JPH_SkeletalAnimation*, i32, f32, JPH_Vec3*, JPH_Quat*) void SkeletalAnimation_AddKeyframe;
-  fun() JPH_SkeletonMapper* SkeletonMapper_Create;
-  fun(JPH_SkeletonMapper*) void SkeletonMapper_Destroy;
+  fun() JPH_SkeletonMapper*       SkeletonMapper_Create;
+  fun(JPH_SkeletonMapper*) void   SkeletonMapper_Destroy;
   fun(JPH_SkeletonMapper*, JPH_Skeleton*, JPH_Mat4*, JPH_Skeleton*, JPH_Mat4*) void SkeletonMapper_Initialize;
   fun(JPH_SkeletonMapper*, JPH_Skeleton*, JPH_Mat4*) void SkeletonMapper_LockAllTranslations;
   fun(JPH_SkeletonMapper*, JPH_Skeleton*, flag*, JPH_Mat4*) void SkeletonMapper_LockTranslations;
@@ -3755,17 +3755,17 @@ pub compound Jolt {
   fun(JPH_SkeletonMapper*, JPH_Mat4*, JPH_Mat4*) void SkeletonMapper_MapReverse;
   fun(JPH_SkeletonMapper*, i32) i32 SkeletonMapper_GetMappedJointIndex;
   fun(JPH_SkeletonMapper*, i32) flag SkeletonMapper_IsJointTranslationLocked;
-  fun() JPH_RagdollSettings* RagdollSettings_Create;
-  fun(JPH_RagdollSettings*) void RagdollSettings_Destroy;
+  fun() JPH_RagdollSettings*      RagdollSettings_Create;
+  fun(JPH_RagdollSettings*) void  RagdollSettings_Destroy;
   fun(JPH_RagdollSettings*) JPH_Skeleton* RagdollSettings_GetSkeleton;
   fun(JPH_RagdollSettings*, JPH_Skeleton*) void RagdollSettings_SetSkeleton;
-  fun(JPH_RagdollSettings*) flag RagdollSettings_Stabilize;
+  fun(JPH_RagdollSettings*) flag  RagdollSettings_Stabilize;
   fun(JPH_RagdollSettings*, JPH_Mat4*, f32) void RagdollSettings_DisableParentChildCollisions;
-  fun(JPH_RagdollSettings*) void RagdollSettings_CalculateBodyIndexToConstraintIndex;
+  fun(JPH_RagdollSettings*) void  RagdollSettings_CalculateBodyIndexToConstraintIndex;
   fun(JPH_RagdollSettings*, i32) i32 RagdollSettings_GetConstraintIndexForBodyIndex;
-  fun(JPH_RagdollSettings*) void RagdollSettings_CalculateConstraintIndexToBodyIdxPair;
+  fun(JPH_RagdollSettings*) void  RagdollSettings_CalculateConstraintIndexToBodyIdxPair;
   fun(JPH_RagdollSettings*, i32) void RagdollSettings_ResizeParts;
-  fun(JPH_RagdollSettings*) i32 RagdollSettings_GetPartCount;
+  fun(JPH_RagdollSettings*) i32   RagdollSettings_GetPartCount;
   fun(JPH_RagdollSettings*, i32, JPH_Shape*) void RagdollSettings_SetPartShape;
   fun(JPH_RagdollSettings*, i32, JPH_RVec3*) void RagdollSettings_SetPartPosition;
   fun(JPH_RagdollSettings*, i32, JPH_Quat*) void RagdollSettings_SetPartRotation;
@@ -3774,21 +3774,21 @@ pub compound Jolt {
   fun(JPH_RagdollSettings*, i32, f32) void RagdollSettings_SetPartMassProperties;
   fun(JPH_RagdollSettings*, i32, JPH_SwingTwistConstraintSettings*) void RagdollSettings_SetPartToParent;
   fun(JPH_RagdollSettings*, JPH_PhysicsSystem*, JPH_CollisionGroupID, u64) JPH_Ragdoll* RagdollSettings_CreateRagdoll;
-  fun(JPH_Ragdoll*) void Ragdoll_Destroy;
+  fun(JPH_Ragdoll*) void          Ragdoll_Destroy;
   fun(JPH_Ragdoll*, JPH_Activation, flag) void Ragdoll_AddToPhysicsSystem;
-  fun(JPH_Ragdoll*, flag) void Ragdoll_RemoveFromPhysicsSystem;
-  fun(JPH_Ragdoll*, flag) void Ragdoll_Activate;
-  fun(JPH_Ragdoll*, flag) flag Ragdoll_IsActive;
-  fun(JPH_Ragdoll*) void Ragdoll_ResetWarmStart;
+  fun(JPH_Ragdoll*, flag) void    Ragdoll_RemoveFromPhysicsSystem;
+  fun(JPH_Ragdoll*, flag) void    Ragdoll_Activate;
+  fun(JPH_Ragdoll*, flag) flag    Ragdoll_IsActive;
+  fun(JPH_Ragdoll*) void          Ragdoll_ResetWarmStart;
   fun(JPH_Ragdoll*, JPH_SkeletonPose*, flag) void Ragdoll_SetPose;
   fun(JPH_Ragdoll*, JPH_RVec3*, JPH_Mat4*, flag) void Ragdoll_SetPose2;
   fun(JPH_Ragdoll*, JPH_SkeletonPose*, flag) void Ragdoll_GetPose;
   fun(JPH_Ragdoll*, JPH_RVec3*, JPH_Mat4*, flag) void Ragdoll_GetPose2;
   fun(JPH_Ragdoll*, JPH_SkeletonPose*) void Ragdoll_DriveToPoseUsingMotors;
   fun(JPH_Ragdoll*, JPH_SkeletonPose*, f32, flag) void Ragdoll_DriveToPoseUsingKinematics;
-  fun(JPH_Ragdoll*) i32 Ragdoll_GetBodyCount;
+  fun(JPH_Ragdoll*) i32           Ragdoll_GetBodyCount;
   fun(JPH_Ragdoll*, i32) JPH_BodyID Ragdoll_GetBodyID;
-  fun(JPH_Ragdoll*) i32 Ragdoll_GetConstraintCount;
+  fun(JPH_Ragdoll*) i32           Ragdoll_GetConstraintCount;
   fun(JPH_Ragdoll*, i32) JPH_TwoBodyConstraint* Ragdoll_GetConstraint;
   fun(JPH_Ragdoll*, JPH_RVec3*, JPH_Quat*, flag) void Ragdoll_GetRootTransform;
   fun(JPH_Ragdoll*) JPH_RagdollSettings* Ragdoll_GetRagdollSettings;
@@ -3812,8 +3812,8 @@ pub compound Jolt {
   fun(JPH_VehicleConstraint*, JPH_Wheel*, JPH_Vec3*, JPH_Vec3*, JPH_Vec3*) void VehicleConstraint_GetWheelLocalBasis;
   fun(JPH_VehicleConstraint*, u32, JPH_Vec3*, JPH_Vec3*, JPH_Mat4*) void VehicleConstraint_GetWheelLocalTransform;
   fun(JPH_VehicleConstraint*, u32, JPH_Vec3*, JPH_Vec3*, JPH_RMat4*) void VehicleConstraint_GetWheelWorldTransform;
-  fun() JPH_WheelSettings* WheelSettings_Create;
-  fun(JPH_WheelSettings*) void WheelSettings_Destroy;
+  fun() JPH_WheelSettings*        WheelSettings_Create;
+  fun(JPH_WheelSettings*) void    WheelSettings_Destroy;
   fun(JPH_WheelSettings*, JPH_Vec3*) void WheelSettings_GetPosition;
   fun(JPH_WheelSettings*, JPH_Vec3*) void WheelSettings_SetPosition;
   fun(JPH_WheelSettings*, JPH_Vec3*) void WheelSettings_GetSuspensionForcePoint;
@@ -3826,52 +3826,52 @@ pub compound Jolt {
   fun(JPH_WheelSettings*, JPH_Vec3*) void WheelSettings_SetWheelUp;
   fun(JPH_WheelSettings*, JPH_Vec3*) void WheelSettings_GetWheelForward;
   fun(JPH_WheelSettings*, JPH_Vec3*) void WheelSettings_SetWheelForward;
-  fun(JPH_WheelSettings*) f32 WheelSettings_GetSuspensionMinLength;
+  fun(JPH_WheelSettings*) f32     WheelSettings_GetSuspensionMinLength;
   fun(JPH_WheelSettings*, f32) void WheelSettings_SetSuspensionMinLength;
-  fun(JPH_WheelSettings*) f32 WheelSettings_GetSuspensionMaxLength;
+  fun(JPH_WheelSettings*) f32     WheelSettings_GetSuspensionMaxLength;
   fun(JPH_WheelSettings*, f32) void WheelSettings_SetSuspensionMaxLength;
-  fun(JPH_WheelSettings*) f32 WheelSettings_GetSuspensionPreloadLength;
+  fun(JPH_WheelSettings*) f32     WheelSettings_GetSuspensionPreloadLength;
   fun(JPH_WheelSettings*, f32) void WheelSettings_SetSuspensionPreloadLength;
   fun(JPH_WheelSettings*, JPH_SpringSettings*) void WheelSettings_GetSuspensionSpring;
   fun(JPH_WheelSettings*, JPH_SpringSettings*) void WheelSettings_SetSuspensionSpring;
-  fun(JPH_WheelSettings*) f32 WheelSettings_GetRadius;
+  fun(JPH_WheelSettings*) f32     WheelSettings_GetRadius;
   fun(JPH_WheelSettings*, f32) void WheelSettings_SetRadius;
-  fun(JPH_WheelSettings*) f32 WheelSettings_GetWidth;
+  fun(JPH_WheelSettings*) f32     WheelSettings_GetWidth;
   fun(JPH_WheelSettings*, f32) void WheelSettings_SetWidth;
-  fun(JPH_WheelSettings*) flag WheelSettings_GetEnableSuspensionForcePoint;
+  fun(JPH_WheelSettings*) flag    WheelSettings_GetEnableSuspensionForcePoint;
   fun(JPH_WheelSettings*, flag) void WheelSettings_SetEnableSuspensionForcePoint;
   fun(JPH_WheelSettings*) JPH_Wheel* Wheel_Create;
-  fun(JPH_Wheel*) void Wheel_Destroy;
+  fun(JPH_Wheel*) void            Wheel_Destroy;
   fun(JPH_Wheel*) JPH_WheelSettings* Wheel_GetSettings;
-  fun(JPH_Wheel*) f32 Wheel_GetAngularVelocity;
-  fun(JPH_Wheel*, f32) void Wheel_SetAngularVelocity;
-  fun(JPH_Wheel*) f32 Wheel_GetRotationAngle;
-  fun(JPH_Wheel*, f32) void Wheel_SetRotationAngle;
-  fun(JPH_Wheel*) f32 Wheel_GetSteerAngle;
-  fun(JPH_Wheel*, f32) void Wheel_SetSteerAngle;
-  fun(JPH_Wheel*) flag Wheel_HasContact;
-  fun(JPH_Wheel*) JPH_BodyID Wheel_GetContactBodyID;
-  fun(JPH_Wheel*) JPH_SubShapeID Wheel_GetContactSubShapeID;
+  fun(JPH_Wheel*) f32             Wheel_GetAngularVelocity;
+  fun(JPH_Wheel*, f32) void       Wheel_SetAngularVelocity;
+  fun(JPH_Wheel*) f32             Wheel_GetRotationAngle;
+  fun(JPH_Wheel*, f32) void       Wheel_SetRotationAngle;
+  fun(JPH_Wheel*) f32             Wheel_GetSteerAngle;
+  fun(JPH_Wheel*, f32) void       Wheel_SetSteerAngle;
+  fun(JPH_Wheel*) flag            Wheel_HasContact;
+  fun(JPH_Wheel*) JPH_BodyID      Wheel_GetContactBodyID;
+  fun(JPH_Wheel*) JPH_SubShapeID  Wheel_GetContactSubShapeID;
   fun(JPH_Wheel*, JPH_RVec3*) void Wheel_GetContactPosition;
   fun(JPH_Wheel*, JPH_Vec3*) void Wheel_GetContactPointVelocity;
   fun(JPH_Wheel*, JPH_Vec3*) void Wheel_GetContactNormal;
   fun(JPH_Wheel*, JPH_Vec3*) void Wheel_GetContactLongitudinal;
   fun(JPH_Wheel*, JPH_Vec3*) void Wheel_GetContactLateral;
-  fun(JPH_Wheel*) f32 Wheel_GetSuspensionLength;
-  fun(JPH_Wheel*) f32 Wheel_GetSuspensionLambda;
-  fun(JPH_Wheel*) f32 Wheel_GetLongitudinalLambda;
-  fun(JPH_Wheel*) f32 Wheel_GetLateralLambda;
-  fun(JPH_Wheel*) flag Wheel_HasHitHardPoint;
+  fun(JPH_Wheel*) f32             Wheel_GetSuspensionLength;
+  fun(JPH_Wheel*) f32             Wheel_GetSuspensionLambda;
+  fun(JPH_Wheel*) f32             Wheel_GetLongitudinalLambda;
+  fun(JPH_Wheel*) f32             Wheel_GetLateralLambda;
+  fun(JPH_Wheel*) flag            Wheel_HasHitHardPoint;
   fun(JPH_VehicleAntiRollBar*) void VehicleAntiRollBar_Init;
   fun(JPH_VehicleEngineSettings*) void VehicleEngineSettings_Init;
-  fun(JPH_VehicleEngine*) void VehicleEngine_ClampRPM;
-  fun(JPH_VehicleEngine*) f32 VehicleEngine_GetCurrentRPM;
+  fun(JPH_VehicleEngine*) void    VehicleEngine_ClampRPM;
+  fun(JPH_VehicleEngine*) f32     VehicleEngine_GetCurrentRPM;
   fun(JPH_VehicleEngine*, f32) void VehicleEngine_SetCurrentRPM;
-  fun(JPH_VehicleEngine*) f32 VehicleEngine_GetAngularVelocity;
+  fun(JPH_VehicleEngine*) f32     VehicleEngine_GetAngularVelocity;
   fun(JPH_VehicleEngine*, f32) f32 VehicleEngine_GetTorque;
   fun(JPH_VehicleEngine*, f32, f32) void VehicleEngine_ApplyTorque;
   fun(JPH_VehicleEngine*, f32) void VehicleEngine_ApplyDamping;
-  fun(JPH_VehicleEngine*) flag VehicleEngine_AllowSleep;
+  fun(JPH_VehicleEngine*) flag    VehicleEngine_AllowSleep;
   fun(JPH_VehicleDifferentialSettings*) void VehicleDifferentialSettings_Init;
   fun() JPH_VehicleTransmissionSettings* VehicleTransmissionSettings_Create;
   fun(JPH_VehicleTransmissionSettings*) void VehicleTransmissionSettings_Destroy;
@@ -3915,20 +3915,20 @@ pub compound Jolt {
   fun(JPH_ObjectLayer, f32) JPH_VehicleCollisionTesterCastCylinder* VehicleCollisionTesterCastCylinder_Create;
   fun(JPH_VehicleControllerSettings*) void VehicleControllerSettings_Destroy;
   fun(JPH_VehicleController*) JPH_VehicleConstraint* VehicleController_GetConstraint;
-  fun() JPH_WheelSettingsWV* WheelSettingsWV_Create;
-  fun(JPH_WheelSettingsWV*) f32 WheelSettingsWV_GetInertia;
+  fun() JPH_WheelSettingsWV*      WheelSettingsWV_Create;
+  fun(JPH_WheelSettingsWV*) f32   WheelSettingsWV_GetInertia;
   fun(JPH_WheelSettingsWV*, f32) void WheelSettingsWV_SetInertia;
-  fun(JPH_WheelSettingsWV*) f32 WheelSettingsWV_GetAngularDamping;
+  fun(JPH_WheelSettingsWV*) f32   WheelSettingsWV_GetAngularDamping;
   fun(JPH_WheelSettingsWV*, f32) void WheelSettingsWV_SetAngularDamping;
-  fun(JPH_WheelSettingsWV*) f32 WheelSettingsWV_GetMaxSteerAngle;
+  fun(JPH_WheelSettingsWV*) f32   WheelSettingsWV_GetMaxSteerAngle;
   fun(JPH_WheelSettingsWV*, f32) void WheelSettingsWV_SetMaxSteerAngle;
   fun(JPH_WheelSettingsWV*) JPH_LinearCurve* WheelSettingsWV_GetLongitudinalFriction;
   fun(JPH_WheelSettingsWV*, JPH_LinearCurve*) void WheelSettingsWV_SetLongitudinalFriction;
   fun(JPH_WheelSettingsWV*) JPH_LinearCurve* WheelSettingsWV_GetLateralFriction;
   fun(JPH_WheelSettingsWV*, JPH_LinearCurve*) void WheelSettingsWV_SetLateralFriction;
-  fun(JPH_WheelSettingsWV*) f32 WheelSettingsWV_GetMaxBrakeTorque;
+  fun(JPH_WheelSettingsWV*) f32   WheelSettingsWV_GetMaxBrakeTorque;
   fun(JPH_WheelSettingsWV*, f32) void WheelSettingsWV_SetMaxBrakeTorque;
-  fun(JPH_WheelSettingsWV*) f32 WheelSettingsWV_GetMaxHandBrakeTorque;
+  fun(JPH_WheelSettingsWV*) f32   WheelSettingsWV_GetMaxHandBrakeTorque;
   fun(JPH_WheelSettingsWV*, f32) void WheelSettingsWV_SetMaxHandBrakeTorque;
   fun(JPH_WheelSettingsWV*) JPH_WheelWV* WheelWV_Create;
   fun(JPH_WheelWV*) JPH_WheelSettingsWV* WheelWV_GetSettings;
@@ -3960,18 +3960,18 @@ pub compound Jolt {
   fun(JPH_WheeledVehicleController*) JPH_VehicleEngine* WheeledVehicleController_GetEngine;
   fun(JPH_WheeledVehicleController*) JPH_VehicleTransmission* WheeledVehicleController_GetTransmission;
   fun(JPH_VehicleTrackSettings*) void VehicleTrackSettings_Init;
-  fun(JPH_VehicleTrack*) f32 VehicleTrack_GetAngularVelocity;
+  fun(JPH_VehicleTrack*) f32      VehicleTrack_GetAngularVelocity;
   fun(JPH_VehicleTrack*, f32) void VehicleTrack_SetAngularVelocity;
-  fun(JPH_VehicleTrack*) u32 VehicleTrack_GetDrivenWheel;
-  fun(JPH_VehicleTrack*) f32 VehicleTrack_GetInertia;
-  fun(JPH_VehicleTrack*) f32 VehicleTrack_GetAngularDamping;
-  fun(JPH_VehicleTrack*) f32 VehicleTrack_GetMaxBrakeTorque;
-  fun(JPH_VehicleTrack*) f32 VehicleTrack_GetDifferentialRatio;
+  fun(JPH_VehicleTrack*) u32      VehicleTrack_GetDrivenWheel;
+  fun(JPH_VehicleTrack*) f32      VehicleTrack_GetInertia;
+  fun(JPH_VehicleTrack*) f32      VehicleTrack_GetAngularDamping;
+  fun(JPH_VehicleTrack*) f32      VehicleTrack_GetMaxBrakeTorque;
+  fun(JPH_VehicleTrack*) f32      VehicleTrack_GetDifferentialRatio;
   fun(JPH_TrackedVehicleController*, JPH_TrackSide) JPH_VehicleTrack* TrackedVehicleController_GetTrack;
-  fun() JPH_WheelSettingsTV* WheelSettingsTV_Create;
-  fun(JPH_WheelSettingsTV*) f32 WheelSettingsTV_GetLongitudinalFriction;
+  fun() JPH_WheelSettingsTV*      WheelSettingsTV_Create;
+  fun(JPH_WheelSettingsTV*) f32   WheelSettingsTV_GetLongitudinalFriction;
   fun(JPH_WheelSettingsTV*, f32) void WheelSettingsTV_SetLongitudinalFriction;
-  fun(JPH_WheelSettingsTV*) f32 WheelSettingsTV_GetLateralFriction;
+  fun(JPH_WheelSettingsTV*) f32   WheelSettingsTV_GetLateralFriction;
   fun(JPH_WheelSettingsTV*, f32) void WheelSettingsTV_SetLateralFriction;
   fun(JPH_WheelSettingsTV*) JPH_WheelTV* WheelTV_Create;
   fun(JPH_WheelTV*) JPH_WheelSettingsTV* WheelTV_GetSettings;
@@ -4020,21 +4020,21 @@ pub compound Jolt {
   fun(JPH_MotorcycleController*, f32) void MotorcycleController_SetLeanSpringIntegrationCoefficientDecay;
   fun(JPH_MotorcycleController*) f32 MotorcycleController_GetLeanSmoothingFactor;
   fun(JPH_MotorcycleController*, f32) void MotorcycleController_SetLeanSmoothingFactor;
-  fun() JPH_LinearCurve* LinearCurve_Create;
-  fun(JPH_LinearCurve*) void LinearCurve_Destroy;
-  fun(JPH_LinearCurve*) void LinearCurve_Clear;
+  fun() JPH_LinearCurve*          LinearCurve_Create;
+  fun(JPH_LinearCurve*) void      LinearCurve_Destroy;
+  fun(JPH_LinearCurve*) void      LinearCurve_Clear;
   fun(JPH_LinearCurve*, u32) void LinearCurve_Reserve;
   fun(JPH_LinearCurve*, f32, f32) void LinearCurve_AddPoint;
-  fun(JPH_LinearCurve*) void LinearCurve_Sort;
-  fun(JPH_LinearCurve*) f32 LinearCurve_GetMinX;
-  fun(JPH_LinearCurve*) f32 LinearCurve_GetMaxX;
-  fun(JPH_LinearCurve*, f32) f32 LinearCurve_GetValue;
-  fun(JPH_LinearCurve*) u32 LinearCurve_GetPointCount;
+  fun(JPH_LinearCurve*) void      LinearCurve_Sort;
+  fun(JPH_LinearCurve*) f32       LinearCurve_GetMinX;
+  fun(JPH_LinearCurve*) f32       LinearCurve_GetMaxX;
+  fun(JPH_LinearCurve*, f32) f32  LinearCurve_GetValue;
+  fun(JPH_LinearCurve*) u32       LinearCurve_GetPointCount;
   fun(JPH_LinearCurve*, u32, JPH_Point*) void LinearCurve_GetPoint;
   fun(JPH_LinearCurve*, JPH_Point*, u32*) void LinearCurve_GetPoints;
-  fun(u32) JPH_TempAllocator* TempAllocator_Create;
-  fun() JPH_TempAllocator* TempAllocatorMalloc_Create;
-  fun(JPH_TempAllocator*) void TempAllocator_Destroy;
+  fun(u32) JPH_TempAllocator*     TempAllocator_Create;
+  fun() JPH_TempAllocator*        TempAllocatorMalloc_Create;
+  fun(JPH_TempAllocator*) void    TempAllocator_Destroy;
   fun(JPH_PhysicsSystem*, f32, i32, JPH_TempAllocator*, JPH_JobSystem*) JPH_PhysicsUpdateError PhysicsSystem_Update2;
 }
 ```

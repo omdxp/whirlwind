@@ -24,12 +24,12 @@ Samples of sound a second.
 
 ```fun
 pub compound RecordOptions {
-  str path;
-  num fps;
-  f64 seconds;
-  num frames;
-  str codec;
-  f64 megabits;
+  str  path;
+  num  fps;
+  f64  seconds;
+  num  frames;
+  str  codec;
+  f64  megabits;
   flag show;
 }
 ```
@@ -43,30 +43,30 @@ whether its window is shown as it's made.
 
 ```fun
 pub compound Recorder {
-  flag on;
-  RecordOptions asked;
+  flag                      on;
+  RecordOptions             asked;
   // Pictures to stop after, 0 for never, and whether nobody asked for
   // that many.
-  num wanted;
-  flag by_default;
+  num                       wanted;
+  flag                      by_default;
   // Pictures written, and whether this frame's has been handed over.
-  num pictures;
-  flag taken;
+  num                       pictures;
+  flag                      taken;
   // Frames still to draw and leave out, time standing still.
-  num settling;
-  MovieWriter writer;
-  flag writing;
-  u8* rgba;
-  num width;
-  num height;
+  num                       settling;
+  MovieWriter               writer;
+  flag                      writing;
+  u8*                       rgba;
+  num                       width;
+  num                       height;
   // Mixes the next samples of sound on `device`, nil without any.
   fun(raw*, raw*, i32) void mix;
-  raw* device;
-  num heard;
-  i16* samples;
-  JobSystem* workers;
-  f64 began;
-  str failed;
+  raw*                      device;
+  num                       heard;
+  i16*                      samples;
+  JobSystem*                workers;
+  f64                       began;
+  str                       failed;
 }
 ```
 

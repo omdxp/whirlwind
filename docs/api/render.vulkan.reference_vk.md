@@ -11,7 +11,7 @@ and dropped the moment anything changes.
 ## MOST_PATHS
 
 ```fun
-pub const num MOST_PATHS = 65536;
+pub const num MOST_PATHS   = 65536;
 ```
 
 Paths a pixel gathers before tracing stops, the picture as good as it
@@ -32,9 +32,9 @@ Textures path tracing reads at most, `MATERIAL_TEXTURES` a material, as
 pub compound TracedTextures {
   u64* views;
   u32* layouts;
-  num count;
-  u64 sampler;
-  num version;
+  num  count;
+  u64  sampler;
+  num  version;
 }
 ```
 
@@ -57,22 +57,22 @@ the GPU.
 
 ```fun
 pub compound Reference {
-  VkContext* ctx;
+  VkContext*  ctx;
   // A set a frame slot pointing at the gathered light, for the tracer and
   // the pass drawing it, and at every material's textures, for the
   // tracer; and what each slot's set was last pointed at.
-  u64 layout;
-  u64 pool;
-  u64[2] sets;
-  u64[2] set_buffers;
-  num[2] set_versions;
+  u64         layout;
+  u64         pool;
+  u64[2]      sets;
+  u64[2]      set_buffers;
+  num[2]      set_versions;
   GpuPipeline trace_pipe;
   GpuPipeline draw_pipe;
-  GpuBuffer gathered;
-  u32 width;
-  u32 height;
+  GpuBuffer   gathered;
+  u32         width;
+  u32         height;
   // Paths gathered a pixel since the scene last changed.
-  num paths;
+  num         paths;
 }
 ```
 

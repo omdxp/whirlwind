@@ -71,7 +71,7 @@ The roughness of a box's everyday matte surface.
 
 ```fun
 pub compound SceneBox {
-  str name;
+  str  name;
   // Its middle, and its full size along each axis.
   Vec3 at;
   Vec3 size;
@@ -81,16 +81,16 @@ pub compound SceneBox {
   Vec3 color;
   // How metallic and how rough its surface is, from 0 to 1: 0 and `MATTE` for
   // the everyday matte look, a low roughness polishing it.
-  f32 metallic;
-  f32 roughness;
+  f32  metallic;
+  f32  roughness;
   flag moves;
   // Kilograms; 0 for what its size weighs as water.
-  f32 mass;
-  f32 friction;
+  f32  mass;
+  f32  friction;
   // How many pieces it breaks into, 0 for one that never breaks, and how
   // fast something must hit it to, in metres a second.
-  num breaks;
-  f32 strength;
+  num  breaks;
+  f32  strength;
 }
 ```
 
@@ -106,11 +106,11 @@ Its rotation, from `turn`.
 
 ```fun
 pub compound SceneProp {
-  str name;
-  str model;
+  str  name;
+  str  model;
   Vec3 at;
   Vec3 turn;
-  f32 scale;
+  f32  scale;
   flag solid;
 }
 ```
@@ -141,7 +141,7 @@ Where it sits in the world.
 ```fun
 pub compound SceneCar {
   Vec3 at;
-  f32 yaw;
+  f32  yaw;
   Vec3 color;
 }
 ```
@@ -154,9 +154,9 @@ paint, in sRGB.
 
 ```fun
 pub compound SceneMarker {
-  str kind;
+  str  kind;
   Vec3 at;
-  f32 radius;
+  f32  radius;
 }
 ```
 
@@ -231,24 +231,24 @@ pub const str[3] LOT_WALLS = ["brick", "plaster", "concrete"];
 
 ```fun
 pub compound ScenePlayer {
-  str model;
-  str motion;
-  f32 height;
-  str idle;
+  str      model;
+  str      motion;
+  f32      height;
+  str      idle;
   Vec<str> gaits;
   Vec<f32> gait_speeds;
-  f32 body_height;
-  f32 radius;
+  f32      body_height;
+  f32      radius;
   // Meters a second flat out, how fast a jump leaves the ground, and how
   // quickly it reaches the speed it's asked for: higher is snappier.
-  f32 walk_speed;
-  f32 jump_speed;
-  f32 grip;
+  f32      walk_speed;
+  f32      jump_speed;
+  f32      grip;
   // Radians a second the camera turns, and how far behind and above the
   // player it sits.
-  f32 turn_speed;
-  f32 camera_distance;
-  f32 camera_height;
+  f32      turn_speed;
+  f32      camera_distance;
+  f32      camera_height;
 }
 ```
 
@@ -264,23 +264,23 @@ body that walks the world is `body_height` tall and `radius` wide.
 
 ```fun
 pub compound Scene {
-  str name;
-  Vec3 spawn;
-  Vec<SceneBox> boxes;
-  Vec<SceneProp> props;
+  str              name;
+  Vec3             spawn;
+  Vec<SceneBox>    boxes;
+  Vec<SceneProp>   props;
   Vec<SceneMarker> markers;
-  Vec<SceneCar> cars;
-  Vec<Vec3> tour;
-  flag has_terrain;
-  SceneTerrain terrain;
-  flag has_city;
-  SceneCity city;
-  Vec<SceneLot> lots;
+  Vec<SceneCar>    cars;
+  Vec<Vec3>        tour;
+  flag             has_terrain;
+  SceneTerrain     terrain;
+  flag             has_city;
+  SceneCity        city;
+  Vec<SceneLot>    lots;
   // Where the world is cut into regions, each its own server's: lines at
   // these x and these z, in rising order; none for one region.
-  Vec<f32> region_x;
-  Vec<f32> region_z;
-  ScenePlayer player;
+  Vec<f32>         region_x;
+  Vec<f32>         region_z;
+  ScenePlayer      player;
 }
 ```
 

@@ -13,10 +13,10 @@ convex, so physics takes it as a hull.
 
 ```fun
 pub compound Piece {
-  Vec3 middle;
+  Vec3      middle;
   Vec<Vec3> corners;
-  MeshData mesh;
-  f32 volume;
+  MeshData  mesh;
+  f32       volume;
 }
 ```
 

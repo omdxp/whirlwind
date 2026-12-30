@@ -9,18 +9,18 @@ batcher.
 
 ```fun
 pub compound GlGfx {
-  Window window;
+  Window      window;
   SpriteBatch batch;
-  f64 started;
-  f64 frame_start;
-  f32 last_frame;
+  f64         started;
+  f64         frame_start;
+  f32         last_frame;
   // Frames counted toward the current one-second `fps` window.
-  num window_frames;
-  f64 window_start;
-  num shown_fps;
+  num         window_frames;
+  f64         window_start;
+  num         shown_fps;
   // Wheel movement for the frame in progress.
-  f32 frame_wheel;
-  str pending_shot;
+  f32         frame_wheel;
+  str         pending_shot;
 }
 ```
 
@@ -70,14 +70,14 @@ pub screen()
 
 ```fun
 pub sprite(
-  Tex2D tex,
+  Tex2D     tex,
   Rectangle src,
-  f32 x,
-  f32 y,
-  f32 w,
-  f32 h,
-  f32 degrees,
-  Color tint
+  f32       x,
+  f32       y,
+  f32       w,
+  f32       h,
+  f32       degrees,
+  Color     tint
 )
 ```
 

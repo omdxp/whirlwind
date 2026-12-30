@@ -51,14 +51,14 @@ A GPU pass's time in one frame, in milliseconds.
 ```fun
 pub compound ProfNet {
   flag on;
-  num packets_out;
-  num packets_in;
-  num bytes_out;
-  num bytes_in;
-  f64 round_trip;
-  f64 loss;
-  num snapshot_bytes;
-  num objects;
+  num  packets_out;
+  num  packets_in;
+  num  bytes_out;
+  num  bytes_in;
+  f64  round_trip;
+  f64  loss;
+  num  snapshot_bytes;
+  num  objects;
 }
 ```
 
@@ -76,11 +76,11 @@ pub fun prof_net_none() ProfNet
 
 ```fun
 pub compound ProfFrame {
-  num start_ns;
-  num end_ns;
+  num           start_ns;
+  num           end_ns;
   Vec<ProfSpan> spans;
   Vec<ProfPass> passes;
-  ProfNet net;
+  ProfNet       net;
 }
 ```
 
@@ -97,22 +97,22 @@ pub ms() f64
 
 ```fun
 pub compound Profiler {
-  flag on;
+  flag           on;
   // The last `PROF_FRAMES` frames, oldest overwritten, `next` the slot the
   // coming frame fills and `count` how many are kept.
   Vec<ProfFrame> frames;
-  num next;
-  num count;
+  num            next;
+  num            count;
   // The frame being recorded, its zones still open (by their place in its
   // spans), and whether one is under way.
-  flag in_frame;
-  Vec<num> open;
+  flag           in_frame;
+  Vec<num>       open;
   // Where the trace goes, when one is written: the file, and whether an
   // event has been written yet.
-  File trace;
-  flag tracing;
-  flag traced_any;
-  num trace_started_ns;
+  File           trace;
+  flag           tracing;
+  flag           traced_any;
+  num            trace_started_ns;
 }
 ```
 

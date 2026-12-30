@@ -29,7 +29,7 @@ same few meshes over and over.
 ## MAX_SKIN_JOINTS
 
 ```fun
-pub const num MAX_SKIN_JOINTS = 32768;
+pub const num MAX_SKIN_JOINTS   = 32768;
 ```
 
 Joint matrices a frame may use, across every skinned draw.
@@ -53,32 +53,32 @@ pub const num MAX_SHAPE_WEIGHTS = 4096;
 
 ```fun
 pub compound GpuSkinning {
-  VkContext* ctx;
-  GpuBuffer source;
-  GpuBuffer influences;
-  GpuBuffer offsets;
+  VkContext*   ctx;
+  GpuBuffer    source;
+  GpuBuffer    influences;
+  GpuBuffer    offsets;
   // Which vertices of the shared buffers meshes hold, and which shape
   // offsets.
-  Ranges slots;
-  Ranges offset_slots;
+  Ranges       slots;
+  Ranges       offset_slots;
   // Each frame slot's joints, shape weights and bent vertices, and how
   // much of each this frame has used.
   GpuBuffer[2] joints;
   GpuBuffer[2] weights;
   GpuBuffer[2] bent;
-  num joints_used;
-  num weights_used;
-  num bent_used;
+  num          joints_used;
+  num          weights_used;
+  num          bent_used;
   // How many vertices this frame asked to bend, and how many times the
   // usual stray a lighter version may have so they all fit, at least 1.
-  num bent_wanted;
-  f32 coarser;
-  u64 layout;
-  u64 pool;
-  u64[2] sets;
+  num          bent_wanted;
+  f32          coarser;
+  u64          layout;
+  u64          pool;
+  u64[2]       sets;
   // Which frame slots' sets still name buffers since outgrown.
-  flag[2] outgrown;
-  GpuPipeline pipe;
+  flag[2]      outgrown;
+  GpuPipeline  pipe;
   Vec<SkinJob> jobs;
 }
 ```

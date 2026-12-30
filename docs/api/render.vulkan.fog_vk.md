@@ -13,7 +13,7 @@ between them.
 ## FOG_X
 
 ```fun
-pub const num FOG_X = 160;
+pub const num FOG_X        = 160;
 ```
 
 The grid: froxels across, down and deep. Across and down follow a 16:9
@@ -22,19 +22,19 @@ frame at a froxel every 8 pixels of 1280x720.
 ## FOG_Y
 
 ```fun
-pub const num FOG_Y = 90;
+pub const num FOG_Y        = 90;
 ```
 
 ## FOG_Z
 
 ```fun
-pub const num FOG_Z = 64;
+pub const num FOG_Z        = 64;
 ```
 
 ## FOG_FORWARD
 
 ```fun
-pub const f32 FOG_FORWARD = 0.2;
+pub const f32 FOG_FORWARD  = 0.2;
 ```
 
 How much the fog scatters light forward rather than back, -1 to 1:
@@ -44,16 +44,16 @@ toward the sun it glows.
 
 ```fun
 pub compound FogVolume {
-  VkContext* ctx;
+  VkContext*  ctx;
   // Set 1 of both passes: the froxels and, for laying them over the
   // world, its depth, one set per frame slot.
-  u64 layout;
-  u64 pool;
-  u64[2] sets;
+  u64         layout;
+  u64         pool;
+  u64[2]      sets;
   GpuPipeline light_pipe;
   GpuPipeline apply_pipe;
-  GpuBuffer froxels;
-  u64 sampler;
+  GpuBuffer   froxels;
+  u64         sampler;
 }
 ```
 
