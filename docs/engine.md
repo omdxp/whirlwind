@@ -82,7 +82,7 @@ the engine.
 | `physics` | `physics`, `character`, `vehicle`, `destruction`, and `physics_jolt` behind them |
 | `animation` | `animation`, `bvh`, `motion` (motion matching), `retarget`, `springs`, `mannequin` |
 | `audio` | `audio`, `wav`, `soundscape`, `rainfall`, `singers` |
-| `world` | `scene`, `level`, `props`, `cells`, `terrain`, `ground`, `river`, `regions` |
+| `world` | `scene`, `level`, `props`, `cells`, `terrain`, `ground`, `river`, `regions`, `heights` |
 | `city` | `citygen` and what draws and runs a city: `traffic`, `crowd`, `drivers` |
 | `life` | `walkers` and what they do in `acting`, `birds`, `shoal`, `clearance` |
 | `ui` | `ui` (immediate-mode widgets), `hud`, `gizmo`, `profile_overlay` |

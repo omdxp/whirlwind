@@ -79,9 +79,11 @@ fi
 
 # The world recorded: numbered pictures, the last of them what a frame
 # saved at the same moment is; then a GIF, which starts by saying it is one.
+# Wide enough for a window with a title bar, which Windows won't have
+# narrower than some 350 across.
 rm -rf fun-out/recorded
-scene world -still -frames 16 -shot fun-out/recorded-shot.png
-scene world -still -frames 16 -record fun-out/recorded/world.png
+bash scripts/run-scene.sh world -still -frames 16 -size 480x270 -no-hud -shot fun-out/recorded-shot.png
+bash scripts/run-scene.sh world -still -frames 16 -size 480x270 -no-hud -record fun-out/recorded/world.png
 if [ -f fun-out/recorded-shot.png ]; then
   "$ww" check same fun-out/recorded-shot.png fun-out/recorded/world-00016.png -within 0.01
 fi
