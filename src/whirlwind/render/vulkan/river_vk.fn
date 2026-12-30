@@ -107,6 +107,8 @@ pub compound River {
   flag         started;
   f32          seconds;
   f32          last_seconds;
+  // Seconds it went on for while it warmed and nothing else moved.
+  f32          ahead;
   num          splash_count;
   num          hull_count;
   num          emitter_count;
@@ -310,6 +312,7 @@ pub fun river_new(
   r.nx = bed.nx;
   r.nz = bed.nz;
   r.warm = WARM_FRAMES;
+  r.ahead = 0;
   r.block.region = [bed.x, bed.z, bed.cell, bed.level];
   r.block.grid = [bed.nx as u32, bed.nz as u32, PATCH_N as u32, 0];
   r.block.time = [0, 0, bed.speed, MAX_DROPS as f32];
@@ -325,7 +328,7 @@ pub fun river_new(
     VK_BUFFER_USAGE_STORAGE_BUFFER_BIT
   );
   let drops = c.device_buffer(
-    (MAX_DROPS* DROP_BYTES) as u64,
+    (MAX_DROPS * DROP_BYTES) as u64,
     VK_BUFFER_USAGE_STORAGE_BUFFER_BIT | VK_BUFFER_USAGE_TRANSFER_DST_BIT
   );
   if cells.is_ok() {
@@ -740,9 +743,12 @@ impl River {
     f32 dt = clamp(self.seconds - self.last_seconds, 0, 1.0 / 30);
     self.last_seconds = self.seconds;
     if self.warm > 0 {
+      // What stirs it goes by the time, and would push the same way step
+      // after step, piling it up, if that stood still.
+      self.ahead += dt > 0 ? 0 : 1.0 / 60;
       dt = 1.0 / 60;
     }
-    self.block.time[0] = self.seconds;
+    self.block.time[0] = self.seconds + self.ahead;
     self.block.time[1] = dt;
     self.block.grid[3] = self.splash_count as u32;
     self.splash_count = 0;
