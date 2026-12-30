@@ -144,6 +144,10 @@ RECORDED = {
     "bell": [
         ("3446", "606a7e32ace204e5fbc93f89e200b6c3015451f6f13dafddea46a566c3599116"),
     ],
+    # A small drone hanging in the air close by.
+    "rotors": [
+        ("3546", "17574895a66699d159506c0fed1620713f0b64d98bf5d9b5bc92794aa5b4d5b7"),
+    ],
     # Thunder far off and near, and something big going into water.
     "thunder": [
         ("3116", "343c3b60e73893c1c0242d52a5ab436aaf05e5bb588ce352e1d184ab3fcaa709"),
@@ -479,6 +483,9 @@ def main():
     # One stroke of a church's bell, ringing until it's gone: the game
     # strikes it as many times as the hour.
     write(out, "bell", level(trimmed(mono(recorded("bell")[0]), 0.001), peak=-4))
+    # A drone's rotors from where it hangs steady before the microphone.
+    x = band(mono(recorded("rotors")[0]), low=90)
+    write(out, "rotors", level(loop(x, 9.5, 12.0, 1.5), rms=-20))
     for kind in ("thunder", "splash"):
         for k, path in enumerate(recorded(kind)):
             write(out, "%s_%d" % (kind, k), level(trimmed(mono(path), 0.004), peak=-2))
