@@ -522,11 +522,13 @@ vec4 shade_surface(Surface s) {
     env = probed_reflection(s.world, reflected, rough, nv);
   } else {
     env = vec3(0.0);
-    for (int i = 0; i < MIRROR_RAYS; i++) {
+    // And what's near a mirror takes several rays where it moves.
+    int mirror_rays = surface_moved(s.params) ? max(MIRROR_RAYS, MOVED_RAYS) : MIRROR_RAYS;
+    for (int i = 0; i < mirror_rays; i++) {
       env += ray_clamped(traced_reflection(leaves, face, n, v, rough, s.pixel, MIRROR_RAYS > 1 || surface_moved(s.params) || frame.quality.z < 0.5, i),
         typical * mix(40.0, 3.0, smoothstep(0.05, 0.4, rough)));
     }
-    env /= float(MIRROR_RAYS);
+    env /= float(mirror_rays);
   }
   // A still surface reflecting something that moved: its history, found
   // by its own depth, shows that thing where it was.
