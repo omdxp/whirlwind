@@ -137,7 +137,8 @@ class Wall:
             for (p, q) in (((u0, h0), (u0, h1)), ((u1, h1), (u1, h0)), ((u1, h0), (u0, h0)), ((u0, h1), (u1, h1))):
                 k = self.b.add([self.at(p[0], 0.0, p[1]), self.at(q[0], 0.0, q[1]), self.at(q[0], -deep, q[1]),
                                 self.at(p[0], -deep, p[1])])
-                self.b.face([k, k + 1, k + 2, k + 3], [(0, 0), (1, 0), (1, 0.2), (0, 0.2)], r)
+                # Seen from inside the hole.
+                self.b.face([k + 3, k + 2, k + 1, k], [(0, 0.2), (1, 0.2), (1, 0), (0, 0)], r)
 
     def window(self, h, frame, panes=(2, 3), deep=0.16, sill=None, glass=None, head=None, shutters=None, open_by=0.0):
         """A window filling hole `h`: glass at its back, a frame, bars
