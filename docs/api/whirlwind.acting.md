@@ -81,9 +81,14 @@ pub compound Actor {
   // started, and that.
   f32 faded;
   Quat[JOINTS] before;
+  // How the body was as last posed, and whether it has been: until then
+  // there's nothing to fade in from.
+  Quat[JOINTS] now;
+  flag posed;
   // Where the hips last sat, once they have.
   flag sat;
   Vec3 sat_at;
+  Vec3 sat_from;
   // Where each joint is in the body's skeleton, and its rest.
   num[JOINTS] joints;
   Quat[JOINTS] rests;
@@ -111,7 +116,7 @@ any is left as it was.
 pub left() f32
 ```
 
-Seconds left of the take playing.
+Seconds left of the take playing, at the pace it's played.
 
 ### Actor.seated
 

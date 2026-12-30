@@ -13,9 +13,16 @@ glides between, each bird to its own time.
 pub compound Bird {
   Vec3 at;
   Vec3 going;
-  // How far through a wingbeat it is, and seconds left of its glide.
+  // How far through a wingbeat it is, seconds left of its glide, and how
+  // much of its stroke its wings make, easing between the two.
   f32 beat;
   f32 glide;
+  f32 stroke;
+  // How far it leans into its turn, in radians.
+  f32 bank;
+  // How far off the flock's height it flies, and how fast for a bird of it.
+  f32 above;
+  f32 pace;
 }
 ```
 
@@ -29,6 +36,8 @@ pub compound Flock {
   f32 reach;
   f32 height;
   f32 time;
+  // Whether it's flown yet.
+  flag up;
   u32 noise;
 }
 ```
@@ -36,11 +45,11 @@ pub compound Flock {
 ### Flock.step
 
 ```fun
-pub step(f32 dt, Vec3 watched)
+pub step(f32 dt, Vec3 watched, closure(Vec3) f32 ground)
 ```
 
 Flies the flock `dt` seconds on, clear of what watches it from
-`watched`.
+`watched` and of the ground, whose height at a place `ground` says.
 
 ### Flock.draw
 

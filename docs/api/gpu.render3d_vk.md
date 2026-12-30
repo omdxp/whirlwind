@@ -346,7 +346,7 @@ pub compound Render3D {
   // left for after this frame's anti-aliasing.
   GpuPipeline fall_pipe;
   flag falls_last;
-  // Whether it's said a skinned part was drawn unposed for want of room.
+  // Whether it's said a skinned part was left out for want of room.
   flag told_unbent;
   // Whether it's said a virtual mesh's material found no texture layer.
   flag told_unlayered;

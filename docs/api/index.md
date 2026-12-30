@@ -85,6 +85,7 @@
 - [whirlwind.lettering](whirlwind.lettering.md): Letters as shapes: a font's outlines filled in with triangles, flat as text is, for words standing in a world, where light meets them as it does everything else.
 - [whirlwind.level](whirlwind.level.md): A scene's boxes in a physics world: each a body, still or one that can be shoved, kept with what it takes to draw it, and room to read where each is every frame.
 - [whirlwind.logs](whirlwind.logs.md): The engine's log: structured records through `std.log`, each a message and fields, with the time, named for what logs them, and written out at once, so a dedicated server's log read while it runs is up to date.
+- [whirlwind.lorenz](whirlwind.lorenz.md): Lorenz's attractor, Whirlwind's emblem: air warmed from below, boiled down to three numbers that never come round to where they've been, and drawn as a line it's a butterfly, whose wings stir up all that follows.
 - [whirlwind.mannequin](whirlwind.mannequin.md): A plain body built over any skeleton, for motion with no character of its own, such as a motion capture: a tapered limb along each bone, its thickness from what the bone's joint is called, a head where the neck ends, and each part bound wholly to the joint it hangs from, so the skeleton's poses move it as a skinned model.
 - [whirlwind.matchmaking](whirlwind.matchmaking.md): Finding a game to join: servers advertise themselves, players list them and join one.
 - [whirlwind.math](whirlwind.math.md): 2D vector math on `Vector2`, the vector every part of Whirlwind drawing calls.

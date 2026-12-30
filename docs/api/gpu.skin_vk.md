@@ -138,6 +138,14 @@ pub put_joints(Mat4* joints, num count) num
 Copies `count` joint matrices for this frame and returns where they
 start, or -1 when the frame has no room left.
 
+### GpuSkinning.fits
+
+```fun
+pub fits(num count) flag
+```
+
+Whether this frame has room left to bend `count` vertices more.
+
 ### GpuSkinning.bend
 
 ```fun
