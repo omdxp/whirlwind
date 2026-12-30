@@ -7,8 +7,8 @@ linked, so a machine without OpenAL still runs every scene, silently.
 Sounds can be built in code from a tone, which needs no asset files.
 
 OpenAL comes with macOS. On Linux it's the libopenal1 package, and on
-Windows OpenAL Soft's OpenAL32.dll or soft_oal.dll next to the program or
-on PATH.
+Windows OpenAL Soft, which scripts/fetch-openal.sh puts in vendor/openal
+and packaged games keep beside them.
 
 ## Waveform
 
@@ -264,6 +264,14 @@ pub close()
 ```
 
 Stops every sound and closes the device.
+
+## openal_library
+
+```fun
+pub fun openal_library() str
+```
+
+Where OpenAL Soft is on Windows, from the engine's own directory.
 
 ## audio_open
 

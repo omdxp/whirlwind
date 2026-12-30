@@ -132,6 +132,11 @@ copy each one's license next to it under `vendor/`.
 - [AMD FidelityFX SDK](https://github.com/GPUOpen-LibrariesAndSDKs/FidelityFX-SDK)
   1.1.4, for FidelityFX Super Resolution 3.1, by `scripts/fetch-fsr.sh`:
   the MIT License, Copyright (C) 2024 Advanced Micro Devices, Inc.
+- [OpenAL Soft](https://openal-soft.org) 1.25.2, which plays sound on
+  Windows, by `scripts/fetch-openal.sh`: the GNU Library General Public
+  License 2, loaded as the separate, replaceable `soft_oal.dll`, its source
+  at [kcat/openal-soft](https://github.com/kcat/openal-soft/tree/1.25.2),
+  with PFFFT, under the license beside it.
 - [wasi-sdk](https://github.com/WebAssembly/wasi-sdk) 35, which compiles
   mods to WebAssembly, by `scripts/fetch-wasi-sdk.sh`: the Apache License
   2.0 with LLVM Exceptions. A mod's module carries the parts of

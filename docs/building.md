@@ -54,8 +54,8 @@ The scripts are safe to run again; they skip what's already there.
   `libvulkan1` with a Vulkan driver runs the Vulkan scenes.
 - **Windows**: the MSVC toolchain (Visual Studio Build Tools with the C++
   workload), CMake for Jolt, and Git for Windows, whose Bash runs the
-  scripts. For sound, OpenAL Soft's `soft_oal.dll` or `OpenAL32.dll` next
-  to `ww.exe` or on `PATH`.
+  scripts. `scripts/fetch-openal.sh` adds sound: OpenAL Soft's own build,
+  in `vendor/openal`.
 
 GLFW, OpenGL, Vulkan, OpenAL, joltc and WAMR are loaded while `ww` runs
 rather than linked, so it starts on any machine: without OpenAL it plays

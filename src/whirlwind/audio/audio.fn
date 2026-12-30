@@ -3,8 +3,8 @@
 // Sounds can be built in code from a tone, which needs no asset files.
 //
 // OpenAL comes with macOS. On Linux it's the libopenal1 package, and on
-// Windows OpenAL Soft's OpenAL32.dll or soft_oal.dll next to the program or
-// on PATH.
+// Windows OpenAL Soft, which scripts/fetch-openal.sh puts in vendor/openal
+// and packaged games keep beside them.
 
 use std.dynlib;
 use std.c.mem;
@@ -13,6 +13,7 @@ use std.option;
 use std.range;
 use std.result;
 use std.vec;
+use ..core.files;
 use ..movie.recorder;
 
 // The shape of a generated tone.
@@ -119,15 +120,18 @@ pub compound Audio {
   fun(u32, i32, f32) void      alFilterf;
 }
 
+// Where OpenAL Soft is on Windows, from the engine's own directory.
+pub fun openal_library() str {
+  ret library_file("openal", "soft_oal", "libopenal", "libopenal");
+}
+
 // Where OpenAL lives on macOS, Linux and Windows.
 fun openal_paths() Vec<str> {
-  Vec<str> v;
-  v.init(4);
+  Vec<str> v = library_places(openal_library());
   v.push("/System/Library/Frameworks/OpenAL.framework/OpenAL");
   v.push("libopenal.so.1");
   // OpenAL Soft by its own name first: a system's OpenAL32.dll may be
   // the old router over DirectSound, which can crash under many voices.
-  v.push("soft_oal.dll");
   v.push("OpenAL32.dll");
   ret v;
 }
