@@ -64,6 +64,14 @@ pub free()
 
 Frees everything, once the GPU is done with it.
 
+## image_binding
+
+```fun
+pub fun image_binding(u32 binding) VkDescriptorSetLayoutBinding
+```
+
+A picture a full-screen pass's fragment shader reads, at `binding`.
+
 ## taa_new
 
 ```fun

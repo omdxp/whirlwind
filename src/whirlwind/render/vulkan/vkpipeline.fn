@@ -91,8 +91,11 @@ pub compound PipelineDesc {
   // per unit of slope, as shadow maps need.
   f32    depth_bias;
   f32    depth_slope_bias;
-  // The color attachment's format, or 0 for the window's.
+  // The color attachment's format, or 0 for the window's; and those of a
+  // second and a third the fragment shader writes as well, 0 for none.
   u32    color_format;
+  u32    second_format;
+  u32    third_format;
 }
 
 // Builds a pipeline drawing triangle lists with shaders `vert` and `frag`
@@ -255,10 +258,12 @@ pub fun gpu_pipeline_build(VkContext* c, PipelineDesc* d) Result<GpuPipeline, st
     alphaBlendOp        = VK_BLEND_OP_ADD,
     colorWriteMask      = d.no_color_writes ? 0 : VK_COLOR_COMPONENT_RGBA,
   };
+  VkPipelineColorBlendAttachmentState[3] attachments = [attachment, attachment, attachment];
+  u32 colors = d.third_format != 0 ? 3 : (d.second_format != 0 ? 2 : 1);
   VkPipelineColorBlendStateCreateInfo blending = VkPipelineColorBlendStateCreateInfo{
     sType           = VK_STRUCTURE_TYPE_PIPELINE_COLOR_BLEND_STATE_CREATE_INFO,
-    attachmentCount = d.depth_only ? 0 : 1,
-    pAttachments    = &attachment,
+    attachmentCount = d.depth_only ? 0 : colors,
+    pAttachments    = &attachments[0],
   };
   u32[2] dynamic_states = [VK_DYNAMIC_STATE_VIEWPORT, VK_DYNAMIC_STATE_SCISSOR];
   VkPipelineDynamicStateCreateInfo dynamic = VkPipelineDynamicStateCreateInfo{
@@ -266,11 +271,11 @@ pub fun gpu_pipeline_build(VkContext* c, PipelineDesc* d) Result<GpuPipeline, st
     dynamicStateCount = 2,
     pDynamicStates    = &dynamic_states[0],
   };
-  u32 color_format = d.color_format != 0 ? d.color_format : c.format;
+  u32[3] formats = [d.color_format != 0 ? d.color_format : c.format, d.second_format, d.third_format];
   VkPipelineRenderingCreateInfo rendering = VkPipelineRenderingCreateInfo{
     sType                   = VK_STRUCTURE_TYPE_PIPELINE_RENDERING_CREATE_INFO,
-    colorAttachmentCount    = d.depth_only ? 0 : 1,
-    pColorAttachmentFormats = &color_format,
+    colorAttachmentCount    = d.depth_only ? 0 : colors,
+    pColorAttachmentFormats = &formats[0],
     depthAttachmentFormat   = d.depth ? VK_FORMAT_D32_SFLOAT : 0,
   };
   VkPipelineDepthStencilStateCreateInfo depth = VkPipelineDepthStencilStateCreateInfo{

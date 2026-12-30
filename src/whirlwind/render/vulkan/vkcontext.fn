@@ -380,6 +380,45 @@ fun open_pipeline_cache(VkContext* c) {
   }
 }
 
+// Turns on, in `features`, `v12` and `sizes`, those of the features that
+// upscaling libraries' shaders use that the GPU has; they look at what it
+// offers for themselves, and take it that all of that is on.
+fun enable_for_upscalers(
+  VkContext*                 c,
+  VkPhysicalDeviceFeatures2* features,
+  VkPhysicalDeviceVulkan12Features* v12,
+  VkPhysicalDeviceSubgroupSizeControlFeatures* sizes
+) {
+  VkPhysicalDeviceSubgroupSizeControlFeatures has_sizes = VkPhysicalDeviceSubgroupSizeControlFeatures{
+    sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_SUBGROUP_SIZE_CONTROL_FEATURES,
+  };
+  VkPhysicalDeviceVulkan12Features has12 = VkPhysicalDeviceVulkan12Features{
+    sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_2_FEATURES,
+    pNext = &has_sizes,
+  };
+  VkPhysicalDeviceFeatures2 has = VkPhysicalDeviceFeatures2{
+    sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FEATURES_2,
+    pNext = &has12,
+  };
+  c.vk.GetPhysicalDeviceFeatures2(c.physical, &has);
+  for f : [
+    VK_FEATURE_SHADER_STORAGE_IMAGE_READ_WITHOUT_FORMAT,
+    VK_FEATURE_SHADER_STORAGE_IMAGE_WRITE_WITHOUT_FORMAT,
+    VK_FEATURE_SHADER_INT16
+  ] {
+    features.features[f] = has.features[f];
+  }
+  for f : [VK12_FEATURE_SHADER_FLOAT16, VK12_FEATURE_SHADER_SUBGROUP_EXTENDED_TYPES] {
+    v12.features[f] = has12.features[f];
+  }
+  sizes.subgroupSizeControl = has_sizes.subgroupSizeControl;
+  sizes.computeFullSubgroups = has_sizes.computeFullSubgroups;
+  // Only a GPU that knows the structure is given it.
+  if sizes.subgroupSizeControl != 0 {
+    v12.pNext = sizes;
+  }
+}
+
 fun create_device(VkContext* c) Result<flag, str> {
   u32 ext_count = 0;
   _ = c.vk.EnumerateDeviceExtensionProperties(c.physical, nil, &ext_count, nil);
@@ -427,6 +466,10 @@ fun create_device(VkContext* c) Result<flag, str> {
     sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FEATURES_2,
     pNext = &dynamic,
   };
+  VkPhysicalDeviceSubgroupSizeControlFeatures sizes = VkPhysicalDeviceSubgroupSizeControlFeatures{
+    sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_SUBGROUP_SIZE_CONTROL_FEATURES,
+  };
+  enable_for_upscalers(c, &features, &v12, &sizes);
   if c.caps.path(.VisibilityBuffer).fast {
     features.features[VK_FEATURE_SHADER_INT64] = VK_TRUE;
     features.features[VK_FEATURE_FRAGMENT_STORES_AND_ATOMICS] = VK_TRUE;

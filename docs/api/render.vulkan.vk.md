@@ -370,6 +370,12 @@ pub const u32 VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_MESH_SHADER_PROPERTIES_EXT = 100
 pub const u32 VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_PROPERTIES_2 = 1000059001;
 ```
 
+## VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_SUBGROUP_SIZE_CONTROL_FEATURES
+
+```fun
+pub const u32 VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_SUBGROUP_SIZE_CONTROL_FEATURES = 1000225002;
+```
+
 ## VK_FEATURE_MULTI_DRAW_INDIRECT
 
 ```fun
@@ -421,6 +427,36 @@ pub const num VK12_FEATURE_SHADER_SAMPLED_IMAGE_ARRAY_NON_UNIFORM_INDEXING = 14;
 pub const num VK12_FEATURE_TIMELINE_SEMAPHORE = 37;
 ```
 
+## VK_FEATURE_SHADER_STORAGE_IMAGE_READ_WITHOUT_FORMAT
+
+```fun
+pub const num VK_FEATURE_SHADER_STORAGE_IMAGE_READ_WITHOUT_FORMAT = 31;
+```
+
+## VK_FEATURE_SHADER_STORAGE_IMAGE_WRITE_WITHOUT_FORMAT
+
+```fun
+pub const num VK_FEATURE_SHADER_STORAGE_IMAGE_WRITE_WITHOUT_FORMAT = 32;
+```
+
+## VK_FEATURE_SHADER_INT16
+
+```fun
+pub const num VK_FEATURE_SHADER_INT16 = 41;
+```
+
+## VK12_FEATURE_SHADER_FLOAT16
+
+```fun
+pub const num VK12_FEATURE_SHADER_FLOAT16 = 7;
+```
+
+## VK12_FEATURE_SHADER_SUBGROUP_EXTENDED_TYPES
+
+```fun
+pub const num VK12_FEATURE_SHADER_SUBGROUP_EXTENDED_TYPES = 34;
+```
+
 ## VK_SHADER_STAGE_VERTEX_BIT
 
 ```fun
@@ -455,6 +491,18 @@ pub const u32 VK_FORMAT_R32_SFLOAT = 100;
 
 ```fun
 pub const u32 VK_FORMAT_R16G16B16A16_SFLOAT = 97;
+```
+
+## VK_FORMAT_R16G16_SFLOAT
+
+```fun
+pub const u32 VK_FORMAT_R16G16_SFLOAT = 83;
+```
+
+## VK_FORMAT_R8_UNORM
+
+```fun
+pub const u32 VK_FORMAT_R8_UNORM = 9;
 ```
 
 ## VK_FORMAT_R32G32B32_SFLOAT
@@ -1491,6 +1539,17 @@ pub compound VkPhysicalDeviceMeshShaderFeaturesEXT {
   u32  multiviewMeshShader;
   u32  primitiveFragmentShadingRateMeshShader;
   u32  meshShaderQueries;
+}
+```
+
+## VkPhysicalDeviceSubgroupSizeControlFeatures
+
+```fun
+pub compound VkPhysicalDeviceSubgroupSizeControlFeatures {
+  u32  sType;
+  raw* pNext;
+  u32  subgroupSizeControl;
+  u32  computeFullSubgroups;
 }
 ```
 

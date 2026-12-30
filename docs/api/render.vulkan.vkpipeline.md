@@ -124,8 +124,11 @@ pub compound PipelineDesc {
   // per unit of slope, as shadow maps need.
   f32    depth_bias;
   f32    depth_slope_bias;
-  // The color attachment's format, or 0 for the window's.
+  // The color attachment's format, or 0 for the window's; and those of a
+  // second and a third the fragment shader writes as well, 0 for none.
   u32    color_format;
+  u32    second_format;
+  u32    third_format;
 }
 ```
 

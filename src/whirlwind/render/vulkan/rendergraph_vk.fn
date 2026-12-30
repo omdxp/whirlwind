@@ -70,12 +70,13 @@ pub fun vk_graph_new(VkContext* ctx, VkQuads* quads) VkRenderGraph {
 // The Vulkan layout, access and pipeline stage an `RgAccess` means.
 fun layout_of(RgAccess a) u32 {
   fit a {
-    .Fresh       -> { ret VK_IMAGE_LAYOUT_UNDEFINED; }
-    .ColorWrite  -> { ret VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL; }
-    .Sampled     -> { ret VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL; }
-    .ComputeRead -> { ret VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL; }
-    .DepthWrite  -> { ret VK_IMAGE_LAYOUT_DEPTH_STENCIL_ATTACHMENT_OPTIMAL; }
-    _            -> { ret VK_IMAGE_LAYOUT_UNDEFINED; }
+    .Fresh        -> { ret VK_IMAGE_LAYOUT_UNDEFINED; }
+    .ColorWrite   -> { ret VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL; }
+    .Sampled      -> { ret VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL; }
+    .ComputeRead  -> { ret VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL; }
+    .DepthWrite   -> { ret VK_IMAGE_LAYOUT_DEPTH_STENCIL_ATTACHMENT_OPTIMAL; }
+    .ComputeWrite -> { ret VK_IMAGE_LAYOUT_GENERAL; }
+    _             -> { ret VK_IMAGE_LAYOUT_UNDEFINED; }
   }
   ret VK_IMAGE_LAYOUT_UNDEFINED;
 }
@@ -150,37 +151,51 @@ impl VkRenderGraph {
   // The graph's own image named `name`, the size of the frame and in its
   // format, made or remade when the frame's size changes.
   pub target(str name) Result<num, str> {
-    ret self.make_target(name, false, 0, 0, 0);
+    ret self.make_target(name, false, 0, 0, 0, 0);
   }
 
   // The graph's own image named `name`, the size of the frame, in
   // `format`, which later passes can sample.
   pub color_target(str name, u32 format) Result<num, str> {
-    ret self.make_target(name, false, 0, 0, format);
+    ret self.make_target(name, false, 0, 0, format, 0);
+  }
+
+  // The graph's own image named `name`, the size of the frame, in
+  // `format`, which a compute shader can write and later passes sample.
+  pub storage_target(str name, u32 format) Result<num, str> {
+    ret self.make_target(name, false, 0, 0, format, VK_IMAGE_USAGE_STORAGE_BIT);
   }
 
   // The graph's own image named `name`, `width` by `height` whatever the
   // frame's size, in `format`, which later passes can sample.
   pub color_target_sized(str name, u32 format, u32 width, u32 height) Result<num, str> {
-    ret self.make_target(name, false, width, height, format);
+    ret self.make_target(name, false, width, height, format, 0);
   }
 
   // The graph's own depth image named `name`, the size of the frame,
   // made or remade when the frame's size changes.
   pub depth_target(str name) Result<num, str> {
-    ret self.make_target(name, true, 0, 0, 0);
+    ret self.make_target(name, true, 0, 0, 0, 0);
   }
 
   // The graph's own depth image named `name`, `width` by `height`
   // whatever the frame's size, which later passes can sample, as a
   // shadow map.
   pub depth_target_sized(str name, u32 width, u32 height) Result<num, str> {
-    ret self.make_target(name, true, width, height, 0);
+    ret self.make_target(name, true, width, height, 0, 0);
   }
 
   // An image of the graph's own, `width` by `height`, or the frame's size
-  // when they're 0, in `format`, or the window's for 0.
-  make_target(str name, flag depth, u32 width, u32 height, u32 format) Result<num, str> {
+  // when they're 0, in `format`, or the window's for 0, for `more` uses
+  // besides being drawn into and sampled.
+  make_target(
+    str  name,
+    flag depth,
+    u32  width,
+    u32  height,
+    u32  format,
+    u32  more
+  ) Result<num, str> {
     num i = self.graph.image(name, false);
     self.graph.images.get_ptr(i).depth = depth;
     self.ensure_slot(i);
@@ -202,7 +217,7 @@ impl VkRenderGraph {
       depth ? VK_FORMAT_D32_SFLOAT : color,
       1,
       depth ? VK_IMAGE_USAGE_DEPTH_STENCIL_ATTACHMENT_BIT | VK_IMAGE_USAGE_SAMPLED_BIT :
-      VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT | VK_IMAGE_USAGE_SAMPLED_BIT,
+      VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT | VK_IMAGE_USAGE_SAMPLED_BIT | more,
       depth ? VK_IMAGE_ASPECT_DEPTH_BIT : VK_IMAGE_ASPECT_COLOR_BIT
     );
     if made.is_err() {
@@ -303,7 +318,7 @@ impl VkRenderGraph {
   }
 
   // The Vulkan image behind graph image `i`.
-  vk_image(num i) u64 {
+  pub vk_image(num i) u64 {
     if self.graph.images.get(i).backbuffer {
       ret self.ctx.images[self.ctx.image_index];
     }

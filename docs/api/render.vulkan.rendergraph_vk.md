@@ -74,6 +74,15 @@ pub color_target(str name, u32 format) Result<num, str>
 The graph's own image named `name`, the size of the frame, in
 `format`, which later passes can sample.
 
+### VkRenderGraph.storage_target
+
+```fun
+pub storage_target(str name, u32 format) Result<num, str>
+```
+
+The graph's own image named `name`, the size of the frame, in
+`format`, which a compute shader can write and later passes sample.
+
 ### VkRenderGraph.color_target_sized
 
 ```fun
@@ -186,6 +195,14 @@ pub builds(num pass, num buffer)
 ```fun
 pub traces(num pass, num buffer)
 ```
+
+### VkRenderGraph.vk_image
+
+```fun
+pub vk_image(num i) u64
+```
+
+The Vulkan image behind graph image `i`.
 
 ### VkRenderGraph.vk_view
 
