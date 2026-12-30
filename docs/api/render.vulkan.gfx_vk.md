@@ -209,6 +209,30 @@ pub mouse_x() f32
 pub mouse_y() f32
 ```
 
+### VkGfx.hold_mouse
+
+```fun
+pub hold_mouse(flag on)
+```
+
+### VkGfx.mouse_held
+
+```fun
+pub mouse_held() flag
+```
+
+### VkGfx.mouse_moved_x
+
+```fun
+pub mouse_moved_x() f32
+```
+
+### VkGfx.mouse_moved_y
+
+```fun
+pub mouse_moved_y() f32
+```
+
 ### VkGfx.wheel
 
 ```fun

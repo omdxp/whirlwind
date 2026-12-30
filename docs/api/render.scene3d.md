@@ -113,6 +113,9 @@ pub shape Scene3D {
   // Frees a mesh once nothing drawing it is in flight.
   unload_mesh(MeshId mesh);
   upload_model(Model* m) Result<ModelId, str>;
+  // Uploads the `count` models from `first` on, their images read many
+  // models' at a time: a good deal quicker than one after another.
+  upload_models(Model* first, num count) Result<Vec<ModelId>, str>;
   unload_model(ModelId model);
   // Uploads the virtual mesh cut into `pages`, drawn each frame only as
   // finely as each part of it is seen, its pages loaded as they're
@@ -132,6 +135,9 @@ pub shape Scene3D {
   // is the sRGB colour of the ground beyond what's drawn, out to the
   // horizon, so it meets the scene's own.
   atmosphere(flag on, Vec3 land);
+  // Has the stars in that sky, from 0 for none to 1 for all of them: by
+  // night `light` is the moon's, dim and from where that is.
+  stars(f32 shown);
   // Draws `mesh` placed by `world` as flowing water, a river made by
   // `river_mesh`: `width` metres wide, flowing at `speed` metres a second,
   // `seconds` along, its ripples drifting downstream and foam along its
@@ -172,6 +178,9 @@ pub shape Scene3D {
   // out of the water: beads and running drops that bend what's seen
   // through them, moving by `seconds`.
   wet_lens(f32 amount, f32 seconds);
+  // Shows the world as sent by a camera whose signal is failing, `lost` of
+  // it from 0, all there, to 1, `seconds` being the clock it flickers by.
+  weak_signal(f32 lost, f32 seconds);
   // Grades what's shown as `look` says, from the next frame on.
   grade(Grade look);
   // Places a reflection probe: an axis-aligned box from `lo` to `hi`, as

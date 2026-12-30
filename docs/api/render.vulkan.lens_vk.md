@@ -82,6 +82,9 @@ pub compound CameraLens {
   // How much water is on it, 0 to 1, and the seconds it's run.
   f32 wet;
   f32 wet_for;
+  // How much of the signal it's sent by is lost, 0 to 1, and the seconds.
+  f32 lost;
+  f32 lost_for;
 }
 ```
 

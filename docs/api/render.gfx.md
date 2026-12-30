@@ -101,6 +101,13 @@ pub shape Gfx {
   // Where the mouse is, in screen units from the window's top left.
   mouse_x() f32;
   mouse_y() f32;
+  // Holds the mouse, hidden and free to move without end, or gives it back.
+  hold_mouse(flag on);
+  mouse_held() flag;
+  // How far it moved this frame while held, in screen units, right and
+  // down.
+  mouse_moved_x() f32;
+  mouse_moved_y() f32;
   // Wheel movement this frame; positive is away from the user.
   wheel() f32;
   pad_down(i32 pad, PadButton button) flag;

@@ -12,6 +12,14 @@ pub fun rgba(u8 r, u8 g, u8 b, u8 a) Color
 
 A color from its four channels.
 
+## with_alpha
+
+```fun
+pub fun with_alpha(Color c, u8 alpha) Color
+```
+
+`c` as see-through as `alpha`, 255 for not at all.
+
 ## raywhite
 
 ```fun

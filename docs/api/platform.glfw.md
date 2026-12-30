@@ -39,6 +39,7 @@ pub compound Glfw {
   fun(i32, i32) void WindowHint;
   fun(i32, i32, str, raw*, raw*) raw* CreateWindow;
   fun(raw*) void DestroyWindow;
+  fun(raw*) void ShowWindow;
   fun(raw*, i32, WindowIcon*) void SetWindowIcon;
   fun(raw*) i32 WindowShouldClose;
   fun(raw*, i32) void SetWindowShouldClose;
@@ -53,6 +54,8 @@ pub compound Glfw {
   fun(raw*, i32) i32 GetKey;
   fun(raw*, i32) i32 GetMouseButton;
   fun(raw*, f64*, f64*) void GetCursorPos;
+  fun(raw*, i32, i32) void SetInputMode;
+  fun() i32 RawMouseMotionSupported;
   fun(raw*, fun(raw*, f64, f64) void) raw* SetScrollCallback;
   fun(raw*, fun(raw*, u32) void) raw* SetCharCallback;
   fun(raw*, fun(raw*, i32, i32, i32, i32) void) raw* SetKeyCallback;
@@ -117,6 +120,30 @@ pub const i32 GLFW_PRESS = 1;
 
 ```fun
 pub const i32 GLFW_REPEAT = 2;
+```
+
+## GLFW_CURSOR
+
+```fun
+pub const i32 GLFW_CURSOR = 0x00033001;
+```
+
+## GLFW_RAW_MOUSE_MOTION
+
+```fun
+pub const i32 GLFW_RAW_MOUSE_MOTION = 0x00033005;
+```
+
+## GLFW_CURSOR_NORMAL
+
+```fun
+pub const i32 GLFW_CURSOR_NORMAL = 0x00034001;
+```
+
+## GLFW_CURSOR_DISABLED
+
+```fun
+pub const i32 GLFW_CURSOR_DISABLED = 0x00034003;
 ```
 
 ## GLFW_VISIBLE

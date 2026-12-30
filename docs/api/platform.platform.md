@@ -16,6 +16,13 @@ pub compound Window {
   f64 scroll;
   str typed;
   Vec<i32> pressed;
+  // Whether the mouse is held, hidden and free to move without end; where
+  // it was at the last `poll`, and how far it moved during it.
+  flag held;
+  f64 was_x;
+  f64 was_y;
+  f32 moved_x;
+  f32 moved_y;
 }
 ```
 
@@ -50,6 +57,15 @@ pub poll()
 ```
 
 Takes in window and input events.
+
+### Window.hold_mouse
+
+```fun
+pub hold_mouse(flag on)
+```
+
+Holds the mouse, hidden and never running out of room, for a game that
+looks round with it; or gives it back.
 
 ### Window.key_pressed
 

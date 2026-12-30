@@ -52,6 +52,15 @@ pub fun tyre_loop(f32 seconds) Vec<i16>
 
 Tyres rolling on asphalt: a soft roar.
 
+## static_loop
+
+```fun
+pub fun static_loop(f32 seconds) Vec<i16>
+```
+
+What comes over a radio with nothing being sent: hiss, and crackles
+through it.
+
 ## footstep
 
 ```fun

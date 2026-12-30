@@ -29,6 +29,15 @@ pub sample(f32 x, f32 z) f32
 
 The land's height at (`x`, `z`), between its grid's points; 0 off it.
 
+### LandHeights.raise_by
+
+```fun
+pub raise_by(Model* over)
+```
+
+Raises it to the top of model `over` wherever that's higher, its
+triangles on no grid of their own: a cliff's rock standing over turf.
+
 ### LandHeights.free
 
 ```fun

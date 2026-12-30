@@ -214,6 +214,8 @@ pub compound Render3D {
   // The sky Earth's atmosphere gives, drawn when `physical_sky` is on.
   Sky* sky;
   flag physical_sky;
+  // How much of its stars are out.
+  f32 stars_shown;
   // The colour of the land under the sky beyond what's drawn, linear.
   Vec3 land;
   // How much of that sky clouds cover, 0 for none, and how far they've
@@ -235,6 +237,9 @@ pub compound Render3D {
   // How much water is on the lens, 0 to 1, and the seconds it's run.
   f32 lens_water;
   f32 lens_water_for;
+  // How much of the signal the picture's sent by is lost, and the seconds.
+  f32 signal_lost;
+  f32 signal_for;
   // The sea, set up the first time it's drawn, whether it's drawn this
   // frame, and how: its height, the wind's x and z, and the time.
   Ocean* ocean;
@@ -1072,6 +1077,12 @@ pub unload_mesh(MeshId mesh)
 pub upload_model(Model* m) Result<ModelId, str>
 ```
 
+### Render3D.upload_models
+
+```fun
+pub upload_models(Model* first, num count) Result<Vec<ModelId>, str>
+```
+
 ### Render3D.unload_model
 
 ```fun
@@ -1108,6 +1119,12 @@ pub light(Vec3 dir, Vec3 color)
 pub atmosphere(flag on, Vec3 land)
 ```
 
+### Render3D.stars
+
+```fun
+pub stars(f32 shown)
+```
+
 ### Render3D.season
 
 ```fun
@@ -1136,6 +1153,12 @@ pub physical_camera(f32 f_number, f32 shutter, f32 iso, f32 focus)
 
 ```fun
 pub wet_lens(f32 amount, f32 seconds)
+```
+
+### Render3D.weak_signal
+
+```fun
+pub weak_signal(f32 lost, f32 seconds)
 ```
 
 ### Render3D.lens_flare

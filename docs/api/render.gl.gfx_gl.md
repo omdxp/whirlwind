@@ -153,6 +153,30 @@ pub mouse_x() f32
 pub mouse_y() f32
 ```
 
+### GlGfx.hold_mouse
+
+```fun
+pub hold_mouse(flag on)
+```
+
+### GlGfx.mouse_held
+
+```fun
+pub mouse_held() flag
+```
+
+### GlGfx.mouse_moved_x
+
+```fun
+pub mouse_moved_x() f32
+```
+
+### GlGfx.mouse_moved_y
+
+```fun
+pub mouse_moved_y() f32
+```
+
 ### GlGfx.wheel
 
 ```fun

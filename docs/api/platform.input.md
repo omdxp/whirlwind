@@ -29,10 +29,15 @@ pub compound Input {
   Vec<f32> axes;
   Vec<ButtonBinding> buttons;
   Vec<AxisBinding> axis_bindings;
+  Vec<LookBinding> looks;
   // Which gamepad to read.
   i32 gamepad;
   // Stick movement smaller than this reads as zero.
   f32 deadzone;
+  // How far the mouse turns a camera, in radians for each unit it moves,
+  // and a stick held over, in radians a second.
+  f32 mouse_turns;
+  f32 stick_turns;
 }
 ```
 
@@ -74,6 +79,25 @@ pub bind_key_axis(str action, Key neg_key, Key pos_key)
 ```
 
 `action` reads -1 while `neg_key` is held and 1 while `pos_key` is.
+
+### Input.bind_look
+
+```fun
+pub bind_look(str action, flag upright, PadAxis pad_axis)
+```
+
+`action` turns a camera: by the mouse moving right while it's held, or
+`upright` by it moving up, and by gamepad axis `pad_axis`. `axis` reads
+how far this frame, in radians.
+
+### Input.look
+
+```fun
+pub look(f32 right, f32 down, f32 dt, closure(PadAxis) f32 stick)
+```
+
+Reads what turns cameras for a frame `dt` seconds long, the mouse
+having moved `right` and `down`, after `update`.
 
 ### Input.update
 
