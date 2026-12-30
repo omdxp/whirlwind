@@ -2,25 +2,38 @@
 // buffer refilled for each draw, and an index buffer shared by every quad.
 
 use ..batch;
+use ..relief;
 use gl;
 use shader;
 use ..shaders;
 use ..texture;
 use ....math.vmath;
+use std.range;
 use std.c.mem;
 use std.result;
 
 pub compound GlQuads {
-  GL*        gl;
-  u32        program;
-  u32        vao;
-  u32        vbo;
-  u32        ibo;
-  i32        projection_at;
-  i32        texture_at;
-  GpuTexture white;
-  GpuTexture font;
+  GL*              gl;
+  u32              program;
+  // What draws a map in relief, where it reads what it's told, and the
+  // vertices it has none of.
+  u32              relief;
+  i32[RELIEF_TOLD] relief_at;
+  u32              bare;
+  u32              vao;
+  u32              vbo;
+  u32              ibo;
+  i32              projection_at;
+  i32              texture_at;
+  GpuTexture       white;
+  GpuTexture       font;
 }
+
+// What the relief's shader is told, four floats each, in order.
+const num RELIEF_TOLD = RELIEF_FLOATS / 4;
+const str[RELIEF_TOLD] RELIEF_NAMES = [
+  "push.box", "push.eye", "push.right", "push.forward", "push.world", "push.sizes", "push.sun", "push.look"
+];
 
 // A sprite batch drawing through OpenGL, up to `capacity` quads per draw
 // call.
@@ -29,6 +42,11 @@ pub fun batch_new(GL* gl, num capacity) Result<SpriteBatch, str> {
   GlQuads* q = malloc(sizeof(GlQuads));
   q.gl = gl;
   q.program = prog;
+  q.relief = compile_program(gl, RELIEF_VERT_GLSL, RELIEF_FRAG_GLSL)!;
+  for i, name :: RELIEF_NAMES {
+    q.relief_at[i] = gl.GetUniformLocation(q.relief, name);
+  }
+  gl.GenVertexArrays(1, &q.bare);
   q.projection_at = gl.GetUniformLocation(prog, "push.projection");
   q.texture_at = gl.GetUniformLocation(prog, "tex");
   gl.GenVertexArrays(1, &q.vao);
@@ -81,6 +99,19 @@ impl GlQuads as QuadSink {
     self.gl.DrawElements(GL_TRIANGLES, (quads * 6) as i32, GL_UNSIGNED_INT, nil);
   }
 
+  pub draw_relief(u32 texture, f32* view) {
+    self.gl.UseProgram(self.relief);
+    self.gl.Uniform1i(self.gl.GetUniformLocation(self.relief, "tex"), 0);
+    self.gl.BindTexture(GL_TEXTURE_2D, texture);
+    for i : 0..RELIEF_TOLD {
+      f32* v = &view[i * 4];
+      self.gl.Uniform4f(self.relief_at[i], v[0], v[1], v[2], v[3]);
+    }
+    self.gl.BindVertexArray(self.bare);
+    self.gl.DrawArrays(GL_TRIANGLES, 0, 6);
+    self.gl.UseProgram(self.program);
+  }
+
   pub upload_texture(u8* rgba, i32 w, i32 h) GpuTexture {
     ret texture_from_rgba(self.gl, rgba, w, h, false);
   }
@@ -97,5 +128,7 @@ impl GlQuads as QuadSink {
     self.gl.DeleteBuffers(1, &self.ibo);
     self.gl.DeleteVertexArrays(1, &self.vao);
     self.gl.DeleteProgram(self.program);
+    self.gl.DeleteProgram(self.relief);
+    self.gl.DeleteVertexArrays(1, &self.bare);
   }
 }

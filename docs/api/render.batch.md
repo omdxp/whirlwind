@@ -16,6 +16,9 @@ pub shape QuadSink {
   set_projection(Mat4 projection);
   // Draws `quads` quads, four vertices each, from `verts` with `texture`.
   draw_quads(f32* verts, num quads, u32 texture);
+  // Draws a map in relief from its picture `texture`, as the 32 floats at
+  // `view` say.
+  draw_relief(u32 texture, f32* view);
   // Uploads `w` by `h` RGBA pixels, top row first, as a texture.
   upload_texture(u8* rgba, i32 w, i32 h) GpuTexture;
   // Frees a texture `upload_texture` made.
@@ -126,6 +129,15 @@ pub sprite(
 
 Draws the `sw` by `sh` pixel region of `tex` at `sx, sy` as a `w` by
 `h` quad centered on `x, y`, turned by `degrees`.
+
+### SpriteBatch.relief
+
+```fun
+pub relief(u32 texture, f32* view)
+```
+
+A map in relief from its picture `texture`, as the 32 floats at `view`
+say, over what's drawn before it and under what's drawn after.
 
 ### SpriteBatch.fade
 

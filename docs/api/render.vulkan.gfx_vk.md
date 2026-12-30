@@ -154,6 +154,12 @@ pub sprite(
 )
 ```
 
+### VkGfx.relief
+
+```fun
+pub relief(Relief* land, ReliefView* view)
+```
+
 ### VkGfx.fade
 
 ```fun

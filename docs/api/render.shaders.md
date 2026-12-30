@@ -53,6 +53,30 @@ pub const num  POST_VERT_SPV_WORDS = len(POST_VERT_SPV_BYTES) / 4;
 
 How many words POST_VERT_SPV holds.
 
+## RELIEF_VERT_GLSL
+
+```fun
+pub const str RELIEF_VERT_GLSL = embed_str("compiled/relief.vert.glsl");
+```
+
+relief.vert for OpenGL.
+
+## RELIEF_VERT_SPV
+
+```fun
+pub const u32* RELIEF_VERT_SPV = RELIEF_VERT_SPV_BYTES as u32*;
+```
+
+relief.vert for Vulkan, as SPIR-V words.
+
+## RELIEF_VERT_SPV_WORDS
+
+```fun
+pub const num  RELIEF_VERT_SPV_WORDS = len(RELIEF_VERT_SPV_BYTES) / 4;
+```
+
+How many words RELIEF_VERT_SPV holds.
+
 ## TRIANGLE_VERT_GLSL
 
 ```fun
@@ -124,6 +148,30 @@ pub const num  POST_FRAG_SPV_WORDS = len(POST_FRAG_SPV_BYTES) / 4;
 ```
 
 How many words POST_FRAG_SPV holds.
+
+## RELIEF_FRAG_GLSL
+
+```fun
+pub const str RELIEF_FRAG_GLSL = embed_str("compiled/relief.frag.glsl");
+```
+
+relief.frag for OpenGL.
+
+## RELIEF_FRAG_SPV
+
+```fun
+pub const u32* RELIEF_FRAG_SPV = RELIEF_FRAG_SPV_BYTES as u32*;
+```
+
+relief.frag for Vulkan, as SPIR-V words.
+
+## RELIEF_FRAG_SPV_WORDS
+
+```fun
+pub const num  RELIEF_FRAG_SPV_WORDS = len(RELIEF_FRAG_SPV_BYTES) / 4;
+```
+
+How many words RELIEF_FRAG_SPV holds.
 
 ## TRIANGLE_FRAG_GLSL
 

@@ -99,6 +99,12 @@ pub sprite(
 )
 ```
 
+### GlGfx.relief
+
+```fun
+pub relief(Relief* land, ReliefView* view)
+```
+
 ### GlGfx.fade
 
 ```fun

@@ -9,15 +9,20 @@ buffer refilled for each draw, and an index buffer shared by every quad.
 
 ```fun
 pub compound GlQuads {
-  GL*        gl;
-  u32        program;
-  u32        vao;
-  u32        vbo;
-  u32        ibo;
-  i32        projection_at;
-  i32        texture_at;
-  GpuTexture white;
-  GpuTexture font;
+  GL*              gl;
+  u32              program;
+  // What draws a map in relief, where it reads what it's told, and the
+  // vertices it has none of.
+  u32              relief;
+  i32[RELIEF_TOLD] relief_at;
+  u32              bare;
+  u32              vao;
+  u32              vbo;
+  u32              ibo;
+  i32              projection_at;
+  i32              texture_at;
+  GpuTexture       white;
+  GpuTexture       font;
 }
 ```
 
@@ -31,6 +36,12 @@ pub set_projection(Mat4 projection)
 
 ```fun
 pub draw_quads(f32* verts, num quads, u32 texture)
+```
+
+### GlQuads.draw_relief
+
+```fun
+pub draw_relief(u32 texture, f32* view)
 ```
 
 ### GlQuads.upload_texture

@@ -7,6 +7,7 @@
 // a `GpuTexture`'s `id` here is its slot in `textures`, counting from 1.
 
 use ..batch;
+use ..relief;
 use ..shaders;
 use ..texture;
 use vkcontext;
@@ -15,6 +16,7 @@ use vk;
 use ....math.vmath;
 use std.c.mem;
 use std.c.string;
+use std.range;
 use std.result;
 use std.vec;
 
@@ -42,6 +44,14 @@ pub compound QuadOp {
   u32     texture;
   num     first;
   num     quads;
+  // Which of the frame's maps in relief it draws instead, or -1.
+  num     relief;
+}
+
+// A map in relief to draw: its picture, and what its shader's told.
+compound ReliefOp {
+  u32                texture;
+  f32[RELIEF_FLOATS] view;
 }
 
 pub compound VkQuads {
@@ -60,6 +70,9 @@ pub compound VkQuads {
   flag           live;
   u32            bound;
   Vec<QuadOp>    ops;
+  // The maps in relief this frame draws, and what draws them.
+  Vec<ReliefOp>  reliefs;
+  GpuPipeline    relief_pipe;
   // Slot `i` holds texture id `i + 1`; a freed slot has an image of 0.
   Vec<VkTexture> textures;
   GpuTexture     white;
@@ -117,6 +130,7 @@ pub fun vk_batch_new(VkContext* ctx, num capacity) Result<SpriteBatch, str> {
   q.ctx = ctx;
   q.textures.init(16);
   q.ops.init(64);
+  q.reliefs.init(2);
   if !descriptors(ctx, q) {
     free(q);
     ret .Err("could not set up texture sampling");
@@ -143,6 +157,23 @@ pub fun vk_batch_new(VkContext* ctx, num capacity) Result<SpriteBatch, str> {
     ret .Err(made.unwrap_err());
   }
   q.pipe = made.unwrap();
+  let relief = gpu_pipeline_new(
+    ctx,
+    &RELIEF_VERT_SPV[0],
+    RELIEF_VERT_SPV_WORDS,
+    &RELIEF_FRAG_SPV[0],
+    RELIEF_FRAG_SPV_WORDS,
+    0,
+    nil,
+    0,
+    (RELIEF_FLOATS * 4) as u32,
+    q.set_layout,
+    true
+  );
+  if relief.is_err() {
+    ret .Err(relief.unwrap_err());
+  }
+  q.relief_pipe = relief.unwrap();
   u64 index_bytes = (capacity * 6 * 4) as u64;
   q.indices = ctx.host_buffer(index_bytes, VK_BUFFER_USAGE_INDEX_BUFFER_BIT)!;
   u32* idx = quad_indices(capacity);
@@ -320,6 +351,7 @@ impl VkQuads {
     self.used = 0;
     self.dropped = 0;
     self.ops.clear();
+    self.reliefs.clear();
   }
 
   // Records the frame's queued drawing into the pass being recorded.
@@ -330,8 +362,25 @@ impl VkQuads {
     c.vk.CmdBindIndexBuffer(cmd, self.indices.buffer, 0, VK_INDEX_TYPE_UINT32);
     GpuBuffer* frame = &self.frames[c.slot()];
     self.bound = 0;
-    for op : self.ops {
+    f32* projection = nil;
+    for i : 0..self.ops.len() {
+      QuadOp* op = self.ops.get_ptr(i);
+      if op.relief >= 0 {
+        ReliefOp* map = self.reliefs.get_ptr(op.relief);
+        self.relief_pipe.bind(c);
+        self.bind_post_texture(self.relief_pipe.layout, map.texture);
+        self.relief_pipe.push(c, &map.view[0]);
+        c.vk.CmdDraw(cmd, 6, 1, 0, 0);
+        // Back to quads as they were.
+        self.pipe.bind(c);
+        self.bound = 0;
+        if projection != nil {
+          self.pipe.push(c, projection);
+        }
+        continue;
+      }
       if op.projection {
+        projection = &op.matrix[0];
         self.pipe.push(c, &op.matrix[0]);
         continue;
       }
@@ -361,7 +410,7 @@ impl VkQuads as QuadSink {
     if !self.live {
       ret;
     }
-    QuadOp op = QuadOp{projection = true};
+    QuadOp op = QuadOp{projection = true, relief = -1};
     projection.store(&op.matrix[0]);
     self.ops.push(op);
   }
@@ -382,14 +431,33 @@ impl VkQuads as QuadSink {
     u8* dst = frame.mapped as u8*;
     memcpy(&dst[self.used * 4 * BYTES_PER_VERTEX], verts, quads * 4 * BYTES_PER_VERTEX);
     self.ops.push(
-      QuadOp{projection = false, texture = texture, first = self.used, quads = quads}
+      QuadOp{
+        projection = false,
+        relief     = -1,
+        texture    = texture,
+        first      = self.used,
+        quads      = quads
+      }
     );
     self.used += quads;
+  }
+
+  pub draw_relief(u32 texture, f32* view) {
+    num slot = (texture as num) - 1;
+    if !self.live || slot < 0 || slot >= self.textures.len() {
+      ret;
+    }
+    ReliefOp op = ReliefOp{texture = texture};
+    memcpy(&op.view[0], view, RELIEF_FLOATS * 4);
+    self.reliefs.push(op);
+    self.ops.push(QuadOp{projection = false, relief = self.reliefs.len() - 1});
   }
 
   pub release() {
     VkContext* c = self.ctx;
     c.drain();
+    self.relief_pipe.free(c);
+    self.reliefs.free();
     num i = 0;
     for i < self.textures.len() {
       VkTexture t = self.textures.get(i);

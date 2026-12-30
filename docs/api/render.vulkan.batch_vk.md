@@ -42,6 +42,8 @@ pub compound QuadOp {
   u32     texture;
   num     first;
   num     quads;
+  // Which of the frame's maps in relief it draws instead, or -1.
+  num     relief;
 }
 ```
 
@@ -67,6 +69,9 @@ pub compound VkQuads {
   flag           live;
   u32            bound;
   Vec<QuadOp>    ops;
+  // The maps in relief this frame draws, and what draws them.
+  Vec<ReliefOp>  reliefs;
+  GpuPipeline    relief_pipe;
   // Slot `i` holds texture id `i + 1`; a freed slot has an image of 0.
   Vec<VkTexture> textures;
   GpuTexture     white;
@@ -156,6 +161,12 @@ pub set_projection(Mat4 projection)
 
 ```fun
 pub draw_quads(f32* verts, num quads, u32 texture)
+```
+
+### VkQuads.draw_relief
+
+```fun
+pub draw_relief(u32 texture, f32* view)
 ```
 
 ### VkQuads.release
