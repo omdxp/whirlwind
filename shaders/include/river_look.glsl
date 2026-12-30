@@ -64,20 +64,20 @@ vec4 river_ripples(vec2 p, vec2 v, float scale, float lod) {
 // on the water it's below 0.
 float river_in_hull(vec2 p) {
   float most = -1e3;
-  for (uint i = 0u; i < river.afloat.x; i++) {
+  uint afloat = min(river.afloat.x, RIVER_HULLS);
+  for (uint i = 0u; i < afloat; i++) {
     RiverHull h = river.hulls[i];
     vec2 d = p - h.at.xy;
     float along = dot(d, h.at.zw);
     float across = abs(d.y * h.at.z - d.x * h.at.w);
     float end = h.size.x * 0.5 - abs(along);
-    if (end < -0.5 || across > h.size.x) {
-      continue;
+    if (end >= -0.5 && across <= h.size.x) {
+      float k = clamp(along / h.size.x + 0.5, 0.0, 1.0) * float(RIVER_HULL_WIDTHS - 1u);
+      uint a = min(uint(k), RIVER_HULL_WIDTHS - 2u);
+      uint b = a + 1u;
+      float wide = mix(h.widths[a / 4u][a % 4u], h.widths[b / 4u][b % 4u], k - float(a));
+      most = max(most, min(wide - across, end));
     }
-    float k = clamp(along / h.size.x + 0.5, 0.0, 1.0) * float(RIVER_HULL_WIDTHS - 1u);
-    uint a = min(uint(k), RIVER_HULL_WIDTHS - 2u);
-    uint b = a + 1u;
-    float wide = mix(h.widths[a / 4u][a % 4u], h.widths[b / 4u][b % 4u], k - float(a));
-    most = max(most, min(wide - across, end));
   }
   return most;
 }
