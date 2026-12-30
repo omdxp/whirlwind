@@ -159,6 +159,30 @@ told.draw(40, 40, 1);
 told.free();
 ```
 
+`game/map` is a map in relief: small and round in a corner, turning with the
+player, and a page of its own to look round, mark a place on and find
+yourself. `world/relief` lays it out from the land and the models standing on
+it, once, and `pixels` can be kept to load the next time:
+
+```fun
+ReliefMap laid = relief_map(west, north, 1, across, down, lowest);
+laid.lay(&land, sea_level);
+laid.build(&town, mat4_identity());
+GameMap map = game_map(gfx, &laid, laid.pixels(), area);
+map.add_place("The harbour", vec3(120, 0, -40));
+
+// Each frame, after everything else is drawn.
+if map.open {
+  menu.wait(gfx, dt);
+  _ = map.step(gfx, MapFocus{at = player, yaw = facing}, dt);
+} else {
+  map.draw_small(gfx, corner, MapFocus{at = player, yaw = facing}, dt);
+}
+```
+
+`map.show` opens the page, `map.sky` gives it the hour and the season, and
+`map.mark` is where the player's going.
+
 `game/haptics` shakes the gamepad: `strike` for a knock, `hum` for what goes
 on, and `push_back` for a trigger that resists, where a pad has those.
 

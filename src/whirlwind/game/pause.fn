@@ -13,6 +13,7 @@ use ..platform.display;
 use ..platform.input;
 use ..platform.pads;
 use ..render.gfx;
+use ..render.gfx_dry;
 use ..ui.menu;
 use ..ui.prompts;
 use std.io;
@@ -171,8 +172,7 @@ impl PauseMenu {
       self.draw_rate(g);
     }
     // The world falls silent behind it, but where how loud it is is chosen.
-    flag heard = !self.open || (self.page == .Options && equals(PAGE_NAMES[self.tab], "Sound"));
-    self.world = clamp(self.world + (heard ? dt : 0 - dt) / COMES_UP, 0, 1);
+    self.hear(!self.open || (self.page == .Options && equals(PAGE_NAMES[self.tab], "Sound")), dt);
     if !self.open {
       self.up = 0;
       if keys.pause {
@@ -206,6 +206,19 @@ impl PauseMenu {
       self.pilot.input.shake(g, 0, 0.18, 0.03);
     }
     ret ask;
+  }
+
+  // Instead of `step` while another page of the game's own is up, a map or
+  // a shop: the world goes quiet as it does behind the menu, and what
+  // closes that page isn't asked of the menu too.
+  pub wait(Gfx g, f32 dt) {
+    self.hear(false, dt);
+    self.pilot.input.poll(g);
+  }
+
+  // Lets the world be heard or not, going over to that for `dt` seconds.
+  hear(flag world, f32 dt) {
+    self.world = clamp(self.world + (world ? dt : 0 - dt) / COMES_UP, 0, 1);
   }
 
   // The rows' place, `wide` of the window's width.
@@ -564,4 +577,65 @@ impl PauseMenu {
 
 fun centered(Gfx g, str text, f32 x, f32 y, f32 size, Color ink) {
   g.text(text, x - g.text_width(text, size) / 2, y, size, ink);
+}
+
+test "it pauses, goes back on, and says what of the game's own was asked for" {
+  DryGfx dry = dry_gfx(1280, 720);
+  defer dry.free();
+  Gfx g = &dry;
+  Options options = options_new("Whirlwind tests", g, 60);
+  defer options.free();
+  Input input = input_new();
+  defer input.free();
+  PauseMenu menu = pause_menu(g, &options, &input);
+  defer menu.free();
+  menu.add("Map", "");
+  dry.hold(.Escape);
+  _ = menu.step(g, 0.1);
+  assert menu.open, "expected it paused";
+  _ = menu.step(g, 0.1);
+  assert menu.open, "expected it to stay while the key's held";
+  dry.let_go();
+  _ = menu.step(g, 0.1);
+  dry.hold(.Escape);
+  _ = menu.step(g, 0.1);
+  assert !menu.open, "expected it to go on";
+  menu.show(g);
+  dry.let_go();
+  _ = menu.step(g, 0.1);
+  // Past Resume, the options and the controls.
+  for _ : 0..3 {
+    dry.hold(.Down);
+    _ = menu.step(g, 0.1);
+    dry.let_go();
+    _ = menu.step(g, 0.1);
+  }
+  dry.hold(.Enter);
+  flag asked = false;
+  fit menu.step(g, 0.1) {
+    .Added(which) -> { asked = which == 0; }
+    _ -> {}
+  }
+  assert asked && !menu.open, "expected the map asked for";
+}
+
+test "what closes another of the game's pages isn't asked of the menu" {
+  DryGfx dry = dry_gfx(1280, 720);
+  defer dry.free();
+  Gfx g = &dry;
+  Options options = options_new("Whirlwind tests", g, 60);
+  defer options.free();
+  Input input = input_new();
+  defer input.free();
+  PauseMenu menu = pause_menu(g, &options, &input);
+  defer menu.free();
+  menu.wait(g, 0.1);
+  dry.hold(.Escape);
+  menu.wait(g, 0.1);
+  _ = menu.step(g, 0.1);
+  assert !menu.open, "expected the game to go on";
+  menu.wait(g, 0.1);
+  menu.show(g);
+  _ = menu.step(g, 0.1);
+  assert menu.open, "expected the menu it came from to stay";
 }

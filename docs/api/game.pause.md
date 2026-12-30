@@ -88,6 +88,16 @@ pub step(Gfx g, f32 dt) PauseAsk
 Opens the menu when it's asked for, and when it's open shows it and
 does what it's told: call it each frame, after everything's drawn.
 
+### PauseMenu.wait
+
+```fun
+pub wait(Gfx g, f32 dt)
+```
+
+Instead of `step` while another page of the game's own is up, a map or
+a shop: the world goes quiet as it does behind the menu, and what
+closes that page isn't asked of the menu too.
+
 ### PauseMenu.free
 
 ```fun
