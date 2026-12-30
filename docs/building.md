@@ -11,6 +11,7 @@ bash scripts/fetch-jolt.sh
 bash scripts/fetch-wamr.sh
 bash scripts/fetch-wasi-sdk.sh
 bash scripts/fetch-fsr.sh
+bash scripts/fetch-openal.sh
 bash scripts/fetch-assets.sh
 fun build
 ./fun-out/bin/ww demo
@@ -35,6 +36,8 @@ fun build
 - `fetch-fsr.sh` puts AMD's own build of FidelityFX Super Resolution 3.1
   in `vendor/fsr`, on Windows; elsewhere it does nothing. Without it the
   engine's own upscaling does its work.
+- `fetch-openal.sh` puts OpenAL Soft's own build in `vendor/openal`, on
+  Windows, which plays every sound; elsewhere it does nothing.
 - `fetch-assets.sh` downloads the sample models, textures and motion
   capture too large to keep in the repository, each checked against its
   SHA-256. Scenes that draw them say so when they're missing.
@@ -54,8 +57,7 @@ The scripts are safe to run again; they skip what's already there.
   `libvulkan1` with a Vulkan driver runs the Vulkan scenes.
 - **Windows**: the MSVC toolchain (Visual Studio Build Tools with the C++
   workload), CMake for Jolt, and Git for Windows, whose Bash runs the
-  scripts. `scripts/fetch-openal.sh` adds sound: OpenAL Soft's own build,
-  in `vendor/openal`.
+  scripts.
 
 GLFW, OpenGL, Vulkan, OpenAL, joltc and WAMR are loaded while `ww` runs
 rather than linked, so it starts on any machine: without OpenAL it plays

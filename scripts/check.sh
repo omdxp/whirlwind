@@ -6,7 +6,8 @@
 # (`ww check same`), every frame must be a picture (`ww check picture`).
 # Then a game is walked with mods, edited, made with a mod, packaged,
 # served and joined, and players walk together over a bad network, on
-# streamed ground and in a city shared by a server for each region.
+# streamed ground and in a city shared by a server for each region; and
+# last Whirlwind itself is zipped for others and tried.
 # `systems` leaves out the scenes but the city, for a runner whose
 # software GPU is slow. Run from the repository root after building,
 # cooking the lantern and the scan, fetching the sample models and
@@ -196,3 +197,8 @@ cd "$root"
 # them. Exits nonzero unless players and the driven car were handed over
 # and every client agrees with the servers on the crates and the city.
 "$ww" netwalk -players 4 -frames 900 -latency 0.075 -loss 0.02 -drive -scene assets/scenes/city.toml
+
+# Whirlwind itself zipped as a release is, and what it zipped tried.
+rm -rf "$temp/release"
+"$ww" release -out "$temp/release"
+bash scripts/check-release.sh "$temp/release"

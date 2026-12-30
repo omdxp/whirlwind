@@ -32,3 +32,18 @@ Windows to hand it out on all three. CI packages the
 [tutorial's](tutorial.md) game on all three, unzips it with the system's
 own tools, runs its server from the package and joins it from a
 directory with nothing of the project's in it.
+
+## Whirlwind itself
+
+`ww release`, in this repository, zips the engine's own tool as
+`whirlwind-VERSION-OS-ARCH.zip`: `ww`, the libraries it loads and the
+model a new game begins with. With `-valley DIR` it zips the valley to play
+too, as `whirlwind-valley-VERSION-OS-ARCH.zip`, from where
+`ww valley -pack DIR` put its models, pictures and sounds;
+`scripts/fetch-valley.sh` downloads them ready packed.
+
+Publishing a release on GitHub, tagged `v` and the version in `fun.toml`,
+runs `.github/workflows/release.yml`: it builds and zips on each system,
+unzips what it made somewhere else and tries it
+(`scripts/check-release.sh`), then attaches it to the release. macOS gets
+`ww` alone.
