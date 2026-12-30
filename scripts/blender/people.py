@@ -191,6 +191,10 @@ def make_person(who):
     settings = HumanService.get_default_deserialization_settings()
     settings["subdiv_levels"] = 0
     body = HumanService.deserialize_from_dict(info, settings)
+    there = {o.name.split(".", 1)[-1] for o in bpy.data.objects}
+    lacking = [c for c in worn + [who["hair"]] if c not in there]
+    if lacking:
+        raise SystemExit("people: %s not found; run scripts/fetch-makehuman.sh" % ", ".join(lacking))
     dress(who)
     return body
 
@@ -291,10 +295,14 @@ def dress(who):
         image, node = base_image(o)
         if image is None:
             if "cap" in who and part == who["cap"][0]:
-                for m in o.data.materials:
-                    for n in m.node_tree.nodes if m is not None else []:
-                        if n.type == "BSDF_PRINCIPLED":
-                            n.inputs["Base Color"].default_value = tuple(c ** 2.2 for c in who["cap"][1]) + (1.0,)
+                # Its own material isn't found by the name it gives.
+                cloth = bpy.data.materials.new(part)
+                cloth.use_nodes = True
+                shader = cloth.node_tree.nodes["Principled BSDF"]
+                shader.inputs["Base Color"].default_value = tuple(c ** 2.2 for c in who["cap"][1]) + (1.0,)
+                shader.inputs["Roughness"].default_value = 0.95
+                o.data.materials.clear()
+                o.data.materials.append(cloth)
             continue
         if o.name.endswith(".body") or part == "body":
             shrink(image, 2048)
@@ -486,6 +494,39 @@ def layer():
             print("LAYER", over.name, "over", under.name, "covers", sum(hidden), "faces gone", len(gone))
 
 
+def under_cap(who):
+    """Takes away the hair the cap covers, which would poke through it."""
+    cap, hair = (next((o for o in bpy.data.objects if o.type == "MESH" and o.name.endswith("." + part)), None) for part in (who["cap"][0], who["hair"]))
+    if cap is None or hair is None:
+        return
+    at = [cap.matrix_world @ v.co for v in cap.data.vertices]
+    tree = BVHTree.FromPolygons(at, [f.vertices for f in cap.data.polygons])
+    low = min(p.z for p in at)
+    centre = Vector((sum(p.x for p in at) / len(at), sum(p.y for p in at) / len(at), low))
+    grid = bmesh.new()
+    grid.from_mesh(hair.data)
+    hidden = set()
+    for v in grid.verts:
+        p = hair.matrix_world @ v.co
+        if tree.ray_cast(centre, (p - centre).normalized())[0] is not None and p.z > low:
+            hidden.add(v.index)
+    gone = [f for f in grid.faces if all(v.index in hidden for v in f.verts)]
+    # What's half under it is tucked in, so none of its edge is bare.
+    inside = hair.matrix_world.inverted()
+    for v in grid.verts:
+        if v.index in hidden:
+            p = hair.matrix_world @ v.co
+            way = (p - centre).normalized()
+            room = tree.ray_cast(centre, way)[3] - 0.006
+            if (p - centre).length > room:
+                v.co = inside @ (centre + way * room)
+    bmesh.ops.delete(grid, geom=gone, context="FACES")
+    grid.to_mesh(hair.data)
+    grid.free()
+    hair.data.update()
+    print("CAP covers", len(hidden), "of", len(hair.data.vertices), "faces gone", len(gone))
+
+
 def shrink(image, limit):
     w, h = image.size
     if max(w, h) > limit:
@@ -502,6 +543,8 @@ def shrink_images(skin=2048, limit=1024):
 def build(name, who, out_dir):
     bpy.ops.wm.read_factory_settings(use_empty=True)
     make_person(who)
+    if "cap" in who:
+        under_cap(who)
     rig = bpy.data.objects["Human.rig"]
     hair = next((o for o in bpy.data.objects if o.type == "MESH" and o.name.endswith("." + who["hair"])), None)
     chains = add_hair_chains(rig, hair) if hair is not None and who["hair"] in SWINGS else 0
