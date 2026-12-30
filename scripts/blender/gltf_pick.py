@@ -7,57 +7,17 @@ import json
 import os
 
 
-def unpack_glb(src, dst):
-    """Writes glb `src` as a glTF at `dst` with its buffer beside it, so
-    `pick` can share it."""
-    import struct
-    data = open(src, "rb").read()
-    n = struct.unpack("<I", data[12:16])[0]
-    doc = json.loads(data[20:20 + n])
-    at = 20 + n
-    blen = struct.unpack("<I", data[at:at + 4])[0]
-    binary = data[at + 8:at + 8 + blen]
-    bin_name = os.path.splitext(os.path.basename(dst))[0] + ".bin"
-    open(os.path.join(os.path.dirname(dst), bin_name), "wb").write(binary)
-    doc["buffers"][0]["uri"] = bin_name
-    json.dump(doc, open(dst, "w"))
-    return dst
-
-
-def variant(src, dst, index):
-    """Writes glTF `src` to `dst` with variant `index` of its
-    KHR_materials_variants made each primitive's own material."""
-    doc = json.load(open(src))
-    for m in doc["meshes"]:
-        for p in m["primitives"]:
-            for mapping in p.get("extensions", {}).get("KHR_materials_variants", {}).get("mappings", []):
-                if index in mapping["variants"]:
-                    p["material"] = mapping["material"]
-    json.dump(doc, open(dst, "w"))
-    return dst
-
-
-def pick(src, dst, roots, extras=None, drop=(), recentre=True, wrap=None, materials=None):
+def pick(src, dst, roots, extras=None, recentre=True, materials=None):
     """Writes to `dst` the root nodes of glTF `src` named in `roots`,
-    recentred unless `recentre` is false, leaving out nodes named in `drop`
-    and everything under them, with `extras` ({material name: {key:
-    value}}) set. With `wrap`, the children of the nodes named in it are
-    taken from wherever they are and set under a new root as they sit
-    under their own parent, for a part such as a wheel lifted out whole."""
+    recentred unless `recentre` is false, with `extras` ({material name:
+    {key: value}}) set."""
     doc = json.load(open(src))
     nodes = doc["nodes"]
-    if wrap:
-        lifted = [c for n in nodes if n.get("name") in wrap for c in n.get("children", [])]
-        nodes.append({"name": "picked", "children": lifted})
-        doc["scenes"] = [{"nodes": [len(nodes) - 1]}]
-        roots = ["picked"]
     keep_roots = [i for i in doc["scenes"][doc.get("scene", 0)]["nodes"] if nodes[i].get("name") in roots]
     # Every node under the kept roots, renumbered in order.
     order = []
 
     def walk(i):
-        if nodes[i].get("name") in drop:
-            return
         order.append(i)
         for c in nodes[i].get("children", []):
             walk(c)
@@ -72,7 +32,7 @@ def pick(src, dst, roots, extras=None, drop=(), recentre=True, wrap=None, materi
         if old in keep_roots and recentre:
             n.pop("translation", None)
         if "children" in n:
-            n["children"] = [remap[c] for c in n["children"] if c in remap]
+            n["children"] = [remap[c] for c in n["children"]]
         if "mesh" in n:
             mesh_map.setdefault(n["mesh"], len(mesh_map))
             n["mesh"] = mesh_map[n["mesh"]]
@@ -114,13 +74,4 @@ if __name__ == "__main__":
     bulb = dict(glow, extensions={"KHR_materials_emissive_strength": {"emissiveStrength": 40.0}})
     pick(lamp, os.path.join(base, "street_lamp_01", "street_lamp_lit.gltf"), ["street_lamp_01"], recentre=False,
          materials={"street_lamp_01_glass": glow, "street_lamp_01_bulb": bulb})
-    car = os.path.join(base, "..", "khronos", "CarConcept")
-    whole = unpack_glb(os.path.join(car, "CarConcept.glb"), os.path.join(car, "CarConcept.gltf"))
-    wheels = ["WheelFrontL", "WheelFrontR", "WheelRearL", "WheelRearR"]
-    pick(whole, os.path.join(car, "car_body.gltf"), ["BodyUnderside"], drop=wheels, recentre=False)
-    # One wheel, its axle along x, its tyre, rim and brake on it.
-    pick(whole, os.path.join(car, "car_wheel.gltf"), [], wrap=["WheelRearL"], recentre=False)
-    # Its body in each of its paints.
-    for k, paint in enumerate(["carmine", "pearl", "graphite"]):
-        variant(os.path.join(car, "car_body.gltf"), os.path.join(car, "car_body_%s.gltf" % paint), k)
     print("picked")
