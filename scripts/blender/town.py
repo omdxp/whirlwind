@@ -1096,9 +1096,10 @@ def promenade(t, m, rng):
                 t.pits.append(p)
         s += 4.6
         k += 1
-    for y, model, back, yaw in ((33, "CoffeeCart_01", 4.4, 90), (-34, "CoffeeCart_01", 4.4, 90)):
-        p, d = on(line.nearest((river_middle(y) - QUAY, y))[1], back)
-        t.prop(model, p, d + yaw)
+    polyhaven.unprinted_cart(CACHE)
+    for y in (33, -34):
+        p, d = on(line.nearest((river_middle(y) - QUAY, y))[1], 4.4)
+        t.prop("fun-out/polyhaven/CoffeeCart_01/coffee_cart_plain.gltf", p, d + 90)
         for k in range(3):
             q, d2 = on(line.nearest((river_middle(y) - QUAY, y))[1] + 3.2 + k * 2.6, 3.6 + 0.5 * (k % 2))
             turn = rng.uniform(0, 360)
@@ -1148,7 +1149,7 @@ def market(t, m, rng):
                     aside = rng.choice([-0.75, 0.75])
                     t.stand((at + aside, y + f * 1.45), (-aside * 0.5, -f), "buy", shop)
             if rng.random() < 0.5:
-                t.prop(rng.choice(["wooden_crate_01", "wooden_crate_02", "plastic_crate_01", "wicker_basket_01"]),
+                t.prop(rng.choice(["wooden_crate_01", "wooden_crate_02", "wooden_crate_02", "wicker_basket_01"]),
                        (x + 2.95, y - f * rng.uniform(0.2, 1.2)), rng.uniform(0, 360))
     # The statue on its plinth, in a round stone basin of water.
     for r, z0, z1, mat in ((3.4, 0.0, 0.2, "kerb"), (3.05, 0.2, 0.62, "kerb")):
