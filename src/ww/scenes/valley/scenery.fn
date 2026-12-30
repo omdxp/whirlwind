@@ -47,42 +47,67 @@ pub compound Scenery {
   Vec<Placed> placed;
 }
 
+// What's the same for all of a kind: a tree's lighter models, -1 for none,
+// and how far across it is, 0 for what's drawn at any distance.
+compound Kind {
+  flag known;
+  num[TREE_MODELS - 1] lighter;
+  f32 across;
+}
+
 // Everything `layout` places, a tree's lighter models loaded into `models`
 // where its script made them: fewer, larger leaves.
 pub fun scenery(Layout* layout, Models* models) Scenery {
   Scenery s = Scenery{};
   s.placed.init(layout.scene.props.len());
+  Vec<Kind> kinds;
+  kinds.init(models.models.len());
+  defer kinds.free();
+  kinds.resize(models.models.len(), Kind{known = false});
   for i : 0..layout.scene.props.len() {
     let pr = layout.scene.props.get_ptr(i);
-    Placed p = Placed{
-      at = pr.at,
-      place = pr.placement(),
-      thing = models.first_prop + i,
-      reach = 0,
-      gives = names_any(pr.model, STANDS_STILL, len(STANDS_STILL)) ? 0 : PLANT_GIVES
-    };
-    flag tree = contains(pr.model, "trees/") && len(pr.model) > 4;
-    num last = -1;
-    for k : 1..TREE_MODELS {
-      if tree {
-        str stem = substr(pr.model, 0, len(pr.model) - 4);
-        str lod = format("{str}_lod{num}.glb", stem, k);
-        if exists(shipped_file(lod)) {
-          last = models.load_once(lod, false);
-        }
-        free(stem);
+    num thing = models.first_prop + i;
+    Kind* kind = kinds.get_ptr(models.which.get(thing));
+    if !kind.known {
+      *kind = kind_of(models, thing, pr.model);
+    }
+    s.placed.push(
+      Placed{
+        at = pr.at,
+        place = pr.placement(),
+        thing = thing,
+        lighter = kind.lighter,
+        reach = kind.across > 0 ? clamp(kind.across * pr.scale * UNDERGROWTH_REACH, 32, 110) : 0,
+        gives = names_any(pr.model, STANDS_STILL, len(STANDS_STILL)) ? 0 : PLANT_GIVES
       }
-      p.lighter[k - 1] = last;
-    }
-    if names_any(pr.model, UNDERGROWTH, len(UNDERGROWTH)) {
-      Vec3 lo = vec3_splat(0);
-      Vec3 hi = vec3_splat(0);
-      models.model(p.thing).bounds(&lo, &hi);
-      p.reach = clamp((hi - lo).length() * pr.scale * UNDERGROWTH_REACH, 32, 110);
-    }
-    s.placed.push(p);
+    );
   }
   ret s;
+}
+
+// What's the same for everything of the kind of `thing`, from file `model`.
+fun kind_of(Models* models, num thing, str model) Kind {
+  Kind kind = Kind{known = true, across = 0};
+  flag tree = contains(model, "trees/") && len(model) > 4;
+  num last = -1;
+  for k : 1..TREE_MODELS {
+    if tree {
+      str stem = substr(model, 0, len(model) - 4);
+      str lod = format("{str}_lod{num}.glb", stem, k);
+      if exists(shipped_file(lod)) {
+        last = models.load_once(lod, false);
+      }
+      free(stem);
+    }
+    kind.lighter[k - 1] = last;
+  }
+  if names_any(model, UNDERGROWTH, len(UNDERGROWTH)) {
+    Vec3 lo = vec3_splat(0);
+    Vec3 hi = vec3_splat(0);
+    models.model(thing).bounds(&lo, &hi);
+    kind.across = (hi - lo).length();
+  }
+  ret kind;
 }
 
 impl Scenery {

@@ -8,6 +8,7 @@ use deps.whirlwind.core.files;
 use deps.whirlwind.math.vmath;
 use deps.whirlwind.render.scene3d;
 use deps.whirlwind.render.scene3d_host;
+use deps.whirlwind.ui.loading;
 use deps.whirlwind.world.scene;
 use std.c.mem;
 use std.fs;
@@ -24,9 +25,13 @@ const str PEOPLE_DIR = "assets/models/valley/people/";
 // umbrellas, so many of them, and for some of the people a raincoat.
 const str RAIN_DIR = "assets/models/valley/rain/";
 const num UMBRELLAS = 8;
+// How many models go up between two looks at the window.
+const num UPLOADED_AT_ONCE = 6;
+// Why there's no valley once its window's closed while it loads.
+pub const str GIVEN_UP = "closed while loading";
 const str CARS_DIR = "assets/models/valley/cars/";
 // What the valley's ground is made of, each drawn where it was built.
-const str[6] GROUNDS = ["land", "mountains", "town", "quay", "bridge", "track"];
+pub const str[6] GROUNDS = ["land", "mountains", "town", "quay", "bridge", "track"];
 // What grows low and thick.
 pub const str[11] UNDERGROWTH = [
   "long_grass",
@@ -89,14 +94,23 @@ impl Models {
     ret self.ids.get(self.which.get(thing));
   }
 
-  // Hands every model to `r`; returns why it couldn't, or "".
-  pub upload(SceneRenderer* r) str {
-    for i : 0..self.models.len() {
-      let up = r.upload_model(self.models.get_ptr(i));
+  // Hands every model to `r`, showing how far it is from `from` to `to`
+  // on `screen`; returns why it couldn't, or "".
+  pub upload(SceneRenderer* r, Loading* screen, f32 from, f32 to) str {
+    num count = self.models.len();
+    for self.ids.len() < count {
+      num at = self.ids.len();
+      f32 done = at as f32 / count as f32;
+      if !screen.step(from + (to - from) * done, "Building the town") {
+        ret GIVEN_UP;
+      }
+      let up = r.upload_models(self.models.get_ptr(at), min(UPLOADED_AT_ONCE, count - at));
       if up.is_err() {
         ret up.unwrap_err();
       }
-      self.ids.push(up.unwrap());
+      Vec<ModelId> ids = up.unwrap();
+      self.ids.push_many(ids.data, ids.len());
+      ids.free();
     }
     ret "";
   }
@@ -200,8 +214,8 @@ impl Models {
 }
 
 // Loads the models of everything in `layout`: the people first, in their
-// cast's order.
-pub fun models_load(Layout* layout) Result<Models, str> {
+// cast's order, showing how far it is up to `to` on `screen`.
+pub fun models_load(Layout* layout, Loading* screen, f32 to) Result<Models, str> {
   Models m = Models{people = 0, first_ground = 0, first_prop = 0, first_car = 0, first_boat = 0};
   m.models.init(256);
   m.paths.init(256);
@@ -257,6 +271,9 @@ pub fun models_load(Layout* layout) Result<Models, str> {
 
   for i : 0..wanted.len() {
     str path = wanted.get(i);
+    if !screen.step(to * i as f32 / wanted.len() as f32, "Reading the valley") {
+      ret .Err(GIVEN_UP);
+    }
     // Trees have lighter models of their own for distance, and leaves
     // alpha cuts, which virtual meshes can't show: they're drawn as they
     // are. So is what moves.

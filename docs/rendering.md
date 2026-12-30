@@ -19,6 +19,10 @@ r.draw(cube, mat4_translation(vec3(0, 1, 0)), vec3(0.8, 0.3, 0.2));
 r.draw_model(lantern, placed);
 ```
 
+- `upload_models` uploads many at once, their images read many models' at a
+  time, a good deal quicker than one by one. `ui/loading` shows a line
+  drawing itself, or a bar, while that goes on, and keeps the window
+  answering.
 - `draw` and `draw_surface` draw a mesh in one colour, matte or with a
   metalness and roughness; `draw_glow` draws one glowing; `draw_model`
   draws every part of a model with its materials; `draw_skinned` poses a
@@ -79,6 +83,7 @@ paths and again with every fallback, and checks the frames agree.
 
 ## Sky and weather
 
+- `stars(shown)`: the stars in that sky, `light` being the moon's by night.
 - `atmosphere(on, land)`: the sky from Earth's air, haze and ozone, worked
   into tables after Hillaire's method, blue by day and reddening round a
   low sun, the sun's light at the ground what the air lets through.

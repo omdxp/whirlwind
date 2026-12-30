@@ -76,6 +76,15 @@ help` lists them all with their options. Every scene takes:
   hour, `-cars N` driving it and `-people N` walking it; `-still` holds
   them.
 
+- `ww valley`: a town, its river and its farms in a valley between
+  mountains, shown as a trailer through a day and a year. Enter, a click or
+  any of WASD takes over with a drone: the mouse looks, Space and Ctrl go up
+  and down, shift hurries, the wheel zooms, 1 to 4 change the season, R
+  brings rain or snow and T winds the clock on. A gamepad flies it too.
+  - `-fly` begins with the drone; `-moment S` begins S seconds in.
+  - `-eye X,Y,Z -at X,Y,Z` holds the camera, `-time HOUR`, `-season NAME`,
+    `-rain R` and `-clouds C` set the weather there.
+
 `-profile` on the 3D scenes prints each render pass's average time on the
 GPU when they end. `ww characters`, `ww city` and the scan need
 `scripts/fetch-assets.sh` run first.

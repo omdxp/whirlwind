@@ -25,6 +25,12 @@ const Vec3 SUNLIGHT = vec3(3.6, 3.4, 3.1);
 const Vec3 STORM_LIGHT = vec3(0.62, 0.75, 0.92);
 // Which way it comes down from them.
 const Vec3 CLOUDS_SHINE = vec3(0.35, -0.85, 0.4);
+// The moon's light, brighter than it is so a town can be flown over by it,
+// and the sun's height, as the sine of its angle, by which it's out: rising
+// at the first and all of it at the second.
+const Vec3 MOONLIGHT = vec3(0.075, 0.1, 0.15);
+const f32 MOON_RISES = -0.07;
+const f32 MOON_OUT = -0.17;
 // How bright lightning is over the sun's own light.
 const f32 LIGHTNING = 4;
 // How hard the wind blows, metres a second, in fair weather and in the
@@ -44,6 +50,8 @@ pub compound Weather {
   f32 clouds;
   f32 rain;
   f32 wet;
+  // How far a storm's clouds are before the sun, 0 to 1.
+  f32 gloom;
   Season season;
   // The least rain and wet there is, as the scene was asked to run.
   f32 least_rain;
@@ -62,6 +70,7 @@ pub fun weather(ValleyOptions* o, SceneRenderer* r) Weather {
     clouds = o.clouds,
     rain = o.rain,
     wet = max(o.wet, o.rain),
+    gloom = 0,
     season = o.season,
     least_rain = o.rain,
     least_wet = max(o.wet, o.rain)
@@ -84,9 +93,29 @@ impl Weather {
     ).transform_dir(sun_toward(hour, DAY, NORTH));
   }
 
-  // Sets the sun where it is at `hour`, in a clear sky.
+  // How much of the night's light there is at `hour`, 0 to 1.
+  moonlit(f32 hour) f32 {
+    ret smooth_step(
+      clamp((MOON_RISES - self.sun_at(hour).y()) / (MOON_RISES - MOON_OUT), 0, 1)
+    );
+  }
+
+  // Which way the moon is at `hour`: up from the one end of the valley and
+  // over it through the night, as the sun goes by day.
+  moon_at(f32 hour) Vec3 {
+    f32 since = hour >= 18 ? hour - 18 : hour + 6;
+    ret self.sun_at(6.8 + since * 0.85);
+  }
+
+  // Sets the sun where it is at `hour`, in a clear sky, or the moon.
   pub shine(SceneRenderer* r, f32 hour) {
-    r.light(self.sun_at(hour).scale(-1), SUNLIGHT);
+    f32 moon = self.moonlit(hour);
+    if self.sun_at(hour).y() < MOON_RISES {
+      r.light(self.moon_at(hour).scale(-1), MOONLIGHT.scale(moon));
+    } else {
+      r.light(self.sun_at(hour).scale(-1), SUNLIGHT);
+    }
+    r.stars(moon);
     self.hour = hour;
   }
 
@@ -97,18 +126,24 @@ impl Weather {
     self.season = p.season;
     f32 hour = p.hour >= 24 ? p.hour - 24 : p.hour;
     f32 bolt = lightning(into);
-    if hour != self.hour || bolt > 0 {
-      Vec3 sun = SUNLIGHT +
-        (STORM_LIGHT - SUNLIGHT).scale(smooth_step(min(p.gloom * 1.5, 1)));
+    if hour != self.hour || bolt > 0 || p.gloom != self.gloom {
+      f32 moon = self.moonlit(hour);
+      flag night = self.sun_at(hour).y() < MOON_RISES;
+      Vec3 sun = night
+      ? MOONLIGHT.scale(moon * (1 - 0.5 * p.gloom))
+      : SUNLIGHT + (STORM_LIGHT - SUNLIGHT).scale(smooth_step(min(p.gloom * 1.5, 1)));
       // Behind a storm's clouds it's their light, from over all of it.
-      Vec3 falls = self.sun_at(hour).scale(-1);
+      Vec3 shines = night ? self.moon_at(hour) : self.sun_at(hour);
+      Vec3 falls = shines.scale(-1);
       f32 over = smooth_step(clamp(p.gloom * 1.6 - 0.45, 0, 1));
       falls = (falls + (CLOUDS_SHINE - falls).scale(over)).normalize();
       r.light(
         bolt > 0 ? CLOUDS_SHINE.normalize() : falls,
         sun + (vec3(0.85, 0.94, 1.08).scale(LIGHTNING) - sun).scale(bolt)
       );
+      r.stars(moon);
       self.hour = hour;
+      self.gloom = p.gloom;
     }
     if p.clouds != self.clouds {
       r.clouds(p.clouds, vec3(2, 0, 1));

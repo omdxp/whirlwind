@@ -85,6 +85,38 @@ What gameplay reads and changes is the `Game`:
 Gameplay can time its own work with `prof_zone("name")` and the zone's
 `end()`, shown with the runtime's own in the [profiler](profiling.md).
 
+## Looking and flying
+
+A game with a loop of its own reads its controls by name through `input`:
+keys, the mouse and a gamepad bound to one action each. While
+`gfx.hold_mouse(true)` holds the mouse it's hidden and never runs out of
+room, and a look turns by it, or by a stick, in radians a frame:
+
+```fun
+Input in = input_new();
+in.bind_axis("right", .A, .D, .LeftX);
+in.bind_look("turn", false, .RightX);
+in.bind_look("tilt", true, .RightY);
+```
+
+`game/drone` flies a drone by those: it gathers speed, slides to a stop,
+leans, and carries a camera on a gimbal. It bumps off what `geometry/solids`
+holds, which takes any model's triangles, boxes and pillars:
+
+```fun
+Solids solids = solids_new(2);
+solids.add_model(&town, mat4_identity());
+solids.ready();
+Drone drone = drone_new(vec3(0, 10, 0), 0, 0);
+drone.step(DroneInput{forward = 1, turn = in.axis("turn")}, dt, &solids, ground);
+```
+
+`game/play_area` is the part of a world that's played in, with a ceiling
+and no walls. `Bounds.step` says when a player is out of it, how many
+seconds they have to turn back, how far gone they are, and when to bring
+them back; `renderer.weak_signal(bounds.lost, seconds)` breaks the picture
+up by it.
+
 ## Running
 
 In the game's directory, `ww run` cooks every model under `assets/` that

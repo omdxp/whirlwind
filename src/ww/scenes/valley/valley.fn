@@ -4,9 +4,11 @@
 
 use cars;
 use layout;
+use ....lorenz;
 use models;
 use options;
 use people;
+use playground;
 use scenery;
 use sound;
 use title;
@@ -19,10 +21,12 @@ use deps.whirlwind.core.color;
 use deps.whirlwind.core.profiler;
 use deps.whirlwind.math.vmath;
 use deps.whirlwind.movie.recorder;
+use deps.whirlwind.render.camera3d;
 use deps.whirlwind.render.gfx;
 use deps.whirlwind.render.gfx_host;
 use deps.whirlwind.render.scene3d;
 use deps.whirlwind.render.scene3d_host;
+use deps.whirlwind.ui.loading;
 use deps.whirlwind.ui.hud;
 use deps.whirlwind.world.heights;
 use flight;
@@ -54,7 +58,10 @@ compound Valley {
   Wildlife wildlife;
   Title title;
   Viewpoint view;
+  Playground play;
   Sounds sounds;
+  // Whether there's a window.
+  flag open;
   // Seconds it's gone on for, frames drawn, and the scale the last was
   // rendered at.
   f32 seconds;
@@ -71,26 +78,31 @@ impl Valley {
       ret read.unwrap_err();
     }
     self.layout = read.unwrap();
-    let loaded = models_load(&self.layout);
+    str why = gfx_open(host, "vulkan", 1280, 720, "Whirlwind valley", !o.uncapped);
+    if len(why) > 0 {
+      ret why;
+    }
+    self.open = true;
+    self.gfx = host.gfx();
+    Loading screen = loading(self.gfx);
+    defer screen.free();
+    screen.line = butterfly();
+    let loaded = models_load(&self.layout, &screen, 0.2);
     if loaded.is_err() {
       ret loaded.unwrap_err();
     }
     self.models = loaded.unwrap();
     self.scenery = scenery(&self.layout, &self.models);
-    str why = gfx_open(host, "vulkan", 1280, 720, "Whirlwind valley", !o.uncapped);
-    if len(why) > 0 {
-      ret why;
-    }
-    self.gfx = host.gfx();
     SceneRenderer* r = scene3d_open(host, &why);
     if r == nil {
       ret why;
     }
     self.r = r;
-    why = self.models.upload(r);
+    why = self.models.upload(r, &screen, 0.24, 0.92);
     if len(why) > 0 {
       ret why;
     }
+    _ = screen.step(0.92, "Waking the people");
     let dressed = people(&self.layout, &self.models, r);
     if dressed.is_err() {
       ret dressed.unwrap_err();
@@ -99,6 +111,9 @@ impl Valley {
     self.cars = cars(&self.layout, &self.models);
     // Built on a 3 m grid, z running the other way to Blender's y.
     self.land = heights_of(self.models.model(self.models.first_ground), -458, -518, 3, 367, 347);
+    // Its cliffs are the mountains' own rock, the land let in under them.
+    self.land.raise_by(self.models.model(self.models.first_ground + 1));
+    _ = screen.step(0.96, "Filling the river");
     self.water = water(&self.layout, &self.models, &self.land, r);
     self.wildlife = wildlife(&self.water, r);
     self.weather = weather(o, r);
@@ -106,7 +121,31 @@ impl Valley {
     r.global_illumination(4);
     self.title = title(r);
     self.view = viewpoint(o);
+    self.play = playground(o, &self.land);
+    self.play.build(&self.layout, &self.models);
+    if o.flown {
+      FlightPose begins = self.view.flight.pose(o.moment > 0 ? o.moment : BEGINS_AT);
+      if o.season_asked {
+        begins.season = o.season;
+      }
+      if o.hour_asked {
+        begins.hour = o.hour;
+      }
+      if o.rain_asked {
+        begins.rain = o.rain;
+        begins.wet = o.rain;
+      }
+      // From here on it's the player's.
+      self.weather.least_rain = 0;
+      self.weather.least_wet = 0;
+      Cam3D from = o.framed
+      ? self.view.cam
+      : cam3d(begins.eye, atan2_f32(begins.way.x(), 0 - begins.way.z()), 0);
+      self.view.framed = false;
+      self.play.take_off(self.gfx, from, &begins);
+    }
     self.sounds = sounds(&self.layout, &self.cars, &self.people, o.score, o.hour);
+    _ = screen.step(1, "");
     ret "";
   }
 
@@ -134,6 +173,7 @@ impl Valley {
     self.sounds.step(
       dt,
       &self.view,
+      &self.play,
       &self.weather,
       &self.cars,
       &self.people,
@@ -165,7 +205,7 @@ impl Valley {
     // The trailer's clock runs by frames when they're counted, so a frame
     // saved is always the same moment.
     f32 counted = o.frames > 0 && !recorder().on ? 1.0 / 60 : 0;
-    f32 into = self.view.draw(self.gfx, r, counted, &self.land, &self.weather);
+    f32 into = self.view.draw(self.gfx, r, counted, &self.play, &self.weather);
     self.sounds.listen(&self.view, self.gfx.frame_time());
 
     Vec3 eye = self.view.at;
@@ -184,6 +224,8 @@ impl Valley {
     self.water.draw_boats(r, &self.models, clock, eye);
     if into >= 0 {
       draw_over(self.gfx, into);
+    } elif self.view.flying {
+      self.play.draw_over(self.gfx);
     } else {
       str line = format("{num} fps on {str}", self.gfx.fps(), self.gfx.name());
       defer free(line);
@@ -194,6 +236,7 @@ impl Valley {
   free() {
     self.sounds.free();
     self.view.free();
+    self.play.free();
     self.title.free(self.r);
     self.wildlife.free(self.r);
     self.water.free(self.r);
@@ -229,11 +272,15 @@ pub fun run_valley(ValleyOptions o) ValleyStats {
   // The parts of it hold on to each other, so it stays where it's put.
   Valley* v = malloc(sizeof(Valley));
   defer free(v);
-  *v = Valley{asked = o, r = nil, seconds = 0, drawn = 0, scale = 1};
+  *v = Valley{asked = o, r = nil, open = false, seconds = 0, drawn = 0, scale = 1};
   stats.error = v.build(host);
   if len(stats.error) > 0 {
-    if v.r != nil {
+    if v.open {
       host.close();
+    }
+    // Closed before there was anything to see: it ran, for no frames.
+    if equals(stats.error, GIVEN_UP) {
+      stats = ValleyStats{frames = 0, seconds = 0, error = ""};
     }
     ret stats;
   }

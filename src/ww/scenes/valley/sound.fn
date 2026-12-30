@@ -8,6 +8,7 @@ use cars;
 use flight;
 use layout;
 use people;
+use playground;
 use title;
 use viewpoint;
 use water;
@@ -20,6 +21,7 @@ use deps.whirlwind.audio.soundscape;
 use deps.whirlwind.audio.wav;
 use deps.whirlwind.city.traffic;
 use deps.whirlwind.core.files;
+use deps.whirlwind.game.drone;
 use deps.whirlwind.life.acting;
 use deps.whirlwind.life.birds;
 use deps.whirlwind.life.walkers;
@@ -45,6 +47,9 @@ const f32 SCORE_SINKS = 0.5;
 const f32 WIND_LOUD = 0.7;
 // How far the scene's sound is turned up: as loud as films are mixed.
 const f32 LOUDNESS = 2.4;
+// How loud a drone's own rotors are to it, and a signal all but gone.
+const f32 ROTORS_LOUD = 0.13;
+const f32 HISS_LOUD = 0.3;
 // Seconds the valley's sound takes to come up once there's a picture.
 const f32 HEARD_IN = 1.2;
 // Seconds from one stroke of the hour to the next.
@@ -62,6 +67,9 @@ pub compound Sounds {
   f32 up;
   num wind;
   num deep;
+  // The drone's rotors, and the hiss as its signal goes.
+  num rotors;
+  num hiss;
   Vec<CarVoices> cars;
   Vec<Sound> steps;
   Vec<Sound> splashes;
@@ -84,6 +92,8 @@ pub compound Sounds {
   // The music, and where in it that's got to.
   num score;
   f32 scored;
+  // How hard the drone had hit something a step before.
+  f32 knocked;
   num chance;
 }
 
@@ -132,6 +142,13 @@ pub fun sounds(Layout* layout, Cars* cars, People* people, str score, f32 hour) 
   s.wind = au.hold(recorded_or(au, "wind", fun() Vec<i16> {
     ret wind_loop(12);
   }), 0, 0, 0, 0, 0);
+  s.rotors = au.hold(recorded_or(au, "rotors", fun() Vec<i16> {
+    ret wind_loop(4);
+  }), 0, 0, 0, 0, 0);
+  Vec<i16> hissed = static_loop(3);
+  s.hiss = au.hold(au.load_samples(hissed.data, hissed.len(), TONE_RATE), 0, 0, 0, 0, 0);
+  hissed.free();
+  au.keep_clear(s.hiss);
   s.load_cars(cars);
   s.load_talk(people);
   ret s;
@@ -287,6 +304,7 @@ impl Sounds {
   pub step(
     f32 dt,
     Viewpoint* view,
+    Playground* play,
     Weather* weather,
     Cars* cars,
     People* people,
@@ -300,7 +318,8 @@ impl Sounds {
     self.singers.step(self.au, dt, view.at, quiet);
     self.step_wind(view, sunk);
     // Under water the world above is muffled and the river's all round.
-    self.au.muffle(sunk);
+    self.au.muffle(max(sunk, view.flying ? play.bounds.lost * 0.8 : 0));
+    self.step_drone(view, play);
     self.au.move(self.deep, 0, 0, 0, 0, 0, 0, sunk * 0.6, 1);
     // Going in is heard just before the water closes over it, coming out as
     // it opens, and the lens streams for a while after.
@@ -310,6 +329,31 @@ impl Sounds {
     self.rain.step(self.au, dt, weather.rain, view.at, sunk);
     self.step_score(dt, view, weather.rain, sunk);
     self.step_bell(dt, weather.hour);
+  }
+
+  // The drone's own rotors, working harder as it climbs and turns, a knock
+  // where it hits something, and the hiss that comes over it all as its
+  // signal goes.
+  step_drone(Viewpoint* view, Playground* play) {
+    Drone* d = &play.drone;
+    flag flying = view.flying;
+    self.au.move(
+      self.rotors,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      flying ? ROTORS_LOUD * (0.6 + 0.4 * d.power) : 0,
+      flying ? 0.8 + 0.2 * d.power : 1
+    );
+    f32 lost = flying ? play.bounds.lost : 0;
+    self.au.move(self.hiss, 0, 0, 0, 0, 0, 0, lost > 0.02 ? lost * lost * HISS_LOUD : 0, 1);
+    if flying && d.hit > self.knocked + 0.05 {
+      self.au.play(self.steps.get(0), 0.3 + d.hit * 0.7);
+    }
+    self.knocked = flying ? d.hit : 0;
   }
 
   // Each car's engine and tyres where it is, the engine revving with its

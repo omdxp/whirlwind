@@ -4,13 +4,12 @@
 
 use flight;
 use options;
+use playground;
 use water;
 use weather;
 use deps.whirlwind.life.walkers;
 use deps.whirlwind.math.vmath;
 use deps.whirlwind.movie.recorder;
-use deps.whirlwind.platform.input;
-use deps.whirlwind.platform.keys;
 use deps.whirlwind.render.camera3d;
 use deps.whirlwind.render.gfx;
 use deps.whirlwind.render.scene3d;
@@ -31,6 +30,8 @@ const f32 HUSHED_FOR = 3;
 const num SETTLES = 48;
 // How long the shutter's open for each picture of the trailer, seconds.
 const f32 SHUTTER = 1.0 / 120;
+// And of a flight by hand, whose eyes follow what they're after.
+const f32 QUICK_SHUTTER = 1.0 / 400;
 
 // How wide it sees, in radians, but where the trailer says.
 const f32 FOV = 0.7;
@@ -70,7 +71,7 @@ pub fun viewpoint(ValleyOptions* o) Viewpoint {
     flight = flight(),
     clock = o.moment,
     framed = o.framed,
-    flying = false,
+    flying = o.flown,
     follow = o.follow,
     at = o.eye,
     moving = vec3_splat(0),
@@ -116,29 +117,33 @@ impl Viewpoint {
     );
   }
 
+  // How the trailer has it now, for a flight to begin from.
+  pub here() FlightPose {
+    ret self.flight.pose(self.into());
+  }
+
   // Moves on a frame, the clock by `counted` seconds where frames are, 0
   // to go by how long the last took, the weather going with the trailer.
   // Returns how far into it that is, -1 out of it.
-  pub draw(Gfx gfx, SceneRenderer* r, f32 counted, LandHeights* land, Weather* weather) f32 {
-    self.clock += counted > 0 ? counted : gfx.frame_time();
+  pub draw(Gfx gfx, SceneRenderer* r, f32 counted, Playground* play, Weather* weather) f32 {
+    f32 dt = counted > 0 ? counted : gfx.frame_time();
+    self.clock += dt;
     self.fov = FOV;
     f32 into = -1;
     if !self.framed && self.follow < 0 {
-      Cam3DInput input = Cam3DInput{
-        forward = key_axis(gfx, .W, .S),
-        right = key_axis(gfx, .D, .A),
-        up = key_axis(gfx, .E, .Q),
-        turn_right = key_axis(gfx, .Right, .Left),
-        turn_up = key_axis(gfx, .Up, .Down),
-        boost = gfx.key_down(.LeftShift) ? 4 : 1
-      };
-      // Flying takes over from the trailer where it is.
-      self.flying = self.flying || input.forward != 0 || input.right != 0 || input.up != 0 ||
-        input.turn_right != 0 || input.turn_up != 0;
+      if !self.flying && play.asked(gfx) {
+        // It takes over from the trailer where that is.
+        FlightPose sky = self.here();
+        play.take_off(gfx, self.cam, &sky);
+        self.flying = true;
+      }
       if self.flying {
-        self.fly(input, gfx.frame_time(), land);
-        r.physical_camera(0, 0, 100, 12);
-        r.wet_lens(0, 0);
+        self.cam = play.fly(gfx, r, weather, min(dt, 0.1));
+        self.fov = play.fov;
+        self.speed = play.drone.velocity.length();
+        r.lens_flare(0.2);
+        r.physical_camera(0, QUICK_SHUTTER, 100, 12);
+        r.wet_lens(self.wet, self.clock);
       } else {
         into = recorder().on ? min(self.clock, FLIGHT_LONG - 0.001) : self.into();
         self.follow_flight(r, into, weather);
@@ -146,14 +151,6 @@ impl Viewpoint {
     }
     self.look(gfx, r);
     ret into;
-  }
-
-  // Moves as `input` asks, keeping above `land`.
-  fly(Cam3DInput input, f32 dt, LandHeights* land) {
-    self.cam.update(input, dt);
-    Vec3 p = self.cam.position;
-    f32 floor = max(land.sample(p.x(), p.z()), 0) + 0.4;
-    self.cam.position = vec3(p.x(), max(p.y(), floor), p.z());
   }
 
   follow_flight(SceneRenderer* r, f32 into, Weather* weather) {
