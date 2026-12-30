@@ -1609,9 +1609,7 @@ pub fun run_valley(ValleyOptions o) ValleyStats {
   defer placed_ids.free();
   i = 0;
   for pr : layout.props {
-    f32 rad = (PI as f32) / 180;
-    Quat turn = quat_axis_angle(vec3(0, 1, 0), pr.turn.y() * rad);
-    placed.push(mat4_trs(pr.at, turn, vec3_splat(pr.scale)));
+    placed.push(pr.placement());
     placed_ids.push(ids.get(which.get(cast_count + len(GROUNDS) + i)));
     i += 1;
   }
@@ -1869,8 +1867,8 @@ pub fun run_valley(ValleyOptions o) ValleyStats {
   Vec<Flock> flocks;
   flocks.init(2);
   defer flocks.free();
-  flocks.push(flock_new(vec3(-10, 0, 0), 55, 28, 22, 3));
-  flocks.push(flock_new(vec3(152, 0, -30), 80, 34, 30, 9));
+  flocks.push(flock_new(vec3(-10, 0, 0), 75, 48, 22, 3));
+  flocks.push(flock_new(vec3(152, 0, -30), 90, 42, 26, 9));
   MeshData body_data = bird_body();
   defer body_data.free();
   MeshData wing_data = bird_wing();
@@ -2148,6 +2146,9 @@ pub fun run_valley(ValleyOptions o) ValleyStats {
   *next_stroke = 0;
   // The lists refilled every step are reached by reference: a copy grown
   // in here would leave the function's own pointing at what it outgrew.
+  let land_under = fun[&land](Vec3 at) f32 {
+    ret land.sample(at.x(), at.z());
+  };
   let on_step = fun[&avoid, &in_road, &viewers, &trout](f32 dt) {
     seconds += dt;
     // A breeze that rises and falls.
@@ -2265,7 +2266,7 @@ pub fun run_valley(ValleyOptions o) ValleyStats {
     trout.step(dt, vec3(0, 0, TROUT_CURRENT), RIVER_LEVEL, river_floor);
     num fl = 0;
     for fl < flocks.len() {
-      flocks.get_ptr(fl).step(dt, *heard_at);
+      flocks.get_ptr(fl).step(dt, *heard_at, land_under);
       fl += 1;
     }
     swimming.end();
@@ -2757,6 +2758,7 @@ pub fun run_valley(ValleyOptions o) ValleyStats {
   stats.seconds = gfx.time() - started;
   on_step.free();
   on_draw.free();
+  land_under.free();
   busy.free();
   if o.profile {
     str passes = host.profile();
