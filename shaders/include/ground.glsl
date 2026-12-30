@@ -87,6 +87,13 @@ Laid ground_mix(Surface s, vec2 at, vec2 dx, vec2 dy, float far, float waver, ou
   return l;
 }
 
+// The way east along a surface facing `geometric`, or up it where it faces
+// east itself.
+vec3 eastward(vec3 geometric) {
+  vec3 along = abs(geometric.x) > 0.95 ? vec3(0.0, 1.0, 0.0) : vec3(1.0, 0.0, 0.0);
+  return normalize(along - geometric * dot(along, geometric));
+}
+
 // The colour, normal and roughness of ground `s`, facing `geometric`.
 void ground_surface(Surface s, vec3 geometric, out vec3 color, out vec3 n, out float rough) {
   float away = length(s.world - frame.eye.xyz);
@@ -94,7 +101,7 @@ void ground_surface(Surface s, vec3 geometric, out vec3 color, out vec3 n, out f
   float waver = (weather_noise(s.world.xz * 1.9) - 0.5) * 0.3;
   float second;
   Laid flat_on = ground_mix(s, s.world.xz / GROUND_METRES, s.world_dx.xz / GROUND_METRES, s.world_dy.xz / GROUND_METRES, far, waver, second);
-  vec3 east = normalize(vec3(1.0, 0.0, 0.0) - geometric * geometric.x);
+  vec3 east = eastward(geometric);
   vec3 north = cross(geometric, east);
   color = flat_on.color.rgb;
   flat_on.bend.xy *= s.params.z;

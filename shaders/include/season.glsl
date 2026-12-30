@@ -80,7 +80,9 @@ float snow_lies(vec3 world) {
 vec3 green_season(vec3 c, vec3 world) {
   float turned = frame.season.y;
   float bloom = frame.season.w;
-  if (turned <= 0.0 && bloom <= 0.0) {
+  // Where snow lies the grass it slid off is dead till spring.
+  float dead = snow_lies(world);
+  if (turned <= 0.0 && bloom <= 0.0 && dead <= 0.0) {
     return c;
   }
   float green = smoothstep(0.04, 0.4, (c.g - max(c.r, c.b)) / max(c.g, 1e-3));
@@ -88,6 +90,7 @@ vec3 green_season(vec3 c, vec3 world) {
   float patches = 0.6 * weather_noise(world.xz * 0.027 + 5.0) + 0.4 * weather_noise(world.xz * 0.19);
   vec3 straw = light * vec3(1.62, 1.08, 0.42);
   c = mix(c, straw, green * turned * (0.35 + 0.55 * patches));
+  c = mix(c, light * vec3(1.3, 1.05, 0.72), green * dead * (0.75 + 0.2 * patches));
   vec3 fresh = c * vec3(0.86, 1.16, 0.62);
   return mix(c, fresh, green * bloom * (0.5 + 0.5 * patches));
 }
@@ -203,7 +206,7 @@ float snow_surface(vec3 world, vec3 geometric, float up, float open, float cling
   float grain = 0.26 * weather_noise(p * 0.09 + 3.0) + 0.24 * weather_noise(p * 0.37 + 5.0) + 0.22 * weather_noise(p * 1.3 + 9.0) +
     0.16 * weather_noise(p * 4.1) + 0.12 * weather_noise(p * 11.3);
   // Steeper things hold it the more there is.
-  float holds = mix(0.95, 0.52, lies);
+  float holds = mix(0.95, 0.46, lies);
   float cover = smoothstep(holds - 0.11, holds + 0.11, up + (grain - 0.5) * 0.4);
   // Thin, it lies in patches.
   float deep = lies * clings * open;

@@ -65,7 +65,7 @@ void worn_surface(Surface s, vec3 geometric, out vec3 color, out vec3 n, inout f
   vec3 t;
   vec3 b;
   if (laid) {
-    t = normalize(vec3(1.0, 0.0, 0.0) - geometric * geometric.x);
+    t = eastward(geometric);
     b = cross(geometric, t);
   } else {
     uv_frame(s, geometric, t, b);
