@@ -183,6 +183,8 @@ build the valley's models and sounds; none is kept in the repository.
   - the trailer's music: "keep you heart close to your chest." from
     [PEACE is king here.](https://opengameart.org/content/peace-is-king-here)
     by bbatv, under [CC BY 3.0](https://creativecommons.org/licenses/by/3.0/),
+    and under [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/) at
+    [bbatv's own page](https://bbatv.bandcamp.com/track/keep-your-heart-close-to-your-chest),
     cut to the trailer's length;
   - the trailer's other scores: "Whispering Wind", "Nottoway Park" and
     "Through the Leaves" from
