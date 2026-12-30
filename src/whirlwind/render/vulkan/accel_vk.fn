@@ -24,17 +24,17 @@ use std.math;
 // sea's surface takes the slot after theirs, its vertices moving every
 // frame as theirs do, told from them by a source no mesh has.
 pub const num MAX_TRACED_BENT = 4096;
-const num SEA_SLOT = MAX_TRACED_BENT;
-const num SEA_SOURCE = 1 << 40;
+const num     SEA_SLOT        = MAX_TRACED_BENT;
+const num     SEA_SOURCE      = 1 << 40;
 // Static bottom levels a frame may build, and so query the compacted sizes
 // of.
-const num MAX_BUILDS_A_FRAME = 256;
+const num     MAX_BUILDS_A_FRAME = 256;
 // The most scratch static bottom levels are built with at once, though one
 // that needs more gets it; and how much those waiting may hold, what
 // building them takes included, before they're built without waiting for a
 // frame, so a world loading holds little more than it keeps.
-const u64 SCRATCH_AT_ONCE = 128 << 20;
-const u64 WAITING_AT_MOST = 256 << 20;
+const u64     SCRATCH_AT_ONCE = 128 << 20;
+const u64     WAITING_AT_MOST = 256 << 20;
 
 // Where a bottom level's triangles are: a vertex every `stride` bytes from
 // `vertices` with its position in three floats at its start, and 32-bit
@@ -78,7 +78,7 @@ compound TraceInstance {
 
 fun trace_instance(TraceSurface surface, BlasInput input) TraceInstance {
   ret TraceInstance{
-    color = surface.color,
+    color    = surface.color,
     emissive = surface.emissive,
     geometry = [
       (input.vertices & 0xFFFFFFFF) as u32,
@@ -87,22 +87,22 @@ fun trace_instance(TraceSurface surface, BlasInput input) TraceInstance {
       (input.indices >> 32) as u32
     ],
     material = surface.material,
-    look = surface.look,
-    albedo = surface.albedo,
-    glow = surface.glow,
+    look     = surface.look,
+    albedo   = surface.albedo,
+    glow     = surface.glow,
   };
 }
 
 // The instance masks: what glows, and everything else. Rays meant to meet
 // anything pass both.
-const u32 SOLID = 0x01;
+const u32 SOLID   = 0x01;
 const u32 GLOWING = 0x02;
 
 // An acceleration structure and the buffer holding it.
 compound Accel {
-  u64 handle;
+  u64       handle;
   GpuBuffer storage;
-  u64 address;
+  u64       address;
 }
 
 // What a static bottom level has reached.
@@ -116,13 +116,13 @@ enum BlasState {
 }
 
 compound StaticBlas {
-  Accel accel;
+  Accel     accel;
   BlasInput input;
   // Buffers made only for it, which rays read its triangles from too,
   // freed with it.
   GpuBuffer owned_vertices;
   GpuBuffer owned_indices;
-  u64 scratch_size;
+  u64       scratch_size;
   BlasState state;
 }
 
@@ -130,68 +130,68 @@ compound StaticBlas {
 // the same mesh is refitted to its pose rather than built again.
 compound SkinnedBlas {
   Accel accel;
-  u64 capacity;
-  u64 build_scratch;
-  u64 update_scratch;
+  u64   capacity;
+  u64   build_scratch;
+  u64   update_scratch;
   // Which skinned mesh it was last built from, by where its rest vertices
   // start, -1 when none; and its size then.
-  num source;
-  u32 vertex_count;
-  u32 triangle_count;
+  num   source;
+  u32   vertex_count;
+  u32   triangle_count;
   // Whether it's been used this frame, and the next slot last used for the
   // same mesh, -1 for none.
-  flag used;
-  num next;
+  flag  used;
+  num   next;
 }
 
 // A skinned copy to build or refit this frame.
 compound SkinnedJob {
-  num slot;
-  num source;
+  num       slot;
+  num       source;
   BlasInput input;
 }
 
 // A frame slot's queries of the compacted sizes of what it built, and which
 // static bottom levels they're for.
 compound CompactQueries {
-  u64 pool;
+  u64      pool;
   Vec<num> ids;
 }
 
 pub compound SceneAccel {
-  VkContext* ctx;
+  VkContext*         ctx;
   // What `add` returns indexes, nil once removed.
-  Vec<StaticBlas*> statics;
-  Vec<num> waiting;
+  Vec<StaticBlas*>   statics;
+  Vec<num>           waiting;
   SkinnedBlas[MAX_TRACED_BENT + 1] skinned;
   // For this frame's copies, the first slot left holding each mesh, and
   // the slots no copy used last frame.
-  Map<num, num> holding;
-  Vec<num> idle;
+  Map<num, num>      holding;
+  Vec<num>           idle;
   // Whether those are this frame's yet.
-  flag sorted;
-  Vec<SkinnedJob> jobs;
-  CompactQueries[2] queries;
+  flag               sorted;
+  Vec<SkinnedJob>    jobs;
+  CompactQueries[2]  queries;
   // The same for what's built while loading, outside any frame; and what
   // those waiting hold with what building them takes.
-  CompactQueries loading;
-  u64 waiting_size;
+  CompactQueries     loading;
+  u64                waiting_size;
   // The top level, how many instances it has room for, and each frame
   // slot's instances, written by the CPU.
-  Accel top;
-  num top_capacity;
-  u64 top_scratch;
-  GpuBuffer[2] instance_buffers;
-  num instance_capacity;
+  Accel              top;
+  num                top_capacity;
+  u64                top_scratch;
+  GpuBuffer[2]       instance_buffers;
+  num                instance_capacity;
   Vec<VkAccelerationStructureInstanceKHR> instances;
   // Each instance's surface and triangles, in the same order, for each
   // frame slot.
-  GpuBuffer[2] surface_buffers;
+  GpuBuffer[2]       surface_buffers;
   Vec<TraceInstance> surfaces;
   // How many instances this frame's top level is built over.
-  num frame_count;
+  num                frame_count;
   // Scratch memory for every build a pass records, grown as needed.
-  GpuBuffer scratch;
+  GpuBuffer          scratch;
 }
 
 // `x` rounded up to a multiple of `to`.
@@ -203,16 +203,16 @@ fun align_up(u64 x, u64 to) u64 {
 // ask whether a hit counts.
 fun triangles(BlasInput input) VkAccelerationStructureGeometryKHR {
   ret VkAccelerationStructureGeometryKHR{
-    sType = VK_STRUCTURE_TYPE_ACCELERATION_STRUCTURE_GEOMETRY_KHR,
+    sType        = VK_STRUCTURE_TYPE_ACCELERATION_STRUCTURE_GEOMETRY_KHR,
     geometryType = VK_GEOMETRY_TYPE_TRIANGLES_KHR,
     geometry = VkAccelerationStructureGeometryTrianglesDataKHR{
-      sType = VK_STRUCTURE_TYPE_ACCELERATION_STRUCTURE_GEOMETRY_TRIANGLES_DATA_KHR,
-      vertexFormat = VK_FORMAT_R32G32B32_SFLOAT,
-      vertexData = input.vertices,
-      vertexStride = input.stride,
-      maxVertex = input.vertex_count - 1,
-      indexType = VK_INDEX_TYPE_UINT32,
-      indexData = input.indices,
+      sType         = VK_STRUCTURE_TYPE_ACCELERATION_STRUCTURE_GEOMETRY_TRIANGLES_DATA_KHR,
+      vertexFormat  = VK_FORMAT_R32G32B32_SFLOAT,
+      vertexData    = input.vertices,
+      vertexStride  = input.stride,
+      maxVertex     = input.vertex_count - 1,
+      indexType     = VK_INDEX_TYPE_UINT32,
+      indexData     = input.indices,
       transformData = 0,
     },
     flags = VK_GEOMETRY_OPAQUE_BIT_KHR,
@@ -223,9 +223,9 @@ fun triangles(BlasInput input) VkAccelerationStructureGeometryKHR {
 // `instances`.
 fun instance_geometry(u64 instances) VkAccelerationStructureGeometryKHR {
   VkAccelerationStructureGeometryKHR g = VkAccelerationStructureGeometryKHR{
-    sType = VK_STRUCTURE_TYPE_ACCELERATION_STRUCTURE_GEOMETRY_KHR,
+    sType        = VK_STRUCTURE_TYPE_ACCELERATION_STRUCTURE_GEOMETRY_KHR,
     geometryType = VK_GEOMETRY_TYPE_INSTANCES_KHR,
-    flags = VK_GEOMETRY_OPAQUE_BIT_KHR,
+    flags        = VK_GEOMETRY_OPAQUE_BIT_KHR,
   };
   VkAccelerationStructureGeometryInstancesDataKHR* data = &g.geometry as VkAccelerationStructureGeometryInstancesDataKHR*;
   data.sType = VK_STRUCTURE_TYPE_ACCELERATION_STRUCTURE_GEOMETRY_INSTANCES_DATA_KHR;
@@ -245,15 +245,15 @@ fun build_info(
   u64 scratch
 ) VkAccelerationStructureBuildGeometryInfoKHR {
   ret VkAccelerationStructureBuildGeometryInfoKHR{
-    sType = VK_STRUCTURE_TYPE_ACCELERATION_STRUCTURE_BUILD_GEOMETRY_INFO_KHR,
-    type = kind,
-    flags = flags,
-    mode = mode,
+    sType                    = VK_STRUCTURE_TYPE_ACCELERATION_STRUCTURE_BUILD_GEOMETRY_INFO_KHR,
+    type                     = kind,
+    flags                    = flags,
+    mode                     = mode,
     srcAccelerationStructure = src,
     dstAccelerationStructure = dst,
-    geometryCount = 1,
-    pGeometries = geometry,
-    scratchData = scratch,
+    geometryCount            = 1,
+    pGeometries              = geometry,
+    scratchData              = scratch,
   };
 }
 
@@ -285,18 +285,18 @@ fun make_accel(VkContext* c, u32 kind, u64 size) Result<Accel, str> {
   }
   Accel a = Accel{handle = 0, storage = storage.unwrap(), address = 0};
   VkAccelerationStructureCreateInfoKHR info = VkAccelerationStructureCreateInfoKHR{
-    sType = VK_STRUCTURE_TYPE_ACCELERATION_STRUCTURE_CREATE_INFO_KHR,
+    sType  = VK_STRUCTURE_TYPE_ACCELERATION_STRUCTURE_CREATE_INFO_KHR,
     buffer = a.storage.buffer,
     offset = 0,
-    size = size,
-    type = kind,
+    size   = size,
+    type   = kind,
   };
   if c.vk.CreateAccelerationStructureKHR(c.device, &info, nil, &a.handle) != 0 {
     c.free_buffer(&a.storage);
     ret .Err("could not create an acceleration structure");
   }
   VkAccelerationStructureDeviceAddressInfoKHR at = VkAccelerationStructureDeviceAddressInfoKHR{
-    sType = VK_STRUCTURE_TYPE_ACCELERATION_STRUCTURE_DEVICE_ADDRESS_INFO_KHR,
+    sType                 = VK_STRUCTURE_TYPE_ACCELERATION_STRUCTURE_DEVICE_ADDRESS_INFO_KHR,
     accelerationStructure = a.handle,
   };
   a.address = c.vk.GetAccelerationStructureDeviceAddressKHR(c.device, &at);
@@ -358,7 +358,7 @@ pub fun scene_accel_new(VkContext* c) Result<SceneAccel*, str> {
     s.skinned[k] = SkinnedBlas{
       accel = Accel{handle = 0, storage = GpuBuffer{buffer = 0}, address = 0},
       capacity = 0,
-      source = -1,
+      source   = -1,
     };
     k += 1;
   }
@@ -368,8 +368,8 @@ pub fun scene_accel_new(VkContext* c) Result<SceneAccel*, str> {
   s.waiting_size = 0;
   s.loading.ids.init(16);
   VkQueryPoolCreateInfo sizes = VkQueryPoolCreateInfo{
-    sType = VK_STRUCTURE_TYPE_QUERY_POOL_CREATE_INFO,
-    queryType = VK_QUERY_TYPE_ACCELERATION_STRUCTURE_COMPACTED_SIZE_KHR,
+    sType      = VK_STRUCTURE_TYPE_QUERY_POOL_CREATE_INFO,
+    queryType  = VK_QUERY_TYPE_ACCELERATION_STRUCTURE_COMPACTED_SIZE_KHR,
     queryCount = MAX_BUILDS_A_FRAME as u32,
   };
   if c.vk.CreateQueryPool(c.device, &sizes, nil, &s.loading.pool) != 0 {
@@ -381,8 +381,8 @@ pub fun scene_accel_new(VkContext* c) Result<SceneAccel*, str> {
     s.surface_buffers[f] = GpuBuffer{buffer = 0};
     s.queries[f].ids.init(16);
     VkQueryPoolCreateInfo info = VkQueryPoolCreateInfo{
-      sType = VK_STRUCTURE_TYPE_QUERY_POOL_CREATE_INFO,
-      queryType = VK_QUERY_TYPE_ACCELERATION_STRUCTURE_COMPACTED_SIZE_KHR,
+      sType      = VK_STRUCTURE_TYPE_QUERY_POOL_CREATE_INFO,
+      queryType  = VK_QUERY_TYPE_ACCELERATION_STRUCTURE_COMPACTED_SIZE_KHR,
       queryCount = MAX_BUILDS_A_FRAME as u32,
     };
     if c.vk.CreateQueryPool(c.device, &info, nil, &s.queries[f].pool) != 0 {
@@ -421,12 +421,12 @@ impl SceneAccel {
     }
     StaticBlas* b = malloc(sizeof(StaticBlas));
     *b = StaticBlas{
-      accel = made.unwrap(),
-      input = input,
+      accel          = made.unwrap(),
+      input          = input,
       owned_vertices = owned_vertices,
-      owned_indices = owned_indices,
-      scratch_size = sizes.buildScratchSize,
-      state = .Waiting,
+      owned_indices  = owned_indices,
+      scratch_size   = sizes.buildScratchSize,
+      state          = .Waiting,
     };
     num id = self.statics.len();
     self.statics.push(b);
@@ -815,9 +815,9 @@ impl SceneAccel {
       Accel small = made.unwrap();
       VkCopyAccelerationStructureInfoKHR copy = VkCopyAccelerationStructureInfoKHR{
         sType = VK_STRUCTURE_TYPE_COPY_ACCELERATION_STRUCTURE_INFO_KHR,
-        src = b.accel.handle,
-        dst = small.handle,
-        mode = VK_COPY_ACCELERATION_STRUCTURE_MODE_COMPACT_KHR,
+        src   = b.accel.handle,
+        dst   = small.handle,
+        mode  = VK_COPY_ACCELERATION_STRUCTURE_MODE_COMPACT_KHR,
       };
       c.vk.CmdCopyAccelerationStructureKHR(cmd, &copy);
       free_accel_later(c, b.accel);
@@ -910,9 +910,9 @@ impl SceneAccel {
             base + offsets[k]
           );
           ranges[k] = VkAccelerationStructureBuildRangeInfoKHR{
-            primitiveCount = input.triangle_count,
+            primitiveCount  = input.triangle_count,
             primitiveOffset = 0,
-            firstVertex = 0,
+            firstVertex     = 0,
             transformOffset = 0,
           };
           range_ptrs[k] = &ranges[k];
@@ -986,9 +986,9 @@ impl SceneAccel {
           base
         );
         VkAccelerationStructureBuildRangeInfoKHR range = VkAccelerationStructureBuildRangeInfoKHR{
-          primitiveCount = count as u32,
+          primitiveCount  = count as u32,
           primitiveOffset = 0,
-          firstVertex = 0,
+          firstVertex     = 0,
           transformOffset = 0,
         };
         VkAccelerationStructureBuildRangeInfoKHR* range_ptr = &range;
@@ -1061,16 +1061,16 @@ test "what rays read of an instance is laid out as the shaders declare it, its a
   // them.
   assert sizeof(TraceInstance) == 112, "expected 112 bytes an instance";
   TraceSurface s = TraceSurface{
-    color = [0.5, 0.25, 0.125, 1],
+    color    = [0.5, 0.25, 0.125, 1],
     emissive = [1, 2, 3, 0],
     material = [8, 0.5, 1, 0],
-    look = [0.25, 0, 0, 0.75]
+    look     = [0.25, 0, 0, 0.75]
   };
   BlasInput input = BlasInput{
-    vertices = 0x0000000123456780,
-    stride = 32,
-    vertex_count = 3,
-    indices = 0xABCDEF0011223340,
+    vertices       = 0x0000000123456780,
+    stride         = 32,
+    vertex_count   = 3,
+    indices        = 0xABCDEF0011223340,
     triangle_count = 1,
   };
   TraceInstance t = trace_instance(s, input);

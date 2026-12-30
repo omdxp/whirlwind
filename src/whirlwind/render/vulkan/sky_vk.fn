@@ -17,22 +17,22 @@ use std.result;
 use std.c.mem;
 
 // The tables' sizes, as `atmosphere.glsl` has them.
-const num TRANSMITTANCE_W = 256;
-const num TRANSMITTANCE_H = 64;
-const num MULTI_W = 32;
-const num MULTI_H = 32;
-pub const num SKY_VIEW_W = 192;
-pub const num SKY_VIEW_H = 108;
+const num     TRANSMITTANCE_W   = 256;
+const num     TRANSMITTANCE_H   = 64;
+const num     MULTI_W           = 32;
+const num     MULTI_H           = 32;
+pub const num SKY_VIEW_W        = 192;
+pub const num SKY_VIEW_H        = 108;
 // The clouds' shadows round the camera, a square this many texels a side,
 // and the blurred sky rough surfaces reflect.
-const num CLOUD_SHADOW_SIZE = 128;
-const num SKY_BLUR_W = 48;
-const num SKY_BLUR_H = 27;
+const num     CLOUD_SHADOW_SIZE = 128;
+const num     SKY_BLUR_W        = 48;
+const num     SKY_BLUR_H        = 27;
 // The noise volumes' sizes, as `cloud_noise.comp` makes them.
-const num CLOUD_SHAPE_SIZE = 128;
-const num CLOUD_DETAIL_SIZE = 32;
+const num     CLOUD_SHAPE_SIZE  = 128;
+const num     CLOUD_DETAIL_SIZE = 32;
 // Bytes a texel takes: four floats.
-const num TEXEL_BYTES = 16;
+const num     TEXEL_BYTES       = 16;
 
 compound SkyPush {
   f32[4] sun_eye;
@@ -41,16 +41,16 @@ compound SkyPush {
 }
 
 pub compound Sky {
-  VkContext* ctx;
+  VkContext*  ctx;
   // One set for every pass but the noise's: what gets through, light
   // scattered more than once, the sky from the camera with its clouds and
   // their shadows after it, and the noise, sampled.
-  u64 layout;
-  u64 pool;
-  u64 set;
+  u64         layout;
+  u64         pool;
+  u64         set;
   // The noise pass's own set, writing the two volumes.
-  u64 noise_layout;
-  u64 noise_set;
+  u64         noise_layout;
+  u64         noise_set;
   GpuPipeline transmittance_pipe;
   GpuPipeline multi_pipe;
   GpuPipeline view_pipe;
@@ -58,15 +58,15 @@ pub compound Sky {
   GpuPipeline ambient_pipe;
   GpuPipeline blur_pipe;
   GpuPipeline noise_pipe;
-  GpuBuffer transmittance;
-  GpuBuffer multi;
-  GpuBuffer view;
-  GpuImage shape_noise;
-  GpuImage detail_noise;
-  u64 sampler;
+  GpuBuffer   transmittance;
+  GpuBuffer   multi;
+  GpuBuffer   view;
+  GpuImage    shape_noise;
+  GpuImage    detail_noise;
+  u64         sampler;
   // Whether the noise is made: only once there are clouds, the first
   // frame they're marched.
-  flag noise_made;
+  flag        noise_made;
 }
 
 fun sky_descriptors(VkContext* c, Sky* s) flag {
@@ -74,33 +74,33 @@ fun sky_descriptors(VkContext* c, Sky* s) flag {
   num b = 0;
   for b < 5 {
     bindings[b] = VkDescriptorSetLayoutBinding{
-      binding = b as u32,
+      binding         = b as u32,
       descriptorType = b < 3 ? VK_DESCRIPTOR_TYPE_STORAGE_BUFFER : VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER,
       descriptorCount = 1,
-      stageFlags = VK_SHADER_STAGE_COMPUTE_BIT,
+      stageFlags      = VK_SHADER_STAGE_COMPUTE_BIT,
     };
     b += 1;
   }
   VkDescriptorSetLayoutCreateInfo info = VkDescriptorSetLayoutCreateInfo{
-    sType = VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO,
+    sType        = VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO,
     bindingCount = 5,
-    pBindings = &bindings[0],
+    pBindings    = &bindings[0],
   };
   VkDescriptorSetLayoutBinding[2] noise_bindings;
   b = 0;
   for b < 2 {
     noise_bindings[b] = VkDescriptorSetLayoutBinding{
-      binding = b as u32,
-      descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_IMAGE,
+      binding         = b as u32,
+      descriptorType  = VK_DESCRIPTOR_TYPE_STORAGE_IMAGE,
       descriptorCount = 1,
-      stageFlags = VK_SHADER_STAGE_COMPUTE_BIT,
+      stageFlags      = VK_SHADER_STAGE_COMPUTE_BIT,
     };
     b += 1;
   }
   VkDescriptorSetLayoutCreateInfo noise_info = VkDescriptorSetLayoutCreateInfo{
-    sType = VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO,
+    sType        = VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO,
     bindingCount = 2,
-    pBindings = &noise_bindings[0],
+    pBindings    = &noise_bindings[0],
   };
   if c.vk.CreateDescriptorSetLayout(c.device, &info, nil, &s.layout) != 0 ||
     c.vk.CreateDescriptorSetLayout(c.device, &noise_info, nil, &s.noise_layout) != 0 {
@@ -112,10 +112,10 @@ fun sky_descriptors(VkContext* c, Sky* s) flag {
     VkDescriptorPoolSize{kind = VK_DESCRIPTOR_TYPE_STORAGE_IMAGE, descriptorCount = 2}
   ];
   VkDescriptorPoolCreateInfo pool_info = VkDescriptorPoolCreateInfo{
-    sType = VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO,
-    maxSets = 2,
+    sType         = VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO,
+    maxSets       = 2,
     poolSizeCount = 3,
-    pPoolSizes = &sizes[0],
+    pPoolSizes    = &sizes[0],
   };
   if c.vk.CreateDescriptorPool(c.device, &pool_info, nil, &s.pool) != 0 {
     ret false;
@@ -123,10 +123,10 @@ fun sky_descriptors(VkContext* c, Sky* s) flag {
   u64[2] layouts = [s.layout, s.noise_layout];
   u64[2] sets = [0, 0];
   VkDescriptorSetAllocateInfo alloc = VkDescriptorSetAllocateInfo{
-    sType = VK_STRUCTURE_TYPE_DESCRIPTOR_SET_ALLOCATE_INFO,
-    descriptorPool = s.pool,
+    sType              = VK_STRUCTURE_TYPE_DESCRIPTOR_SET_ALLOCATE_INFO,
+    descriptorPool     = s.pool,
     descriptorSetCount = 2,
-    pSetLayouts = &layouts[0],
+    pSetLayouts        = &layouts[0],
   };
   if c.vk.AllocateDescriptorSets(c.device, &alloc, &sets[0]) != 0 {
     ret false;
@@ -141,12 +141,12 @@ fun sky_descriptors(VkContext* c, Sky* s) flag {
   for b < 3 {
     infos[b] = VkDescriptorBufferInfo{buffer = buffers[b], offset = 0, range = VK_WHOLE_SIZE};
     writes[b] = VkWriteDescriptorSet{
-      sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET,
-      dstSet = s.set,
-      dstBinding = b as u32,
+      sType           = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET,
+      dstSet          = s.set,
+      dstBinding      = b as u32,
       descriptorCount = 1,
-      descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER,
-      pBufferInfo = &infos[b],
+      descriptorType  = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER,
+      pBufferInfo     = &infos[b],
     };
     b += 1;
   }
@@ -157,17 +157,17 @@ fun sky_descriptors(VkContext* c, Sky* s) flag {
   for b < 4 {
     flag sampled = b < 2;
     images[b] = VkDescriptorImageInfo{
-      sampler = sampled ? s.sampler : 0,
-      imageView = views[b % 2],
+      sampler     = sampled ? s.sampler : 0,
+      imageView   = views[b % 2],
       imageLayout = VK_IMAGE_LAYOUT_GENERAL,
     };
     writes[3 + b] = VkWriteDescriptorSet{
-      sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET,
-      dstSet = sampled ? s.set : s.noise_set,
-      dstBinding = (sampled ? 3 + b : b - 2) as u32,
+      sType           = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET,
+      dstSet          = sampled ? s.set : s.noise_set,
+      dstBinding      = (sampled ? 3 + b : b - 2) as u32,
       descriptorCount = 1,
       descriptorType = sampled ? VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER : VK_DESCRIPTOR_TYPE_STORAGE_IMAGE,
-      pImageInfo = &images[b],
+      pImageInfo      = &images[b],
     };
     b += 1;
   }
@@ -209,13 +209,13 @@ fun cloud_volumes(VkContext* c, Sky* s) flag {
     ret false;
   }
   VkSamplerCreateInfo info = VkSamplerCreateInfo{
-    sType = VK_STRUCTURE_TYPE_SAMPLER_CREATE_INFO,
-    magFilter = VK_FILTER_LINEAR,
-    minFilter = VK_FILTER_LINEAR,
-    mipmapMode = VK_SAMPLER_MIPMAP_MODE_NEAREST,
-    addressModeU = VK_SAMPLER_ADDRESS_MODE_REPEAT,
-    addressModeV = VK_SAMPLER_ADDRESS_MODE_REPEAT,
-    addressModeW = VK_SAMPLER_ADDRESS_MODE_REPEAT,
+    sType         = VK_STRUCTURE_TYPE_SAMPLER_CREATE_INFO,
+    magFilter     = VK_FILTER_LINEAR,
+    minFilter     = VK_FILTER_LINEAR,
+    mipmapMode    = VK_SAMPLER_MIPMAP_MODE_NEAREST,
+    addressModeU  = VK_SAMPLER_ADDRESS_MODE_REPEAT,
+    addressModeV  = VK_SAMPLER_ADDRESS_MODE_REPEAT,
+    addressModeW  = VK_SAMPLER_ADDRESS_MODE_REPEAT,
     maxAnisotropy = 1,
   };
   ret c.vk.CreateSampler(c.device, &info, nil, &s.sampler) == 0;
@@ -402,8 +402,8 @@ impl Sky {
     VkContext* c = self.ctx;
     SkyPush push = SkyPush{
       sun_eye = [sun_x, sun_y, sun_z, eye_metres / 1000],
-      land = [land.x(), land.y(), land.z(), 0],
-      clouds = clouds
+      land    = [land.x(), land.y(), land.z(), 0],
+      clouds  = clouds
     };
     self.view_pipe.bind(c);
     self.view_pipe.bind_set_at(c, 0, self.set);

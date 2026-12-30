@@ -15,32 +15,32 @@ use std.vec;
 // An image the graph owns, sized to the frame, and the texture the batch
 // samples it through; or, for a buffer resource, the buffer it names.
 pub compound VkGraphImage {
-  u64 buffer;
-  u64 image;
-  u64 memory;
-  u64 view;
-  u32 width;
-  u32 height;
+  u64        buffer;
+  u64        image;
+  u64        memory;
+  u64        view;
+  u32        width;
+  u32        height;
   GpuTexture texture;
 }
 
 pub compound VkRenderGraph {
-  VkContext* ctx;
-  VkQuads* quads;
-  RenderGraph graph;
+  VkContext*          ctx;
+  VkQuads*            quads;
+  RenderGraph         graph;
   // One per graph image, by the same index; unused for the backbuffer.
-  Vec<VkGraphImage> targets;
+  Vec<VkGraphImage>   targets;
   // One per pass this frame, by the same index.
   Vec<closure() void> records;
   // When profiling: each frame slot's timestamps, two a pass, and the
   // names of the passes it timed; and the time each pass has taken, in
   // total, by name.
-  flag profiling;
-  u64[2] timers;
-  Vec<str>[2] timed;
-  Vec<PassTime> times;
+  flag                profiling;
+  u64[2]              timers;
+  Vec<str>[2]         timed;
+  Vec<PassTime>       times;
   // The time each pass took in the latest frame read back, in order.
-  Vec<PassTime> latest;
+  Vec<PassTime>       latest;
 }
 
 // The time a pass has taken over the frames profiled; or, in `latest`, in
@@ -70,12 +70,12 @@ pub fun vk_graph_new(VkContext* ctx, VkQuads* quads) VkRenderGraph {
 // The Vulkan layout, access and pipeline stage an `RgAccess` means.
 fun layout_of(RgAccess a) u32 {
   fit a {
-    .Fresh -> { ret VK_IMAGE_LAYOUT_UNDEFINED; }
-    .ColorWrite -> { ret VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL; }
-    .Sampled -> { ret VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL; }
+    .Fresh       -> { ret VK_IMAGE_LAYOUT_UNDEFINED; }
+    .ColorWrite  -> { ret VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL; }
+    .Sampled     -> { ret VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL; }
     .ComputeRead -> { ret VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL; }
-    .DepthWrite -> { ret VK_IMAGE_LAYOUT_DEPTH_STENCIL_ATTACHMENT_OPTIMAL; }
-    _ -> { ret VK_IMAGE_LAYOUT_UNDEFINED; }
+    .DepthWrite  -> { ret VK_IMAGE_LAYOUT_DEPTH_STENCIL_ATTACHMENT_OPTIMAL; }
+    _            -> { ret VK_IMAGE_LAYOUT_UNDEFINED; }
   }
   ret VK_IMAGE_LAYOUT_UNDEFINED;
 }
@@ -87,7 +87,7 @@ fun access_of(RgAccess a) u32 {
     .ColorWrite -> {
       ret VK_ACCESS_COLOR_ATTACHMENT_READ_BIT | VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT;
     }
-    .Sampled -> { ret VK_ACCESS_SHADER_READ_BIT; }
+    .Sampled     -> { ret VK_ACCESS_SHADER_READ_BIT; }
     .ComputeRead -> { ret VK_ACCESS_SHADER_READ_BIT; }
     .ComputeWrite -> {
       ret VK_ACCESS_SHADER_READ_BIT | VK_ACCESS_SHADER_WRITE_BIT | VK_ACCESS_TRANSFER_WRITE_BIT;
@@ -114,10 +114,10 @@ fun access_of(RgAccess a) u32 {
 // made with them.
 fun stage_of(RgAccess a, flag meshes) u32 {
   fit a {
-    .Fresh -> { ret VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT; }
-    .ColorWrite -> { ret VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT; }
-    .Sampled -> { ret VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT; }
-    .ComputeRead -> { ret VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT; }
+    .Fresh        -> { ret VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT; }
+    .ColorWrite   -> { ret VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT; }
+    .Sampled      -> { ret VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT; }
+    .ComputeRead  -> { ret VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT; }
     .ComputeWrite -> { ret VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT | VK_PIPELINE_STAGE_TRANSFER_BIT; }
     .DrawRead -> {
       u32 stages = VK_PIPELINE_STAGE_VERTEX_SHADER_BIT | VK_PIPELINE_STAGE_DRAW_INDIRECT_BIT |
@@ -129,7 +129,7 @@ fun stage_of(RgAccess a, flag meshes) u32 {
       ret VK_PIPELINE_STAGE_EARLY_FRAGMENT_TESTS_BIT | VK_PIPELINE_STAGE_LATE_FRAGMENT_TESTS_BIT;
     }
     .BuildInput -> { ret VK_PIPELINE_STAGE_ACCELERATION_STRUCTURE_BUILD_BIT_KHR; }
-    .Build -> { ret VK_PIPELINE_STAGE_ACCELERATION_STRUCTURE_BUILD_BIT_KHR; }
+    .Build      -> { ret VK_PIPELINE_STAGE_ACCELERATION_STRUCTURE_BUILD_BIT_KHR; }
     // What falls looks up from where it's placed.
     .Traced -> {
       ret VK_PIPELINE_STAGE_VERTEX_SHADER_BIT | VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT | VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT;
@@ -323,8 +323,8 @@ impl VkRenderGraph {
     num slot = 0;
     for slot < FRAMES_IN_FLIGHT {
       VkQueryPoolCreateInfo info = VkQueryPoolCreateInfo{
-        sType = VK_STRUCTURE_TYPE_QUERY_POOL_CREATE_INFO,
-        queryType = VK_QUERY_TYPE_TIMESTAMP,
+        sType      = VK_STRUCTURE_TYPE_QUERY_POOL_CREATE_INFO,
+        queryType  = VK_QUERY_TYPE_TIMESTAMP,
         queryCount = (MAX_TIMED_PASSES * 2) as u32,
       };
       if c.vk.CreateQueryPool(c.device, &info, nil, &self.timers[slot]) != 0 {
@@ -473,25 +473,25 @@ impl VkRenderGraph {
       for u : pass.uses {
         if u.access == .DepthWrite {
           depth = VkRenderingAttachmentInfo{
-            sType = VK_STRUCTURE_TYPE_RENDERING_ATTACHMENT_INFO,
-            imageView = self.vk_view(u.image),
+            sType       = VK_STRUCTURE_TYPE_RENDERING_ATTACHMENT_INFO,
+            imageView   = self.vk_view(u.image),
             imageLayout = VK_IMAGE_LAYOUT_DEPTH_STENCIL_ATTACHMENT_OPTIMAL,
             resolveMode = VK_RESOLVE_MODE_NONE,
-            loadOp = u.clear ? VK_ATTACHMENT_LOAD_OP_CLEAR : VK_ATTACHMENT_LOAD_OP_LOAD,
-            storeOp = VK_ATTACHMENT_STORE_OP_STORE,
-            clearValue = u.color,
+            loadOp      = u.clear ? VK_ATTACHMENT_LOAD_OP_CLEAR : VK_ATTACHMENT_LOAD_OP_LOAD,
+            storeOp     = VK_ATTACHMENT_STORE_OP_STORE,
+            clearValue  = u.color,
           };
           has_depth = true;
         }
         if u.access == .ColorWrite && count < 4 {
           colors[count] = VkRenderingAttachmentInfo{
-            sType = VK_STRUCTURE_TYPE_RENDERING_ATTACHMENT_INFO,
-            imageView = self.vk_view(u.image),
+            sType       = VK_STRUCTURE_TYPE_RENDERING_ATTACHMENT_INFO,
+            imageView   = self.vk_view(u.image),
             imageLayout = VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL,
             resolveMode = VK_RESOLVE_MODE_NONE,
-            loadOp = u.clear ? VK_ATTACHMENT_LOAD_OP_CLEAR : VK_ATTACHMENT_LOAD_OP_LOAD,
-            storeOp = VK_ATTACHMENT_STORE_OP_STORE,
-            clearValue = u.color,
+            loadOp      = u.clear ? VK_ATTACHMENT_LOAD_OP_CLEAR : VK_ATTACHMENT_LOAD_OP_LOAD,
+            storeOp     = VK_ATTACHMENT_STORE_OP_STORE,
+            clearValue  = u.color,
           };
           count += 1;
         }
@@ -511,10 +511,10 @@ impl VkRenderGraph {
         VkRenderingInfo info = VkRenderingInfo{
           sType = VK_STRUCTURE_TYPE_RENDERING_INFO,
           renderArea = VkRect2D{offset = VkOffset2D{x = 0, y = 0}, extent = area},
-          layerCount = 1,
+          layerCount           = 1,
           colorAttachmentCount = count as u32,
-          pColorAttachments = &colors[0],
-          pDepthAttachment = has_depth ? &depth : nil,
+          pColorAttachments    = &colors[0],
+          pDepthAttachment     = has_depth ? &depth : nil,
         };
         c.vk.CmdBeginRendering(cmd, &info);
         c.set_viewport_area(0, 0, area.width, area.height);

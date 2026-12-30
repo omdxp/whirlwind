@@ -19,27 +19,27 @@ pub const f32 TAA_BLEND = 0.1;
 
 compound TaaPush {
   f32[16] reproject;
-  f32[4] params;
-  f32[4] upscale;
+  f32[4]  params;
+  f32[4]  upscale;
 }
 
 pub compound Taa {
-  VkContext* ctx;
+  VkContext*  ctx;
   GpuPipeline pipe;
-  u64 set_layout;
-  u64 pool;
+  u64         set_layout;
+  u64         pool;
   // One set a frame in flight, written each frame while its frame is
   // being recorded, when nothing uses it.
-  u64[2] sets;
-  u64 sampler;
+  u64[2]      sets;
+  u64         sampler;
 }
 
 fun image_binding(u32 binding) VkDescriptorSetLayoutBinding {
   ret VkDescriptorSetLayoutBinding{
-    binding = binding,
-    descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER,
+    binding         = binding,
+    descriptorType  = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER,
     descriptorCount = 1,
-    stageFlags = VK_SHADER_STAGE_FRAGMENT_BIT,
+    stageFlags      = VK_SHADER_STAGE_FRAGMENT_BIT,
   };
 }
 
@@ -55,23 +55,23 @@ pub fun taa_new(VkContext* c) Result<Taa*, str> {
     image_binding(3)
   ];
   VkDescriptorSetLayoutCreateInfo layout_info = VkDescriptorSetLayoutCreateInfo{
-    sType = VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO,
+    sType        = VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO,
     bindingCount = 4,
-    pBindings = &bindings[0],
+    pBindings    = &bindings[0],
   };
   if c.vk.CreateDescriptorSetLayout(c.device, &layout_info, nil, &t.set_layout) != 0 {
     t.free();
     ret .Err("could not create the anti-aliasing descriptor layout");
   }
   VkDescriptorPoolSize size = VkDescriptorPoolSize{
-    kind = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER,
+    kind            = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER,
     descriptorCount = (4 * FRAMES_IN_FLIGHT) as u32,
   };
   VkDescriptorPoolCreateInfo pool_info = VkDescriptorPoolCreateInfo{
-    sType = VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO,
-    maxSets = FRAMES_IN_FLIGHT as u32,
+    sType         = VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO,
+    maxSets       = FRAMES_IN_FLIGHT as u32,
     poolSizeCount = 1,
-    pPoolSizes = &size,
+    pPoolSizes    = &size,
   };
   if c.vk.CreateDescriptorPool(c.device, &pool_info, nil, &t.pool) != 0 {
     t.free();
@@ -80,10 +80,10 @@ pub fun taa_new(VkContext* c) Result<Taa*, str> {
   num i = 0;
   for i < FRAMES_IN_FLIGHT {
     VkDescriptorSetAllocateInfo alloc = VkDescriptorSetAllocateInfo{
-      sType = VK_STRUCTURE_TYPE_DESCRIPTOR_SET_ALLOCATE_INFO,
-      descriptorPool = t.pool,
+      sType              = VK_STRUCTURE_TYPE_DESCRIPTOR_SET_ALLOCATE_INFO,
+      descriptorPool     = t.pool,
       descriptorSetCount = 1,
-      pSetLayouts = &t.set_layout,
+      pSetLayouts        = &t.set_layout,
     };
     if c.vk.AllocateDescriptorSets(c.device, &alloc, &t.sets[i]) != 0 {
       t.free();
@@ -92,13 +92,13 @@ pub fun taa_new(VkContext* c) Result<Taa*, str> {
     i += 1;
   }
   VkSamplerCreateInfo sampler = VkSamplerCreateInfo{
-    sType = VK_STRUCTURE_TYPE_SAMPLER_CREATE_INFO,
-    magFilter = VK_FILTER_LINEAR,
-    minFilter = VK_FILTER_LINEAR,
-    mipmapMode = VK_SAMPLER_MIPMAP_MODE_NEAREST,
-    addressModeU = VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_EDGE,
-    addressModeV = VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_EDGE,
-    addressModeW = VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_EDGE,
+    sType         = VK_STRUCTURE_TYPE_SAMPLER_CREATE_INFO,
+    magFilter     = VK_FILTER_LINEAR,
+    minFilter     = VK_FILTER_LINEAR,
+    mipmapMode    = VK_SAMPLER_MIPMAP_MODE_NEAREST,
+    addressModeU  = VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_EDGE,
+    addressModeV  = VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_EDGE,
+    addressModeW  = VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_EDGE,
     maxAnisotropy = 1,
   };
   if c.vk.CreateSampler(c.device, &sampler, nil, &t.sampler) != 0 {
@@ -106,12 +106,12 @@ pub fun taa_new(VkContext* c) Result<Taa*, str> {
     ret .Err("could not create the anti-aliasing sampler");
   }
   PipelineDesc d = PipelineDesc{
-    vert = &POST_VERT_SPV[0],
-    vert_words = POST_VERT_SPV_WORDS,
-    frag = &TAA_FRAG_SPV[0],
-    frag_words = TAA_FRAG_SPV_WORDS,
-    push_size = sizeof(TaaPush) as u32,
-    set_layout = t.set_layout,
+    vert         = &POST_VERT_SPV[0],
+    vert_words   = POST_VERT_SPV_WORDS,
+    frag         = &TAA_FRAG_SPV[0],
+    frag_words   = TAA_FRAG_SPV_WORDS,
+    push_size    = sizeof(TaaPush) as u32,
+    set_layout   = t.set_layout,
     color_format = HDR_FORMAT,
   };
   let pipe = gpu_pipeline_build(c, &d);
@@ -132,72 +132,72 @@ impl Taa {
   // far, in clip space, the camera was nudged this frame, and `upscaled`
   // says the world was drawn smaller than the history it builds.
   pub record(
-    u64 current,
-    u64 depth,
-    u64 history,
-    u64 motion,
-    Mat4 reproject,
-    flag has_history,
+    u64     current,
+    u64     depth,
+    u64     history,
+    u64     motion,
+    Mat4    reproject,
+    flag    has_history,
     Vector2 jitter,
-    flag upscaled,
+    flag    upscaled,
     Vector2 planes
   ) {
     VkContext* c = self.ctx;
     u64 set = self.sets[c.slot()];
     VkDescriptorImageInfo[4] infos = [
       VkDescriptorImageInfo{
-        sampler = self.sampler,
-        imageView = current,
+        sampler     = self.sampler,
+        imageView   = current,
         imageLayout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL,
       },
       VkDescriptorImageInfo{
-        sampler = self.sampler,
-        imageView = depth,
+        sampler     = self.sampler,
+        imageView   = depth,
         imageLayout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL,
       },
       VkDescriptorImageInfo{
-        sampler = self.sampler,
-        imageView = history,
+        sampler     = self.sampler,
+        imageView   = history,
         imageLayout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL,
       },
       VkDescriptorImageInfo{
-        sampler = self.sampler,
-        imageView = motion,
+        sampler     = self.sampler,
+        imageView   = motion,
         imageLayout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL,
       }
     ];
     VkWriteDescriptorSet[4] writes = [
       VkWriteDescriptorSet{
-        sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET,
-        dstSet = set,
-        dstBinding = 0,
+        sType           = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET,
+        dstSet          = set,
+        dstBinding      = 0,
         descriptorCount = 1,
-        descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER,
-        pImageInfo = &infos[0],
+        descriptorType  = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER,
+        pImageInfo      = &infos[0],
       },
       VkWriteDescriptorSet{
-        sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET,
-        dstSet = set,
-        dstBinding = 1,
+        sType           = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET,
+        dstSet          = set,
+        dstBinding      = 1,
         descriptorCount = 1,
-        descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER,
-        pImageInfo = &infos[1],
+        descriptorType  = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER,
+        pImageInfo      = &infos[1],
       },
       VkWriteDescriptorSet{
-        sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET,
-        dstSet = set,
-        dstBinding = 2,
+        sType           = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET,
+        dstSet          = set,
+        dstBinding      = 2,
         descriptorCount = 1,
-        descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER,
-        pImageInfo = &infos[2],
+        descriptorType  = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER,
+        pImageInfo      = &infos[2],
       },
       VkWriteDescriptorSet{
-        sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET,
-        dstSet = set,
-        dstBinding = 3,
+        sType           = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET,
+        dstSet          = set,
+        dstBinding      = 3,
         descriptorCount = 1,
-        descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER,
-        pImageInfo = &infos[3],
+        descriptorType  = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER,
+        pImageInfo      = &infos[3],
       }
     ];
     c.vk.UpdateDescriptorSets(c.device, 4, &writes[0], 0, nil);

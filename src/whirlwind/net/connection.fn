@@ -57,41 +57,41 @@ use std.math;
 use std.crypto;
 
 // "WWN1": Whirlwind networking, first version.
-pub const num NET_PROTOCOL = 0x57574E31;
+pub const num NET_PROTOCOL    = 0x57574E31;
 // Seconds without a packet before a peer counts as gone.
-pub const f64 NET_TIMEOUT = 5;
+pub const f64 NET_TIMEOUT     = 5;
 // Seconds between packets on an otherwise quiet connection.
-const f64 KEEPALIVE_EVERY = 0.1;
+const f64     KEEPALIVE_EVERY = 0.1;
 // Seconds between a joining client's connect requests.
-const f64 CONNECT_EVERY = 0.1;
-const num HEADER_SIZE = 13;
+const f64     CONNECT_EVERY   = 0.1;
+const num     HEADER_SIZE     = 13;
 // What sealing adds to a packet: the counter its nonce comes from, then
 // the authentication tag.
-const num SEAL_OVERHEAD = 20;
+const num     SEAL_OVERHEAD   = 20;
 // The room a packet's own payload has, sealed.
-const num PACKET_ROOM = MAX_PACKET - SEAL_OVERHEAD;
+const num     PACKET_ROOM     = MAX_PACKET - SEAL_OVERHEAD;
 // Sent packets remembered to match acknowledgements against.
-const num SENT_WINDOW = 256;
+const num     SENT_WINDOW     = 256;
 // The channel `send` uses.
-pub const num CHANNEL_GAME = 0;
+pub const num CHANNEL_GAME    = 0;
 // The channel replication snapshots and their acknowledgements use.
 pub const num CHANNEL_REPLICATION = 255;
 // Reliable messages one side may have waiting before `send_reliable`
 // refuses more.
-const num MAX_OUTBOX = 1024;
+const num     MAX_OUTBOX      = 1024;
 // The biggest reliable message, sent in pieces of `PIECE` bytes.
-pub const num MAX_RELIABLE = 262144;
-const num PIECE = 1100;
+pub const num MAX_RELIABLE    = 262144;
+const num     PIECE           = 1100;
 // What each reliable piece starts with: the whole message, a part with
 // more to come, or the last part.
-const num PIECE_WHOLE = 0;
-const num PIECE_PART = 1;
-const num PIECE_LAST = 2;
+const num     PIECE_WHOLE     = 0;
+const num     PIECE_PART      = 1;
+const num     PIECE_LAST      = 2;
 // Reliable messages a packet carries at most.
-const num PER_PACKET = 16;
+const num     PER_PACKET      = 16;
 // How far ahead of the next expected reliable message one may arrive and
 // be kept until its turn.
-const num IN_WINDOW = 256;
+const num     IN_WINDOW       = 256;
 
 enum PacketKind {
   Connect,
@@ -105,13 +105,13 @@ enum PacketKind {
 
 fun kind_byte(PacketKind k) num {
   fit k {
-    .Connect -> { ret 0; }
-    .Accept -> { ret 1; }
-    .Deny -> { ret 2; }
-    .Data -> { ret 3; }
-    .Keepalive -> { ret 4; }
+    .Connect    -> { ret 0; }
+    .Accept     -> { ret 1; }
+    .Deny       -> { ret 2; }
+    .Data       -> { ret 3; }
+    .Keepalive  -> { ret 4; }
     .Disconnect -> { ret 5; }
-    .Reliable -> { ret 6; }
+    .Reliable   -> { ret 6; }
   }
 }
 
@@ -128,15 +128,15 @@ pub enum NetEventKind {
 pub compound NetEvent {
   NetEventKind kind;
   // Which client, on the server; always 0 on a client.
-  num peer;
+  num          peer;
   // A message's bytes, owned by the event.
-  u8* data;
-  num len;
+  u8*          data;
+  num          len;
   // Sent with `send_reliable`.
-  flag reliable;
+  flag         reliable;
   // The channel an unreliable message came on; `CHANNEL_GAME` for
   // reliable ones.
-  num channel;
+  num          channel;
 }
 
 // Frees the messages `events` hold and empties it for the next frame.
@@ -172,14 +172,14 @@ compound Incoming {
 // ones each recent packet carried, and those that arrived ahead of their
 // turn.
 compound Reliable {
-  Vec<Outgoing> outbox;
-  num next_out;
-  num[SENT_WINDOW] carried_count;
+  Vec<Outgoing>                outbox;
+  num                          next_out;
+  num[SENT_WINDOW]             carried_count;
   num[SENT_WINDOW* PER_PACKET] carried;
-  num next_in;
-  Vec<Incoming> inbox;
+  num                          next_in;
+  Vec<Incoming>                inbox;
   // The parts of a message arriving in pieces, so far.
-  Vec<u8> partial;
+  Vec<u8>                      partial;
 }
 
 fun reliable_new() Reliable* {
@@ -222,10 +222,10 @@ fun reliable_free(Reliable* r) {
 // packets sealed.
 compound Secure {
   X25519Key mine;
-  flag on;
-  AeadKey send;
-  AeadKey recv;
-  num sealed;
+  flag      on;
+  AeadKey   send;
+  AeadKey   recv;
+  num       sealed;
 }
 
 // A fresh key pair for a link, not yet sealing.
@@ -259,11 +259,11 @@ fun direction_key(u8* shared, str label) Result<AeadKey, Error> {
 // server and as its public value on the client. False when the keys
 // couldn't be made.
 fun secure_start(
-  Secure* s,
-  u8* theirs,
-  flag client,
+  Secure*    s,
+  u8*        theirs,
+  flag       client,
   X25519Key* identity_pair,
-  u8* identity_public
+  u8*        identity_public
 ) flag {
   u8[32] ephemeral;
   u8[32] lasting;
@@ -338,9 +338,9 @@ impl NetTraffic {
   pub plus(NetTraffic other) NetTraffic {
     ret NetTraffic{
       packets_out = self.packets_out + other.packets_out,
-      packets_in = self.packets_in + other.packets_in,
-      bytes_out = self.bytes_out + other.bytes_out,
-      bytes_in = self.bytes_in + other.bytes_in
+      packets_in  = self.packets_in + other.packets_in,
+      bytes_out   = self.bytes_out + other.bytes_out,
+      bytes_in    = self.bytes_in + other.bytes_in
     };
   }
 }
@@ -352,51 +352,51 @@ pub fun net_traffic_none() NetTraffic {
 
 // One side of a link to a peer.
 pub compound Link {
-  NetAddr addr;
-  flag up;
-  f64 last_heard;
-  f64 last_sent;
-  num next_seq;
+  NetAddr           addr;
+  flag              up;
+  f64               last_heard;
+  f64               last_sent;
+  num               next_seq;
   // The newest sequence heard from the peer, and which of the 32 before
   // it were heard too.
-  num remote_seq;
-  num remote_bits;
-  flag heard_any;
+  num               remote_seq;
+  num               remote_bits;
+  flag              heard_any;
   // When each recent packet was sent, by sequence modulo the window, and
   // whether the peer has acknowledged it.
-  f64[SENT_WINDOW] sent_at;
-  num[SENT_WINDOW] sent_seq;
+  f64[SENT_WINDOW]  sent_at;
+  num[SENT_WINDOW]  sent_seq;
   flag[SENT_WINDOW] acked;
   // Round trip, smoothed, in seconds.
-  f64 rtt;
+  f64               rtt;
   // Packets the peer acknowledged, of those sent.
-  num delivered;
-  num sent;
+  num               delivered;
+  num               sent;
   // Everything sent and heard so far, in packets and bytes, as the
   // network carried them.
-  num packets_out;
-  num packets_in;
-  num bytes_out;
-  num bytes_in;
+  num               packets_out;
+  num               packets_in;
+  num               bytes_out;
+  num               bytes_in;
   // Reliable messages, once the link is up; nil before.
-  Reliable* rel;
+  Reliable*         rel;
   // Keys, once the handshake has given them; nil before.
-  Secure* sec;
+  Secure*           sec;
   // Flow control: whether the link is congested, since when conditions
   // were last bad or it last changed, and how long good conditions must
   // last before it eases off again.
-  flag congested;
-  f64 flow_since;
-  f64 recover_after;
+  flag              congested;
+  f64               flow_since;
+  f64               recover_after;
 }
 
 // Conditions that make a link congested.
-const f64 CONGESTED_RTT = 0.25;
+const f64 CONGESTED_RTT  = 0.25;
 const f64 CONGESTED_LOSS = 0.1;
 // Seconds of good conditions before a congested link eases off, at first
 // and at most; it doubles each time the link relapses soon after.
-const f64 RECOVER_FIRST = 2;
-const f64 RECOVER_MOST = 30;
+const f64 RECOVER_FIRST  = 2;
+const f64 RECOVER_MOST   = 30;
 
 fun link_new(NetAddr addr, f64 now) Link {
   Link l;
@@ -572,12 +572,12 @@ impl Link {
       free(data);
       events.push(
         NetEvent{
-          kind = .Message,
-          peer = peer,
-          data = whole,
-          len = n,
+          kind     = .Message,
+          peer     = peer,
+          data     = whole,
+          len      = n,
           reliable = true,
-          channel = CHANNEL_GAME
+          channel  = CHANNEL_GAME
         }
       );
       ret;
@@ -597,12 +597,12 @@ impl Link {
     self.rel.partial.clear();
     events.push(
       NetEvent{
-        kind = .Message,
-        peer = peer,
-        data = joined,
-        len = total,
+        kind     = .Message,
+        peer     = peer,
+        data     = joined,
+        len      = total,
         reliable = true,
-        channel = CHANNEL_GAME
+        channel  = CHANNEL_GAME
       }
     );
   }
@@ -758,9 +758,9 @@ impl Link {
   pub traffic() NetTraffic {
     ret NetTraffic{
       packets_out = self.packets_out,
-      packets_in = self.packets_in,
-      bytes_out = self.bytes_out,
-      bytes_in = self.bytes_in
+      packets_in  = self.packets_in,
+      bytes_out   = self.bytes_out,
+      bytes_in    = self.bytes_in
     };
   }
 
@@ -902,28 +902,28 @@ fun push_message(Vec<NetEvent>* events, num peer, ByteReader* r) {
   _ = r.get_bytes(copy as raw*, n);
   events.push(
     NetEvent{
-      kind = .Message,
-      peer = peer,
-      data = copy,
-      len = n,
+      kind     = .Message,
+      peer     = peer,
+      data     = copy,
+      len      = n,
       reliable = false,
-      channel = channel
+      channel  = channel
     }
   );
 }
 
 // A server: listens on a port and keeps a link to each client.
 pub compound NetServer {
-  NetTransport transport;
+  NetTransport   transport;
   // One per slot; a slot whose link isn't up is free.
-  Vec<Link> clients;
-  num max_clients;
-  ByteWriter out;
+  Vec<Link>      clients;
+  num            max_clients;
+  ByteWriter     out;
   u8[MAX_PACKET] buf;
   // A received packet's payload, opened.
   u8[MAX_PACKET] plain;
   // Its lasting identity, which clients may know ahead.
-  X25519Key identity;
+  X25519Key      identity;
 }
 
 // Opens a server for up to `max_clients` on `port` (0 picks a free one)
@@ -934,11 +934,11 @@ pub fun net_server_open(NetServer* out, num port, num max_clients) str {
 
 // `net_server_open` over a network as bad as `conditions`, for tests.
 pub fun net_server_open_with(
-  NetServer* out,
-  num port,
-  num max_clients,
+  NetServer*    out,
+  num           port,
+  num           max_clients,
   NetConditions conditions,
-  num seed
+  num           seed
 ) str {
   str why = net_open_with(&out.transport, port, conditions, seed);
   if len(why) > 0 {
@@ -1175,23 +1175,23 @@ impl NetServer {
 
 // A client: joins one server.
 pub compound NetClient {
-  NetTransport transport;
-  Link server;
+  NetTransport   transport;
+  Link           server;
   // Asked to connect and not yet answered.
-  flag joining;
-  f64 joining_since;
+  flag           joining;
+  f64            joining_since;
   // The slot the server gave this client.
-  num slot;
-  ByteWriter out;
+  num            slot;
+  ByteWriter     out;
   u8[MAX_PACKET] buf;
   // A received packet's payload, opened.
   u8[MAX_PACKET] plain;
   // The server's identity: pinned ahead when `pinned`, otherwise as the
   // server gave it.
-  u8[32] server_identity;
-  flag pinned;
+  u8[32]         server_identity;
+  flag           pinned;
   // Keys made from the server's accept, awaiting its first sealed packet.
-  flag accepted;
+  flag           accepted;
 }
 
 // Opens a client in `out` and starts joining the server at `server`. Why
@@ -1210,11 +1210,11 @@ pub fun net_client_open_pinned(NetClient* out, NetAddr server, u8* identity) str
 // `net_client_open_pinned` over a network as bad as `conditions`, for
 // tests.
 pub fun net_client_open_pinned_with(
-  NetClient* out,
-  NetAddr server,
-  u8* identity,
+  NetClient*    out,
+  NetAddr       server,
+  u8*           identity,
   NetConditions conditions,
-  num seed
+  num           seed
 ) str {
   str why = net_client_open_with(out, server, conditions, seed);
   if len(why) == 0 {
@@ -1226,10 +1226,10 @@ pub fun net_client_open_pinned_with(
 
 // `net_client_open` over a network as bad as `conditions`, for tests.
 pub fun net_client_open_with(
-  NetClient* out,
-  NetAddr server,
+  NetClient*    out,
+  NetAddr       server,
   NetConditions conditions,
-  num seed
+  num           seed
 ) str {
   str why = net_open_with(&out.transport, 0, conditions, seed);
   if len(why) > 0 {
@@ -1430,11 +1430,11 @@ impl NetClient {
 // Updates `server` and every one of `clients` until `done` says so or
 // `seconds` pass, for tests.
 fun pump(
-  NetServer* server,
-  NetClient* clients,
-  num count,
+  NetServer*     server,
+  NetClient*     clients,
+  num            count,
   Vec<NetEvent>* events,
-  f64 seconds
+  f64            seconds
 ) {
   f64 until = monotonic_seconds() + seconds;
   for monotonic_seconds() < until {

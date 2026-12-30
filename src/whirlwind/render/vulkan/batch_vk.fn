@@ -26,10 +26,10 @@ const num MAX_TEXTURES = 1024;
 
 // A texture uploaded to the GPU, and the descriptor set that samples it.
 pub compound VkTexture {
-  u64 image;
-  u64 memory;
-  u64 view;
-  u64 set;
+  u64  image;
+  u64  memory;
+  u64  view;
+  u64  set;
   // False for an image someone else owns, lent to the batch to sample.
   flag owned;
 }
@@ -37,73 +37,73 @@ pub compound VkTexture {
 // One queued step of the frame's drawing: a new projection, or `quads`
 // quads from `first` on with `texture`.
 pub compound QuadOp {
-  flag projection;
+  flag    projection;
   f32[16] matrix;
-  u32 texture;
-  num first;
-  num quads;
+  u32     texture;
+  num     first;
+  num     quads;
 }
 
 pub compound VkQuads {
-  VkContext* ctx;
-  GpuPipeline pipe;
-  u64 set_layout;
-  u64 pool;
-  u64 sampler;
-  GpuBuffer indices;
-  GpuBuffer[2] frames;
+  VkContext*     ctx;
+  GpuPipeline    pipe;
+  u64            set_layout;
+  u64            pool;
+  u64            sampler;
+  GpuBuffer      indices;
+  GpuBuffer[2]   frames;
   // Quads already in this frame's vertex buffer.
-  num used;
+  num            used;
   // Quads the last frame had to drop for want of room.
-  num dropped;
+  num            dropped;
   // False while there is no frame to draw into, as while minimized.
-  flag live;
-  u32 bound;
-  Vec<QuadOp> ops;
+  flag           live;
+  u32            bound;
+  Vec<QuadOp>    ops;
   // Slot `i` holds texture id `i + 1`; a freed slot has an image of 0.
   Vec<VkTexture> textures;
-  GpuTexture white;
-  GpuTexture font;
+  GpuTexture     white;
+  GpuTexture     font;
 }
 
 fun descriptors(VkContext* c, VkQuads* q) flag {
   VkDescriptorSetLayoutBinding binding = VkDescriptorSetLayoutBinding{
-    binding = 0,
-    descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER,
+    binding         = 0,
+    descriptorType  = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER,
     descriptorCount = 1,
-    stageFlags = VK_SHADER_STAGE_FRAGMENT_BIT,
+    stageFlags      = VK_SHADER_STAGE_FRAGMENT_BIT,
   };
   VkDescriptorSetLayoutCreateInfo layout_info = VkDescriptorSetLayoutCreateInfo{
-    sType = VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO,
+    sType        = VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO,
     bindingCount = 1,
-    pBindings = &binding,
+    pBindings    = &binding,
   };
   if c.vk.CreateDescriptorSetLayout(c.device, &layout_info, nil, &q.set_layout) != 0 {
     ret false;
   }
   VkDescriptorPoolSize size = VkDescriptorPoolSize{
-    kind = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER,
+    kind            = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER,
     descriptorCount = MAX_TEXTURES as u32,
   };
   VkDescriptorPoolCreateInfo pool_info = VkDescriptorPoolCreateInfo{
-    sType = VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO,
-    flags = VK_DESCRIPTOR_POOL_CREATE_FREE_DESCRIPTOR_SET_BIT,
-    maxSets = MAX_TEXTURES as u32,
+    sType         = VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO,
+    flags         = VK_DESCRIPTOR_POOL_CREATE_FREE_DESCRIPTOR_SET_BIT,
+    maxSets       = MAX_TEXTURES as u32,
     poolSizeCount = 1,
-    pPoolSizes = &size,
+    pPoolSizes    = &size,
   };
   if c.vk.CreateDescriptorPool(c.device, &pool_info, nil, &q.pool) != 0 {
     ret false;
   }
   // Nearest filtering keeps pixel art sharp, as the OpenGL side does.
   VkSamplerCreateInfo sampler_info = VkSamplerCreateInfo{
-    sType = VK_STRUCTURE_TYPE_SAMPLER_CREATE_INFO,
-    magFilter = VK_FILTER_NEAREST,
-    minFilter = VK_FILTER_NEAREST,
-    mipmapMode = VK_SAMPLER_MIPMAP_MODE_NEAREST,
-    addressModeU = VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_EDGE,
-    addressModeV = VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_EDGE,
-    addressModeW = VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_EDGE,
+    sType         = VK_STRUCTURE_TYPE_SAMPLER_CREATE_INFO,
+    magFilter     = VK_FILTER_NEAREST,
+    minFilter     = VK_FILTER_NEAREST,
+    mipmapMode    = VK_SAMPLER_MIPMAP_MODE_NEAREST,
+    addressModeU  = VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_EDGE,
+    addressModeV  = VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_EDGE,
+    addressModeW  = VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_EDGE,
     maxAnisotropy = 1,
   };
   ret c.vk.CreateSampler(c.device, &sampler_info, nil, &q.sampler) == 0;
@@ -180,10 +180,10 @@ impl VkQuads {
     }
     GpuImage g = made.unwrap();
     VkTexture t = VkTexture{
-      image = g.image,
+      image  = g.image,
       memory = g.memory,
-      view = g.view,
-      owned = true
+      view   = g.view,
+      owned  = true
     };
     ret self.add(t, width, height);
   }
@@ -193,27 +193,27 @@ impl VkQuads {
     VkContext* c = self.ctx;
     GpuTexture none = GpuTexture{id = 0, width = width, height = height};
     VkDescriptorSetAllocateInfo set_info = VkDescriptorSetAllocateInfo{
-      sType = VK_STRUCTURE_TYPE_DESCRIPTOR_SET_ALLOCATE_INFO,
-      descriptorPool = self.pool,
+      sType              = VK_STRUCTURE_TYPE_DESCRIPTOR_SET_ALLOCATE_INFO,
+      descriptorPool     = self.pool,
       descriptorSetCount = 1,
-      pSetLayouts = &self.set_layout,
+      pSetLayouts        = &self.set_layout,
     };
     if c.vk.AllocateDescriptorSets(c.device, &set_info, &t.set) != 0 {
       self.destroy(&t);
       ret none;
     }
     VkDescriptorImageInfo image_info = VkDescriptorImageInfo{
-      sampler = self.sampler,
-      imageView = t.view,
+      sampler     = self.sampler,
+      imageView   = t.view,
       imageLayout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL,
     };
     VkWriteDescriptorSet write = VkWriteDescriptorSet{
-      sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET,
-      dstSet = t.set,
-      dstBinding = 0,
+      sType           = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET,
+      dstSet          = t.set,
+      dstBinding      = 0,
       descriptorCount = 1,
-      descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER,
-      pImageInfo = &image_info,
+      descriptorType  = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER,
+      pImageInfo      = &image_info,
     };
     c.vk.UpdateDescriptorSets(c.device, 1, &write, 0, nil);
     // Reuses a freed slot before growing the table.

@@ -26,38 +26,38 @@ compound PyramidPush {
 }
 
 pub compound DepthPyramid {
-  VkContext* ctx;
-  GpuImage image;
+  VkContext*  ctx;
+  GpuImage    image;
   // A view of each level alone, for writing it and reading it to make
   // the next.
-  u64[16] level_views;
-  u64 sampler;
+  u64[16]     level_views;
+  u64         sampler;
   // Building: a set per frame slot and level, holding what the level is
   // made from and the level itself.
-  u64 build_layout;
-  u64 build_pool;
-  u64[32] build_sets;
+  u64         build_layout;
+  u64         build_pool;
+  u64[32]     build_sets;
   GpuPipeline build_pipe;
   // Making the first level from the depth image and a visibility buffer
   // together, once `use_visibility` has set it up.
   GpuPipeline vis_pipe;
   // Reading: a set per frame slot with the whole pyramid, for tests.
-  u64 read_layout;
-  u64[2] read_sets;
+  u64         read_layout;
+  u64[2]      read_sets;
   // What each slot's sets were last written for, so they're rewritten
   // only when the depth image or the pyramid is remade, and only while
   // that slot's frame is being recorded, when nothing uses them.
-  u64[2] slot_depth;
-  u64[2] slot_image;
-  u64[2] slot_read_image;
+  u64[2]      slot_depth;
+  u64[2]      slot_image;
+  u64[2]      slot_read_image;
 }
 
 fun one_binding(u32 binding, u32 kind) VkDescriptorSetLayoutBinding {
   ret VkDescriptorSetLayoutBinding{
-    binding = binding,
-    descriptorType = kind,
+    binding         = binding,
+    descriptorType  = kind,
     descriptorCount = 1,
-    stageFlags = VK_SHADER_STAGE_COMPUTE_BIT,
+    stageFlags      = VK_SHADER_STAGE_COMPUTE_BIT,
   };
 }
 
@@ -67,9 +67,9 @@ fun pyramid_descriptors(VkContext* c, DepthPyramid* p) flag {
     one_binding(1, VK_DESCRIPTOR_TYPE_STORAGE_IMAGE)
   ];
   VkDescriptorSetLayoutCreateInfo build_info = VkDescriptorSetLayoutCreateInfo{
-    sType = VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO,
+    sType        = VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO,
     bindingCount = 2,
-    pBindings = &build[0],
+    pBindings    = &build[0],
   };
   if c.vk.CreateDescriptorSetLayout(c.device, &build_info, nil, &p.build_layout) != 0 {
     ret false;
@@ -77,9 +77,9 @@ fun pyramid_descriptors(VkContext* c, DepthPyramid* p) flag {
   VkDescriptorSetLayoutBinding read = one_binding(0, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER);
   read.stageFlags = VK_SHADER_STAGE_COMPUTE_BIT;
   VkDescriptorSetLayoutCreateInfo read_info = VkDescriptorSetLayoutCreateInfo{
-    sType = VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO,
+    sType        = VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO,
     bindingCount = 1,
-    pBindings = &read,
+    pBindings    = &read,
   };
   if c.vk.CreateDescriptorSetLayout(c.device, &read_info, nil, &p.read_layout) != 0 {
     ret false;
@@ -87,19 +87,19 @@ fun pyramid_descriptors(VkContext* c, DepthPyramid* p) flag {
   num build_sets = FRAMES_IN_FLIGHT * PYRAMID_MAX_LEVELS;
   VkDescriptorPoolSize[2] sizes = [
     VkDescriptorPoolSize{
-      kind = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER,
+      kind            = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER,
       descriptorCount = (build_sets + FRAMES_IN_FLIGHT) as u32,
     },
     VkDescriptorPoolSize{
-      kind = VK_DESCRIPTOR_TYPE_STORAGE_IMAGE,
+      kind            = VK_DESCRIPTOR_TYPE_STORAGE_IMAGE,
       descriptorCount = build_sets as u32,
     }
   ];
   VkDescriptorPoolCreateInfo pool_info = VkDescriptorPoolCreateInfo{
-    sType = VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO,
-    maxSets = (build_sets + FRAMES_IN_FLIGHT) as u32,
+    sType         = VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO,
+    maxSets       = (build_sets + FRAMES_IN_FLIGHT) as u32,
     poolSizeCount = 2,
-    pPoolSizes = &sizes[0],
+    pPoolSizes    = &sizes[0],
   };
   if c.vk.CreateDescriptorPool(c.device, &pool_info, nil, &p.build_pool) != 0 {
     ret false;
@@ -107,10 +107,10 @@ fun pyramid_descriptors(VkContext* c, DepthPyramid* p) flag {
   num i = 0;
   for i < build_sets {
     VkDescriptorSetAllocateInfo alloc = VkDescriptorSetAllocateInfo{
-      sType = VK_STRUCTURE_TYPE_DESCRIPTOR_SET_ALLOCATE_INFO,
-      descriptorPool = p.build_pool,
+      sType              = VK_STRUCTURE_TYPE_DESCRIPTOR_SET_ALLOCATE_INFO,
+      descriptorPool     = p.build_pool,
       descriptorSetCount = 1,
-      pSetLayouts = &p.build_layout,
+      pSetLayouts        = &p.build_layout,
     };
     if c.vk.AllocateDescriptorSets(c.device, &alloc, &p.build_sets[i]) != 0 {
       ret false;
@@ -120,10 +120,10 @@ fun pyramid_descriptors(VkContext* c, DepthPyramid* p) flag {
   i = 0;
   for i < FRAMES_IN_FLIGHT {
     VkDescriptorSetAllocateInfo alloc = VkDescriptorSetAllocateInfo{
-      sType = VK_STRUCTURE_TYPE_DESCRIPTOR_SET_ALLOCATE_INFO,
-      descriptorPool = p.build_pool,
+      sType              = VK_STRUCTURE_TYPE_DESCRIPTOR_SET_ALLOCATE_INFO,
+      descriptorPool     = p.build_pool,
       descriptorSetCount = 1,
-      pSetLayouts = &p.read_layout,
+      pSetLayouts        = &p.read_layout,
     };
     if c.vk.AllocateDescriptorSets(c.device, &alloc, &p.read_sets[i]) != 0 {
       ret false;
@@ -142,15 +142,15 @@ pub fun depth_pyramid_new(VkContext* c) Result<DepthPyramid*, str> {
   // Texels as they are, never blended: a blend of depths is no depth
   // anything is at.
   VkSamplerCreateInfo sampler = VkSamplerCreateInfo{
-    sType = VK_STRUCTURE_TYPE_SAMPLER_CREATE_INFO,
-    magFilter = VK_FILTER_NEAREST,
-    minFilter = VK_FILTER_NEAREST,
-    mipmapMode = VK_SAMPLER_MIPMAP_MODE_NEAREST,
-    addressModeU = VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_EDGE,
-    addressModeV = VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_EDGE,
-    addressModeW = VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_EDGE,
+    sType         = VK_STRUCTURE_TYPE_SAMPLER_CREATE_INFO,
+    magFilter     = VK_FILTER_NEAREST,
+    minFilter     = VK_FILTER_NEAREST,
+    mipmapMode    = VK_SAMPLER_MIPMAP_MODE_NEAREST,
+    addressModeU  = VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_EDGE,
+    addressModeV  = VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_EDGE,
+    addressModeW  = VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_EDGE,
     maxAnisotropy = 1,
-    maxLod = PYRAMID_MAX_LEVELS as f32,
+    maxLod        = PYRAMID_MAX_LEVELS as f32,
   };
   if c.vk.CreateSampler(c.device, &sampler, nil, &p.sampler) != 0 {
     p.free();
@@ -274,10 +274,10 @@ impl DepthPyramid {
       VkImageSubresourceRange one = color_range();
       one.baseMipLevel = level;
       VkImageViewCreateInfo view = VkImageViewCreateInfo{
-        sType = VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO,
-        image = self.image.image,
-        viewType = VK_IMAGE_VIEW_TYPE_2D,
-        format = VK_FORMAT_R32_SFLOAT,
+        sType            = VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO,
+        image            = self.image.image,
+        viewType         = VK_IMAGE_VIEW_TYPE_2D,
+        format           = VK_FORMAT_R32_SFLOAT,
         subresourceRange = one,
       };
       if c.vk.CreateImageView(c.device, &view, nil, &self.level_views[level]) != 0 {
@@ -308,17 +308,17 @@ impl DepthPyramid {
 
   write_read_set(num slot) {
     VkDescriptorImageInfo info = VkDescriptorImageInfo{
-      sampler = self.sampler,
-      imageView = self.image.view,
+      sampler     = self.sampler,
+      imageView   = self.image.view,
       imageLayout = VK_IMAGE_LAYOUT_GENERAL,
     };
     VkWriteDescriptorSet write = VkWriteDescriptorSet{
-      sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET,
-      dstSet = self.read_sets[slot],
-      dstBinding = 0,
+      sType           = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET,
+      dstSet          = self.read_sets[slot],
+      dstBinding      = 0,
       descriptorCount = 1,
-      descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER,
-      pImageInfo = &info,
+      descriptorType  = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER,
+      pImageInfo      = &info,
     };
     self.ctx.vk.UpdateDescriptorSets(self.ctx.device, 1, &write, 0, nil);
   }
@@ -330,32 +330,32 @@ impl DepthPyramid {
     num level = 0;
     for level < self.image.levels as num {
       VkDescriptorImageInfo src = VkDescriptorImageInfo{
-        sampler = self.sampler,
-        imageView = level == 0 ? depth_view : self.level_views[level - 1],
+        sampler     = self.sampler,
+        imageView   = level == 0 ? depth_view : self.level_views[level - 1],
         imageLayout = level == 0 ? VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL : VK_IMAGE_LAYOUT_GENERAL,
       };
       VkDescriptorImageInfo dst = VkDescriptorImageInfo{
-        sampler = 0,
-        imageView = self.level_views[level],
+        sampler     = 0,
+        imageView   = self.level_views[level],
         imageLayout = VK_IMAGE_LAYOUT_GENERAL,
       };
       u64 set = self.build_sets[slot * PYRAMID_MAX_LEVELS + level];
       VkWriteDescriptorSet[2] writes = [
         VkWriteDescriptorSet{
-          sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET,
-          dstSet = set,
-          dstBinding = 0,
+          sType           = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET,
+          dstSet          = set,
+          dstBinding      = 0,
           descriptorCount = 1,
-          descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER,
-          pImageInfo = &src,
+          descriptorType  = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER,
+          pImageInfo      = &src,
         },
         VkWriteDescriptorSet{
-          sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET,
-          dstSet = set,
-          dstBinding = 1,
+          sType           = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET,
+          dstSet          = set,
+          dstBinding      = 1,
           descriptorCount = 1,
-          descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_IMAGE,
-          pImageInfo = &dst,
+          descriptorType  = VK_DESCRIPTOR_TYPE_STORAGE_IMAGE,
+          pImageInfo      = &dst,
         }
       ];
       c.vk.UpdateDescriptorSets(c.device, 2, &writes[0], 0, nil);

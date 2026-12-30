@@ -23,7 +23,7 @@ use std.string;
 pub const num FRAMES_IN_FLIGHT = 2;
 // What the 3D world is drawn into: linear light, brighter than white
 // allowed, tone mapped for the window once the frame is whole.
-pub const u32 HDR_FORMAT = VK_FORMAT_R16G16B16A16_SFLOAT;
+pub const u32 HDR_FORMAT       = VK_FORMAT_R16G16B16A16_SFLOAT;
 
 // The most swapchain images Whirlwind asks for or keeps track of.
 const num MAX_IMAGES = 8;
@@ -32,8 +32,8 @@ const num MAX_IMAGES = 8;
 pub enum HeldKind {
   Images = 0,
   Meshes = 1,
-  Rays = 2,
-  Data = 3,
+  Rays   = 2,
+  Data   = 3,
   Shared = 4,
 }
 
@@ -41,76 +41,76 @@ const num HELD_KINDS = 5;
 
 pub compound GpuHeld {
   num[5] bytes;
-  num all;
+  num    all;
 }
 
 pub compound VkContext {
-  Vk vk;
+  Vk                            vk;
   // Pipelines built before, kept from run to run in `PIPELINE_CACHE`
   // beside the executable, so a run builds them without compiling their
   // shaders again; 0 without one.
-  u64 pipeline_cache;
-  raw* instance;
-  u64 surface;
-  raw* physical;
-  raw* device;
-  raw* queue;
-  u32 queue_family;
+  u64                           pipeline_cache;
+  raw*                          instance;
+  u64                           surface;
+  raw*                          physical;
+  raw*                          device;
+  raw*                          queue;
+  u32                           queue_family;
   // The GPU's name and the Vulkan version its driver offers, and the
   // nanoseconds one count of its timestamps is.
-  str device_name;
-  u32 api_version;
-  f32 timestamp_ns;
+  str                           device_name;
+  u32                           api_version;
+  f32                           timestamp_ns;
   // The most bytes one storage buffer binding may span.
-  num storage_range;
+  num                           storage_range;
   // What the GPU offers beyond the baseline, and so which paths it takes.
-  GpuCaps caps;
+  GpuCaps                       caps;
   // How many invocations the GPU prefers a mesh shader's workgroup to
   // have, 0 when it doesn't say.
-  u32 mesh_preferred_threads;
+  u32                           mesh_preferred_threads;
   VkPhysicalDeviceMemoryProperties memory;
-  raw* window;
-  flag vsync;
-  u64 swapchain;
-  u32 format;
-  VkExtent2D extent;
-  u32 image_count;
-  u64[8] images;
-  u64[8] views;
+  raw*                          window;
+  flag                          vsync;
+  u64                           swapchain;
+  u32                           format;
+  VkExtent2D                    extent;
+  u32                           image_count;
+  u64[8]                        images;
+  u64[8]                        views;
   // Signaled when an image's rendering is done; one per image, since an
   // image can't be presented twice before it comes back.
-  u64[8] render_done;
+  u64[8]                        render_done;
   // Given each frame's pixels as it's finished, while set: four bytes
   // each, `width` by `height`, blue first when `bgra`, top row first.
   fun(u8*, num, num, flag) void taker;
   // Where they are copied back to, kept from frame to frame.
-  GpuBuffer taken;
+  GpuBuffer                     taken;
   // What it holds now and the most it has held, kind by kind, in bytes.
-  GpuHeld held;
-  GpuHeld most;
+  GpuHeld                       held;
+  GpuHeld                       most;
   // Whether frames can be copied back for screenshots.
-  flag readable;
-  u64 pool;
-  raw * [2] cmds;
-  u64[2] image_ready;
+  flag                          readable;
+  u64                           pool;
+  raw*[2]                       cmds;
+  u64[2]                        image_ready;
   // Counts the GPU's finished submits: every submit signals the next
   // value, so a value reached means everything up to that submit is done.
-  u64 timeline;
-  u64 submitted;
+  u64                           timeline;
+  u64                           submitted;
   // The value each frame slot's last submit signals.
-  u64[2] slot_done;
+  u64[2]                        slot_done;
   // Frees waiting for the GPU to finish the work that used them.
-  Vec<Retired> retired;
-  num frame;
-  u32 image_index;
-  flag frame_open;
+  Vec<Retired>                  retired;
+  num                           frame;
+  u32                           image_index;
+  flag                          frame_open;
 }
 
 // A free to run once the timeline reaches `after`.
 pub compound Retired {
   // The timeline value after which it runs; 0 while that is the frame
   // being recorded, not yet submitted.
-  u64 after;
+  u64            after;
   closure() void run;
 }
 
@@ -163,16 +163,16 @@ fun create_instance(VkContext* c) Result<flag, str> {
     flags = VK_INSTANCE_CREATE_ENUMERATE_PORTABILITY_BIT_KHR;
   }
   VkApplicationInfo app = VkApplicationInfo{
-    sType = VK_STRUCTURE_TYPE_APPLICATION_INFO,
+    sType            = VK_STRUCTURE_TYPE_APPLICATION_INFO,
     pApplicationName = "Whirlwind",
-    pEngineName = "Whirlwind",
-    apiVersion = vk_version(1, 3, 0),
+    pEngineName      = "Whirlwind",
+    apiVersion       = vk_version(1, 3, 0),
   };
   VkInstanceCreateInfo info = VkInstanceCreateInfo{
-    sType = VK_STRUCTURE_TYPE_INSTANCE_CREATE_INFO,
-    flags = flags,
-    pApplicationInfo = &app,
-    enabledExtensionCount = n,
+    sType                   = VK_STRUCTURE_TYPE_INSTANCE_CREATE_INFO,
+    flags                   = flags,
+    pApplicationInfo        = &app,
+    enabledExtensionCount   = n,
     ppEnabledExtensionNames = &exts[0],
   };
   if c.vk.CreateInstance(&info, nil, &c.instance) != 0 {
@@ -361,9 +361,9 @@ fun open_pipeline_cache(VkContext* c) {
   }
   defer kept.free();
   VkPipelineCacheCreateInfo info = VkPipelineCacheCreateInfo{
-    sType = VK_STRUCTURE_TYPE_PIPELINE_CACHE_CREATE_INFO,
+    sType           = VK_STRUCTURE_TYPE_PIPELINE_CACHE_CREATE_INFO,
     initialDataSize = kept.len() as u64,
-    pInitialData = kept.len() > 0 ? kept.data as raw * : nil,
+    pInitialData    = kept.len() > 0 ? kept.data as raw * : nil,
   };
   if c.vk.CreatePipelineCache(c.device, &info, nil, &c.pipeline_cache) != 0 {
     c.pipeline_cache = 0;
@@ -398,9 +398,9 @@ fun create_device(VkContext* c) Result<flag, str> {
   }
   f32 priority = 1;
   VkDeviceQueueCreateInfo queue = VkDeviceQueueCreateInfo{
-    sType = VK_STRUCTURE_TYPE_DEVICE_QUEUE_CREATE_INFO,
+    sType            = VK_STRUCTURE_TYPE_DEVICE_QUEUE_CREATE_INFO,
     queueFamilyIndex = c.queue_family,
-    queueCount = 1,
+    queueCount       = 1,
     pQueuePriorities = &priority,
   };
   // Every machine's features, then those of the fast paths taken here.
@@ -409,8 +409,8 @@ fun create_device(VkContext* c) Result<flag, str> {
   };
   v12.features[VK12_FEATURE_TIMELINE_SEMAPHORE] = VK_TRUE;
   VkPhysicalDeviceDynamicRenderingFeatures dynamic = VkPhysicalDeviceDynamicRenderingFeatures{
-    sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_DYNAMIC_RENDERING_FEATURES,
-    pNext = &v12,
+    sType            = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_DYNAMIC_RENDERING_FEATURES,
+    pNext            = &v12,
     dynamicRendering = VK_TRUE,
   };
   VkPhysicalDeviceFeatures2 features = VkPhysicalDeviceFeatures2{
@@ -423,15 +423,15 @@ fun create_device(VkContext* c) Result<flag, str> {
     v12.features[VK12_FEATURE_SHADER_BUFFER_INT64_ATOMICS] = VK_TRUE;
   }
   VkPhysicalDeviceRayQueryFeaturesKHR ray_query = VkPhysicalDeviceRayQueryFeaturesKHR{
-    sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_RAY_QUERY_FEATURES_KHR,
+    sType    = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_RAY_QUERY_FEATURES_KHR,
     rayQuery = VK_TRUE,
   };
   VkPhysicalDeviceAccelerationStructureFeaturesKHR accel = VkPhysicalDeviceAccelerationStructureFeaturesKHR{
-    sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_ACCELERATION_STRUCTURE_FEATURES_KHR,
+    sType                 = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_ACCELERATION_STRUCTURE_FEATURES_KHR,
     accelerationStructure = VK_TRUE,
   };
   VkPhysicalDeviceMeshShaderFeaturesEXT mesh = VkPhysicalDeviceMeshShaderFeaturesEXT{
-    sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_MESH_SHADER_FEATURES_EXT,
+    sType      = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_MESH_SHADER_FEATURES_EXT,
     meshShader = VK_TRUE,
   };
   if meshes {
@@ -451,11 +451,11 @@ fun create_device(VkContext* c) Result<flag, str> {
     v12.pNext = &accel;
   }
   VkDeviceCreateInfo info = VkDeviceCreateInfo{
-    sType = VK_STRUCTURE_TYPE_DEVICE_CREATE_INFO,
-    pNext = &features,
-    queueCreateInfoCount = 1,
-    pQueueCreateInfos = &queue,
-    enabledExtensionCount = n,
+    sType                   = VK_STRUCTURE_TYPE_DEVICE_CREATE_INFO,
+    pNext                   = &features,
+    queueCreateInfoCount    = 1,
+    pQueueCreateInfos       = &queue,
+    enabledExtensionCount   = n,
     ppEnabledExtensionNames = &exts[0],
   };
   if c.vk.CreateDevice(c.physical, &info, nil, &c.device) != 0 {
@@ -566,20 +566,20 @@ fun create_swapchain(VkContext* c) Result<flag, str> {
   c.format = pick_format(c, &color_space);
   u64 old = c.swapchain;
   VkSwapchainCreateInfoKHR info = VkSwapchainCreateInfoKHR{
-    sType = VK_STRUCTURE_TYPE_SWAPCHAIN_CREATE_INFO_KHR,
-    surface = c.surface,
-    minImageCount = images,
-    imageFormat = c.format,
-    imageColorSpace = color_space,
-    imageExtent = extent,
+    sType            = VK_STRUCTURE_TYPE_SWAPCHAIN_CREATE_INFO_KHR,
+    surface          = c.surface,
+    minImageCount    = images,
+    imageFormat      = c.format,
+    imageColorSpace  = color_space,
+    imageExtent      = extent,
     imageArrayLayers = 1,
-    imageUsage = usage,
+    imageUsage       = usage,
     imageSharingMode = VK_SHARING_MODE_EXCLUSIVE,
-    preTransform = caps.currentTransform,
-    compositeAlpha = VK_COMPOSITE_ALPHA_OPAQUE_BIT_KHR,
-    presentMode = pick_present_mode(c),
-    clipped = VK_TRUE,
-    oldSwapchain = old,
+    preTransform     = caps.currentTransform,
+    compositeAlpha   = VK_COMPOSITE_ALPHA_OPAQUE_BIT_KHR,
+    presentMode      = pick_present_mode(c),
+    clipped          = VK_TRUE,
+    oldSwapchain     = old,
   };
   if c.vk.CreateSwapchainKHR(c.device, &info, nil, &c.swapchain) != 0 {
     ret .Err("could not create the swapchain");
@@ -599,10 +599,10 @@ fun create_swapchain(VkContext* c) Result<flag, str> {
   u32 i = 0;
   for i < count {
     VkImageViewCreateInfo view = VkImageViewCreateInfo{
-      sType = VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO,
-      image = c.images[i],
-      viewType = VK_IMAGE_VIEW_TYPE_2D,
-      format = c.format,
+      sType            = VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO,
+      image            = c.images[i],
+      viewType         = VK_IMAGE_VIEW_TYPE_2D,
+      format           = c.format,
       subresourceRange = color_range(),
     };
     if c.vk.CreateImageView(c.device, &view, nil, &c.views[i]) != 0 {
@@ -620,46 +620,46 @@ fun create_swapchain(VkContext* c) Result<flag, str> {
 // The whole of a single-layer color image.
 pub fun color_range() VkImageSubresourceRange {
   ret VkImageSubresourceRange{
-    aspectMask = VK_IMAGE_ASPECT_COLOR_BIT,
-    baseMipLevel = 0,
-    levelCount = 1,
+    aspectMask     = VK_IMAGE_ASPECT_COLOR_BIT,
+    baseMipLevel   = 0,
+    levelCount     = 1,
     baseArrayLayer = 0,
-    layerCount = 1,
+    layerCount     = 1,
   };
 }
 
 pub fun depth_range() VkImageSubresourceRange {
   ret VkImageSubresourceRange{
-    aspectMask = VK_IMAGE_ASPECT_DEPTH_BIT,
-    baseMipLevel = 0,
-    levelCount = 1,
+    aspectMask     = VK_IMAGE_ASPECT_DEPTH_BIT,
+    baseMipLevel   = 0,
+    levelCount     = 1,
     baseArrayLayer = 0,
-    layerCount = 1,
+    layerCount     = 1,
   };
 }
 
 fun create_frames(VkContext* c) Result<flag, str> {
   VkCommandPoolCreateInfo pool = VkCommandPoolCreateInfo{
-    sType = VK_STRUCTURE_TYPE_COMMAND_POOL_CREATE_INFO,
-    flags = VK_COMMAND_POOL_CREATE_RESET_COMMAND_BUFFER_BIT,
+    sType            = VK_STRUCTURE_TYPE_COMMAND_POOL_CREATE_INFO,
+    flags            = VK_COMMAND_POOL_CREATE_RESET_COMMAND_BUFFER_BIT,
     queueFamilyIndex = c.queue_family,
   };
   if c.vk.CreateCommandPool(c.device, &pool, nil, &c.pool) != 0 {
     ret .Err("could not create a command pool");
   }
   VkCommandBufferAllocateInfo alloc = VkCommandBufferAllocateInfo{
-    sType = VK_STRUCTURE_TYPE_COMMAND_BUFFER_ALLOCATE_INFO,
-    commandPool = c.pool,
-    level = VK_COMMAND_BUFFER_LEVEL_PRIMARY,
+    sType              = VK_STRUCTURE_TYPE_COMMAND_BUFFER_ALLOCATE_INFO,
+    commandPool        = c.pool,
+    level              = VK_COMMAND_BUFFER_LEVEL_PRIMARY,
     commandBufferCount = FRAMES_IN_FLIGHT as u32,
   };
   if c.vk.AllocateCommandBuffers(c.device, &alloc, &c.cmds[0]) != 0 {
     ret .Err("could not allocate command buffers");
   }
   VkSemaphoreTypeCreateInfo kind = VkSemaphoreTypeCreateInfo{
-    sType = VK_STRUCTURE_TYPE_SEMAPHORE_TYPE_CREATE_INFO,
+    sType         = VK_STRUCTURE_TYPE_SEMAPHORE_TYPE_CREATE_INFO,
     semaphoreType = VK_SEMAPHORE_TYPE_TIMELINE,
-    initialValue = 0,
+    initialValue  = 0,
   };
   VkSemaphoreCreateInfo counter = VkSemaphoreCreateInfo{
     sType = VK_STRUCTURE_TYPE_SEMAPHORE_CREATE_INFO,
@@ -723,13 +723,13 @@ impl VkContext {
   // Records a layout change for color image `image`.
   pub barrier(
     raw* cmd,
-    u64 image,
-    u32 old_layout,
-    u32 new_layout,
-    u32 src_access,
-    u32 dst_access,
-    u32 src_stage,
-    u32 dst_stage
+    u64  image,
+    u32  old_layout,
+    u32  new_layout,
+    u32  src_access,
+    u32  dst_access,
+    u32  src_stage,
+    u32  dst_stage
   ) {
     self.image_barrier(
       cmd,
@@ -746,26 +746,26 @@ impl VkContext {
 
   // Records a layout change for the part `range` of `image`.
   pub image_barrier(
-    raw* cmd,
-    u64 image,
+    raw*                    cmd,
+    u64                     image,
     VkImageSubresourceRange range,
-    u32 old_layout,
-    u32 new_layout,
-    u32 src_access,
-    u32 dst_access,
-    u32 src_stage,
-    u32 dst_stage
+    u32                     old_layout,
+    u32                     new_layout,
+    u32                     src_access,
+    u32                     dst_access,
+    u32                     src_stage,
+    u32                     dst_stage
   ) {
     VkImageMemoryBarrier b = VkImageMemoryBarrier{
-      sType = VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER,
-      srcAccessMask = src_access,
-      dstAccessMask = dst_access,
-      oldLayout = old_layout,
-      newLayout = new_layout,
+      sType               = VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER,
+      srcAccessMask       = src_access,
+      dstAccessMask       = dst_access,
+      oldLayout           = old_layout,
+      newLayout           = new_layout,
       srcQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED,
       dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED,
-      image = image,
-      subresourceRange = range,
+      image               = image,
+      subresourceRange    = range,
     };
     self.vk.CmdPipelineBarrier(cmd, src_stage, dst_stage, 0, 0, nil, 0, nil, 1, &b);
   }
@@ -781,9 +781,9 @@ impl VkContext {
   pub run_once_begin() raw* {
     raw* cmd = nil;
     VkCommandBufferAllocateInfo alloc = VkCommandBufferAllocateInfo{
-      sType = VK_STRUCTURE_TYPE_COMMAND_BUFFER_ALLOCATE_INFO,
-      commandPool = self.pool,
-      level = VK_COMMAND_BUFFER_LEVEL_PRIMARY,
+      sType              = VK_STRUCTURE_TYPE_COMMAND_BUFFER_ALLOCATE_INFO,
+      commandPool        = self.pool,
+      level              = VK_COMMAND_BUFFER_LEVEL_PRIMARY,
       commandBufferCount = 1,
     };
     _ = self.vk.AllocateCommandBuffers(self.device, &alloc, &cmd);
@@ -799,17 +799,17 @@ impl VkContext {
     _ = self.vk.EndCommandBuffer(cmd);
     self.submitted += 1;
     VkTimelineSemaphoreSubmitInfo values = VkTimelineSemaphoreSubmitInfo{
-      sType = VK_STRUCTURE_TYPE_TIMELINE_SEMAPHORE_SUBMIT_INFO,
+      sType                     = VK_STRUCTURE_TYPE_TIMELINE_SEMAPHORE_SUBMIT_INFO,
       signalSemaphoreValueCount = 1,
-      pSignalSemaphoreValues = &self.submitted,
+      pSignalSemaphoreValues    = &self.submitted,
     };
     VkSubmitInfo submit = VkSubmitInfo{
-      sType = VK_STRUCTURE_TYPE_SUBMIT_INFO,
-      pNext = &values,
-      commandBufferCount = 1,
-      pCommandBuffers = &cmd,
+      sType                = VK_STRUCTURE_TYPE_SUBMIT_INFO,
+      pNext                = &values,
+      commandBufferCount   = 1,
+      pCommandBuffers      = &cmd,
       signalSemaphoreCount = 1,
-      pSignalSemaphores = &self.timeline,
+      pSignalSemaphores    = &self.timeline,
     };
     _ = self.vk.QueueSubmit(self.queue, 1, &submit, 0);
     self.wait(self.submitted);
@@ -826,10 +826,10 @@ impl VkContext {
   // Waits until the GPU has finished every submit up to `value`.
   pub wait(u64 value) {
     VkSemaphoreWaitInfo info = VkSemaphoreWaitInfo{
-      sType = VK_STRUCTURE_TYPE_SEMAPHORE_WAIT_INFO,
+      sType          = VK_STRUCTURE_TYPE_SEMAPHORE_WAIT_INFO,
       semaphoreCount = 1,
-      pSemaphores = &self.timeline,
-      pValues = &value,
+      pSemaphores    = &self.timeline,
+      pValues        = &value,
     };
     _ = self.vk.WaitSemaphores(self.device, &info, VK_NO_TIMEOUT);
   }
@@ -917,20 +917,20 @@ impl VkContext {
   // Starts drawing into the frame's image, cleared to `r`, `g`, `b`, `a`.
   pub begin_pass(f32 r, f32 g, f32 b, f32 a) {
     VkRenderingAttachmentInfo color = VkRenderingAttachmentInfo{
-      sType = VK_STRUCTURE_TYPE_RENDERING_ATTACHMENT_INFO,
-      imageView = self.views[self.image_index],
+      sType       = VK_STRUCTURE_TYPE_RENDERING_ATTACHMENT_INFO,
+      imageView   = self.views[self.image_index],
       imageLayout = VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL,
       resolveMode = VK_RESOLVE_MODE_NONE,
-      loadOp = VK_ATTACHMENT_LOAD_OP_CLEAR,
-      storeOp = VK_ATTACHMENT_STORE_OP_STORE,
-      clearValue = [r, g, b, a],
+      loadOp      = VK_ATTACHMENT_LOAD_OP_CLEAR,
+      storeOp     = VK_ATTACHMENT_STORE_OP_STORE,
+      clearValue  = [r, g, b, a],
     };
     VkRenderingInfo info = VkRenderingInfo{
       sType = VK_STRUCTURE_TYPE_RENDERING_INFO,
       renderArea = VkRect2D{offset = VkOffset2D{x = 0, y = 0}, extent = self.extent},
-      layerCount = 1,
+      layerCount           = 1,
       colorAttachmentCount = 1,
-      pColorAttachments = &color,
+      pColorAttachments    = &color,
     };
     self.vk.CmdBeginRendering(self.cmd(), &info);
     self.set_viewport();
@@ -947,10 +947,10 @@ impl VkContext {
   // being drawn into, flipped as everywhere else so +y in clip space is up.
   pub set_viewport_area(u32 x, u32 y, u32 width, u32 height) {
     VkViewport vp = VkViewport{
-      x = x as f32,
-      y = (y + height) as f32,
-      width = width as f32,
-      height = 0 - (height as f32),
+      x        = x as f32,
+      y        = (y + height) as f32,
+      width    = width as f32,
+      height   = 0 - (height as f32),
       minDepth = 0,
       maxDepth = 1,
     };
@@ -1013,31 +1013,31 @@ impl VkContext {
     u64[2] signal_values = [0, self.submitted];
     u64 wait_value = 0;
     VkTimelineSemaphoreSubmitInfo values = VkTimelineSemaphoreSubmitInfo{
-      sType = VK_STRUCTURE_TYPE_TIMELINE_SEMAPHORE_SUBMIT_INFO,
-      waitSemaphoreValueCount = 1,
-      pWaitSemaphoreValues = &wait_value,
+      sType                     = VK_STRUCTURE_TYPE_TIMELINE_SEMAPHORE_SUBMIT_INFO,
+      waitSemaphoreValueCount   = 1,
+      pWaitSemaphoreValues      = &wait_value,
       signalSemaphoreValueCount = 2,
-      pSignalSemaphoreValues = &signal_values[0],
+      pSignalSemaphoreValues    = &signal_values[0],
     };
     VkSubmitInfo submit = VkSubmitInfo{
-      sType = VK_STRUCTURE_TYPE_SUBMIT_INFO,
-      pNext = &values,
-      waitSemaphoreCount = 1,
-      pWaitSemaphores = &self.image_ready[slot],
-      pWaitDstStageMask = &wait_stage,
-      commandBufferCount = 1,
-      pCommandBuffers = &self.cmds[slot],
+      sType                = VK_STRUCTURE_TYPE_SUBMIT_INFO,
+      pNext                = &values,
+      waitSemaphoreCount   = 1,
+      pWaitSemaphores      = &self.image_ready[slot],
+      pWaitDstStageMask    = &wait_stage,
+      commandBufferCount   = 1,
+      pCommandBuffers      = &self.cmds[slot],
       signalSemaphoreCount = 2,
-      pSignalSemaphores = &signals[0],
+      pSignalSemaphores    = &signals[0],
     };
     _ = self.vk.QueueSubmit(self.queue, 1, &submit, 0);
     VkPresentInfoKHR present = VkPresentInfoKHR{
-      sType = VK_STRUCTURE_TYPE_PRESENT_INFO_KHR,
+      sType              = VK_STRUCTURE_TYPE_PRESENT_INFO_KHR,
       waitSemaphoreCount = 1,
-      pWaitSemaphores = &self.render_done[self.image_index],
-      swapchainCount = 1,
-      pSwapchains = &self.swapchain,
-      pImageIndices = &self.image_index,
+      pWaitSemaphores    = &self.render_done[self.image_index],
+      swapchainCount     = 1,
+      pSwapchains        = &self.swapchain,
+      pImageIndices      = &self.image_index,
     };
     i32 shown = self.vk.QueuePresentKHR(self.queue, &present);
     self.frame += 1;
@@ -1123,9 +1123,9 @@ impl VkContext {
   make_buffer(u64 size, u32 usage, u32 properties, flag map) Result<GpuBuffer, str> {
     GpuBuffer b = GpuBuffer{buffer = 0, memory = 0, mapped = nil, size = size, held = .Data};
     VkBufferCreateInfo binfo = VkBufferCreateInfo{
-      sType = VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO,
-      size = size,
-      usage = usage,
+      sType       = VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO,
+      size        = size,
+      usage       = usage,
       sharingMode = VK_SHARING_MODE_EXCLUSIVE,
     };
     if self.vk.CreateBuffer(self.device, &binfo, nil, &b.buffer) != 0 {
@@ -1139,8 +1139,8 @@ impl VkContext {
       ret .Err("no suitable memory for a buffer");
     }
     VkMemoryAllocateInfo ainfo = VkMemoryAllocateInfo{
-      sType = VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO,
-      allocationSize = req.size,
+      sType           = VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO,
+      allocationSize  = req.size,
       memoryTypeIndex = kind as u32,
     };
     // A buffer read by its device address needs memory that has one.
@@ -1241,7 +1241,7 @@ impl VkContext {
   // `VK_BUFFER_USAGE_SHADER_DEVICE_ADDRESS_BIT`.
   pub address(GpuBuffer* b) u64 {
     VkBufferDeviceAddressInfo info = VkBufferDeviceAddressInfo{
-      sType = VK_STRUCTURE_TYPE_BUFFER_DEVICE_ADDRESS_INFO,
+      sType  = VK_STRUCTURE_TYPE_BUFFER_DEVICE_ADDRESS_INFO,
       buffer = b.buffer,
     };
     ret self.vk.GetBufferDeviceAddress(self.device, &info);
@@ -1279,24 +1279,24 @@ impl VkContext {
     u32 usage
   ) Result<GpuImage, str> {
     GpuImage g = GpuImage{
-      image = 0,
+      image  = 0,
       memory = 0,
-      view = 0,
-      width = width,
+      view   = 0,
+      width  = width,
       height = height,
       levels = levels
     };
     VkImageCreateInfo info = VkImageCreateInfo{
-      sType = VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO,
+      sType     = VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO,
       imageType = VK_IMAGE_TYPE_2D,
-      format = format,
+      format    = format,
       extent = VkExtent3D{width = width, height = height, depth = 1},
-      mipLevels = levels,
-      arrayLayers = layers,
-      samples = VK_SAMPLE_COUNT_1_BIT,
-      tiling = VK_IMAGE_TILING_OPTIMAL,
-      usage = usage,
-      sharingMode = VK_SHARING_MODE_EXCLUSIVE,
+      mipLevels     = levels,
+      arrayLayers   = layers,
+      samples       = VK_SAMPLE_COUNT_1_BIT,
+      tiling        = VK_IMAGE_TILING_OPTIMAL,
+      usage         = usage,
+      sharingMode   = VK_SHARING_MODE_EXCLUSIVE,
       initialLayout = VK_IMAGE_LAYOUT_UNDEFINED,
     };
     if self.vk.CreateImage(self.device, &info, nil, &g.image) != 0 {
@@ -1307,8 +1307,8 @@ impl VkContext {
     self.vk.GetImageMemoryRequirements(self.device, g.image, &req);
     num kind = self.memory_type(req.memoryTypeBits, VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT);
     VkMemoryAllocateInfo alloc = VkMemoryAllocateInfo{
-      sType = VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO,
-      allocationSize = req.size,
+      sType           = VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO,
+      allocationSize  = req.size,
       memoryTypeIndex = kind as u32,
     };
     if kind < 0 ||
@@ -1324,10 +1324,10 @@ impl VkContext {
     all.levelCount = levels;
     all.layerCount = layers;
     VkImageViewCreateInfo view = VkImageViewCreateInfo{
-      sType = VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO,
-      image = g.image,
-      viewType = VK_IMAGE_VIEW_TYPE_2D_ARRAY,
-      format = format,
+      sType            = VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO,
+      image            = g.image,
+      viewType         = VK_IMAGE_VIEW_TYPE_2D_ARRAY,
+      format           = format,
       subresourceRange = all,
     };
     if self.vk.CreateImageView(self.device, &view, nil, &g.view) != 0 {
@@ -1349,24 +1349,24 @@ impl VkContext {
     u32 aspect
   ) Result<GpuImage, str> {
     GpuImage g = GpuImage{
-      image = 0,
+      image  = 0,
       memory = 0,
-      view = 0,
-      width = width,
+      view   = 0,
+      width  = width,
       height = height,
       levels = levels
     };
     VkImageCreateInfo info = VkImageCreateInfo{
-      sType = VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO,
+      sType     = VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO,
       imageType = depth > 1 ? VK_IMAGE_TYPE_3D : VK_IMAGE_TYPE_2D,
-      format = format,
+      format    = format,
       extent = VkExtent3D{width = width, height = height, depth = depth},
-      mipLevels = levels,
-      arrayLayers = 1,
-      samples = VK_SAMPLE_COUNT_1_BIT,
-      tiling = VK_IMAGE_TILING_OPTIMAL,
-      usage = usage,
-      sharingMode = VK_SHARING_MODE_EXCLUSIVE,
+      mipLevels     = levels,
+      arrayLayers   = 1,
+      samples       = VK_SAMPLE_COUNT_1_BIT,
+      tiling        = VK_IMAGE_TILING_OPTIMAL,
+      usage         = usage,
+      sharingMode   = VK_SHARING_MODE_EXCLUSIVE,
       initialLayout = VK_IMAGE_LAYOUT_UNDEFINED,
     };
     if self.vk.CreateImage(self.device, &info, nil, &g.image) != 0 {
@@ -1377,8 +1377,8 @@ impl VkContext {
     self.vk.GetImageMemoryRequirements(self.device, g.image, &req);
     num kind = self.memory_type(req.memoryTypeBits, VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT);
     VkMemoryAllocateInfo alloc = VkMemoryAllocateInfo{
-      sType = VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO,
-      allocationSize = req.size,
+      sType           = VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO,
+      allocationSize  = req.size,
       memoryTypeIndex = kind as u32,
     };
     if kind < 0 ||
@@ -1394,10 +1394,10 @@ impl VkContext {
     all.aspectMask = aspect;
     all.levelCount = levels;
     VkImageViewCreateInfo view = VkImageViewCreateInfo{
-      sType = VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO,
-      image = g.image,
-      viewType = depth > 1 ? VK_IMAGE_VIEW_TYPE_3D : VK_IMAGE_VIEW_TYPE_2D,
-      format = format,
+      sType            = VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO,
+      image            = g.image,
+      viewType         = depth > 1 ? VK_IMAGE_VIEW_TYPE_3D : VK_IMAGE_VIEW_TYPE_2D,
+      format           = format,
       subresourceRange = all,
     };
     if self.vk.CreateImageView(self.device, &view, nil, &g.view) != 0 {
@@ -1450,10 +1450,10 @@ impl VkContext {
     VkBufferImageCopy region = VkBufferImageCopy{
       bufferOffset = 0,
       imageSubresource = VkImageSubresourceLayers{
-        aspectMask = VK_IMAGE_ASPECT_COLOR_BIT,
-        mipLevel = 0,
+        aspectMask     = VK_IMAGE_ASPECT_COLOR_BIT,
+        mipLevel       = 0,
         baseArrayLayer = 0,
-        layerCount = 1,
+        layerCount     = 1,
       },
       imageExtent = VkExtent3D{width = g.width, height = g.height, depth = 1},
     };
@@ -1488,16 +1488,16 @@ impl VkContext {
       i32 nh = h > 1 ? h / 2 : 1;
       VkImageBlit blit = VkImageBlit{
         srcSubresource = VkImageSubresourceLayers{
-          aspectMask = VK_IMAGE_ASPECT_COLOR_BIT,
-          mipLevel = level - 1,
+          aspectMask     = VK_IMAGE_ASPECT_COLOR_BIT,
+          mipLevel       = level - 1,
           baseArrayLayer = 0,
-          layerCount = 1,
+          layerCount     = 1,
         },
         dstSubresource = VkImageSubresourceLayers{
-          aspectMask = VK_IMAGE_ASPECT_COLOR_BIT,
-          mipLevel = level,
+          aspectMask     = VK_IMAGE_ASPECT_COLOR_BIT,
+          mipLevel       = level,
           baseArrayLayer = 0,
-          layerCount = 1,
+          layerCount     = 1,
         },
       };
       blit.srcOffsets[1] = VkOffset3D{x = w, y = h, z = 1};
@@ -1590,10 +1590,10 @@ impl VkContext {
       VkBufferImageCopy region = VkBufferImageCopy{
         bufferOffset = at,
         imageSubresource = VkImageSubresourceLayers{
-          aspectMask = VK_IMAGE_ASPECT_COLOR_BIT,
-          mipLevel = level,
+          aspectMask     = VK_IMAGE_ASPECT_COLOR_BIT,
+          mipLevel       = level,
           baseArrayLayer = 0,
-          layerCount = 1,
+          layerCount     = 1,
         },
         imageExtent = VkExtent3D{width = w as u32, height = h as u32, depth = 1},
       };
@@ -1741,7 +1741,7 @@ impl VkContext {
   // `dst_access` at `dst_stage`, in whatever buffers.
   pub memory_barrier(raw* cmd, u32 src_access, u32 dst_access, u32 src_stage, u32 dst_stage) {
     VkMemoryBarrier b = VkMemoryBarrier{
-      sType = VK_STRUCTURE_TYPE_MEMORY_BARRIER,
+      sType         = VK_STRUCTURE_TYPE_MEMORY_BARRIER,
       srcAccessMask = src_access,
       dstAccessMask = dst_access,
     };
@@ -1750,21 +1750,21 @@ impl VkContext {
 
   pub buffer_barrier(
     raw* cmd,
-    u64 buffer,
-    u32 src_access,
-    u32 dst_access,
-    u32 src_stage,
-    u32 dst_stage
+    u64  buffer,
+    u32  src_access,
+    u32  dst_access,
+    u32  src_stage,
+    u32  dst_stage
   ) {
     VkBufferMemoryBarrier b = VkBufferMemoryBarrier{
-      sType = VK_STRUCTURE_TYPE_BUFFER_MEMORY_BARRIER,
-      srcAccessMask = src_access,
-      dstAccessMask = dst_access,
+      sType               = VK_STRUCTURE_TYPE_BUFFER_MEMORY_BARRIER,
+      srcAccessMask       = src_access,
+      dstAccessMask       = dst_access,
       srcQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED,
       dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED,
-      buffer = buffer,
-      offset = 0,
-      size = VK_WHOLE_SIZE,
+      buffer              = buffer,
+      offset              = 0,
+      size                = VK_WHOLE_SIZE,
     };
     self.vk.CmdPipelineBarrier(
       cmd,
@@ -1823,13 +1823,13 @@ impl VkContext {
       VK_PIPELINE_STAGE_TRANSFER_BIT
     );
     VkImageSubresourceLayers layers = VkImageSubresourceLayers{
-      aspectMask = VK_IMAGE_ASPECT_COLOR_BIT,
-      mipLevel = 0,
+      aspectMask     = VK_IMAGE_ASPECT_COLOR_BIT,
+      mipLevel       = 0,
       baseArrayLayer = 0,
-      layerCount = 1,
+      layerCount     = 1,
     };
     VkBufferImageCopy region = VkBufferImageCopy{
-      bufferOffset = 0,
+      bufferOffset     = 0,
       imageSubresource = layers,
       imageExtent = VkExtent3D{width = rb.width, height = rb.height, depth = 1},
     };
@@ -1933,18 +1933,18 @@ pub compound GpuImage {
 // A Vulkan buffer and its memory, mapped at `mapped` when the CPU can
 // reach it, or nil.
 pub compound GpuBuffer {
-  u64 buffer;
-  u64 memory;
-  raw* mapped;
-  u64 size;
+  u64      buffer;
+  u64      memory;
+  raw*     mapped;
+  u64      size;
   // What it's counted as holding, and how much with its alignment.
   HeldKind held;
-  u64 taken;
+  u64      taken;
 }
 
 // A frame being copied back from the GPU for a screenshot.
 pub compound Readback {
   GpuBuffer buf;
-  u32 width;
-  u32 height;
+  u32       width;
+  u32       height;
 }

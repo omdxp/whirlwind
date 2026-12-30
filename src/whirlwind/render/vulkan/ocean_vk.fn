@@ -14,25 +14,25 @@ use std.math;
 
 // As `ocean.glsl` has them: waves along the tile's side, and vertices
 // along the grid's.
-const num OCEAN_N = 256;
-const num OCEAN_GRID = 257;
+const num        OCEAN_N      = 256;
+const num        OCEAN_GRID   = 257;
 // The tile's size, in metres, and its levels of detail down to a texel.
-const f32 OCEAN_TILE = 256;
-const num OCEAN_LEVELS = 9;
+const f32        OCEAN_TILE   = 256;
+const num        OCEAN_LEVELS = 9;
 // How far the grid reaches from the camera each way, in metres.
-const f32 OCEAN_REACH = 6000;
+const f32        OCEAN_REACH  = 6000;
 // How choppy crests are, how tall the waves stand against the spectrum's
 // own, and how fast foam fades, a share a second.
-const f32 OCEAN_CHOP = 1.3;
+const f32        OCEAN_CHOP   = 1.3;
 // How far the surface's stretching spreads, per unit of choppiness, for a
 // spectrum this tall: about the same whatever the wind, as worked out
 // from the spectrum.
-const f32 OCEAN_STRETCH_SPREAD = 0.13;
-const f32 OCEAN_TALL = 0.001;
-const f32 OCEAN_FOAM_FADE = 0.6;
+const f32        OCEAN_STRETCH_SPREAD = 0.13;
+const f32        OCEAN_TALL   = 0.001;
+const f32        OCEAN_FOAM_FADE = 0.6;
 // The light deep water gives back, linear, and its roughness, as
 // `ocean.frag` shades it, for rays meeting it.
-pub const f32[4] OCEAN_WATER = [0.012, 0.045, 0.06, 0.07];
+pub const f32[4] OCEAN_WATER  = [0.012, 0.045, 0.06, 0.07];
 
 // What every pass takes, as `OceanPush` in `ocean.glsl`, and the grid's
 // place.
@@ -44,41 +44,41 @@ compound OceanPush {
 }
 
 pub compound Ocean {
-  VkContext* ctx;
+  VkContext*  ctx;
   // The simulation's set: the spectrum, two images to write, the same
   // sampled, the grid's vertices and the third image to write; and the set
   // the sea is drawn with, the three images sampled.
-  u64 layout;
-  u64 draw_layout;
-  u64 pool;
-  u64 set;
-  u64 draw_set;
+  u64         layout;
+  u64         draw_layout;
+  u64         pool;
+  u64         set;
+  u64         draw_set;
   GpuPipeline update_pipe;
   GpuPipeline fft_pipe;
   GpuPipeline finish_pipe;
   GpuPipeline grid_pipe;
   GpuPipeline draw_pipe;
-  GpuBuffer spectrum;
+  GpuBuffer   spectrum;
   // How far each point moves with the foam in w, the slopes and
   // stretches, and the slopes' squares and product, each with a view of
   // its top level alone for writing.
-  GpuImage waves;
-  GpuImage slopes;
-  GpuImage moments;
-  u64 waves_top;
-  u64 slopes_top;
-  u64 moments_top;
-  u64 sampler;
-  GpuBuffer vertices;
-  GpuBuffer indices;
-  u32 index_count;
+  GpuImage    waves;
+  GpuImage    slopes;
+  GpuImage    moments;
+  u64         waves_top;
+  u64         slopes_top;
+  u64         moments_top;
+  u64         sampler;
+  GpuBuffer   vertices;
+  GpuBuffer   indices;
+  u32         index_count;
   // This frame's sea: its height, the wind, the time, and the time last
   // frame, for the foam to fade by.
-  f32 level;
-  f32 wind_x;
-  f32 wind_z;
-  f32 seconds;
-  f32 last_seconds;
+  f32         level;
+  f32         wind_x;
+  f32         wind_z;
+  f32         seconds;
+  f32         last_seconds;
 }
 
 // The share of the sea whitecaps cover in a wind of `speed` metres a
@@ -122,10 +122,10 @@ fun top_view(VkContext* c, u64 image, u32 format) u64 {
   VkImageSubresourceRange top = color_range();
   top.levelCount = 1;
   VkImageViewCreateInfo info = VkImageViewCreateInfo{
-    sType = VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO,
-    image = image,
-    viewType = VK_IMAGE_VIEW_TYPE_2D,
-    format = format,
+    sType            = VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO,
+    image            = image,
+    viewType         = VK_IMAGE_VIEW_TYPE_2D,
+    format           = format,
     subresourceRange = top,
   };
   u64 view = 0;
@@ -149,33 +149,33 @@ fun ocean_descriptors(VkContext* c, Ocean* o) flag {
   num b = 0;
   for b < 7 {
     bindings[b] = VkDescriptorSetLayoutBinding{
-      binding = b as u32,
-      descriptorType = kinds[b],
+      binding         = b as u32,
+      descriptorType  = kinds[b],
       descriptorCount = 1,
-      stageFlags = VK_SHADER_STAGE_COMPUTE_BIT,
+      stageFlags      = VK_SHADER_STAGE_COMPUTE_BIT,
     };
     b += 1;
   }
   VkDescriptorSetLayoutCreateInfo info = VkDescriptorSetLayoutCreateInfo{
-    sType = VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO,
+    sType        = VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO,
     bindingCount = 7,
-    pBindings = &bindings[0],
+    pBindings    = &bindings[0],
   };
   VkDescriptorSetLayoutBinding[3] drawn;
   b = 0;
   for b < 3 {
     drawn[b] = VkDescriptorSetLayoutBinding{
-      binding = b as u32,
-      descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER,
+      binding         = b as u32,
+      descriptorType  = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER,
       descriptorCount = 1,
-      stageFlags = VK_SHADER_STAGE_FRAGMENT_BIT,
+      stageFlags      = VK_SHADER_STAGE_FRAGMENT_BIT,
     };
     b += 1;
   }
   VkDescriptorSetLayoutCreateInfo draw_info = VkDescriptorSetLayoutCreateInfo{
-    sType = VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO,
+    sType        = VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO,
     bindingCount = 3,
-    pBindings = &drawn[0],
+    pBindings    = &drawn[0],
   };
   if c.vk.CreateDescriptorSetLayout(c.device, &info, nil, &o.layout) != 0 ||
     c.vk.CreateDescriptorSetLayout(c.device, &draw_info, nil, &o.draw_layout) != 0 {
@@ -187,10 +187,10 @@ fun ocean_descriptors(VkContext* c, Ocean* o) flag {
     VkDescriptorPoolSize{kind = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, descriptorCount = 5}
   ];
   VkDescriptorPoolCreateInfo pool_info = VkDescriptorPoolCreateInfo{
-    sType = VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO,
-    maxSets = 2,
+    sType         = VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO,
+    maxSets       = 2,
     poolSizeCount = 3,
-    pPoolSizes = &sizes[0],
+    pPoolSizes    = &sizes[0],
   };
   if c.vk.CreateDescriptorPool(c.device, &pool_info, nil, &o.pool) != 0 {
     ret false;
@@ -198,10 +198,10 @@ fun ocean_descriptors(VkContext* c, Ocean* o) flag {
   u64[2] layouts = [o.layout, o.draw_layout];
   u64[2] sets = [0, 0];
   VkDescriptorSetAllocateInfo alloc = VkDescriptorSetAllocateInfo{
-    sType = VK_STRUCTURE_TYPE_DESCRIPTOR_SET_ALLOCATE_INFO,
-    descriptorPool = o.pool,
+    sType              = VK_STRUCTURE_TYPE_DESCRIPTOR_SET_ALLOCATE_INFO,
+    descriptorPool     = o.pool,
     descriptorSetCount = 2,
-    pSetLayouts = &layouts[0],
+    pSetLayouts        = &layouts[0],
   };
   if c.vk.AllocateDescriptorSets(c.device, &alloc, &sets[0]) != 0 {
     ret false;
@@ -216,19 +216,19 @@ fun ocean_descriptors(VkContext* c, Ocean* o) flag {
     VkDescriptorImageInfo{imageView = o.waves_top, imageLayout = VK_IMAGE_LAYOUT_GENERAL},
     VkDescriptorImageInfo{imageView = o.slopes_top, imageLayout = VK_IMAGE_LAYOUT_GENERAL},
     VkDescriptorImageInfo{
-      sampler = o.sampler,
-      imageView = o.waves.view,
+      sampler     = o.sampler,
+      imageView   = o.waves.view,
       imageLayout = VK_IMAGE_LAYOUT_GENERAL,
     },
     VkDescriptorImageInfo{
-      sampler = o.sampler,
-      imageView = o.slopes.view,
+      sampler     = o.sampler,
+      imageView   = o.slopes.view,
       imageLayout = VK_IMAGE_LAYOUT_GENERAL,
     },
     VkDescriptorImageInfo{imageView = o.moments_top, imageLayout = VK_IMAGE_LAYOUT_GENERAL},
     VkDescriptorImageInfo{
-      sampler = o.sampler,
-      imageView = o.moments.view,
+      sampler     = o.sampler,
+      imageView   = o.moments.view,
       imageLayout = VK_IMAGE_LAYOUT_GENERAL,
     }
   ];
@@ -239,11 +239,11 @@ fun ocean_descriptors(VkContext* c, Ocean* o) flag {
   num w = 0;
   for w < 7 {
     writes[w] = VkWriteDescriptorSet{
-      sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET,
-      dstSet = o.set,
-      dstBinding = w as u32,
+      sType           = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET,
+      dstSet          = o.set,
+      dstBinding      = w as u32,
       descriptorCount = 1,
-      descriptorType = kinds[w],
+      descriptorType  = kinds[w],
     };
     if w == 0 || w == 5 {
       writes[w].pBufferInfo = &buffers[w == 0 ? 0 : 1];
@@ -256,12 +256,12 @@ fun ocean_descriptors(VkContext* c, Ocean* o) flag {
   }
   for w < 10 {
     writes[w] = VkWriteDescriptorSet{
-      sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET,
-      dstSet = o.draw_set,
-      dstBinding = (w - 7) as u32,
+      sType           = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET,
+      dstSet          = o.draw_set,
+      dstBinding      = (w - 7) as u32,
       descriptorCount = 1,
-      descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER,
-      pImageInfo = &images[drawn_images[w - 7]],
+      descriptorType  = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER,
+      pImageInfo      = &images[drawn_images[w - 7]],
     };
     w += 1;
   }
@@ -379,15 +379,15 @@ fun ocean_images(VkContext* c, Ocean* o) flag {
   );
   c.run_once_end(cmd);
   VkSamplerCreateInfo info = VkSamplerCreateInfo{
-    sType = VK_STRUCTURE_TYPE_SAMPLER_CREATE_INFO,
-    magFilter = VK_FILTER_LINEAR,
-    minFilter = VK_FILTER_LINEAR,
-    mipmapMode = VK_SAMPLER_MIPMAP_MODE_LINEAR,
-    addressModeU = VK_SAMPLER_ADDRESS_MODE_REPEAT,
-    addressModeV = VK_SAMPLER_ADDRESS_MODE_REPEAT,
-    addressModeW = VK_SAMPLER_ADDRESS_MODE_REPEAT,
+    sType         = VK_STRUCTURE_TYPE_SAMPLER_CREATE_INFO,
+    magFilter     = VK_FILTER_LINEAR,
+    minFilter     = VK_FILTER_LINEAR,
+    mipmapMode    = VK_SAMPLER_MIPMAP_MODE_LINEAR,
+    addressModeU  = VK_SAMPLER_ADDRESS_MODE_REPEAT,
+    addressModeV  = VK_SAMPLER_ADDRESS_MODE_REPEAT,
+    addressModeW  = VK_SAMPLER_ADDRESS_MODE_REPEAT,
     maxAnisotropy = 1,
-    maxLod = OCEAN_LEVELS as f32,
+    maxLod        = OCEAN_LEVELS as f32,
   };
   ret c.vk.CreateSampler(c.device, &info, nil, &o.sampler) == 0;
 }
@@ -461,16 +461,16 @@ pub fun ocean_new(VkContext* c, u64 frame_layout, u64 material_layout, flag trac
     vertex_attr(2, VK_FORMAT_R32G32_SFLOAT, 24)
   ];
   PipelineDesc d = PipelineDesc{
-    vert = &OCEAN_VERT_SPV[0],
-    vert_words = OCEAN_VERT_SPV_WORDS,
-    frag = traced ? &OCEAN_FRAG_RQ_SPV[0] : &OCEAN_FRAG_SPV[0],
-    frag_words = traced ? OCEAN_FRAG_RQ_SPV_WORDS : OCEAN_FRAG_SPV_WORDS,
-    stride = 32,
-    attrs = &attrs[0],
-    attr_count = 3,
-    set_layouts = [frame_layout, material_layout, o.draw_layout, 0],
-    set_count = 3,
-    depth = true,
+    vert         = &OCEAN_VERT_SPV[0],
+    vert_words   = OCEAN_VERT_SPV_WORDS,
+    frag         = traced ? &OCEAN_FRAG_RQ_SPV[0] : &OCEAN_FRAG_SPV[0],
+    frag_words   = traced ? OCEAN_FRAG_RQ_SPV_WORDS : OCEAN_FRAG_SPV_WORDS,
+    stride       = 32,
+    attrs        = &attrs[0],
+    attr_count   = 3,
+    set_layouts  = [frame_layout, material_layout, o.draw_layout, 0],
+    set_count    = 3,
+    depth        = true,
     color_format = HDR_FORMAT,
   };
   let dp = gpu_pipeline_build(c, &d);
@@ -545,7 +545,7 @@ impl Ocean {
   push_for(f32 eye_x, f32 eye_z, f32 pass) OceanPush {
     f32 since = self.seconds - self.last_seconds;
     ret OceanPush{
-      wind = [self.wind_x, self.wind_z, OCEAN_TILE, self.seconds],
+      wind   = [self.wind_x, self.wind_z, OCEAN_TILE, self.seconds],
       params = [OCEAN_CHOP, OCEAN_TALL, OCEAN_FOAM_FADE, pass],
       extra = [clamp(since, 0, 1), foam_threshold(
         sqrt(self.wind_x * self.wind_x + self.wind_z * self.wind_z)
@@ -562,16 +562,16 @@ impl Ocean {
     for level < OCEAN_LEVELS {
       VkImageBlit blit = VkImageBlit{
         srcSubresource = VkImageSubresourceLayers{
-          aspectMask = VK_IMAGE_ASPECT_COLOR_BIT,
-          mipLevel = (level - 1) as u32,
+          aspectMask     = VK_IMAGE_ASPECT_COLOR_BIT,
+          mipLevel       = (level - 1) as u32,
           baseArrayLayer = 0,
-          layerCount = 1,
+          layerCount     = 1,
         },
         dstSubresource = VkImageSubresourceLayers{
-          aspectMask = VK_IMAGE_ASPECT_COLOR_BIT,
-          mipLevel = level as u32,
+          aspectMask     = VK_IMAGE_ASPECT_COLOR_BIT,
+          mipLevel       = level as u32,
           baseArrayLayer = 0,
-          layerCount = 1,
+          layerCount     = 1,
         },
       };
       blit.srcOffsets[1] = VkOffset3D{x = size, y = size, z = 1};

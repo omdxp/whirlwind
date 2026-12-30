@@ -13,11 +13,11 @@ use std.result;
 
 // Bytes per particle and per quad, as the shaders lay them out.
 const num PARTICLE_BYTES = 48;
-const num QUAD_BYTES = 32;
+const num QUAD_BYTES     = 32;
 // The indirect draw's four counts.
-const num DRAW_BYTES = 16;
+const num DRAW_BYTES     = 16;
 // Invocations per compute work group, as in the shader.
-const num GROUP_SIZE = 256;
+const num GROUP_SIZE     = 256;
 
 // The push constants both shaders take.
 compound ParticlePush {
@@ -29,17 +29,17 @@ compound ParticlePush {
 }
 
 pub compound GpuParticles {
-  VkContext* ctx;
-  num count;
-  GpuBuffer state;
-  GpuBuffer quads;
-  GpuBuffer draws;
-  u64 set_layout;
-  u64 pool;
-  u64 set;
+  VkContext*  ctx;
+  num         count;
+  GpuBuffer   state;
+  GpuBuffer   quads;
+  GpuBuffer   draws;
+  u64         set_layout;
+  u64         pool;
+  u64         set;
   GpuPipeline simulate_pipe;
   GpuPipeline draw_pipe;
-  f32 time;
+  f32         time;
 }
 
 // The descriptor set both shaders read: the particles, the quads and the
@@ -49,39 +49,39 @@ fun particle_descriptors(VkContext* c, GpuParticles* p) flag {
   u32 b = 0;
   for b < 3 {
     bindings[b] = VkDescriptorSetLayoutBinding{
-      binding = b,
-      descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER,
+      binding         = b,
+      descriptorType  = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER,
       descriptorCount = 1,
-      stageFlags = VK_SHADER_STAGE_COMPUTE_BIT | VK_SHADER_STAGE_VERTEX_BIT,
+      stageFlags      = VK_SHADER_STAGE_COMPUTE_BIT | VK_SHADER_STAGE_VERTEX_BIT,
     };
     b += 1;
   }
   VkDescriptorSetLayoutCreateInfo layout_info = VkDescriptorSetLayoutCreateInfo{
-    sType = VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO,
+    sType        = VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO,
     bindingCount = 3,
-    pBindings = &bindings[0],
+    pBindings    = &bindings[0],
   };
   if c.vk.CreateDescriptorSetLayout(c.device, &layout_info, nil, &p.set_layout) != 0 {
     ret false;
   }
   VkDescriptorPoolSize size = VkDescriptorPoolSize{
-    kind = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER,
+    kind            = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER,
     descriptorCount = 3,
   };
   VkDescriptorPoolCreateInfo pool_info = VkDescriptorPoolCreateInfo{
-    sType = VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO,
-    maxSets = 1,
+    sType         = VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO,
+    maxSets       = 1,
     poolSizeCount = 1,
-    pPoolSizes = &size,
+    pPoolSizes    = &size,
   };
   if c.vk.CreateDescriptorPool(c.device, &pool_info, nil, &p.pool) != 0 {
     ret false;
   }
   VkDescriptorSetAllocateInfo alloc = VkDescriptorSetAllocateInfo{
-    sType = VK_STRUCTURE_TYPE_DESCRIPTOR_SET_ALLOCATE_INFO,
-    descriptorPool = p.pool,
+    sType              = VK_STRUCTURE_TYPE_DESCRIPTOR_SET_ALLOCATE_INFO,
+    descriptorPool     = p.pool,
     descriptorSetCount = 1,
-    pSetLayouts = &p.set_layout,
+    pSetLayouts        = &p.set_layout,
   };
   if c.vk.AllocateDescriptorSets(c.device, &alloc, &p.set) != 0 {
     ret false;
@@ -95,12 +95,12 @@ fun particle_descriptors(VkContext* c, GpuParticles* p) flag {
   b = 0;
   for b < 3 {
     writes[b] = VkWriteDescriptorSet{
-      sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET,
-      dstSet = p.set,
-      dstBinding = b,
+      sType           = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET,
+      dstSet          = p.set,
+      dstBinding      = b,
       descriptorCount = 1,
-      descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER,
-      pBufferInfo = &infos[b],
+      descriptorType  = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER,
+      pBufferInfo     = &infos[b],
     };
     b += 1;
   }
@@ -139,7 +139,7 @@ fun particle_upload(VkContext* c, GpuParticles* p) flag {
   VkBufferCopy draws = VkBufferCopy{
     srcOffset = state_bytes,
     dstOffset = 0,
-    size = DRAW_BYTES as u64
+    size      = DRAW_BYTES as u64
   };
   c.vk.CmdCopyBuffer(cmd, staging.buffer, p.draws.buffer, 1, &draws);
   c.run_once_end(cmd);
@@ -216,11 +216,11 @@ pub fun gpu_particles_new(VkContext* c, num count) Result<GpuParticles*, str> {
 impl GpuParticles {
   push_values(f32 dt) ParticlePush {
     ret ParticlePush{
-      width = self.ctx.extent.width as f32,
+      width  = self.ctx.extent.width as f32,
       height = self.ctx.extent.height as f32,
-      dt = dt,
-      time = self.time,
-      count = self.count as u32,
+      dt     = dt,
+      time   = self.time,
+      count  = self.count as u32,
     };
   }
 

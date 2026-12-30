@@ -13,12 +13,12 @@ use std.result;
 use std.c.mem;
 
 // The most bounces a path takes, Russian roulette ending most well before.
-const u32 MOST_BOUNCES = 12;
+const u32     MOST_BOUNCES = 12;
 // Paths a pixel gathers before tracing stops, the picture as good as it
 // gets for a still scene.
-pub const num MOST_PATHS = 65536;
+pub const num MOST_PATHS   = 65536;
 // Bytes a pixel's gathered light takes: four floats.
-const num PIXEL_BYTES = 16;
+const num     PIXEL_BYTES  = 16;
 // Textures path tracing reads at most, `MATERIAL_TEXTURES` a material, as
 // `pathtrace.comp` has them.
 pub const num MAX_TRACED_TEXTURES = 1024;
@@ -29,9 +29,9 @@ pub const num MAX_TRACED_TEXTURES = 1024;
 pub compound TracedTextures {
   u64* views;
   u32* layouts;
-  num count;
-  u64 sampler;
-  num version;
+  num  count;
+  u64  sampler;
+  num  version;
 }
 
 // Points binding `binding` of descriptor set `set`, an array of
@@ -44,19 +44,19 @@ pub fun write_traced_textures(VkContext* c, u64 set, u32 binding, TracedTextures
   num i = 0;
   for i < MAX_TRACED_TEXTURES {
     infos[i] = VkDescriptorImageInfo{
-      sampler = textures.sampler,
-      imageView = textures.views[i < textures.count ? i : 0],
+      sampler     = textures.sampler,
+      imageView   = textures.views[i < textures.count ? i : 0],
       imageLayout = textures.layouts[i < textures.count ? i : 0],
     };
     i += 1;
   }
   VkWriteDescriptorSet w = VkWriteDescriptorSet{
-    sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET,
-    dstSet = set,
-    dstBinding = binding,
+    sType           = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET,
+    dstSet          = set,
+    dstBinding      = binding,
     descriptorCount = MAX_TRACED_TEXTURES as u32,
-    descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER,
-    pImageInfo = infos,
+    descriptorType  = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER,
+    pImageInfo      = infos,
   };
   c.vk.UpdateDescriptorSets(c.device, 1, &w, 0, nil);
 }
@@ -67,72 +67,72 @@ compound ReferencePush {
 }
 
 pub compound Reference {
-  VkContext* ctx;
+  VkContext*  ctx;
   // A set a frame slot pointing at the gathered light, for the tracer and
   // the pass drawing it, and at every material's textures, for the
   // tracer; and what each slot's set was last pointed at.
-  u64 layout;
-  u64 pool;
-  u64[2] sets;
-  u64[2] set_buffers;
-  num[2] set_versions;
+  u64         layout;
+  u64         pool;
+  u64[2]      sets;
+  u64[2]      set_buffers;
+  num[2]      set_versions;
   GpuPipeline trace_pipe;
   GpuPipeline draw_pipe;
-  GpuBuffer gathered;
-  u32 width;
-  u32 height;
+  GpuBuffer   gathered;
+  u32         width;
+  u32         height;
   // Paths gathered a pixel since the scene last changed.
-  num paths;
+  num         paths;
 }
 
 fun reference_descriptors(VkContext* c, Reference* r) flag {
   VkDescriptorSetLayoutBinding[2] bindings = [
     VkDescriptorSetLayoutBinding{
-      binding = 0,
-      descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER,
+      binding         = 0,
+      descriptorType  = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER,
       descriptorCount = 1,
-      stageFlags = VK_SHADER_STAGE_COMPUTE_BIT | VK_SHADER_STAGE_FRAGMENT_BIT,
+      stageFlags      = VK_SHADER_STAGE_COMPUTE_BIT | VK_SHADER_STAGE_FRAGMENT_BIT,
     },
     VkDescriptorSetLayoutBinding{
-      binding = 1,
-      descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER,
+      binding         = 1,
+      descriptorType  = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER,
       descriptorCount = MAX_TRACED_TEXTURES as u32,
-      stageFlags = VK_SHADER_STAGE_COMPUTE_BIT,
+      stageFlags      = VK_SHADER_STAGE_COMPUTE_BIT,
     }
   ];
   VkDescriptorSetLayoutCreateInfo info = VkDescriptorSetLayoutCreateInfo{
-    sType = VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO,
+    sType        = VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO,
     bindingCount = 2,
-    pBindings = &bindings[0],
+    pBindings    = &bindings[0],
   };
   if c.vk.CreateDescriptorSetLayout(c.device, &info, nil, &r.layout) != 0 {
     ret false;
   }
   VkDescriptorPoolSize[2] sizes = [
     VkDescriptorPoolSize{
-      kind = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER,
+      kind            = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER,
       descriptorCount = FRAMES_IN_FLIGHT as u32,
     },
     VkDescriptorPoolSize{
-      kind = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER,
+      kind            = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER,
       descriptorCount = (FRAMES_IN_FLIGHT* MAX_TRACED_TEXTURES) as u32,
     }
   ];
   VkDescriptorPoolCreateInfo pool_info = VkDescriptorPoolCreateInfo{
-    sType = VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO,
-    maxSets = FRAMES_IN_FLIGHT as u32,
+    sType         = VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO,
+    maxSets       = FRAMES_IN_FLIGHT as u32,
     poolSizeCount = 2,
-    pPoolSizes = &sizes[0],
+    pPoolSizes    = &sizes[0],
   };
   if c.vk.CreateDescriptorPool(c.device, &pool_info, nil, &r.pool) != 0 {
     ret false;
   }
   u64[2] layouts = [r.layout, r.layout];
   VkDescriptorSetAllocateInfo alloc = VkDescriptorSetAllocateInfo{
-    sType = VK_STRUCTURE_TYPE_DESCRIPTOR_SET_ALLOCATE_INFO,
-    descriptorPool = r.pool,
+    sType              = VK_STRUCTURE_TYPE_DESCRIPTOR_SET_ALLOCATE_INFO,
+    descriptorPool     = r.pool,
     descriptorSetCount = FRAMES_IN_FLIGHT as u32,
-    pSetLayouts = &layouts[0],
+    pSetLayouts        = &layouts[0],
   };
   ret c.vk.AllocateDescriptorSets(c.device, &alloc, &r.sets[0]) == 0;
 }
@@ -157,13 +157,13 @@ pub fun reference_new(VkContext* c, u64 frame_layout, u32 color_format) Result<R
     2
   );
   PipelineDesc d = PipelineDesc{
-    vert = &SKY_VERT_SPV[0],
-    vert_words = SKY_VERT_SPV_WORDS,
-    frag = &REFERENCE_FRAG_SPV[0],
-    frag_words = REFERENCE_FRAG_SPV_WORDS,
-    push_size = sizeof(ReferencePush) as u32,
-    set_layouts = [frame_layout, r.layout, 0, 0],
-    set_count = 2,
+    vert         = &SKY_VERT_SPV[0],
+    vert_words   = SKY_VERT_SPV_WORDS,
+    frag         = &REFERENCE_FRAG_SPV[0],
+    frag_words   = REFERENCE_FRAG_SPV_WORDS,
+    push_size    = sizeof(ReferencePush) as u32,
+    set_layouts  = [frame_layout, r.layout, 0, 0],
+    set_count    = 2,
     color_format = color_format,
   };
   let draw = gpu_pipeline_build(c, &d);
@@ -242,15 +242,15 @@ impl Reference {
       VkDescriptorBufferInfo info = VkDescriptorBufferInfo{
         buffer = self.gathered.buffer,
         offset = 0,
-        range = VK_WHOLE_SIZE,
+        range  = VK_WHOLE_SIZE,
       };
       VkWriteDescriptorSet w = VkWriteDescriptorSet{
-        sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET,
-        dstSet = self.sets[slot],
-        dstBinding = 0,
+        sType           = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET,
+        dstSet          = self.sets[slot],
+        dstBinding      = 0,
         descriptorCount = 1,
-        descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER,
-        pBufferInfo = &info,
+        descriptorType  = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER,
+        pBufferInfo     = &info,
       };
       c.vk.UpdateDescriptorSets(c.device, 1, &w, 0, nil);
       self.set_buffers[slot] = self.gathered.buffer;
@@ -274,7 +274,7 @@ impl Reference {
     VkContext* c = self.ctx;
     self.use_textures(textures);
     ReferencePush push = ReferencePush{
-      info = [self.width, self.height, self.paths as u32, MOST_BOUNCES],
+      info   = [self.width, self.height, self.paths as u32, MOST_BOUNCES],
       params = [FOG_FORWARD, aperture, focus, 0]
     };
     self.trace_pipe.bind(c);
@@ -293,7 +293,7 @@ impl Reference {
     }
     VkContext* c = self.ctx;
     ReferencePush push = ReferencePush{
-      info = [self.width, self.height, 0, 0],
+      info   = [self.width, self.height, 0, 0],
       params = [0, 0, 0, 0]
     };
     self.draw_pipe.bind(c);
