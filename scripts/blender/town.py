@@ -983,6 +983,14 @@ def quay(t, m):
         for k in range(3):
             q = (p[0] - 6.0 * k, p[1])
             box(b, (q[0] - 6.0, min(q[1], q[1] + side * 0.6), -6.2), (q[0] + 0.4, max(q[1], q[1] + side * 0.6), top + 0.5 - 0.1 * k), m["quay"], 0.4)
+        # A buttress at the corner, where the bank comes up against it, in
+        # courses that step in as it rises.
+        for k in range(12):
+            z = -6.2 + (top + 6.0) * k / 12
+            out = 1.9 - 0.11 * k
+            y0, y1 = sorted((p[1] - side * (1.3 - 0.05 * k), p[1] + side * (3.4 - 0.12 * k)))
+            box(b, (p[0] - 3.0, y0, z), (p[0] + out, y1, z + (top + 6.0) / 12), m["quay"], 0.4)
+        box(b, (p[0] - 3.0, min(p[1] - side * 0.9, p[1] + side * 2.3), top - 0.2), (p[0] + 0.85, max(p[1] - side * 0.9, p[1] + side * 2.3), top + 0.5), m["kerb"], 0.8)
     # Steps down to the water, cut along the wall, to a landing.
     for q in steps:
         p, d = line.off(q - 1.5, 0.0)
@@ -1647,7 +1655,8 @@ def main():
     rng = random.Random(23)
     if sys.argv[-1] == "quay":
         houses.materials()
-        t = types.SimpleNamespace(boats=[])
+        # What it has placed on it is in town.toml already.
+        t = types.SimpleNamespace(boats=[], prop=lambda *_: None)
         export_quay(quay(t, surfaces()), out_dir)
         return
     kits = [apartments(), factory()]

@@ -267,7 +267,8 @@ def build_land(m, out_dir):
 
     def coarse(i, j):
         if (i, j) not in corner:
-            corner[(i, j)] = land_height(x0 + i * step, y0 + j * step)
+            x, y = x0 + i * step, y0 + j * step
+            corner[(i, j)] = land_height(x, y) - under_crag(x, y)
         return corner[(i, j)]
     spots = {}
 
@@ -297,6 +298,8 @@ def build_land(m, out_dir):
         """A piece of ground over `corners`, vertex indices, split along
         where one surface has wholly given way to the next so each piece
         mixes only two."""
+        if all(crag_at(*b.verts[c][:2]) > CRAG_FROM + 0.25 for c in corners):
+            return
         kinds = [ground_at(*b.verts[c]) for c in corners]
         if min(kinds) >= 3.0:
             b.face(corners, [common.ground_uv(0.0, dry_at(*b.verts[c], 3.0)) for c in corners], m[GROUNDS[3]])
@@ -365,7 +368,7 @@ def build_land(m, out_dir):
         if (i, j) not in hem:
             x = x0 + min(max(i, 0), nx) * step + (APRON if i > nx else -APRON if i < 0 else 0.0)
             y = y0 + min(max(j, 0), ny) * step + (APRON if j > ny else -APRON if j < 0 else 0.0)
-            hem[(i, j)] = b.add([(x, y, land_height(x, y) - 0.8)])
+            hem[(i, j)] = b.add([(x, y, land_height(x, y) - under_crag(x, y) - 0.8)])
         return hem[(i, j)]
     for j in range(-1, ny + 1):
         for i in range(-1, nx + 1) if j in (-1, ny) else (-1, nx):
@@ -425,6 +428,42 @@ MARGIN = 6
 def outside(x, y):
     """How far (x, y) is outside the valley, in metres."""
     return math.hypot(max(0.0, max(LAND[0] - x, x - LAND[1])), max(0.0, max(LAND[2] - y, y - LAND[3])))
+
+
+# How much of a cliff ground is, 0 to 1, for the mountains' rock to be what
+# shows there and not the valley's turf, how far under it that lies then,
+# and the grid it's told on.
+CRAG_FROM = 0.4
+CRAG_OVER = 16.0
+CRAG_STEP = 6.0
+
+
+@functools.lru_cache(None)
+def crags():
+    xs = np.arange(LAND[0] - 60, LAND[1] + 60, CRAG_STEP)
+    ys = np.arange(LAND[2] - 60, LAND[3] + 60, CRAG_STEP)
+    h = np.array([[land_height(float(x), float(y)) for x in xs] for y in ys])
+    down, along = np.gradient(alps.blurred(h, 1), CRAG_STEP)
+    cliff = smooth(0.72, 1.0, np.hypot(down, along))
+    # The river's own banks are turf and stones.
+    off = np.array([[abs(river_off(float(x), float(y))) for x in xs] for y in ys])
+    return xs, ys, alps.blurred(cliff * smooth(BANK + 40, BANK + 70, off), 1)
+
+
+def crag_at(x, y):
+    """How much of a cliff the ground at (x, y) is, numbers or arrays."""
+    xs, ys, cliff = crags()
+    i = np.clip((np.asarray(x) - xs[0]) / CRAG_STEP, 0, len(xs) - 1.01)
+    j = np.clip((np.asarray(y) - ys[0]) / CRAG_STEP, 0, len(ys) - 1.01)
+    a, b = i.astype(int), j.astype(int)
+    f, g = i - a, j - b
+    return ((cliff[b, a] * (1 - f) + cliff[b, a + 1] * f) * (1 - g) +
+            (cliff[b + 1, a] * (1 - f) + cliff[b + 1, a + 1] * f) * g)
+
+
+def under_crag(x, y):
+    """How far the valley's turf is let in under a cliff's own rock there."""
+    return CRAG_OVER * float(smooth(CRAG_FROM, CRAG_FROM + 0.25, crag_at(x, y)))
 
 
 def mountain_height(x, y):
@@ -622,7 +661,8 @@ def build_mountains(out_dir):
                     # Under the valley's land a little way in from its edge,
                     # so no gap shows between them.
                     edge = min(x - LAND[0], LAND[1] - x, y - LAND[2], LAND[3] - y)
-                    h[j, i] -= 0.4 + min(edge, 60.0) * 0.12
+                    # Where the ground's a cliff they come out over it.
+                    h[j, i] -= (0.4 + min(edge, 60.0) * 0.12) * (1 - float(smooth(CRAG_FROM - 0.15, CRAG_FROM, crag_at(x, float(y)))))
         return h
 
     def lay(kind, reach, step, wide, hole, grid):
@@ -635,6 +675,8 @@ def build_mountains(out_dir):
                 xs, ys = x0 + np.arange(n + 1) * step, y0 + np.arange(n + 1) * step
                 mx, my = np.meshgrid(xs[:-1], ys[:-1])
                 keep = ~((mx >= hole[0] - 0.1) & (mx + step <= hole[1] + 0.1) & (my >= hole[2] - 0.1) & (my + step <= hole[3] + 0.1))
+                if wide == NEAR_WIDE:
+                    keep |= crag_at(mx + step / 2, my + step / 2) > CRAG_FROM - 0.3
                 if not keep.any():
                     continue
                 h = grid(xs, ys)
