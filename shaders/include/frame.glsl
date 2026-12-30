@@ -70,4 +70,7 @@ layout(set = 0, binding = 0) uniform Frame {
   // How far the camera has come since last frame, and the share of the time
   // between them the shutter's open.
   vec4 passing;
+  // How far, in metres along x and z, the wind has carried what drifts in
+  // it: what it blows is moved by this, for how hard it blows changes.
+  vec4 blown;
 } frame;

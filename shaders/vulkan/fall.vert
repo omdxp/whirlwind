@@ -66,7 +66,7 @@ vec3 hash3(uint n) {
 // another about its own.
 vec3 wind_gone(float t) {
   vec2 wind = frame.wind.xy * 10.0;
-  vec2 way = wind * (t - 0.35 / 0.9 * cos(t * 0.9) - 0.2 / 2.3 * cos(t * 2.3 + 1.0));
+  vec2 way = frame.blown.xy + wind * (t - frame.weather.z - 0.35 / 0.9 * cos(t * 0.9) - 0.2 / 2.3 * cos(t * 2.3 + 1.0));
   return vec3(way.x, 0.0, way.y);
 }
 
@@ -322,7 +322,7 @@ void main() {
   // Those far off stand for all there are out there.
   hides *= afar ? (rain ? 2.4 : 3.2) * smoothstep(6.0, 12.0, away) : 1.0;
   // Curtains of it, thick and thin, pass by.
-  vec2 blown = p.xz - frame.wind.xy * t * 6.0;
+  vec2 blown = p.xz - frame.blown.xy * 0.6;
   hides *= 0.45 + 1.1 * weather_noise(blown * 0.07);
   // A flake's how much out of focus, how far round it's turned and which it
   // is, for its shape.

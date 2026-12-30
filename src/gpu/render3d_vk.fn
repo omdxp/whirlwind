@@ -186,6 +186,8 @@ compound FrameBlock {
   // How far the camera came since last frame, and the share of the time
   // between them the shutter's open.
   f32[4] passing;
+  // How far the wind has carried what drifts in it, metres along x and z.
+  f32[4] blown;
 }
 
 // A reflection probe: the box what's in it reflects, where it's captured
@@ -5090,6 +5092,16 @@ impl Render3D as Scene3D {
   }
 
   pub wind(f32 x, f32 z, f32 seconds) {
+    // Added up as it blows, so what's in the air goes on from where it was
+    // when the wind rises or drops.
+    f32 since = seconds - self.block.wind[2];
+    if since < 0 || since > 1 || self.block.wind[2] == 0 {
+      self.block.blown = [x * seconds, z * seconds, 0, 0];
+    } else {
+      self.block.blown = [
+        self.block.blown[0] + x * since, self.block.blown[1] + z * since, 0, 0,
+      ];
+    }
     self.block.wind = [x / 10, z / 10, seconds, self.block.wind[3]];
   }
 
