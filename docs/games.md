@@ -38,6 +38,13 @@ joined. The game says what makes it itself, in its gameplay. The
   [Scenes](scenes.md).
 - `assets/models/fox`, the model it's played as.
 
+## The icon
+
+Put a PNG at `assets/icon.png`, square and 256 or more across, and the
+game's windows, their taskbar button and, once packaged, its `.exe` show
+it. Without one they show Whirlwind's. `set_icon(path)` before the game
+opens its window picks another picture.
+
 ## Gameplay
 
 The runtime takes the gameplay as a `Gameplay`, a shape with three

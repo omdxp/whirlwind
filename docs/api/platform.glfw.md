@@ -17,6 +17,18 @@ pub compound GamepadState {
 
 The state of every gamepad button and axis at once.
 
+## WindowIcon
+
+```fun
+pub compound WindowIcon {
+  i32 width;
+  i32 height;
+  u8* pixels;
+}
+```
+
+A picture for a window's icon, rows of RGBA from the top.
+
 ## Glfw
 
 ```fun
@@ -27,6 +39,7 @@ pub compound Glfw {
   fun(i32, i32) void WindowHint;
   fun(i32, i32, str, raw*, raw*) raw* CreateWindow;
   fun(raw*) void DestroyWindow;
+  fun(raw*, i32, WindowIcon*) void SetWindowIcon;
   fun(raw*) i32 WindowShouldClose;
   fun(raw*, i32) void SetWindowShouldClose;
   fun(raw*) void MakeContextCurrent;

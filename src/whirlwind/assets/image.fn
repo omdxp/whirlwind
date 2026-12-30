@@ -21,6 +21,41 @@ impl Image {
   pub free() {
     self.rgba.free();
   }
+
+  // The whole picture made to fit a square `size` across, in the middle
+  // of it with nothing round it where it isn't square itself: each pixel
+  // the average of what it covers, or the nearest where it's made larger.
+  pub fitted(num size) Image {
+    Image out = Image{width = size, height = size};
+    out.rgba.init(size * size * 4);
+    f32 each = max(self.width, self.height) as f32 / size as f32;
+    f32 left = (self.width as f32 - each * size as f32) / 2;
+    f32 top = (self.height as f32 - each * size as f32) / 2;
+    for y : 0..size {
+      for x : 0..size {
+        num x0 = floor_f32(left + x as f32* each) as num;
+        num y0 = floor_f32(top + y as f32* each) as num;
+        num x1 = max(floor_f32(left + (x + 1) as f32* each) as num, x0 + 1);
+        num y1 = max(floor_f32(top + (y + 1) as f32* each) as num, y0 + 1);
+        num[4] sum = [0, 0, 0, 0];
+        for sy : max(y0, 0)..min(y1, self.height) {
+          for sx : max(x0, 0)..min(x1, self.width) {
+            u8* px = &self.rgba.data[(sy * self.width + sx) * 4];
+            num alpha = px[3] as num;
+            for k : 0..3 {
+              sum[k] += px[k] as num* alpha;
+            }
+            sum[3] += alpha;
+          }
+        }
+        for k : 0..3 {
+          out.rgba.push((sum[k] / max(sum[3], 1)) as u8);
+        }
+        out.rgba.push((sum[3] / ((x1 - x0) * (y1 - y0))) as u8);
+      }
+    }
+    ret out;
+  }
 }
 
 fun from_srgb(f32 v) f32 {
@@ -218,4 +253,20 @@ test "a cut-out image keeps as much of itself at every size" {
     at += side * side * 4;
     side = side / 2;
   }
+}
+
+test "a picture made to fit a square is averaged, and centred with nothing round it" {
+  Image wide = Image{width = 8, height = 4};
+  wide.rgba.init(8 * 4 * 4);
+  defer wide.free();
+  for i : 0..8 * 4 {
+    for v : [i % 2 == 0 ? 200 : 100, 40, 0, 255] {
+      wide.rgba.push(v as u8);
+    }
+  }
+  Image small = wide.fitted(4);
+  defer small.free();
+  assert small.rgba.len() == 4 * 4 * 4 && small.rgba.get(3) == 0, "expected nothing over it";
+  u8* middle = &small.rgba.data[(1 * 4 + 1) * 4];
+  assert middle[0] == 150 && middle[1] == 40 && middle[3] == 255, "expected its pixels averaged";
 }

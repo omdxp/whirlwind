@@ -69,6 +69,10 @@ pub compound GpuSkinning {
   num joints_used;
   num weights_used;
   num bent_used;
+  // How many vertices this frame asked to bend, and how many times the
+  // usual stray a lighter version may have so they all fit, at least 1.
+  num bent_wanted;
+  f32 coarser;
   u64 layout;
   u64 pool;
   u64[2] sets;
@@ -137,6 +141,14 @@ pub put_joints(Mat4* joints, num count) num
 
 Copies `count` joint matrices for this frame and returns where they
 start, or -1 when the frame has no room left.
+
+### GpuSkinning.want
+
+```fun
+pub want(num count)
+```
+
+Counts `count` vertices towards what this frame would bend.
 
 ### GpuSkinning.fits
 

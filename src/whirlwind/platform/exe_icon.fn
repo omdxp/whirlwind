@@ -1,0 +1,157 @@
+// Putting an icon into a Windows program, where Explorer, shortcuts and
+// the taskbar read it from.
+
+use ..assets.image;
+use ..assets.png;
+use std.bytes;
+use std.dynlib;
+use std.range;
+use std.result;
+use std.string;
+use std.vec;
+
+// What kind of resource each is, and the language and name they're given.
+const num RT_ICON = 3;
+const num RT_GROUP_ICON = 14;
+const u16 NEUTRAL = 0;
+const num GROUP_NAME = 1;
+// An icon this size or more is kept as a PNG, one under it as plain
+// pixels, which everything that shows icons reads.
+const num KEPT_AS_PNG = 256;
+
+fun put_u16(Vec<u8>* out, num v) {
+  out.push((v & 255) as u8);
+  out.push((v >> 8 & 255) as u8);
+}
+
+fun put_u32(Vec<u8>* out, num v) {
+  put_u16(out, v & 65535);
+  put_u16(out, v >> 16 & 65535);
+}
+
+// `drawn` as Windows keeps one size of an icon.
+fun icon_bytes(Image* drawn) Vec<u8> {
+  num w = drawn.width;
+  num h = drawn.height;
+  if w >= KEPT_AS_PNG {
+    ret png_encode(drawn.rgba.data, w, h, 9);
+  }
+  Vec<u8> out;
+  // Its pixels from the bottom up, blue first, then a bit for each saying
+  // what's left out, which alpha has already said.
+  num mask_row = (w + 31) / 32 * 4;
+  out.init(40 + w * h * 4 + mask_row * h);
+  put_u32(&out, 40);
+  put_u32(&out, w);
+  put_u32(&out, h * 2);
+  put_u16(&out, 1);
+  put_u16(&out, 32);
+  put_u32(&out, 0);
+  put_u32(&out, w * h * 4);
+  for i : 0..4 {
+    put_u32(&out, 0);
+  }
+  for row : 0..h {
+    for x : 0..w {
+      u8* px = &drawn.rgba.data[((h - 1 - row) * w + x) * 4];
+      for k : [2, 1, 0, 3] {
+        out.push(px[k]);
+      }
+    }
+  }
+  for i : 0..mask_row * h {
+    out.push(0);
+  }
+  ret out;
+}
+
+// What lists `images`, `sizes` bytes each, as one icon.
+fun icon_group(Vec<Image>* images, Vec<num>* sizes) Vec<u8> {
+  Vec<u8> out;
+  out.init(6 + images.len() * 14);
+  put_u16(&out, 0);
+  put_u16(&out, 1);
+  put_u16(&out, images.len());
+  for i : 0..images.len() {
+    // 256 is told as 0.
+    out.push((images.get(i).width & 255) as u8);
+    out.push((images.get(i).height & 255) as u8);
+    put_u16(&out, 0);
+    put_u16(&out, 1);
+    put_u16(&out, 32);
+    put_u32(&out, sizes.get(i));
+    put_u16(&out, i + 1);
+  }
+  ret out;
+}
+
+// Has the Windows program at `exe` show `images`, one icon at several
+// sizes; why it couldn't, or "".
+pub fun stamp_exe_icon(str exe, Vec<Image>* images) str {
+  let opened = library_open("kernel32.dll");
+  if opened.is_err() {
+    ret opened.unwrap_err();
+  }
+  Library kernel = opened.unwrap();
+  defer kernel.close();
+  let begin = kernel.symbol("BeginUpdateResourceA");
+  let update = kernel.symbol("UpdateResourceA");
+  let end = kernel.symbol("EndUpdateResourceA");
+  if begin.is_none() || update.is_none() || end.is_none() {
+    ret "Windows has no way to change a program's icon here";
+  }
+  fun(str, i32) raw* begin_update = begin.unwrap() as fun(str, i32) raw*;
+  fun(raw*, raw*, raw*, u16, raw*, u32) i32 put = update.unwrap() as fun(raw*, raw*, raw*, u16, raw*, u32) i32;
+  fun(raw*, i32) i32 end_update = end.unwrap() as fun(raw*, i32) i32;
+  raw* open = begin_update(exe, 0);
+  if open == nil {
+    ret format("could not open {str} to give it its icon", exe);
+  }
+  flag ok = true;
+  Vec<num> sizes;
+  sizes.init(images.len());
+  defer sizes.free();
+  for i : 0..images.len() {
+    Vec<u8> kept = icon_bytes(images.get_ptr(i));
+    sizes.push(kept.len());
+    ok = ok &&
+      put(open, RT_ICON as raw*, (i + 1) as raw*, NEUTRAL, kept.data, kept.len() as u32) != 0;
+    kept.free();
+  }
+  Vec<u8> group = icon_group(images, &sizes);
+  defer group.free();
+  ok = ok &&
+    put(open, RT_GROUP_ICON as raw*, GROUP_NAME as raw*, NEUTRAL, group.data, group.len() as u32) != 0;
+  // Left as it was when any of it failed.
+  if end_update(open, ok ? 0 : 1) == 0 || !ok {
+    ret format("could not give {str} its icon", exe);
+  }
+  ret "";
+}
+
+test "an icon is kept as Windows reads one" {
+  Image two = Image{width = 2, height = 2};
+  two.rgba.init(16);
+  defer two.free();
+  for i : 0..16 {
+    two.rgba.push(i as u8);
+  }
+  Vec<u8> kept = icon_bytes(&two);
+  defer kept.free();
+  assert kept.len() == 40 + 16 + 8, kept.len();
+  assert kept.get(8) == 4, "expected its height told twice over, for its mask";
+  // The bottom row first, blue before red.
+  assert kept.get(40) == 10 && kept.get(42) == 8 && kept.get(43) == 11;
+  Vec<Image> images;
+  images.init(1);
+  defer images.free();
+  images.push(two);
+  Vec<num> sizes;
+  sizes.init(1);
+  defer sizes.free();
+  sizes.push(kept.len());
+  Vec<u8> group = icon_group(&images, &sizes);
+  defer group.free();
+  assert group.len() == 20 && group.get(4) == 1 && group.get(6) == 2 && group.get(14) == 64 &&
+    group.get(18) == 1;
+}

@@ -23,6 +23,16 @@ An image, top row first, four bytes a pixel.
 pub free()
 ```
 
+### Image.fitted
+
+```fun
+pub fitted(num size) Image
+```
+
+The whole picture made to fit a square `size` across, in the middle
+of it with nothing round it where it isn't square itself: each pixel
+the average of what it covers, or the nearest where it's made larger.
+
 ## level_count
 
 ```fun

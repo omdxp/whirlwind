@@ -1,0 +1,144 @@
+// The icon a window shows on its title bar and the taskbar: the game's
+// own, a picture at `ICON_FILE` or wherever `set_icon` says, else
+// Whirlwind's emblem, which is built in. macOS shows an application's icon
+// and not a window's, so there it's left to the bundle it's in.
+
+use glfw;
+use ..assets.image;
+use ..assets.png;
+use ..core.files;
+use ..core.logs;
+use std.fs;
+use std.io;
+use std.range;
+use std.string;
+use std.vec;
+
+// Where a game's own icon is looked for, among the files it ships with: a
+// PNG, best square and 256 or more across.
+pub const str ICON_FILE = "assets/icon.png";
+// The sizes systems show one at.
+const num ICONS = 7;
+const num[ICONS] ICON_SIZES = [16, 24, 32, 48, 64, 128, 256];
+
+// Whirlwind's own at each of those, drawn by scripts/draw-icons.fn: fewer
+// turns and a bolder line the smaller it is.
+const u8[] ICON_16 = embed("icons/whirlwind-16.png");
+const u8[] ICON_24 = embed("icons/whirlwind-24.png");
+const u8[] ICON_32 = embed("icons/whirlwind-32.png");
+const u8[] ICON_48 = embed("icons/whirlwind-48.png");
+const u8[] ICON_64 = embed("icons/whirlwind-64.png");
+const u8[] ICON_128 = embed("icons/whirlwind-128.png");
+const u8[] ICON_256 = embed("icons/whirlwind-256.png");
+
+str icon_file = ICON_FILE;
+
+// Has windows opened from now on show the PNG at `path`, among the files
+// the game ships with.
+pub fun set_icon(str path) {
+  icon_file = path;
+}
+
+// The icon at every size systems show it: the PNG at `path` made to fit,
+// or Whirlwind's own where there's none, or it can't be read, which is
+// said.
+pub fun icon_images(str path) Vec<Image> {
+  Vec<Image> out;
+  out.init(ICONS);
+  if exists(path) {
+    let read = png_read(path);
+    if read.is_ok() {
+      Image whole = read.unwrap();
+      defer whole.free();
+      for size : ICON_SIZES {
+        out.push(whole.fitted(size));
+      }
+      ret out;
+    }
+    log_now(
+      logs_for("whirlwind").warn_r("couldn't read the icon").str_field("path", path).str_field(
+        "why",
+        read.unwrap_err()
+      )
+    );
+  }
+  own_icon(&out, ICON_16, len(ICON_16));
+  own_icon(&out, ICON_24, len(ICON_24));
+  own_icon(&out, ICON_32, len(ICON_32));
+  own_icon(&out, ICON_48, len(ICON_48));
+  own_icon(&out, ICON_64, len(ICON_64));
+  own_icon(&out, ICON_128, len(ICON_128));
+  own_icon(&out, ICON_256, len(ICON_256));
+  ret out;
+}
+
+fun own_icon(Vec<Image>* out, u8* png, num bytes) {
+  let drawn = png_decode(png, bytes);
+  if drawn.is_ok() {
+    out.push(drawn.unwrap());
+  }
+}
+
+// Frees what `icon_images` gave.
+pub fun free_icon_images(Vec<Image>* images) {
+  for i : 0..images.len() {
+    images.get_ptr(i).free();
+  }
+  images.free();
+}
+
+// Gives the window `handle` its icon.
+pub fun icon_window(raw* handle) {
+  if equals(TARGET_OS, "macos") {
+    ret;
+  }
+  Vec<Image> images = icon_images(shipped_file(icon_file));
+  defer free_icon_images(&images);
+  WindowIcon[ICONS] icons;
+  for i : 0..images.len() {
+    Image* drawn = images.get_ptr(i);
+    icons[i] = WindowIcon{
+      width = drawn.width as i32,
+      height = drawn.height as i32,
+      pixels = drawn.rgba.data
+    };
+  }
+  glfw.SetWindowIcon(handle, images.len() as i32, icons);
+}
+
+test "a window without an icon of its own shows Whirlwind's at every size" {
+  Vec<Image> images = icon_images("nowhere/icon.png");
+  defer free_icon_images(&images);
+  assert images.len() == ICONS;
+  for i : 0..ICONS {
+    Image* drawn = images.get_ptr(i);
+    assert drawn.width == ICON_SIZES[i] && drawn.height == ICON_SIZES[i];
+    num corner = (ICON_SIZES[i] - 1) * ICON_SIZES[i] * 4;
+    assert drawn.rgba.get(corner + 3) == 0, "expected nothing in its lower corner";
+  }
+}
+
+test "a game's own icon is made to fit every size" {
+  str path = "fun-out/icon-test.png";
+  Vec<u8> red;
+  red.init(40 * 40 * 4);
+  defer red.free();
+  for i : 0..40 * 40 {
+    for v : [255, 0, 0, 255] {
+      red.push(v as u8);
+    }
+  }
+  assert png_write(path, red.data, 40, 40), "expected it written";
+  defer {
+    _ = remove_file(path);
+  }
+  Vec<Image> images = icon_images(path);
+  defer free_icon_images(&images);
+  assert images.len() == ICONS;
+  for i : 0..ICONS {
+    Image* drawn = images.get_ptr(i);
+    num middle = (ICON_SIZES[i] / 2 * ICON_SIZES[i] + ICON_SIZES[i] / 2) * 4;
+    assert drawn.width == ICON_SIZES[i] && drawn.rgba.get(middle) == 255 &&
+      drawn.rgba.get(middle + 1) == 0;
+  }
+}

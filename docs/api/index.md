@@ -87,7 +87,9 @@
 - [physics.physics_host](physics.physics_host.md): The physics engine this build uses.
 - [physics.physics_jolt](physics.physics_jolt.md): `Physics` on Jolt Physics, through joltc loaded while the program runs.
 - [physics.vehicle](physics.vehicle.md): A car on the physics port: a box of a body riding on four wheels, each a ray cast down from under the body.
+- [platform.exe_icon](platform.exe_icon.md): Putting an icon into a Windows program, where Explorer, shortcuts and the taskbar read it from.
 - [platform.glfw](platform.glfw.md): GLFW, loaded while the program runs: windows, OpenGL contexts, input and time.
+- [platform.icon](platform.icon.md): The icon a window shows on its title bar and the taskbar: the game's own, a picture at `ICON_FILE` or wherever `set_icon` says, else Whirlwind's emblem, which is built in.
 - [platform.input](platform.input.md): Input actions: game code asks about "jump" or "move_x", and bindings map those names to keys, mouse buttons and gamepad controls.
 - [platform.keys](platform.keys.md): Keys and mouse buttons, numbered as GLFW numbers them.
 - [platform.platform](platform.platform.md): The platform layer on GLFW: a window with an OpenGL 3.3 core context, input, and time.
