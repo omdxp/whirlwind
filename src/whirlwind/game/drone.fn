@@ -1,0 +1,259 @@
+// A drone flown by hand: it goes where it's sent the way four rotors would
+// take it, gathering speed and sliding to a stop, leaning into both, and
+// hangs still when it's sent nowhere. Its camera is on a gimbal, turned by
+// itself, and it bumps off what's solid.
+
+use ..geometry.solids;
+use ..math.vmath;
+use ..render.camera3d;
+use std.math;
+use std.range;
+
+// How far round the camera may look up and down, in radians.
+const f32 LOOK_UP = 0.9;
+const f32 LOOK_DOWN = 1.5;
+// How quickly the camera's gimbal comes round to where it's turned, a
+// second.
+const f32 GIMBAL = 22;
+// How far the picture leans with the drone going sideways and turning, in
+// radians.
+const f32 LEANS_ASIDE = 0.075;
+const f32 LEANS_TURNING = 0.045;
+// How fast it goes up and down for how fast it goes along.
+const f32 CLIMBS = 0.55;
+// How much of the speed it hits something with it's thrown back by.
+const f32 BOUNCES = 0.35;
+// The most it moves at once, for its size, so it's never through a wall
+// before it's seen to be in it.
+const f32 STRIDE = 0.5;
+
+// What a frame's input asks of it: which way to go, each -1 to 1, and how
+// far to turn the camera, in radians.
+pub compound DroneInput {
+  f32 forward;
+  f32 right;
+  f32 up;
+  f32 turn;
+  f32 tilt;
+  flag fast;
+}
+
+pub compound Drone {
+  Vec3 at;
+  // Metres a second.
+  Vec3 velocity;
+  // Which way its camera's turned to look and which way it does yet: yaw
+  // 0 faces -z, growing toward +x, and pitch 0 is level.
+  f32 yaw;
+  f32 pitch;
+  f32 looks_yaw;
+  f32 looks_pitch;
+  // How far the picture leans.
+  f32 roll;
+  // Its speed along the ground, and with `fast` asked for.
+  f32 speed;
+  f32 fast_speed;
+  // How quickly it takes up the speed it's asked for, a second.
+  f32 grip;
+  // How big it is, from its middle.
+  f32 radius;
+  // How hard its rotors work, 1 hanging still.
+  f32 power;
+  // How hard it last hit something, 0 to 1, dying away.
+  f32 hit;
+  // The seconds it's flown.
+  f32 flown;
+}
+
+// A drone at `at`, its camera facing `yaw` and `pitch`.
+pub fun drone_new(Vec3 at, f32 yaw, f32 pitch) Drone {
+  ret Drone{
+    at = at,
+    velocity = vec3_splat(0),
+    yaw = yaw,
+    pitch = pitch,
+    looks_yaw = yaw,
+    looks_pitch = pitch,
+    roll = 0,
+    speed = 11,
+    fast_speed = 27,
+    grip = 1.9,
+    radius = 0.32,
+    power = 1,
+    hit = 0,
+    flown = 0
+  };
+}
+
+impl Drone {
+  // Its camera.
+  pub camera() Cam3D {
+    Cam3D c = cam3d(self.at + self.hangs(), self.looks_yaw, self.looks_pitch);
+    c.roll = self.roll;
+    ret c;
+  }
+
+  // How far the air's moved it from where it's holding.
+  hangs() Vec3 {
+    f32 t = self.flown;
+    ret vec3(
+      0.02 * sin_f32(t * 1.1) + 0.008 * sin_f32(t * 3.7),
+      0.025 * sin_f32(t * 1.6 + 1) + 0.008 * sin_f32(t * 4.3),
+      0.02 * sin_f32(t * 0.9 + 2)
+    );
+  }
+
+  // The way it goes for `input`, at the speed that asks.
+  wanted(DroneInput input) Vec3 {
+    f32 s = sin_f32(self.yaw);
+    f32 c = cos_f32(self.yaw);
+    Vec3 along = vec3(s, 0, -c).scale(input.forward) + vec3(c, 0, s).scale(input.right);
+    if along.length() > 1 {
+      along = along.normalize();
+    }
+    f32 pace = input.fast ? self.fast_speed : self.speed;
+    ret along.scale(pace) + vec3(0, clamp(input.up, -1, 1) * pace * CLIMBS, 0);
+  }
+
+  // Flies it `dt` seconds by `input`, clear of what's in `solids` and over
+  // the ground, whose height `ground` gives at an x and z.
+  pub step(DroneInput input, f32 dt, Solids* solids, closure(f32, f32) f32 ground) {
+    self.flown += dt;
+    self.yaw += input.turn;
+    self.pitch = clamp(self.pitch + input.tilt, 0 - LOOK_DOWN, LOOK_UP);
+    f32 follow = 1 - exp_f32(0 - GIMBAL * dt);
+    f32 turned = (self.yaw - self.looks_yaw) * follow;
+    self.looks_yaw += turned;
+    self.looks_pitch += (self.pitch - self.looks_pitch) * follow;
+
+    Vec3 was = self.velocity;
+    Vec3 want = self.wanted(input);
+    self.velocity = was.lerp(want, 1 - exp_f32(0 - self.grip * dt));
+    self.hit = max(self.hit - dt * 2.5, 0);
+    self.go(dt, solids, ground);
+
+    // What the rotors do for it: hold it up, and push it.
+    f32 every = max(dt, 0.0001);
+    Vec3 push = (self.velocity - was).scale(1 / every);
+    f32 works = (push + vec3(0, 9.81, 0)).length() / 9.81 + self.velocity.length() * 0.012;
+    self.power += (clamp(works, 0.6, 2.2) - self.power) * (1 - exp_f32(0 - 9 * dt));
+    Vec3 right = vec3(cos_f32(self.looks_yaw), 0, sin_f32(self.looks_yaw));
+    f32 lean = LEANS_ASIDE * clamp(self.velocity.dot(right) / self.speed, -1.5, 1.5) +
+      LEANS_TURNING * clamp(turned / every, -2.5, 2.5);
+    self.roll += (lean - self.roll) * (1 - exp_f32(0 - 4 * dt));
+  }
+
+  // Moves it on, a little at a time.
+  go(f32 dt, Solids* solids, closure(f32, f32) f32 ground) {
+    f32 far = self.velocity.length() * dt;
+    num strides = (floor_f32(far / (self.radius * STRIDE)) as num) + 1;
+    f32 each = dt / (strides as f32);
+    for _ : 0..strides {
+      Vec3 to = self.at + self.velocity.scale(each);
+      Vec3 away = vec3_splat(0);
+      to = solids.push_out(to, self.radius, &away);
+      f32 floor = ground(to.x(), to.z()) + self.radius;
+      if to.y() < floor {
+        // Out the way the ground faces there, so a cliff's a wall.
+        f32 e = self.radius;
+        Vec3 faces = vec3(
+          (ground(to.x() - e, to.z()) - ground(to.x() + e, to.z())) / (2 * e),
+          1,
+          (ground(to.x(), to.z() - e) - ground(to.x(), to.z() + e)) / (2 * e)
+        ).normalize();
+        to = to + faces.scale((floor - to.y()) * faces.y());
+        away = faces;
+      }
+      self.at = to;
+      f32 into = 0 - self.velocity.dot(away);
+      if into > 0 {
+        self.velocity = self.velocity + away.scale(into * (into > 1.5 ? 1 + BOUNCES : 1));
+        self.hit = max(self.hit, clamp(into / 12, 0, 1));
+      }
+    }
+  }
+}
+
+fun flat_ground(f32 x, f32 z) f32 {
+  _ = x;
+  _ = z;
+  ret 0;
+}
+
+test "a drone gathers speed the way it faces, and slides to a stop" {
+  Solids none = solids_new(1);
+  defer none.free();
+  none.ready();
+  Drone d = drone_new(vec3(0, 5, 0), 1.5707963, 0);
+  let ground = fun(f32 x, f32 z) f32 {
+    ret flat_ground(x, z);
+  };
+  defer ground.free();
+  d.step(DroneInput{forward = 1}, 0.016, &none, ground);
+  f32 first = d.velocity.x();
+  assert first > 0 && first < 1, "expected it to take a moment to get going";
+  for _ : 0..240 {
+    d.step(DroneInput{forward = 1}, 0.016, &none, ground);
+  }
+  assert abs(d.velocity.x() - d.speed) < 0.1 && d.at.x() > 20, "expected it up to speed along +x";
+  for _ : 0..300 {
+    d.step(DroneInput{}, 0.016, &none, ground);
+  }
+  assert d.velocity.length() < 0.05 && abs(d.at.y() - 5) < 0.01, "expected it hanging still at its height";
+}
+
+test "a drone at full speed is stopped by a wall and by the ground" {
+  Solids s = solids_new(2);
+  defer s.free();
+  s.add_pillar(vec3(0, 0, -30), 2, 40);
+  s.ready();
+  Drone d = drone_new(vec3(0, 5, 0), 0, 0);
+  let ground = fun(f32 x, f32 z) f32 {
+    ret flat_ground(x, z);
+  };
+  defer ground.free();
+  f32 hardest = 0;
+  for _ : 0..200 {
+    d.step(DroneInput{forward = 1, fast = true}, 0.033, &s, ground);
+    hardest = max(hardest, d.hit);
+    assert d.at.z() > -28, "expected it never inside";
+  }
+  assert hardest > 0.5, "expected it to have hit hard";
+  for _ : 0..200 {
+    d.step(DroneInput{up = -1, fast = true}, 0.033, &s, ground);
+  }
+  assert abs(d.at.y() - d.radius) < 0.001, "expected it on the ground";
+}
+
+test "a drone's camera looks down but never over backwards" {
+  Solids none = solids_new(1);
+  defer none.free();
+  none.ready();
+  Drone d = drone_new(vec3(0, 5, 0), 0, 0);
+  let ground = fun(f32 x, f32 z) f32 {
+    ret flat_ground(x, z);
+  };
+  defer ground.free();
+  for _ : 0..120 {
+    d.step(DroneInput{tilt = -0.2}, 0.016, &none, ground);
+  }
+  assert abs(d.looks_pitch + LOOK_DOWN) < 0.01, "expected it to stop short of straight down";
+}
+
+test "a steep slope stops a drone rather than lifting it over" {
+  Solids none = solids_new(1);
+  defer none.free();
+  none.ready();
+  Drone d = drone_new(vec3(0, 5, 0), 1.5707963, 0);
+  // A cliff three times as high as it's deep, from 10 m on.
+  let cliff = fun(f32 x, f32 z) f32 {
+    _ = z;
+    ret max(x - 10, 0) * 3;
+  };
+  defer cliff.free();
+  for _ : 0..120 {
+    d.step(DroneInput{forward = 1}, 0.016, &none, cliff);
+  }
+  assert d.at.x() < 14 && d.velocity.x() < d.speed * 0.5, "expected it held at the cliff";
+  assert d.at.y() > cliff(d.at.x(), 0), "expected it outside the rock";
+}
