@@ -705,6 +705,9 @@ pub compound Render3D {
   // The version of the traced textures each frame slot's set points at.
   num[2] frame_texture_versions;
   // Last frame as anti-aliasing kept it, or 0 for none this frame, and
+  // How much of the signal the picture's sent by is lost, and the seconds.
+  f32 signal_lost;
+  f32 signal_for;
   // the view each frame slot's sets point at.
   u64 last_frame;
   u64[2] last_frame_written;
@@ -3260,7 +3263,9 @@ impl Render3D {
       blur_most = BLUR_MOST,
       shutter_share = frame_seconds > 0 ? clamp(self.shutter / frame_seconds, 0, 1) : 0,
       wet = self.lens_water,
-      wet_for = self.lens_water_for
+      wet_for = self.lens_water_for,
+      lost = self.signal_lost,
+      lost_for = self.signal_for
     };
   }
 
@@ -3308,6 +3313,8 @@ impl Render3D {
     );
   }
 
+      dry.lost = self.signal_lost;
+      dry.lost_for = self.signal_for;
   // Whether it's all water the camera sees through, not air.
   pub river_sees_through() flag {
     ret self.river_drawn &&
@@ -5075,6 +5082,11 @@ impl Render3D as Scene3D {
   }
 
   pub reference_paths() num {
+  pub weak_signal(f32 lost, f32 seconds) {
+    self.signal_lost = clamp(lost, 0, 1);
+    self.signal_for = seconds;
+  }
+
     ret self.tracing_reference() ? self.reference.gathered_paths() : 0;
   }
 
