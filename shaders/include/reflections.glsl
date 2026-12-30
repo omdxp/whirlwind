@@ -39,13 +39,13 @@ const float GROUND_TILE = 3.0;
 // Whether what the last ray traced met moved since last frame.
 bool traced_moved = false;
 
-// What a ray from `origin` along `dir` meets: false where it meets
+// What a ray from `origin` along `dir` meets within `reach`: false where it meets
 // nothing, else the surface, where it was met and how far along, and its
 // own normal, taken to the world by the inverse transpose of its
 // instance's transform, facing back up the ray.
-bool traced_hit(vec3 origin, vec3 dir, out TracedSurface hit, out vec3 p, out vec3 nrm, out float dist, out vec2 uv, out float texels) {
+bool traced_hit(vec3 origin, vec3 dir, float reach, out TracedSurface hit, out vec3 p, out vec3 nrm, out float dist, out vec2 uv, out float texels) {
   rayQueryEXT q;
-  rayQueryInitializeEXT(q, scene, gl_RayFlagsOpaqueEXT, 0xFF, origin, 0.0, dir, 1e6);
+  rayQueryInitializeEXT(q, scene, gl_RayFlagsOpaqueEXT, 0xFF, origin, 0.0, dir, reach);
   while (rayQueryProceedEXT(q)) {
   }
   if (rayQueryGetIntersectionTypeEXT(q, true) == gl_RayQueryCommittedIntersectionNoneEXT) {
@@ -162,7 +162,7 @@ vec3 traced_light(vec3 origin, vec3 dir) {
   float dist;
   vec2 uv;
   float texels;
-  if (!traced_hit(origin, dir, hit, p, nrm, dist, uv, texels)) {
+  if (!traced_hit(origin, dir, 1e6, hit, p, nrm, dist, uv, texels)) {
     return sky_light(dir);
   }
   return hit_light(hit, p, nrm, dir, dist, uv, texels, probes_around(p, nrm));
@@ -179,7 +179,7 @@ vec3 traced_light_twice(vec3 origin, vec3 dir, vec2 pixel) {
   float dist;
   vec2 uv;
   float texels;
-  if (!traced_hit(origin, dir, hit, p, nrm, dist, uv, texels)) {
+  if (!traced_hit(origin, dir, 1e6, hit, p, nrm, dist, uv, texels)) {
     return sky_light(dir);
   }
   // Whether the first ray met something that moved, not the second.
@@ -232,8 +232,8 @@ const float NEAR_FADE = 2.5;
 // normal `geometric`, as a diffuse surface takes it: one ray the way `u`
 // picks, drawn by the cosine about `n`, which anti-aliasing's blend of
 // frames averages, its mean the irradiance over pi. Only what's close by
-// is traced: past a few metres, or into the sky, the ray takes what the
-// probes hold along it.
+// is traced, the ray going no further: past a few metres, or into the
+// sky, it takes what the probes hold along it.
 // One ray a pixel sees the sky or a wall down the street by turns, which
 // no blend of frames settles on a bright surface in shade; the probes'
 // light changes smoothly from one direction to the next. The ray keeps
@@ -250,10 +250,7 @@ vec3 traced_diffuse_near(vec3 world, vec3 geometric, vec3 n, vec2 u) {
   float dist;
   vec2 uv;
   float texels;
-  if (!traced_hit(off_surface(world, geometric), dir, hit, p, nrm, dist, uv, texels)) {
-    return sky_light(dir);
-  }
-  if (dist > NEAR_REACH) {
+  if (!traced_hit(off_surface(world, geometric), dir, NEAR_REACH, hit, p, nrm, dist, uv, texels)) {
     return far;
   }
   vec3 near = ray_clamped(hit_light(hit, p, nrm, dir, dist, uv, texels, probes_around(p, nrm)), 3.0);

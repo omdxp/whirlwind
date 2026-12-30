@@ -32,6 +32,12 @@
 const int MOVED_RAYS = 6;
 // And those what's pale and still does.
 const int PALE_RAYS = 4;
+// How far off leaves stop sending a ray out for the light close round
+// them, in metres, from where they begin to, and how much of that light
+// the leaves round them leave.
+const float LEAF_RAYS_NEAR = 40.0;
+const float LEAF_RAYS_FAR = 80.0;
+const float LEAF_SHELTER = 0.7;
 // Rays a pixel sends out each frame for what it reflects: more than one,
 // each lit by the probes where it lands, for what no blend of frames can
 // settle, as water never still.
@@ -380,6 +386,15 @@ vec4 shade_surface(Surface s) {
   if (look_is(kind, LOOK_CLOTH)) {
     sheen = s.look * SURFACE_SAMPLE_2D(sheen_tex, s);
   }
+  vec3 emitted = look_is(kind, LOOK_WATER) || look_is(kind, LOOK_GROUND) || look_is(kind, LOOK_CRAG) || look_is(kind, LOOK_WORN) ? vec3(0.0) : SURFACE_SAMPLE_2D(emissive_tex, s).rgb * s.emissive.rgb;
+#ifdef SURFACE_IMPLICIT_LOD
+  // A pixel shaded only for its neighbours' derivatives is never seen, and
+  // small triangles as leaves have more of those than of their own: they
+  // send out no rays, every texture that needs them read by now.
+  if (gl_HelperInvocation) {
+    return vec4(0.0);
+  }
+#endif
   // Flowing water, as a river is: its width and speed in its emission, as
   // it doesn't glow.
   if (look_is(kind, LOOK_WATER)) {
@@ -495,14 +510,15 @@ vec4 shade_surface(Surface s) {
   // one that happened on a lamp, is noise no blend of frames can settle.
   float typical = max(max(around.r, max(around.g, around.b)), 0.002);
   // What moved gets too little history to settle a glossy ray: unless
-  // it's near a mirror, the sky and probes give its reflection.
+  // it's near a mirror, the sky and probes give its reflection. So they do
+  // a leaf's, too dull and small for what it reflects to be made out.
   // What's drawn of a virtual mesh may lie a pixel or so either side of the
   // full detail traced: rays leave from that far out, as the sun's do, or
   // those from a wall drawn just behind itself would all meet its back.
   vec3 leaves = s.world + face * clear_of_detail(s.world);
   vec3 env;
   traced_moved = false;
-  if (surface_moved(s.params) && rough > 0.2) {
+  if ((surface_moved(s.params) || look_is(kind, LOOK_LEAF)) && rough > 0.2) {
     env = probed_reflection(s.world, reflected, rough, nv);
   } else {
     env = vec3(0.0);
@@ -526,12 +542,23 @@ vec4 shade_surface(Surface s) {
     // So does what's pale, whose light is mostly this.
     int rays = surface_moved(s.params) ? MOVED_RAYS : (dot(base.rgb, vec3(0.2126, 0.7152, 0.0722)) > 0.42 ? PALE_RAYS : 1);
     vec2 u = pixel_noise(s.pixel, frame.trace.y, 0);
+    float open_light = dot(around, vec3(0.2126, 0.7152, 0.0722));
+    // A tree far off has leaves smaller than a pixel: those round each
+    // take what they do of its light on average, without a ray to say.
+    bool leafy = look_is(kind, LOOK_LEAF);
+    float far_off = leafy ? smoothstep(LEAF_RAYS_NEAR, LEAF_RAYS_FAR, length(s.world - frame.eye.xyz)) : 0.0;
+    rays = far_off > 0.0 && pixel_noise(s.pixel, frame.trace.y, 1).x < far_off ? 0 : rays;
+    vec3 held = around * LEAF_SHELTER;
     around = vec3(0.0);
     for (int i = 0; i < rays; i++) {
       vec2 at = fract(u + float(i) * vec2(0.7548777, 0.5698403));
       around += ray_clamped(traced_diffuse_near(leaves, face, n, at), typical * 4.0);
     }
-    around /= float(rays);
+    around = rays > 0 ? around / float(rays) : held;
+    // The leaves round a leaf shade what it reflects as they do the rest.
+    if (leafy) {
+      env *= min(dot(around, vec3(0.2126, 0.7152, 0.0722)) / max(open_light, 1e-6), 1.0);
+    }
   }
 #else
   vec3 env = probed_reflection(s.world, reflected, rough, nv);
@@ -569,7 +596,6 @@ vec4 shade_surface(Surface s) {
   for (uint i = 0u; i < listed; i++) {
     direct += point_light(lights[cluster_lights[cluster * CLUSTER_LIGHTS + i]], s.world, n, v, m);
   }
-  vec3 emitted = look_is(kind, LOOK_WATER) || look_is(kind, LOOK_GROUND) || look_is(kind, LOOK_CRAG) || look_is(kind, LOOK_WORN) ? vec3(0.0) : SURFACE_SAMPLE_2D(emissive_tex, s).rgb * s.emissive.rgb;
   // A window shows the room behind it through what its glass doesn't
   // reflect.
   if (look_is(kind, LOOK_WINDOW)) {
