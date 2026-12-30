@@ -28,6 +28,13 @@ compound AxisBinding {
   PadAxis pad_axis;
 }
 
+// What turns a camera: the mouse while it's held, and a gamepad's stick.
+compound LookBinding {
+  num action;
+  flag upright;
+  PadAxis pad_axis;
+}
+
 pub compound Input {
   Vec<str> names;
   Vec<flag> now;
@@ -35,10 +42,15 @@ pub compound Input {
   Vec<f32> axes;
   Vec<ButtonBinding> buttons;
   Vec<AxisBinding> axis_bindings;
+  Vec<LookBinding> looks;
   // Which gamepad to read.
   i32 gamepad;
   // Stick movement smaller than this reads as zero.
   f32 deadzone;
+  // How far the mouse turns a camera, in radians for each unit it moves,
+  // and a stick held over, in radians a second.
+  f32 mouse_turns;
+  f32 stick_turns;
 }
 
 pub fun input_new() Input {
@@ -49,7 +61,10 @@ pub fun input_new() Input {
   in.axes.init(8);
   in.buttons.init(8);
   in.axis_bindings.init(4);
+  in.looks.init(2);
   in.gamepad = 0;
+  in.mouse_turns = 0.0018;
+  in.stick_turns = 2.4;
   in.deadzone = 0.2;
   ret in;
 }
@@ -107,6 +122,28 @@ impl Input {
     );
   }
 
+  // `action` turns a camera: by the mouse moving right while it's held, or
+  // `upright` by it moving up, and by gamepad axis `pad_axis`. `axis` reads
+  // how far this frame, in radians.
+  pub bind_look(str action, flag upright, PadAxis pad_axis) {
+    self.looks.push(
+      LookBinding{action = self.action_id(action), upright = upright, pad_axis = pad_axis}
+    );
+  }
+
+  // Reads what turns cameras for a frame `dt` seconds long, the mouse
+  // having moved `right` and `down`, after `update`.
+  pub look(f32 right, f32 down, f32 dt, closure(PadAxis) f32 stick) {
+    for l : self.looks {
+      f32 s = stick(l.pad_axis);
+      f32 past = max(abs(s) - self.deadzone, 0) / (1 - self.deadzone);
+      // Squared, for a fine touch near its middle.
+      f32 turned = past * past * (s < 0 ? -1 : 1) * self.stick_turns * dt;
+      f32 moved = (l.upright ? down : right) * self.mouse_turns + turned;
+      self.axes.set(l.action, l.upright ? 0 - moved : moved);
+    }
+  }
+
   // Takes this frame's snapshot through `held`, which says whether a control
   // is down, and `stick`, which reads a gamepad axis from -1 to 1.
   pub update(closure(Source) flag held, closure(PadAxis) f32 stick) {
@@ -155,6 +192,7 @@ impl Input {
       ret g.pad_axis(pad, axis);
     };
     self.update(held, stick);
+    self.look(g.mouse_moved_x(), g.mouse_moved_y(), g.frame_time(), stick);
     held.free();
     stick.free();
   }
@@ -188,6 +226,7 @@ impl Input {
     self.axes.free();
     self.buttons.free();
     self.axis_bindings.free();
+    self.looks.free();
   }
 }
 
@@ -244,6 +283,36 @@ test "axes combine keys and a gamepad stick with a deadzone" {
   pad = -0.75;
   in.update(held, stick);
   assert in.axis("move_x") == -0.75, "expected the stick read past the deadzone";
+}
+
+test "a look turns by the mouse and by a stick, up being up for both" {
+  Input in = input_new();
+  defer in.free();
+  in.bind_look("turn", false, .RightX);
+  in.bind_look("tilt", true, .RightY);
+  f32 pushed = 0;
+  let held = fun(Source s) flag {
+    _ = s;
+    ret false;
+  };
+  defer held.free();
+  let stick = fun[&pushed](PadAxis axis) f32 {
+    _ = axis;
+    ret pushed;
+  };
+  defer stick.free();
+  in.update(held, stick);
+  in.look(100, -50, 0.016, stick);
+  assert abs(in.axis("turn") - 0.18) < 0.0001, "expected it turned right";
+  assert abs(in.axis("tilt") - 0.09) < 0.0001, "expected it turned up as the mouse went up";
+  pushed = 1;
+  in.update(held, stick);
+  in.look(0, 0, 0.5, stick);
+  assert abs(in.axis("turn") - 1.2) < 0.0001, "expected half a second of the stick";
+  assert in.axis("tilt") < -1.1, "expected it down with the stick pulled back";
+  pushed = 0.1;
+  in.look(0, 0, 0.5, stick);
+  assert in.axis("turn") == 0, "expected nothing from a stick at rest";
 }
 
 // 1 while `plus` is held, -1 while `minus` is, 0 for both or neither.
