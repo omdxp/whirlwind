@@ -105,10 +105,11 @@ bool traced_alpha_holds(rayQueryEXT q) {
 }
 
 // `sky_visible` for a surface's shadow: what alpha cuts away from a
-// copy, as hair cut from cards, lets the ray through.
-float sky_visible_cut(vec3 origin, vec3 toward, float tmin) {
+// copy, as hair cut from cards, lets the ray through. It goes no further
+// than `reach`.
+float sky_visible_cut(vec3 origin, vec3 toward, float tmin, float reach) {
   rayQueryEXT q;
-  rayQueryInitializeEXT(q, scene, gl_RayFlagsTerminateOnFirstHitEXT, 0xFF, origin, tmin, toward, 1e6);
+  rayQueryInitializeEXT(q, scene, gl_RayFlagsTerminateOnFirstHitEXT, 0xFF, origin, tmin, toward, reach);
   while (rayQueryProceedEXT(q)) {
     if (rayQueryGetIntersectionTypeEXT(q, false) == gl_RayQueryCandidateIntersectionTriangleEXT &&
         traced_alpha_holds(q)) {
@@ -146,6 +147,9 @@ vec2 pixel_noise(vec2 pixel, float frame_index, int bounce) {
 // off the surface by about a pixel's width there, as far as a virtual
 // mesh's detail drawn may be from the full detail traced.
 float sunlight(vec3 world, vec3 n, float nl) {
+  if (frame.quality.x <= 0.0) {
+    return cloud_shadow(world);
+  }
   vec3 sun = toward_sun();
   vec2 pixel = gl_FragCoord.xy;
   vec2 u = pixel_noise(pixel, frame.trace.y, 0);
@@ -163,7 +167,8 @@ float sunlight(vec3 world, vec3 n, float nl) {
   float error = clear_of_detail(world);
   vec3 origin = off_surface(world + facing * error, facing);
   float grazing = max(dot(facing, toward), 0.08);
-  return sky_visible_cut(origin, toward, error / grazing) * cloud_shadow(world);
+  float from = error / grazing;
+  return sky_visible_cut(origin, toward, from, from + frame.quality.x) * cloud_shadow(world);
 }
 
 #endif

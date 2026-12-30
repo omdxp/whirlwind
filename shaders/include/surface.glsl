@@ -518,12 +518,12 @@ vec4 shade_surface(Surface s) {
   vec3 leaves = s.world + face * clear_of_detail(s.world);
   vec3 env;
   traced_moved = false;
-  if ((surface_moved(s.params) || look_is(kind, LOOK_LEAF)) && rough > 0.2) {
+  if (rough > frame.quality.y || ((surface_moved(s.params) || look_is(kind, LOOK_LEAF)) && rough > 0.2)) {
     env = probed_reflection(s.world, reflected, rough, nv);
   } else {
     env = vec3(0.0);
     for (int i = 0; i < MIRROR_RAYS; i++) {
-      env += ray_clamped(traced_reflection(leaves, face, n, v, rough, s.pixel, MIRROR_RAYS > 1 || surface_moved(s.params), i),
+      env += ray_clamped(traced_reflection(leaves, face, n, v, rough, s.pixel, MIRROR_RAYS > 1 || surface_moved(s.params) || frame.quality.z < 0.5, i),
         typical * mix(40.0, 3.0, smoothstep(0.05, 0.4, rough)));
     }
     env /= float(MIRROR_RAYS);
@@ -534,13 +534,15 @@ vec4 shade_surface(Surface s) {
   // colours round it, follows well enough: started afresh, it would be
   // one ray a pixel again, a sparkle all round whatever drives by.
   bool reflects_moving = traced_moved && !surface_moved(s.params) && rough < 0.2;
-  if (frame.gi_grid.w != 0) {
+  if (frame.gi_grid.w != 0 && frame.quality.w > 0.5) {
     // What's really close round this pixel: a ray a frame, the probes
     // lighting what it meets; beyond a few metres, the probes alone.
     // What moves has too little history to settle one ray a frame, and
     // shows it as a sparkle: it takes several, spread evenly.
     // So does what's pale, whose light is mostly this.
     int rays = surface_moved(s.params) ? MOVED_RAYS : (dot(base.rgb, vec3(0.2126, 0.7152, 0.0722)) > 0.42 ? PALE_RAYS : 1);
+    // Fewer the less light is asked for.
+    rays = frame.quality.w < 1.5 ? 1 : (frame.quality.w < 2.5 ? (rays + 1) / 2 : rays);
     vec2 u = pixel_noise(s.pixel, frame.trace.y, 0);
     float open_light = dot(around, vec3(0.2126, 0.7152, 0.0722));
     // A tree far off has leaves smaller than a pixel: those round each

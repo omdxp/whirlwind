@@ -78,4 +78,9 @@ layout(set = 0, binding = 0) uniform Frame {
   // strong it is, 0 for none; and in `whirling` how far round it's turned.
   vec4 whirl;
   vec4 whirling;
+  // How much the picture is given: how far shadows are looked for, in
+  // metres; the roughest surface tracing what it reflects; 1 for what that
+  // meets to be lit by a ray of its own; and how much light bouncing close
+  // by is traced, 0 for none to 3.
+  vec4 quality;
 } frame;

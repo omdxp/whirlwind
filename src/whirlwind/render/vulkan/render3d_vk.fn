@@ -34,6 +34,7 @@ use ....assets.image;
 use ....core.jobs;
 use ..shadow;
 use ....math.frustum;
+use ..quality;
 use ..scene3d;
 use ....geometry.virtual_pages;
 use ..probes;
@@ -198,6 +199,8 @@ compound FrameBlock {
   // strong it is, 0 for none; and how far round it's turned.
   f32[4]  whirl;
   f32[4]  whirling;
+  // How much the picture is given, as `Quality` has it for shaders.
+  f32[4]  quality;
 }
 
 // A reflection probe: the box what's in it reflects, where it's captured
@@ -777,6 +780,7 @@ pub compound Render3D {
   // The share of the window's width and height the world is drawn at,
   // anti-aliasing filling in the rest over frames.
   f32                     render_scale;
+  Quality                 quality_now;
   num                     taa_frame;
   Mat4                    prev_view_proj;
   // What the camera sees, from `view_proj`.
@@ -1956,6 +1960,7 @@ pub fun render3d_new(VkContext* c) Result<Render3D*, str> {
     vec3(0.42, 0.58, 0.85),
     vec3(0.2, 0.19, 0.17)
   );
+  r.quality(quality_full());
   ret .Ok(r);
 }
 
@@ -3298,19 +3303,42 @@ impl Render3D {
         self.block.light_color[1],
         self.block.light_color[2]
       ),
-      strength = ahead ? self.flares : 0
+      strength = ahead && self.quality_now.flares ? self.flares : 0
     };
   }
 
   // How what's shown is graded.
   pub graded_as() Grade {
-    ret self.look_graded;
+    Grade g = self.look_graded;
+    f32 brighter = pow_f32(2, self.quality_now.brighter);
+    g.shadows = g.shadows.scale(brighter);
+    g.highlights = g.highlights.scale(brighter);
+    ret g;
   }
 
   // What the camera does to the frame, `frame_seconds` long: its own
   // exposure, vignetting, depth of field and motion blur when it's a
   // physical camera, nothing otherwise.
   pub camera_lens(f32 frame_seconds) CameraLens {
+    CameraLens c = self.whole_lens(frame_seconds);
+    Quality* q = &self.quality_now;
+    if !q.depth_of_field {
+      c.blur_most = 0;
+    }
+    if !q.motion_blur {
+      c.shutter_share = 0;
+    }
+    if !q.lens {
+      c.wet = 0;
+      c.tan_x = 0;
+      c.tan_y = 0;
+    }
+    c.glow = q.bloom ? 1 : 0;
+    ret c;
+  }
+
+  // The lens with nothing turned down.
+  whole_lens(f32 frame_seconds) CameraLens {
     if self.f_number <= 0 {
       CameraLens dry = camera_lens_none();
       dry.wet = self.lens_water;
@@ -3737,6 +3765,12 @@ impl Render3D {
 
   // Whether there's fog to draw through the volume this frame, and its
   // froxels for the render graph to order the passes by.
+  // Has any fog drawn through a volume, unless its shafts are turned off.
+  draw_fog_through() {
+    flag volume = self.fog_volume != nil && self.block.fog[0] > 0 && self.quality_now.shafts;
+    self.block.fog[2] = volume ? 1 : 0;
+  }
+
   pub fog_volume_on() flag {
     ret self.block.fog[2] > 0.5;
   }
@@ -4121,7 +4155,7 @@ impl Render3D {
     }
     // How far a surface may stray at its distance, a pixel's width there.
     f32 stray = max(away, 0) * 2 / (self.focal * max(self.block.screen[1], 1)) * LIGHTER_PIXELS *
-      self.skinning.coarser;
+      self.skinning.coarser * self.quality_now.coarser();
     // A shaped model with no joints is moved wholly by one standing where
     // each part's node places it.
     num base = count > 0 ? self.skinning.put_joints(joints, count) : -1;
@@ -5174,8 +5208,8 @@ impl Render3D as Scene3D {
   }
 
   pub fog(f32 density, f32 falloff) {
-    flag volume = self.fog_volume != nil && density > 0;
-    self.block.fog = [max(density, 0), max(falloff, 0), volume ? 1 : 0, 0];
+    self.block.fog = [max(density, 0), max(falloff, 0), 0, 0];
+    self.draw_fog_through();
   }
 
   pub global_illumination(f32 spacing) {
@@ -5184,6 +5218,13 @@ impl Render3D as Scene3D {
       self.probe_grid.free();
       self.probe_grid = probe_grid(PROBES_X, PROBES_Y, PROBES_Z, spacing);
     }
+  }
+
+  pub quality(Quality q) {
+    self.quality_now = q;
+    q.for_shaders(&self.block.quality[0]);
+    self.virtual_geometry.coarser(q.coarser());
+    self.draw_fog_through();
   }
 
   pub render_scale(f32 scale) {
