@@ -22,6 +22,16 @@ sha256() {
   fi
 }
 
+# Unpacks the zip `$1` into the folder `$2`, with Windows's own tar where
+# there's no unzip.
+unpack() {
+  if command -v unzip >/dev/null; then
+    unzip -qo "$1" -d "$2"
+  else
+    "${SYSTEMROOT:-/c/Windows}/System32/tar.exe" -xf "$1" -C "$(cygpath -m "$2")"
+  fi
+}
+
 while read -r pack want; do
   zip="$ZIPS/$(basename "$pack").zip"
   if [ ! -f "$zip" ] || [ "$(sha256 "$zip")" != "$want" ]; then
@@ -33,7 +43,7 @@ while read -r pack want; do
       exit 1
     fi
   fi
-  unzip -qo "$zip" -d "$DATA"
+  unpack "$zip" "$DATA"
 done <<'PACKS'
 skins01/skins01_cc0 7495ab99287053bd19ff1636114e64b608994d9f7437fea6cc75ea387f96dba9
 skins02/skins02_cc0 1613f1ef3afca53094511d26620ed7cf1d2dedc29ed3d384d60bdebe250698ae
