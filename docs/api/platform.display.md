@@ -62,7 +62,8 @@ How a game is shown.
 pub fun screens() Vec<Screen>
 ```
 
-Every screen there is; `free_screens` frees them.
+Every screen there is, none before a window's opened; `free_screens`
+frees them.
 
 ## free_screens
 

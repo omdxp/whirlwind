@@ -1,0 +1,306 @@
+// A `Gfx` with no window behind it, for tests: it draws nothing, and what's
+// held down and where the mouse is are whatever the test says.
+
+use caps;
+use camera;
+use gfx;
+use relief;
+use ..core.types;
+use ..platform.display;
+use ..platform.keys;
+use ..platform.pads;
+use std.string;
+use std.vec;
+
+// One gamepad, holding down whatever it's told.
+pub compound DryPads {
+  flag           there;
+  PadKind        make;
+  Vec<PadButton> held;
+}
+
+pub compound DryGfx {
+  f32      wide;
+  f32      tall;
+  // What's held on the keyboard, the mouse and the gamepad.
+  Vec<Key> keys;
+  DryPads  gamepads;
+  flag     clicks;
+  f32      x;
+  f32      y;
+  f32      wheels;
+  flag     holds_mouse;
+  flag     ends;
+  // How many things have been drawn.
+  num      drawn;
+  f32      frame;
+}
+
+pub fun dry_gfx(f32 wide, f32 tall) DryGfx {
+  DryGfx g = DryGfx{
+    wide = wide,
+    tall = tall,
+    gamepads = DryPads{there = false, make = .Xbox},
+    clicks      = false,
+    x           = 0,
+    y           = 0,
+    wheels      = 0,
+    holds_mouse = false,
+    ends        = false,
+    drawn       = 0,
+    frame       = 1.0 / 60
+  };
+  g.keys.init(4);
+  g.gamepads.held.init(4);
+  ret g;
+}
+
+impl DryGfx {
+  // Holds just `key` down on the keyboard.
+  pub hold(Key key) {
+    self.keys.clear();
+    self.keys.push(key);
+  }
+
+  // Plugs a gamepad in and holds just `button` down on it.
+  pub hold_button(PadButton button) {
+    self.gamepads.there = true;
+    self.gamepads.held.clear();
+    self.gamepads.held.push(button);
+  }
+
+  // Lets go of everything.
+  pub let_go() {
+    self.keys.clear();
+    self.gamepads.held.clear();
+    self.clicks = false;
+  }
+
+  pub free() {
+    self.keys.free();
+    self.gamepads.held.free();
+  }
+}
+
+impl DryGfx as Gfx {
+  pub begin_frame(Color _clear) {
+  }
+
+  pub end_frame() {
+  }
+
+  pub should_close() flag {
+    ret self.ends;
+  }
+
+  pub quit() {
+    self.ends = true;
+  }
+
+  pub show_as(Showing d) {
+    self.wide = d.size.width as f32;
+    self.tall = d.size.height as f32;
+  }
+
+  pub focused() flag {
+    ret true;
+  }
+
+  pub width() f32 {
+    ret self.wide;
+  }
+
+  pub height() f32 {
+    ret self.tall;
+  }
+
+  pub camera(Cam2D _cam) {
+  }
+
+  pub screen() {
+  }
+
+  pub sprite(
+    Tex2D     _tex,
+    Rectangle _src,
+    f32       _x,
+    f32       _y,
+    f32       _w,
+    f32       _h,
+    f32       _degrees,
+    Color     _tint
+  ) {
+    self.drawn += 1;
+  }
+
+  pub rect(Rectangle _r, Color _color) {
+    self.drawn += 1;
+  }
+
+  pub fade(Rectangle _r, Color _from, Color _to) {
+    self.drawn += 1;
+  }
+
+  pub relief(Relief* _land, ReliefView* _view) {
+    self.drawn += 1;
+  }
+
+  pub text(str _s, f32 _x, f32 _y, f32 _size, Color _color) {
+    self.drawn += 1;
+  }
+
+  pub text_width(str s, f32 size) f32 {
+    ret len(s) as f32 * size * 0.5;
+  }
+
+  pub use_font(str _path) str {
+    ret "";
+  }
+
+  pub upload(u8* _rgba, i32 w, i32 h) Tex2D {
+    ret Tex2D{id = 1, width = w, height = h};
+  }
+
+  pub unload(Tex2D _tex) {
+  }
+
+  pub key_down(Key key) flag {
+    for k : self.keys {
+      if k == key {
+        ret true;
+      }
+    }
+    ret false;
+  }
+
+  pub key_pressed(Key _key) flag {
+    ret false;
+  }
+
+  pub typed() str {
+    ret "";
+  }
+
+  pub mouse_down(MouseButton button) flag {
+    ret self.clicks && button == .Left;
+  }
+
+  pub mouse_x() f32 {
+    ret self.x;
+  }
+
+  pub mouse_y() f32 {
+    ret self.y;
+  }
+
+  pub hold_mouse(flag on) {
+    self.holds_mouse = on;
+  }
+
+  pub mouse_held() flag {
+    ret self.holds_mouse;
+  }
+
+  pub mouse_moved_x() f32 {
+    ret 0;
+  }
+
+  pub mouse_moved_y() f32 {
+    ret 0;
+  }
+
+  pub wheel() f32 {
+    ret self.wheels;
+  }
+
+  pub pads() Pads {
+    ret &self.gamepads;
+  }
+
+  pub time() f64 {
+    ret 0;
+  }
+
+  pub frame_time() f32 {
+    ret self.frame;
+  }
+
+  pub fps() num {
+    ret 60;
+  }
+
+  pub gpu_time() f32 {
+    ret 0;
+  }
+
+  pub gpu() Gpu {
+    ret Gpu{name = "none", kind = .Software, megabytes = 0, traces_rays = false};
+  }
+
+  pub screenshot(str _path) {
+  }
+
+  pub name() str {
+    ret "nothing";
+  }
+}
+
+impl DryPads as Pads {
+  pub refresh() {
+  }
+
+  pub present(num pad) flag {
+    ret self.there && pad == 0;
+  }
+
+  pub kind(num _pad) PadKind {
+    ret self.make;
+  }
+
+  pub name(num _pad) str {
+    ret "a gamepad";
+  }
+
+  pub down(num pad, PadButton button) flag {
+    if !self.present(pad) {
+      ret false;
+    }
+    for b : self.held {
+      if b == button {
+        ret true;
+      }
+    }
+    ret false;
+  }
+
+  pub axis(num _pad, PadAxis _axis) f32 {
+    ret 0;
+  }
+
+  pub rumble(num _pad, f32 _low, f32 _high, f32 _seconds) {
+  }
+
+  pub rumble_triggers(num _pad, f32 _left, f32 _right, f32 _seconds) {
+  }
+
+  pub resist(num _pad, f32 _left, f32 _right) {
+  }
+
+  pub glow(num _pad, Color _color) {
+  }
+
+  pub close() {
+  }
+}
+
+test "what a test holds down is held till it lets go" {
+  DryGfx dry = dry_gfx(1280, 720);
+  defer dry.free();
+  Gfx g = &dry;
+  dry.hold(.Escape);
+  dry.hold_button(.A);
+  assert g.key_down(.Escape) && !g.key_down(.Enter), "expected just the one key";
+  assert g.pads().down(0, .A) && !g.pads().down(0, .B) && !g.pads().down(1, .A), "expected just the one button";
+  dry.let_go();
+  assert !g.key_down(.Escape) && !g.pads().down(0, .A), "expected nothing";
+}
