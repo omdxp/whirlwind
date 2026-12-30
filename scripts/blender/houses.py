@@ -796,7 +796,8 @@ def stall(b, own):
             goods(b, own, kinds[(k + row) % len(kinds)], centre, tilt, tw - 0.1, 0.4)
     for k in range(3):
         x = own.uniform(0.0, w - 0.5)
-        box(b, (x, 1.15, 0.0), (x + 0.5, 1.5, 0.3), M["deck"], 0.5)
+        # Under the table, clear of whoever sells behind it.
+        box(b, (x, 0.6, 0.0), (x + 0.5, 0.95, 0.3), M["deck"], 0.5)
     return w, d
 
 
