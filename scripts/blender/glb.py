@@ -23,10 +23,12 @@ KINDS = {
 LEAVES = {"broad": 1, "blade": 2}
 
 
-def patch(path, rules, default="opaque", ground=None, crags=None, worn=None):
+def patch(path, rules, default="opaque", ground=None, crags=None, worn=None, laid=None):
     """Applies `rules`, (word, kind) pairs tried in order against each
     material's lower-cased name, to the glb at `path` in place. `ground`
-    names, by material, the one its surface mixes into, making it ground;
+    names, by material, the one its surface mixes into, making it ground,
+    and `laid` the material whose picture's laid over it and how many metres
+    either side of the world's middle that reaches;
     `crags` likewise the rock a mountain's surface has the relief of;
     `worn` what's come over a surface, and how it wears, as `Look.Worn` in
     model.fn has it."""
@@ -54,6 +56,8 @@ def patch(path, rules, default="opaque", ground=None, crags=None, worn=None):
                 m["extras"]["look_params"] = [LEAVES[kind], 0, 0, 0]
         if m.get("name") in (ground or {}):
             m["extras"] = {"look": "ground", "over": ground[m["name"]]}
+            if m["name"] in (laid or {}):
+                m["extras"]["laid"], m["extras"]["reach"] = laid[m["name"]]
         if m.get("name") in (crags or {}):
             m["extras"] = {"look": "crag", "over": crags[m["name"]]}
         if m.get("name") in (worn or {}):

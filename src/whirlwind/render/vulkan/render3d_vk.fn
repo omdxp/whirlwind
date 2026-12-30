@@ -70,6 +70,9 @@ pub const num MATERIAL_TEXTURES = 5;
 // Instances a frame can draw, across the shadow cascades and the camera.
 pub const num MAX_INSTANCES = 65536;
 
+// How far a picture laid over ground may reach, in metres, as `LAID_REACH`
+// in ground.glsl has it.
+const num LAID_REACH = 4096;
 // The sun's angular radius, in radians, as seen from the ground: the size
 // of the disc ray-traced shadows take their rays toward, which sets how
 // their penumbrae widen with distance from what casts them.
@@ -1286,6 +1289,15 @@ fun cutoff_of(f32 packed) f32 {
   ret halved - floor_f32(halved / 256) * 256;
 }
 
+// What's laid over ground whose look is `look`, held where metalness would
+// be since no ground is metal: 0 for nothing, or below it the layer the
+// picture's in, times `LAID_REACH`, and how far it reaches.
+fun laid_over(GpuModel* g, f32[4] look) f32 {
+  num layer = look[2] > 0 ? g.materials.get(look[1] as num).layer : -1;
+  ret layer < 0 ? 0 : 0 -
+    ((layer * LAID_REACH) as f32 + min(floor_f32(look[2]), (LAID_REACH - 1) as f32));
+}
+
 // What a ray meeting a copy drawn with `data` and its material's
 // `textures`, its textures' means `mean` (colour, then metalness), sees of
 // its surface: its colour and metallic factor, what it glows with and its
@@ -1298,8 +1310,10 @@ fun trace_surface(InstanceData* data, f32[4] textures, f32[4] mean, f32[4] glow_
   // and ground's its second surface's tint.
   flag flowing = textures[3] == Look.Water.shader() || textures[3] == Look.Ground.shader() ||
     textures[3] == Look.Crag.shader() || textures[3] == Look.Worn.shader();
+  // What's laid over ground is held where metalness would be.
+  flag laid = textures[3] == Look.Ground.shader();
   ret TraceSurface{
-    color = [data.base[0], data.base[1], data.base[2], data.params[0]],
+    color = [data.base[0], data.base[1], data.base[2], laid ? 0 : data.params[0]],
     emissive = [
       flowing ? 0 : data.emissive[0],
       flowing ? 0 : data.emissive[1],
@@ -1312,7 +1326,7 @@ fun trace_surface(InstanceData* data, f32[4] textures, f32[4] mean, f32[4] glow_
       data.base[0] * (textured ? mean[0] : 1),
       data.base[1] * (textured ? mean[1] : 1),
       data.base[2] * (textured ? mean[2] : 1),
-      data.params[0] * (textured ? mean[3] : 1)
+      laid ? 0 : data.params[0] * (textured ? mean[3] : 1)
     ],
     glow = [
       flowing ? 0 : data.emissive[0] * (textured ? glow_mean[0] : 1),
@@ -2422,6 +2436,10 @@ impl Render3D {
       self.layer_material(g, v.material);
       if v.material >= 0 && m.materials.get(v.material).look.layered() {
         self.layer_material(g, m.materials.get(v.material).look_params[0] as num);
+        if m.materials.get(v.material).look == .Ground &&
+          m.materials.get(v.material).look_params[2] > 0 {
+          self.layer_material(g, m.materials.get(v.material).look_params[1] as num);
+        }
       }
     }
     ret .Ok(g);
@@ -3990,6 +4008,9 @@ impl Render3D {
       if d.data.emissive[3] == Look.Worn.shader() {
         // How it wears, where metalness would be: none of it's metal.
         d.data.params[0] = 0 - g.materials.get(v.material).look[1];
+      }
+      if d.data.emissive[3] == Look.Ground.shader() {
+        d.data.params[0] = laid_over(g, g.materials.get(v.material).look);
       }
     }
     ret d;

@@ -264,7 +264,7 @@ def shrink_images(limit=1024):
             img.scale(max(1, int(img.size[0] * f)), max(1, int(img.size[1] * f)))
 
 
-def export(path, rules, objects=None, ground=None, crags=None):
+def export(path, rules, objects=None, ground=None, crags=None, laid=None):
     """Writes the scene's meshes, or `objects`, to the glb at `path`, its
     materials then put right by `rules` and `ground` as `glb.patch` reads
     them."""
@@ -275,7 +275,7 @@ def export(path, rules, objects=None, ground=None, crags=None):
     bpy.ops.export_scene.gltf(filepath=path, export_format="GLB", use_selection=True,
                               export_apply=True, export_yup=True, export_image_format="AUTO",
                               export_animations=False)
-    glb.patch(path, rules, ground=ground, crags=crags, worn={k: (over.name, ways) for k, (over, ways) in WORN.items()})
+    glb.patch(path, rules, ground=ground, crags=crags, laid=laid, worn={k: (over.name, ways) for k, (over, ways) in WORN.items()})
 
 
 def reset():

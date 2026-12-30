@@ -14,7 +14,30 @@
 const float GROUND_METRES = 3.0;
 // What ground is tinted where it's lush and where it's parched.
 const vec3 GROUND_LUSH = vec3(0.62, 0.84, 0.95);
-const vec3 GROUND_PARCHED = vec3(1.5, 1.16, 1.1);
+const vec3 GROUND_PARCHED = vec3(1.36, 1.12, 1.05);
+
+// How far a picture laid over ground may reach, as in render3d_vk.fn, and
+// how many times lighter than white it may leave it.
+const float LAID_REACH = 4096.0;
+const float LAID_LIGHTER = 4.0;
+
+// What ground `s` is tinted where a picture's laid over it, how far in
+// alpha: a square round the world's middle, north up, its layer and how
+// far it reaches told below 0 where metalness would be.
+vec4 ground_laid(Surface s) {
+  float told = -s.params.x;
+  if (told < 1.0) {
+    return vec4(0.0);
+  }
+  float layer = floor(told / LAID_REACH);
+  float reach = told - layer * LAID_REACH;
+  vec2 at = s.world.xz / (2.0 * reach) + 0.5;
+  if (any(lessThan(at, vec2(0.0))) || any(greaterThan(at, vec2(1.0)))) {
+    return vec4(0.0);
+  }
+  vec4 laid = textureGrad(base_tex, vec3(at, layer), s.world_dx.xz / (2.0 * reach), s.world_dy.xz / (2.0 * reach));
+  return vec4(laid.rgb * LAID_LIGHTER, laid.a);
+}
 
 // One surface at a point: its colour with its height in alpha, and its
 // normal in the plane it's laid on.
@@ -101,7 +124,8 @@ void ground_surface(Surface s, vec3 geometric, out vec3 color, out vec3 n, out f
   float soaked = clamp(-s.uv.y, 0.0, 1.0);
   // What stands in the river is wet as far as it laps.
   soaked = max(soaked, 1.0 - smoothstep(0.04, 0.22 + 0.2 * waver, s.world.y - frame.weather.w));
-  color *= mix(GROUND_LUSH, GROUND_PARCHED, dry);
+  vec4 laid = ground_laid(s);
+  color *= mix(mix(GROUND_LUSH, GROUND_PARCHED, dry), laid.rgb, laid.a);
   rough = mix(s.params.y, s.look.w, second);
   color *= mix(1.0, 0.52, soaked);
   rough = clamp(mix(rough, min(rough, 0.32), soaked), 0.04, 1.0);
