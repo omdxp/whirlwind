@@ -12,6 +12,7 @@ use ..platform.input;
 use ..render.gfx;
 use ..render.quality;
 use ..render.scene3d_host;
+use ..render.upscaling;
 use std.io;
 use std.math;
 use std.path;
@@ -244,6 +245,33 @@ impl Options {
       UPSCALES,
       0
     );
+    num builders = 0;
+    for k : 0..UPSCALINGS {
+      builders += upscaling_here(k as Upscaling) ? 1 : 0;
+    }
+    if builders > 1 {
+      s.choice(
+        "Graphics",
+        "upscaler",
+        "Upscaler",
+        "What builds the picture up when fewer pixels are drawn, and smooths its edges when none are left out.",
+        &UPSCALING_NAMES[0],
+        builders,
+        0
+      );
+      s.slider(
+        "Graphics",
+        "sharpness",
+        "Sharpness",
+        "How crisp AMD FSR makes the picture it builds.",
+        0,
+        1,
+        0.05,
+        0.2,
+        100,
+        "%"
+      );
+    }
     s.choice(
       "Graphics",
       "shadows",
@@ -434,6 +462,9 @@ impl Options {
       }
     }
     self.begin_with(preset_for(g.gpu()) as num);
+    if g.gpu().kind == .Discrete {
+      s.begin_at("upscaler", (Upscaling.Fsr as num) as f32);
+    }
     self.tunes = true;
     self.unchosen = true;
   }
@@ -598,6 +629,10 @@ impl Options {
     }
     if r != nil {
       r.quality(self.quality());
+      if s.place("upscaler") >= 0 &&
+        !r.upscaling(s.picked("upscaler") as Upscaling, s.number("sharpness")) {
+        s.put("upscaler", 0);
+      }
     }
     in.mouse_turns = MOUSE_TURNS * s.number("mouse_speed");
     in.stick_turns = STICK_TURNS * s.number("stick_speed");
