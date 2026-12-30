@@ -1,0 +1,62 @@
+// Making a Windows program one that opens no console beside its window.
+
+use std.fs;
+use std.io;
+use std.range;
+use std.result;
+use std.string;
+use std.vec;
+
+// Where a program says how far in its header is, how far into that it says
+// what it runs in, and what it says for a program with its own windows.
+const num HEADER_AT  = 0x3C;
+const num RUNS_IN    = 24 + 68;
+const num OWN_WINDOW = 2;
+
+fun u32_at(Vec<u8>* bytes, num at) num {
+  num v = 0;
+  for i : 0..4 {
+    v += (bytes.get(at + i) as num) << (i * 8);
+  }
+  ret v;
+}
+
+// Has the Windows program at `exe` open no console when it's started from
+// the desktop; why it couldn't, or "".
+pub fun without_console(str exe) str {
+  let read = read_binary(exe);
+  if read.is_err() {
+    ret format("could not read {str}", exe);
+  }
+  Vec<u8> bytes = read.unwrap();
+  defer bytes.free();
+  num header = bytes.len() > HEADER_AT + 4 ? u32_at(&bytes, HEADER_AT) : bytes.len();
+  if header + RUNS_IN + 2 > bytes.len() || bytes.get(header) != 'P' as u8 ||
+    bytes.get(header + 1) != 'E' as u8 {
+    ret format("{str} isn't a Windows program", exe);
+  }
+  bytes.set(header + RUNS_IN, OWN_WINDOW as u8);
+  bytes.set(header + RUNS_IN + 1, 0);
+  ret write_binary(exe, bytes.data, bytes.len()).is_err() ? format("could not write {str}", exe) : "";
+}
+
+test "a program is told to open no console" {
+  str path = "fun-out/console-test.exe";
+  Vec<u8> made;
+  made.init(256);
+  defer made.free();
+  made.resize(256, 0);
+  made.set(HEADER_AT, 0x80);
+  assert write_binary(path, made.data, made.len()).is_ok(), "expected it written";
+  assert len(without_console(path)) > 0, "expected what's no program refused";
+  made.set(0x80, 'P' as u8);
+  made.set(0x81, 'E' as u8);
+  made.set(0x80 + RUNS_IN, 3);
+  assert write_binary(path, made.data, made.len()).is_ok(), "expected it written";
+  str why = without_console(path);
+  assert len(why) == 0, why;
+  Vec<u8> after = read_binary(path).unwrap();
+  defer after.free();
+  assert after.len() == 256 && after.get(0x80 + RUNS_IN) == 2, "expected a program with its own windows";
+  _ = remove_file(path);
+}

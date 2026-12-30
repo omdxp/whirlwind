@@ -98,9 +98,11 @@
 - [physics.physics_host](physics.physics_host.md): The physics engine this build uses.
 - [physics.physics_jolt](physics.physics_jolt.md): `Physics` on Jolt Physics, through joltc loaded while the program runs.
 - [physics.vehicle](physics.vehicle.md): A car on the physics port: a box of a body riding on four wheels, each a ray cast down from under the body.
+- [platform.alert](platform.alert.md): A box over everything else with something the player has to know when there's no window of the game's to say it in, as why it couldn't start.
 - [platform.controls](platform.controls.md): The controls a game's actions can be bound to: keys, mouse buttons, gamepad buttons, and a stick or trigger pushed one way.
 - [platform.display](platform.display.md): The screens a window can be on, and how it's put on one.
 - [platform.exe_icon](platform.exe_icon.md): Putting an icon into a Windows program, where Explorer, shortcuts and the taskbar read it from.
+- [platform.exe_window](platform.exe_window.md): Making a Windows program one that opens no console beside its window.
 - [platform.glfw](platform.glfw.md): GLFW, loaded while the program runs: windows, OpenGL contexts, input and time.
 - [platform.icon](platform.icon.md): The icon a window shows on its title bar and the taskbar: the game's own, a picture at `ICON_FILE` or wherever `set_icon` says, else Whirlwind's emblem, which is built in.
 - [platform.input](platform.input.md): Input actions: game code asks about "jump" or "move_x", and bindings map those names to keys, mouse buttons and gamepad controls.
@@ -137,6 +139,7 @@
 - [render.upscaling](render.upscaling.md): What builds the whole picture up from a world drawn smaller, over the frames before it.
 - [render.vulkan.accel_vk](render.vulkan.accel_vk.md): Acceleration structures for ray queries.
 - [render.vulkan.batch_vk](render.vulkan.batch_vk.md): The sprite batcher's Vulkan side.
+- [render.vulkan.compress_vk](render.vulkan.compress_vk.md): Packing images into BC7 blocks on the GPU as they're loaded, which hold what they did in a quarter of the memory, and are read from it as much faster.
 - [render.vulkan.fog_vk](render.vulkan.fog_vk.md): Fog drawn through a volume: a grid of froxels along the camera's frustum, lit and gathered front to back by `fog.comp` with the sun reaching each where a ray to it, or its shadow maps, say it does, so light coming through a gap shows as shafts, then laid over the world by `fog.frag` at each pixel's depth.
 - [render.vulkan.fsr_vk](render.vulkan.fsr_vk.md): AMD's FidelityFX Super Resolution 3.1 as an upscaler, through the library AMD builds and signs, loaded while the program runs.
 - [render.vulkan.gfx_vk](render.vulkan.gfx_vk.md): Whirlwind's Vulkan backend for `Gfx`: a GLFW window, the Vulkan device and swapchain, and the sprite batcher drawing through Vulkan.
