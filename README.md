@@ -13,8 +13,7 @@
   </p>
 </div>
 
-Whirlwind is a game engine written in Fun,
-aiming at photoreal open worlds played together: GPU-driven rendering,
+It aims at photoreal open worlds played together: GPU-driven rendering,
 virtualized geometry that streams in only the triangles a frame can show,
 ray-traced light where the GPU has it, physics, animation, networking,
 cities grown from a seed, and an editor. Games are written in Fun too, on
