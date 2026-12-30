@@ -10,6 +10,9 @@ use std.path;
 use std.fs;
 use std.string;
 use std.io;
+use std.dynlib;
+use std.result;
+use std.vec;
 
 // The directory the running executable is in, or "" when the system can't
 // say.
@@ -53,6 +56,37 @@ pub fun shipped_file(str rel) str {
     }
   }
   ret rel;
+}
+
+// Where a library scripts/fetch-NAME.sh puts in vendor/`vendor` is, from the
+// engine's own directory: by its Windows, macOS or Linux name.
+pub fun library_file(str vendor, str windows, str macos, str linux) str {
+  str file = format("{str}.so", linux);
+  if equals(TARGET_OS, "windows") {
+    file = format("{str}.dll", windows);
+  } elif equals(TARGET_OS, "macos") {
+    file = format("{str}.dylib", macos);
+  }
+  ret format("vendor/{str}/lib/{str}", vendor, file);
+}
+
+// The places a library that's `rel` in the engine may be: beside the
+// program, as a packaged game ships it, then the engine's own, then wherever
+// the system looks.
+pub fun library_places(str rel) Vec<str> {
+  Vec<str> places;
+  places.init(3);
+  places.push(path_join(exe_dir(), basename(rel)));
+  places.push(shipped_file(rel));
+  places.push(basename(rel));
+  ret places;
+}
+
+// Opens the library that's `rel` in the engine, from the first place it is.
+pub fun library_open_shipped(str rel) Result<Library, str> {
+  Vec<str> places = library_places(rel);
+  defer places.free();
+  ret library_open_any(places.data, places.len());
 }
 
 // Where `ww cook` puts the cooked form of the source model at `rel`: the

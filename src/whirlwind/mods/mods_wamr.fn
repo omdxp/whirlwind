@@ -56,25 +56,9 @@ Wamr* wamr_shared;
 str wamr_failed;
 NativeSymbol[8] wamr_natives;
 
-// Where WAMR may be: beside the program, as a packaged game ships it,
-// then the one scripts/fetch-wamr.sh built, then wherever the system
-// looks.
-fun wamr_paths() Vec<str> {
-  Vec<str> v;
-  v.init(9);
-  for name : ["libiwasm.dylib", "libiwasm.so", "libiwasm.dll"] {
-    str dir = exe_dir();
-    if len(dir) > 0 {
-      v.push(path_join(dir, name));
-    }
-  }
-  v.push("vendor/wamr/lib/libiwasm.dylib");
-  v.push("vendor/wamr/lib/libiwasm.so");
-  v.push("vendor/wamr/lib/libiwasm.dll");
-  v.push("libiwasm.dylib");
-  v.push("libiwasm.so");
-  v.push("libiwasm.dll");
-  ret v;
+// Where WAMR is, from the engine's own directory.
+pub fun wamr_library() str {
+  ret library_file("wamr", "libiwasm", "libiwasm", "libiwasm");
 }
 
 // The mods being called, as WAMR hands a game function the call it came
@@ -139,7 +123,7 @@ fun wamr_start() str {
   if wamr_started.begin() {
     wamr_failed = "";
     str tried = "";
-    for path : wamr_paths() {
+    for path : library_places(wamr_library()) {
       let loaded = wamr_load(path);
       if loaded.is_ok() {
         wamr_shared = loaded.unwrap();

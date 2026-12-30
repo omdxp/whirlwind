@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Puts the pinned GLFW release's static library for this OS in vendor/glfw.
+# Puts the pinned GLFW release's shared library for this OS in vendor/glfw.
 # macOS and Windows download GLFW's own build. Linux has none, so the source
 # is built there, which needs cmake, a C compiler and the X11 headers
 # (on Debian and Ubuntu: cmake libx11-dev libxrandr-dev libxinerama-dev
@@ -13,22 +13,21 @@ case "$(uname -s)" in
   Darwin)
     ASSET="glfw-${GLFW_VERSION}.bin.MACOS.zip"
     LIB_DIR="lib-universal"
-    LIB="libglfw3.a"
+    LIB="libglfw.3.dylib"
     ;;
   MINGW*|MSYS*|CYGWIN*)
     ASSET="glfw-${GLFW_VERSION}.bin.WIN64.zip"
-    # Built against the DLL C runtime, as Whirlwind's Windows build is.
     LIB_DIR="lib-vc2022"
-    LIB="glfw3.lib"
+    LIB="glfw3.dll"
     ;;
   Linux)
     ASSET="glfw-${GLFW_VERSION}.zip"
-    LIB="libglfw3.a"
+    LIB="libglfw.so"
     ;;
   *) echo "fetch-glfw: unsupported OS $(uname -s)" >&2; exit 1 ;;
 esac
 
-if [ -f "$DEST/.version" ] && [ "$(cat "$DEST/.version")" = "$ASSET" ]; then
+if [ -f "$DEST/.version" ] && [ "$(cat "$DEST/.version")" = "$ASSET shared" ]; then
   echo "GLFW $GLFW_VERSION already in $DEST"
   exit 0
 fi
@@ -52,7 +51,7 @@ mkdir -p "$DEST/lib"
 if [ "$(uname -s)" = Linux ]; then
   # X11 only for now; GLFW loads the X11 libraries while the program runs,
   # and Wayland desktops run it through XWayland.
-  cmake -S "$SRC" -B "$TMP/build" -DCMAKE_BUILD_TYPE=Release \
+  cmake -S "$SRC" -B "$TMP/build" -DCMAKE_BUILD_TYPE=Release -DBUILD_SHARED_LIBS=ON \
     -DGLFW_BUILD_EXAMPLES=OFF -DGLFW_BUILD_TESTS=OFF -DGLFW_BUILD_DOCS=OFF \
     -DGLFW_BUILD_WAYLAND=OFF -DGLFW_BUILD_X11=ON >/dev/null
   cmake --build "$TMP/build" --parallel >/dev/null
@@ -60,6 +59,6 @@ if [ "$(uname -s)" = Linux ]; then
 else
   cp "$SRC/$LIB_DIR/$LIB" "$DEST/lib/"
 fi
-cp "$SRC/LICENSE.md" "$DEST/"
-echo "$ASSET" > "$DEST/.version"
+cp "$SRC/LICENSE.md" "$DEST/LICENSE.glfw"
+echo "$ASSET shared" > "$DEST/.version"
 echo "GLFW $GLFW_VERSION ready in $DEST"

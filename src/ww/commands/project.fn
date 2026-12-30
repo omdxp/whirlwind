@@ -6,6 +6,9 @@
 use deps.whirlwind.assets.model;
 use deps.whirlwind.assets.gltf;
 use deps.whirlwind.core.files;
+use deps.whirlwind.platform.glfw;
+use deps.whirlwind.physics.physics_jolt;
+use deps.whirlwind.mods.mods_wamr;
 use std.fs;
 use std.path;
 use std.toml;
@@ -28,20 +31,36 @@ fun forward_slashes(str path) str {
   ret replace_char(path, '\\', '/');
 }
 
-// Whether `dir` holds this engine's own fun.toml.
+// The engine as a package, from its checkout and in its repository, and
+// where that is.
+const str ENGINE_PACKAGE = "src/whirlwind";
+const str ENGINE_GIT = "https://github.com/omdxp/whirlwind";
+
+// Whether `dir` holds the engine's own files: a checkout, or a released
+// `ww` with what it ships beside it.
 fun is_engine_root(str dir) flag {
-  str toml = path_join(dir, "fun.toml");
-  if !exists(toml) {
-    ret false;
-  }
-  str text = read_to_string(toml);
-  defer free(text);
-  ret contains(text, "name = \"whirlwind\"");
+  ret exists(path_join(dir, FONT)) && is_dir(path_join(dir, "vendor"));
 }
 
-// Where the engine's checkout is: `WW_HOME` when set, else the one this
-// `ww` was built in, whose executable sits two directories down, in
-// fun-out/bin. "" when neither holds the engine.
+// What a game made with the engine at `root` depends on: its package in a
+// checkout, or in the repository, at this `ww`'s own version, for a
+// released one, which ships no source.
+fun engine_dependency(str root) str {
+  str package = path_join(root, ENGINE_PACKAGE);
+  if exists(path_join(package, "fun.toml")) {
+    ret format("{ path = \"{str}\" }", forward_slashes(package));
+  }
+  ret format(
+    "{ git = \"{str}\", path = \"{str}\", tag = \"v{str}\" }",
+    ENGINE_GIT,
+    ENGINE_PACKAGE,
+    PACKAGE_VERSION
+  );
+}
+
+// Where the engine's own files are: `WW_HOME` when set, else beside this
+// `ww` or up from it, as a checkout builds it in fun-out/bin. "" when
+// neither holds them.
 pub fun engine_root() str {
   str home = env_or("WW_HOME", "");
   if len(home) > 0 && is_engine_root(home) {
@@ -91,7 +110,7 @@ pub fun new_project(str name, str parent) str {
   }
   str root = engine_root();
   if len(root) == 0 {
-    ret "can't find the engine's checkout; set WW_HOME to it";
+    ret "can't find the engine's files; set WW_HOME to its checkout";
   }
   str dir = path_join(parent, name);
   if exists(dir) {
@@ -118,10 +137,10 @@ fun write_template(str dir, str name, str root) str {
     `[package]
     `name = "{str}"
     `version = "0.1.0"
-    `min_fun_version = "0.112.3"
+    `min_fun_version = "0.118.7"
     `
     `[deps]
-    `whirlwind = { path = "{str}" }
+    `whirlwind = {str}
     `
     `[[exe]]
     `name = "{str}"
@@ -133,7 +152,7 @@ fun write_template(str dir, str name, str root) str {
     `path = "src/server.fn"
     ``,
     name,
-    root,
+    engine_dependency(root),
     name,
     name
   );
@@ -143,7 +162,7 @@ fun write_template(str dir, str name, str root) str {
     `// and walks the player through it; play.fn says what makes it this game.
     `// ``ww run`` builds and plays it.
     `
-    `use deps.whirlwind.src.whirlwind.game;
+    `use deps.whirlwind.game.game;
     `use play;
     `
     `fun main(str[] args) num {
@@ -161,7 +180,7 @@ fun write_template(str dir, str name, str root) str {
     `// window. ``ww serve`` builds and runs it; players join with
     `// ``ww run -join HOST:4040``.
     `
-    `use deps.whirlwind.src.whirlwind.game;
+    `use deps.whirlwind.game.game;
     `
     `fun main(str[] args) num {
     `  GameDesc game = game_desc("{str}", "scenes/main.toml");
@@ -233,9 +252,9 @@ const str PLAY_FN = `// What makes this game: gold coins around the level are ta
 `// coins and the goal are the scene's markers, of kinds "coin" and "goal",
 `// placed in the editor (``ww edit``). R starts over when playing alone.
 `
-`use deps.whirlwind.src.whirlwind.game;
-`use deps.whirlwind.src.whirlwind.scene;
-`use deps.whirlwind.src.whirlwind.vmath;
+`use deps.whirlwind.game.game;
+`use deps.whirlwind.world.scene;
+`use deps.whirlwind.math.vmath;
 `use std.io;
 `use std.math;
 `use std.string;
@@ -582,45 +601,22 @@ fun copy_if_newer(str from, str to) str {
   ret "";
 }
 
-// The name this system gives Jolt's shared library.
-fun joltc_name() str {
-  if equals(TARGET_OS, "windows") {
-    ret "joltc.dll";
-  }
-  if equals(TARGET_OS, "macos") {
-    ret "libjoltc.dylib";
-  }
-  ret "libjoltc.so";
-}
-
-// The name this system gives WAMR's shared library, which runs mods.
-fun wamr_name() str {
-  if equals(TARGET_OS, "windows") {
-    ret "libiwasm.dll";
-  }
-  if equals(TARGET_OS, "macos") {
-    ret "libiwasm.dylib";
-  }
-  ret "libiwasm.so";
-}
-
-// The engine's libraries a game ships, relative to the engine: Jolt's,
-// and WAMR's too for a game with mods. Why one is missing, or "".
+// The engine's libraries a game ships, relative to the engine: GLFW and
+// Jolt, and WAMR too for a game with mods. Why one is missing, or "".
 fun engine_libraries(str root, flag mods, Vec<str>* out) str {
-  str jolt = format("vendor/joltc/lib/{str}", joltc_name());
-  if !exists(path_join(root, jolt)) {
-    ret format("the engine has no {str}; run scripts/fetch-jolt.sh in it", jolt);
-  }
-  out.push(jolt);
+  out.push(glfw_library());
+  out.push(jolt_library());
   if mods {
-    str wamr = format("vendor/wamr/lib/{str}", wamr_name());
-    if !exists(path_join(root, wamr)) {
+    out.push(wamr_library());
+  }
+  for lib : *out {
+    if !exists(path_join(root, lib)) {
       ret format(
-        "the game has mods and the engine has no {str}; run scripts/fetch-wamr.sh in it",
-        wamr
+        "the engine has no {str}; run scripts/fetch-{str}.sh in it",
+        lib,
+        equals(lib, jolt_library()) ? "jolt" : split(lib, '/').get(1)
       );
     }
-    out.push(wamr);
   }
   ret "";
 }
@@ -628,6 +624,7 @@ fun engine_libraries(str root, flag mods, Vec<str>* out) str {
 // The licences of the engine's libraries a game ships, relative to the
 // engine.
 fun engine_library_licences(flag mods, Vec<str>* out) {
+  out.push("vendor/glfw/LICENSE.glfw");
   out.push("vendor/joltc/LICENSE.jolt");
   out.push("vendor/joltc/LICENSE.joltc");
   if mods {
@@ -647,7 +644,7 @@ pub fun stage_engine_files(str root, str bin, flag mods) str {
     }
   }
   Vec<str> libs;
-  libs.init(2);
+  libs.init(3);
   defer libs.free();
   str missing = engine_libraries(root, mods, &libs);
   if len(missing) > 0 {
@@ -836,7 +833,7 @@ pub fun package_project(str out_dir) num {
   str server = project_program(true);
   str root = engine_root();
   if len(root) == 0 {
-    println("ww: can't find the engine's checkout; set WW_HOME to it");
+    println("ww: can't find the engine's files; set WW_HOME to its checkout");
     ret 1;
   }
   if cook_project() < 0 {
@@ -930,7 +927,7 @@ fun add_package_files(
     }
   }
   Vec<str> licences;
-  licences.init(3);
+  licences.init(4);
   defer licences.free();
   engine_library_licences(mods.len() > 0, &licences);
   for licence : licences {
@@ -1040,7 +1037,7 @@ pub fun run_project(Vec<str>* args, flag server) num {
   }
   str root = engine_root();
   if len(root) == 0 {
-    println("ww: can't find the engine's checkout; set WW_HOME to it");
+    println("ww: can't find the engine's files; set WW_HOME to its checkout");
     ret 1;
   }
   if cook_project() < 0 {

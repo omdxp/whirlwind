@@ -92,24 +92,9 @@ compound JoltCharacter {
   f32 step_height;
 }
 
-// Where joltc may be: beside the program, as a packaged game ships it, then
-// the one scripts/fetch-jolt.sh built, then wherever the system looks.
-fun joltc_paths() Vec<str> {
-  Vec<str> v;
-  v.init(9);
-  for name : ["libjoltc.dylib", "libjoltc.so", "joltc.dll"] {
-    str dir = exe_dir();
-    if len(dir) > 0 {
-      v.push(path_join(dir, name));
-    }
-  }
-  v.push("vendor/joltc/lib/libjoltc.dylib");
-  v.push("vendor/joltc/lib/libjoltc.so");
-  v.push("vendor/joltc/lib/joltc.dll");
-  v.push("libjoltc.dylib");
-  v.push("libjoltc.so");
-  v.push("joltc.dll");
-  ret v;
+// Where joltc is, from the engine's own directory.
+pub fun jolt_library() str {
+  ret library_file("joltc", "joltc", "libjoltc", "libjoltc");
 }
 
 fun to_jolt(Vec3 v) JPH_Vec3 {
@@ -141,10 +126,8 @@ fun jolt_start() str {
     _ = jolt_worlds_lock.init();
     jolt_scratch_lock = mutex_new();
     _ = jolt_scratch_lock.init();
-    Vec<str> paths = joltc_paths();
-    defer paths.free();
     str why = "";
-    for p : paths {
+    for p : library_places(jolt_library()) {
       let loaded = jolt_load(p);
       if loaded.is_ok() {
         jolt_shared = loaded.unwrap();
