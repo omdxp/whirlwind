@@ -1,0 +1,145 @@
+// The part of a world a game is played in: a rounded rectangle on the
+// ground and a ceiling over it. Whoever leaves it is given some seconds to
+// come back and is then brought back, with no wall anywhere to bump into.
+
+use ..math.vmath;
+use std.math;
+use std.range;
+
+pub compound PlayArea {
+  Vec3 middle;
+  // How far it reaches from there along x and along z, and how round its
+  // corners are.
+  f32 half_x;
+  f32 half_z;
+  f32 corner;
+  // The height it ends at.
+  f32 ceiling;
+  // How far inside its edge being near it starts to tell, in metres.
+  f32 near;
+  // The seconds there are to come back in.
+  f32 grace;
+}
+
+impl PlayArea {
+  // How far `at` is past its edge, less than 0 inside.
+  pub past(Vec3 at) f32 {
+    f32 x = abs(at.x() - self.middle.x()) - self.half_x + self.corner;
+    f32 z = abs(at.z() - self.middle.z()) - self.half_z + self.corner;
+    f32 out_x = max(x, 0);
+    f32 out_z = max(z, 0);
+    f32 beside = sqrt_f32(out_x * out_x + out_z * out_z) + min(max(x, z), 0) - self.corner;
+    ret max(beside, at.y() - self.ceiling);
+  }
+
+  // Which way back into it is from `at`, of length 1: along the ground
+  // toward its middle, and down from over it.
+  pub way_back(Vec3 at) Vec3 {
+    Vec3 to = self.middle - at;
+    Vec3 flat = vec3(to.x(), 0, to.z());
+    flag beside = self.past(vec3(at.x(), self.ceiling - self.near, at.z())) > 0 - self.near;
+    flag over = at.y() > self.ceiling - self.near;
+    if over && !beside {
+      ret vec3(0, -1, 0);
+    }
+    flat = flat.length() > 0.001 ? flat.normalize() : vec3(1, 0, 0);
+    ret over ? (flat + vec3(0, -0.6, 0)).normalize() : flat;
+  }
+}
+
+// Somebody in a play area: how long they've left, and whether they're
+// being brought back.
+pub compound Bounds {
+  PlayArea area;
+  // Whether they're out of it, and the seconds left to come back in.
+  flag out;
+  f32 left;
+  // Whether they've run out, till they're well inside again.
+  flag returning;
+  // How far gone they are: 0 well inside, rising toward the edge and on
+  // past it as the seconds run out, to 1.
+  f32 lost;
+}
+
+pub fun bounds_of(PlayArea area) Bounds {
+  ret Bounds{area = area, out = false, left = area.grace, returning = false, lost = 0};
+}
+
+// How far gone being right at the edge is.
+const f32 AT_EDGE = 0.3;
+
+impl Bounds {
+  // They're at `at`, `dt` seconds on.
+  pub step(Vec3 at, f32 dt) {
+    f32 past = self.area.past(at);
+    self.out = past > 0;
+    if self.out {
+      self.left = max(self.left - dt, 0);
+      if self.left == 0 {
+        self.returning = true;
+      }
+    } else {
+      // Going in and out again doesn't win it all back at once.
+      self.left = min(self.left + dt * 2, self.area.grace);
+    }
+    if self.returning && past < 0 - self.area.near {
+      self.returning = false;
+      self.left = self.area.grace;
+    }
+    f32 share = self.left / max(self.area.grace, 0.001);
+    f32 gone = AT_EDGE * clamp(1 + past / max(self.area.near, 0.001), 0, 1);
+    if self.out {
+      gone = AT_EDGE + (1 - AT_EDGE) * (1 - share);
+    }
+    // Eased, so coming back in clears it over a moment.
+    f32 ease = 1 - exp_f32(0 - dt * (gone > self.lost ? 6 : 2.5));
+    self.lost += (gone - self.lost) * ease;
+  }
+}
+
+fun field() PlayArea {
+  ret PlayArea{
+    middle = vec3(10, 0, 0),
+    half_x = 100,
+    half_z = 50,
+    corner = 20,
+    ceiling = 80,
+    near = 10,
+    grace = 5
+  };
+}
+
+test "an area's edge is as far as it says, rounded at its corners and flat on top" {
+  PlayArea a = field();
+  assert abs(a.past(vec3(110, 5, 0))) < 0.001, "expected its side at 100 from its middle";
+  assert abs(a.past(vec3(10, 5, -70)) - 20) < 0.001, "expected 20 past its other side";
+  assert abs(a.past(vec3(10, 90, 0)) - 10) < 0.001, "expected 10 over its ceiling";
+  assert a.past(vec3(108, 5, 48)) > 0, "expected its corner rounded off";
+  assert abs(a.past(vec3(10, 5, 0)) + 50) < 0.001, "expected its middle as far in as its nearest side";
+}
+
+test "someone who leaves is warned, runs out of time and is brought back" {
+  Bounds b = bounds_of(field());
+  b.step(vec3(10, 5, 0), 0.1);
+  assert !b.out && b.lost < 0.01;
+  for _ : 0..40 {
+    b.step(vec3(115, 5, 0), 0.1);
+  }
+  assert b.out && !b.returning && b.left < 1.1 && b.lost > 0.5, "expected most of the time gone";
+  for _ : 0..20 {
+    b.step(vec3(115, 5, 0), 0.1);
+  }
+  assert b.returning && b.lost > 0.9, "expected it run out";
+  assert b.area.way_back(vec3(115, 5, 0)).x() < -0.99, "expected the way back toward the middle";
+  b.step(vec3(105, 5, 0), 0.1);
+  assert b.returning, "expected it brought further in than the edge";
+  b.step(vec3(98, 5, 0), 0.1);
+  assert !b.returning && b.left == 5, "expected it let go, its time given back";
+}
+
+test "the way back from over an area is down" {
+  PlayArea a = field();
+  assert a.way_back(vec3(20, 90, 0)).y() < -0.99, "expected straight down over its middle";
+  Vec3 way = a.way_back(vec3(130, 90, 0));
+  assert way.y() < -0.3 && way.x() < -0.5, "expected in and down from past its corner";
+}
