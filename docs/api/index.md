@@ -144,6 +144,7 @@
 - [world.cells](world.cells.md): A large world cut into square cells on the ground, and which of them to keep loaded around any number of viewers: a cell loads once a viewer comes within the load radius of it, nearest first, and only unloads once every viewer is a little further than that, so a viewer pacing along a cell's edge doesn't load and unload it over and over.
 - [world.debris_look](world.debris_look.md): A level's breakables as they're drawn: a mesh for each piece uploaded once, the pieces drawn where physics has them in a game played alone, or where the servers sent them played together.
 - [world.ground](world.ground.md): The ground of a large world in a physics world: each cell's heights, as a heightfield, kept only around wherever players are.
+- [world.heights](world.heights.md): The height of a land built on a grid, read back from its mesh, for what stands on it or flies over it.
 - [world.level](world.level.md): A scene's boxes in a physics world: each a body, still or one that can be shoved, kept with what it takes to draw it, and room to read where each is every frame.
 - [world.props](world.props.md): Models placed in scenes: how big each model is, read once however many worlds and programs ask, the still box a solid one stands in, and the models a renderer has uploaded to draw them.
 - [world.regions](world.regions.md): A shared world cut into regions, each simulated by its own server.

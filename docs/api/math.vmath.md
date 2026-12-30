@@ -442,3 +442,11 @@ pub fun mat3_transform2d(f32 tx, f32 ty, f32 radians, f32 sx, f32 sy) Mat3
 
 A 2D transform that scales by `sx, sy`, rotates by `radians`, then moves
 by `tx, ty`.
+
+## smooth_step
+
+```fun
+pub fun smooth_step(f32 t) f32
+```
+
+From 0 to 1 as `t` goes, starting and ending slowly.

@@ -1,0 +1,109 @@
+// The height of a land built on a grid, read back from its mesh, for what
+// stands on it or flies over it.
+
+use ..assets.model;
+use ..geometry.mesh;
+use ..math.vmath;
+use std.math;
+use std.vec;
+
+// The land's height on a grid, read from its mesh, which lays its
+// vertices on one: `step` metres apart from (`x0`, `z0`), `nx` by `nz`.
+pub compound LandHeights {
+  Vec<f32> at;
+  f32 x0;
+  f32 z0;
+  f32 step;
+  num nx;
+  num nz;
+}
+
+// The heights of the land model `land`, its vertices on a grid `step`
+// apart from (`x0`, `z0`), `nx` by `nz` points.
+pub fun heights_of(Model* land, f32 x0, f32 z0, f32 step, num nx, num nz) LandHeights {
+  LandHeights h = LandHeights{x0 = x0, z0 = z0, step = step, nx = nx, nz = nz};
+  h.at.init(nx * nz);
+  num i = 0;
+  for i < nx * nz {
+    h.at.push(-1000);
+    i += 1;
+  }
+  // Its meshes as they are, and those cut into virtual parts put together
+  // again.
+  Vec<MeshData> whole;
+  whole.init(land.virtuals.len());
+  for part : land.virtuals {
+    MeshData full = mesh_new();
+    if part.pages.full_detail(&full) {
+      whole.push(full);
+    } else {
+      full.free();
+    }
+  }
+  defer {
+    for m : whole {
+      m.free();
+    }
+    whole.free();
+  }
+  num pieces = land.meshes.len() + whole.len();
+  num m = 0;
+  for m < pieces {
+    MeshData* mesh = m < land.meshes.len()
+    ? land.meshes.get_ptr(m)
+    : whole.get_ptr(m - land.meshes.len());
+    num v = 0;
+    for v + 2 < mesh.vertices.len() {
+      f32 x = mesh.vertices.get(v);
+      f32 y = mesh.vertices.get(v + 1);
+      f32 z = mesh.vertices.get(v + 2);
+      num gx = round_f32((x - x0) / step) as num;
+      num gz = round_f32((z - z0) / step) as num;
+      // Only its grid's own points: others, where a border between two
+      // grounds crosses the grid, lie between them.
+      flag on_grid = abs(x - x0 - gx as f32* step) < 0.01 &&
+        abs(z - z0 - gz as f32* step) < 0.01;
+      if on_grid && gx >= 0 && gx < nx && gz >= 0 && gz < nz {
+        h.at.set(gz * nx + gx, max(h.at.get(gz * nx + gx), y));
+      }
+      v += MESH_FLOATS;
+    }
+    m += 1;
+  }
+  ret h;
+}
+
+impl LandHeights {
+  // The land's height at (`x`, `z`), between its grid's points; 0 off it.
+  pub sample(f32 x, f32 z) f32 {
+    f32 fx = (x - self.x0) / self.step;
+    f32 fz = (z - self.z0) / self.step;
+    num gx = floor_f32(fx) as num;
+    num gz = floor_f32(fz) as num;
+    if gx < 0 || gz < 0 || gx + 1 >= self.nx || gz + 1 >= self.nz {
+      ret 0;
+    }
+    f32 tx = fx - (gx as f32);
+    f32 tz = fz - (gz as f32);
+    f32 a = self.at.get(gz * self.nx + gx);
+    f32 b = self.at.get(gz * self.nx + gx + 1);
+    f32 c = self.at.get((gz + 1) * self.nx + gx);
+    f32 d = self.at.get((gz + 1) * self.nx + gx + 1);
+    ret (a * (1 - tx) + b * tx) * (1 - tz) + (c * (1 - tx) + d * tx) * tz;
+  }
+  pub free() {
+    self.at.free();
+  }
+}
+
+test "the land between its grid's points slopes from one to the next, and is 0 off it" {
+  LandHeights h = LandHeights{x0 = -3, z0 = 0, step = 3, nx = 2, nz = 2};
+  h.at.init(4);
+  defer h.free();
+  for y : [0, 6, 0, 12] {
+    h.at.push(y);
+  }
+  assert h.sample(-1.5, 0) == 3, "expected halfway up the near edge";
+  assert h.sample(-1.5, 1.5) == 4.5, "expected the middle of all four";
+  assert h.sample(4, 0) == 0, "expected nothing off the grid";
+}

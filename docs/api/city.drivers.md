@@ -84,6 +84,15 @@ Where car `car` is and which way it faces, on lane `lanes[car.lane]`:
 bodies face +z as built, turned to face along the lane, pitched on
 their springs.
 
+## car_on_road
+
+```fun
+pub fun car_on_road(Vec3 at, Vec3 facing, f32 pitch) Mat4
+```
+
+Where a car at `at` heading along `facing` stands, tipped as the road
+climbs or falls and by `pitch` on its springs.
+
 ## draw_car
 
 ```fun
