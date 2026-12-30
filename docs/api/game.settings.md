@@ -136,6 +136,14 @@ Sets setting `i`, held to what it may be.
 pub put(str id, f32 value)
 ```
 
+### Settings.put_all
+
+```fun
+pub put_all(str list)
+```
+
+Puts every setting `list` names, as `shadows=2,bloom=0`.
+
 ### Settings.move_by
 
 ```fun
