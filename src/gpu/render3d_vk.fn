@@ -721,7 +721,7 @@ pub compound Render3D {
   // left for after this frame's anti-aliasing.
   GpuPipeline fall_pipe;
   flag falls_last;
-  // Whether it's said a skinned part was drawn unposed for want of room.
+  // Whether it's said a skinned part was left out for want of room.
   flag told_unbent;
   // Whether it's said a virtual mesh's material found no texture layer.
   flag told_unlayered;
@@ -3996,7 +3996,7 @@ impl Render3D {
   // Queues model `g` posed by `count` skinning matrices and blended by
   // the `shape_count` weights at `shapes`, placed by `world`: each skinned
   // part bent on the GPU this frame, each rigid one as it is. Past the
-  // frame's room for bending, a part is drawn as bound.
+  // frame's room for bending, a part isn't drawn.
   draw_gpu_skinned(GpuModel* g, Mat4 world, Mat4* joints, num count, f32* shapes, num shape_count) {
     // One wholly out of view and far off isn't bent at all, nor its
     // shadow and reflection missed.
@@ -4022,6 +4022,11 @@ impl Render3D {
       num drawn = part.mesh;
       for drawn < g.lighter.len() && g.lighter.get(drawn).mesh >= 0 &&
         g.lighter.get(drawn).off < stray {
+        drawn = g.lighter.get(drawn).mesh;
+      }
+      // As much of its detail as this frame has room left to bend.
+      for drawn < g.lighter.len() && g.lighter.get(drawn).mesh >= 0 &&
+        !self.skinning.fits(g.meshes.get_ptr(drawn).vertex_count as num) {
         drawn = g.lighter.get(drawn).mesh;
       }
       GpuMesh* mesh = g.meshes.get_ptr(drawn);
@@ -4053,13 +4058,18 @@ impl Render3D {
           continue;
         }
       }
-      if mesh.skin_first >= 0 && !self.told_unbent {
-        // Drawn as bound, it stands in its rest pose: said once, not
-        // left to be found by eye.
-        log_now(
-          logs_for("whirlwind").warn_r("skinned parts past this frame's room are drawn unposed")
-        );
-        self.told_unbent = true;
+      if mesh.skin_first >= 0 {
+        // Drawn as bound, it would stand with its arms held out: better
+        // it's not seen, and that's said once.
+        if !self.told_unbent {
+          log_now(
+            logs_for("whirlwind").warn_r("skinned parts past this frame's room are left out")
+            .num_field("draws", self.bent_count)
+            .num_field("vertices", self.skinning.bent_used)
+          );
+          self.told_unbent = true;
+        }
+        continue;
       }
       self.queue(d, mesh, world * part.world);
     }
