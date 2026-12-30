@@ -14,7 +14,8 @@ folder holding:
   [mods](mods.md), and on Windows the Visual C++ runtime they were built
   against;
 - the game's mods, built, in `mods/`;
-- the engine's font, the game's scenes and its cooked models;
+- the engine's font, the game's scenes, its cooked models and its
+  [icon](games.md#the-icon), which on Windows is put into the programs too;
 - the libraries' licences and every licence notice under `assets/`, in
   `licences/`;
 - a short README saying how to play it, host it and serve it.

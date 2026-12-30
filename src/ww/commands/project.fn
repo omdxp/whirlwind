@@ -7,6 +7,9 @@ use deps.whirlwind.assets.model;
 use deps.whirlwind.assets.gltf;
 use deps.whirlwind.core.files;
 use deps.whirlwind.platform.glfw;
+use deps.whirlwind.platform.icon;
+use deps.whirlwind.platform.exe_icon;
+use deps.whirlwind.assets.image;
 use deps.whirlwind.physics.physics_jolt;
 use deps.whirlwind.mods.mods_wamr;
 use std.fs;
@@ -890,6 +893,22 @@ fun why_not(Result<flag, Error> r) str {
   ret r.is_err() ? r.unwrap_err().message : "";
 }
 
+// The program at `exe` as it ships: on Windows a copy of it showing the
+// game's icon, or Whirlwind's where the game has none, elsewhere as it is.
+fun with_icon(str exe) Result<str, str> {
+  if !equals(TARGET_OS, "windows") {
+    ret .Ok(exe);
+  }
+  str dressed = format("fun-out/package/{str}", basename(exe));
+  if make_dir_all("fun-out/package").is_err() || !copy_file(exe, dressed) {
+    ret .Err(format("could not copy {str}", exe));
+  }
+  Vec<Image> images = icon_images(ICON_FILE);
+  defer free_icon_images(&images);
+  str why = stamp_exe_icon(dressed, &images);
+  ret len(why) > 0 ? .Err(why) : .Ok(dressed);
+}
+
 // Puts the package's files into `z` under the program's name, the built
 // `mods` under mods/; what went wrong, or "".
 fun add_package_files(
@@ -906,7 +925,11 @@ fun add_package_files(
       continue;
     }
     str exe = format("{str}{str}", name, exe_suffix);
-    let added = z.add_file(format("{str}/{str}", top, exe), path_join("fun-out/bin", exe));
+    let dressed = with_icon(path_join("fun-out/bin", exe));
+    if dressed.is_err() {
+      ret dressed.unwrap_err();
+    }
+    let added = z.add_file(format("{str}/{str}", top, exe), dressed.unwrap());
     if added.is_err() {
       ret format("could not add {str}: {str}", exe, added.unwrap_err().message);
     }
@@ -965,6 +988,13 @@ fun add_package_files(
   str failed5 = why_not(add_project_tree(z, "cooked", format("{str}/cooked", top)));
   if len(failed5) > 0 {
     ret failed5;
+  }
+  // What its windows show, where it's the game's own.
+  if exists(ICON_FILE) {
+    str failed10 = why_not(z.add_file(format("{str}/{str}", top, ICON_FILE), ICON_FILE));
+    if len(failed10) > 0 {
+      ret failed10;
+    }
   }
   Vec<str> sources = walk_files("assets");
   defer sources.free();
