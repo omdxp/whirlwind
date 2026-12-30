@@ -73,6 +73,10 @@ pub compound GpuSkinning {
   num joints_used;
   num weights_used;
   num bent_used;
+  // How many vertices this frame asked to bend, and how many times the
+  // usual stray a lighter version may have so they all fit, at least 1.
+  num bent_wanted;
+  f32 coarser;
   u64 layout;
   u64 pool;
   u64[2] sets;
@@ -80,6 +84,27 @@ pub compound GpuSkinning {
   flag[2] outgrown;
   GpuPipeline pipe;
   Vec<SkinJob> jobs;
+}
+
+// How much coarser the next frame's skinned meshes are drawn, after a
+// frame `now` times coarser that asked for `wanted` vertices: at once when
+// they near the room there is, and finer again little by little.
+fun coarser_for(f32 now, num wanted) f32 {
+  f32 full = (wanted as f32) / (MAX_BENT_VERTICES as f32);
+  if full > 0.9 {
+    ret min(max(now, 1) * max(full / 0.75, 1.1), 16);
+  }
+  ret full < 0.6 ? max(now * 0.98, 1) : max(now, 1);
+}
+
+test "a crowd too big to bend in full is drawn coarser until it fits" {
+  f32 c = coarser_for(0, 0);
+  assert c == 1, c;
+  c = coarser_for(1, MAX_BENT_VERTICES * 2);
+  assert c > 2.5, c;
+  assert coarser_for(c, MAX_BENT_VERTICES * 3 / 4) == c;
+  assert coarser_for(c, 0) < c;
+  assert coarser_for(1, 0) == 1;
 }
 
 fun skin_descriptors(VkContext* c, GpuSkinning* s) flag {
@@ -363,6 +388,8 @@ impl GpuSkinning {
     self.joints_used = 0;
     self.weights_used = 0;
     self.bent_used = 0;
+    self.coarser = coarser_for(self.coarser, self.bent_wanted);
+    self.bent_wanted = 0;
   }
 
   // Copies this frame's weights for `count` shapes, those that blend at
@@ -399,6 +426,11 @@ impl GpuSkinning {
     memcpy(&slots[base], joints, count * sizeof(Mat4));
     self.joints_used += count;
     ret base;
+  }
+
+  // Counts `count` vertices towards what this frame would bend.
+  pub want(num count) {
+    self.bent_wanted += count;
   }
 
   // Whether this frame has room left to bend `count` vertices more.
