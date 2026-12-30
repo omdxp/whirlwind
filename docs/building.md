@@ -6,6 +6,7 @@ names as `min_fun_version` or later, and a C compiler Fun can use.
 
 ```sh
 bash scripts/fetch-glfw.sh
+bash scripts/fetch-sdl.sh
 bash scripts/fetch-jolt.sh
 bash scripts/fetch-wamr.sh
 bash scripts/fetch-wasi-sdk.sh
@@ -16,6 +17,9 @@ fun build
 
 - `fetch-glfw.sh` puts GLFW, the window and input library, in
   `vendor/glfw`.
+- `fetch-sdl.sh` puts SDL in `vendor/sdl`, which reads gamepads and works
+  their motors, triggers and lights. Without it gamepads are read through
+  GLFW and don't shake.
 - `fetch-jolt.sh` builds joltc, the C interface to Jolt Physics, as a
   shared library in `vendor/joltc`. It needs git, cmake and a C++
   compiler, and takes a few minutes. Jolt is built deterministic with

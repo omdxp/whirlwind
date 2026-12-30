@@ -23,6 +23,7 @@ the engine's game runtime, and packaged for macOS, Linux and Windows.
 
 ```sh
 bash scripts/fetch-glfw.sh
+bash scripts/fetch-sdl.sh
 bash scripts/fetch-jolt.sh
 bash scripts/fetch-wamr.sh
 bash scripts/fetch-assets.sh

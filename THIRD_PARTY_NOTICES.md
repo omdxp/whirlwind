@@ -118,6 +118,9 @@ copy each one's license next to it under `vendor/`.
 - [GLFW](https://www.glfw.org/) 3.5.1, by `scripts/fetch-glfw.sh`: the
   zlib/libpng License, Copyright (c) 2002-2006 Marcus Geelnard and
   Copyright (c) 2006-2019 Camilla Löwy.
+- [SDL](https://www.libsdl.org/) 3.4.22, for gamepads, by
+  `scripts/fetch-sdl.sh`: the zlib License, Copyright (C) 1997-2026 Sam
+  Lantinga.
 - [joltc](https://github.com/amerkoleci/joltc), by `scripts/fetch-jolt.sh`:
   the MIT License, Copyright (c) Amer Koleci and Contributors; and the
   [Jolt Physics](https://github.com/jrouwe/JoltPhysics) release it builds,

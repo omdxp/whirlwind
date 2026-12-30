@@ -2,7 +2,10 @@
 // input, and time.
 
 use glfw;
+use display;
 use icon;
+use pads;
+use pads_host;
 use ..render.gl.gl;
 use std.string;
 use std.vec;
@@ -50,20 +53,24 @@ fun listen(raw* handle) {
 
 // An open window and its OpenGL context.
 pub compound Window {
-  raw*     handle;
-  GL       gl;
+  raw*      handle;
+  GL        gl;
   // Wheel movement during the last `poll`, the text typed, and the keys
   // pressed, each repeat a key makes as it's held counted again.
-  f64      scroll;
-  str      typed;
-  Vec<i32> pressed;
+  f64       scroll;
+  str       typed;
+  Vec<i32>  pressed;
   // Whether the mouse is held, hidden and free to move without end; where
   // it was at the last `poll`, and how far it moved during it.
-  flag     held;
-  f64      was_x;
-  f64      was_y;
-  f32      moved_x;
-  f32      moved_y;
+  flag      held;
+  f64       was_x;
+  f64       was_y;
+  f32       moved_x;
+  f32       moved_y;
+  // The most frames a second, or 0.
+  num       limit;
+  // What reads gamepads, once one's asked for.
+  PadsHost* pads;
 }
 
 // Whether the next window can be resized and has a frame round it. Without
@@ -125,6 +132,8 @@ pub fun window_open(
   w.typed = typed_pending.peek();
   w.pressed.init(8);
   w.let_go();
+  w.pads = nil;
+  w.limit = 0;
   if gl_load(&w.gl) > 0 {
     glfw.DestroyWindow(handle);
     glfw.Terminate();
@@ -172,6 +181,8 @@ pub fun window_open_vulkan(
   w.typed = typed_pending.peek();
   w.pressed.init(8);
   w.let_go();
+  w.pads = nil;
+  w.limit = 0;
   ret .Ok(w);
 }
 
@@ -183,6 +194,11 @@ impl Window {
 
   pub request_close() {
     glfw.SetWindowShouldClose(self.handle, GLFW_TRUE);
+  }
+
+  // Whether it's the window in front, that keys go to.
+  pub focused() flag {
+    ret glfw.GetWindowAttrib(self.handle, GLFW_FOCUSED) != 0;
   }
 
   // Shows the frame just drawn.
@@ -202,6 +218,9 @@ impl Window {
     self.pressed.clear();
     for key : pressed_pending {
       self.pressed.push(key);
+    }
+    if self.pads != nil {
+      self.pads.pads().refresh();
     }
     if self.held {
       f64 x = 0;
@@ -300,26 +319,23 @@ impl Window {
     ret y as f32;
   }
 
-  // True while button `button` of gamepad `pad` is held.
-  pub pad_down(i32 pad, i32 button) flag {
-    GamepadState s;
-    if glfw.JoystickIsGamepad(pad) == 0 || glfw.GetGamepadState(pad, &s) == 0 {
-      ret false;
+  // The gamepads plugged in, looked for from the first time they're asked
+  // for.
+  pub gamepads() Pads {
+    if self.pads == nil {
+      self.pads = malloc(sizeof(PadsHost));
+      pads_open(self.pads);
+      self.pads.pads().refresh();
     }
-    ret s.buttons[button] == 1;
-  }
-
-  // Gamepad `pad`'s axis `axis`, from -1 to 1, or 0 with no gamepad.
-  pub pad_axis(i32 pad, i32 axis) f32 {
-    GamepadState s;
-    if glfw.JoystickIsGamepad(pad) == 0 || glfw.GetGamepadState(pad, &s) == 0 {
-      ret 0;
-    }
-    ret s.axes[axis];
+    ret self.pads.pads();
   }
 
   // Closes the window and shuts GLFW down.
   pub close() {
+    if self.pads != nil {
+      self.pads.pads().close();
+      free(self.pads);
+    }
     free(self.typed);
     self.pressed.free();
     glfw.DestroyWindow(self.handle);

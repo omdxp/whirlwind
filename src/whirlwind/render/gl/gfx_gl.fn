@@ -6,6 +6,9 @@ use ..camera;
 use ..gfx;
 use ....movie.recorder;
 use ....platform.keys;
+use ....platform.display;
+use ....platform.glfw;
+use ....platform.pads;
 use ....platform.platform;
 use ....assets.png;
 use ....math.vmath;
@@ -106,6 +109,7 @@ fun as_gpu_texture(Tex2D t) GpuTexture {
 
 impl GlGfx as Gfx {
   pub begin_frame(Color clear) {
+    wait_for_frame(self.frame_start, self.window.limit);
     self.window.poll();
     self.frame_wheel = self.window.scroll as f32;
     f64 t = elapsed();
@@ -145,6 +149,20 @@ impl GlGfx as Gfx {
 
   pub should_close() flag {
     ret self.window.should_close();
+  }
+
+  pub show_as(Showing d) {
+    show_on(self.window.handle, d);
+    self.window.limit = d.limit;
+    glfw.SwapInterval(d.vsync ? 1 : 0);
+  }
+
+  pub focused() flag {
+    ret self.window.focused();
+  }
+
+  pub quit() {
+    self.window.request_close();
   }
 
   pub width() f32 {
@@ -270,12 +288,8 @@ impl GlGfx as Gfx {
     ret self.frame_wheel;
   }
 
-  pub pad_down(i32 pad, PadButton button) flag {
-    ret self.window.pad_down(pad, button as i32);
-  }
-
-  pub pad_axis(i32 pad, PadAxis axis) f32 {
-    ret self.window.pad_axis(pad, axis as i32);
+  pub pads() Pads {
+    ret self.window.gamepads();
   }
 
   // A recording's time goes by its pictures, however long each takes.

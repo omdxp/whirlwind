@@ -1,0 +1,327 @@
+// The controls a game's actions can be bound to: keys, mouse buttons,
+// gamepad buttons, and a stick or trigger pushed one way. Each has a name
+// to show the player, as their own keyboard or gamepad has it, and one to
+// save, the same for everyone.
+
+use keys;
+use pads;
+use std.io;
+use std.math;
+use std.option;
+use std.range;
+use std.string;
+
+// A gamepad's stick or trigger pushed one way.
+pub enum PadPush {
+  LeftStickLeft   = 0,
+  LeftStickRight  = 1,
+  LeftStickUp     = 2,
+  LeftStickDown   = 3,
+  RightStickLeft  = 4,
+  RightStickRight = 5,
+  RightStickUp    = 6,
+  RightStickDown  = 7,
+  LeftTrigger     = 8,
+  RightTrigger    = 9,
+}
+
+pub const num PAD_PUSHES = 10;
+
+// One physical control that can be held down.
+pub enum Source {
+  Key(Key),
+  Mouse(MouseButton),
+  Pad(PadButton),
+  Push(PadPush),
+}
+
+// A key and what's written on it.
+compound NamedKey {
+  Key key;
+  str name;
+}
+
+pub const num NAMED_KEYS = 83;
+
+const NamedKey[NAMED_KEYS] KEYS = [
+  NamedKey{key = .Space, name = "Space"},
+  NamedKey{key = .Apostrophe, name = "'"},
+  NamedKey{key = .Comma, name = ","},
+  NamedKey{key = .Minus, name = "-"},
+  NamedKey{key = .Period, name = "."},
+  NamedKey{key = .Slash, name = "/"},
+  NamedKey{key = .Digit0, name = "0"},
+  NamedKey{key = .Digit1, name = "1"},
+  NamedKey{key = .Digit2, name = "2"},
+  NamedKey{key = .Digit3, name = "3"},
+  NamedKey{key = .Digit4, name = "4"},
+  NamedKey{key = .Digit5, name = "5"},
+  NamedKey{key = .Digit6, name = "6"},
+  NamedKey{key = .Digit7, name = "7"},
+  NamedKey{key = .Digit8, name = "8"},
+  NamedKey{key = .Digit9, name = "9"},
+  NamedKey{key = .Semicolon, name = ";"},
+  NamedKey{key = .Equal, name = "="},
+  NamedKey{key = .A, name = "A"},
+  NamedKey{key = .B, name = "B"},
+  NamedKey{key = .C, name = "C"},
+  NamedKey{key = .D, name = "D"},
+  NamedKey{key = .E, name = "E"},
+  NamedKey{key = .F, name = "F"},
+  NamedKey{key = .G, name = "G"},
+  NamedKey{key = .H, name = "H"},
+  NamedKey{key = .I, name = "I"},
+  NamedKey{key = .J, name = "J"},
+  NamedKey{key = .K, name = "K"},
+  NamedKey{key = .L, name = "L"},
+  NamedKey{key = .M, name = "M"},
+  NamedKey{key = .N, name = "N"},
+  NamedKey{key = .O, name = "O"},
+  NamedKey{key = .P, name = "P"},
+  NamedKey{key = .Q, name = "Q"},
+  NamedKey{key = .R, name = "R"},
+  NamedKey{key = .S, name = "S"},
+  NamedKey{key = .T, name = "T"},
+  NamedKey{key = .U, name = "U"},
+  NamedKey{key = .V, name = "V"},
+  NamedKey{key = .W, name = "W"},
+  NamedKey{key = .X, name = "X"},
+  NamedKey{key = .Y, name = "Y"},
+  NamedKey{key = .Z, name = "Z"},
+  NamedKey{key = .LeftBracket, name = "["},
+  NamedKey{key = .Backslash, name = "\\"},
+  NamedKey{key = .RightBracket, name = "]"},
+  NamedKey{key = .GraveAccent, name = "Grave"},
+  NamedKey{key = .Escape, name = "Esc"},
+  NamedKey{key = .Enter, name = "Enter"},
+  NamedKey{key = .Tab, name = "Tab"},
+  NamedKey{key = .Backspace, name = "Backspace"},
+  NamedKey{key = .Insert, name = "Insert"},
+  NamedKey{key = .Delete, name = "Delete"},
+  NamedKey{key = .Right, name = "Right"},
+  NamedKey{key = .Left, name = "Left"},
+  NamedKey{key = .Down, name = "Down"},
+  NamedKey{key = .Up, name = "Up"},
+  NamedKey{key = .PageUp, name = "Page Up"},
+  NamedKey{key = .PageDown, name = "Page Down"},
+  NamedKey{key = .Home, name = "Home"},
+  NamedKey{key = .End, name = "End"},
+  NamedKey{key = .F1, name = "F1"},
+  NamedKey{key = .F2, name = "F2"},
+  NamedKey{key = .F3, name = "F3"},
+  NamedKey{key = .F4, name = "F4"},
+  NamedKey{key = .F5, name = "F5"},
+  NamedKey{key = .F6, name = "F6"},
+  NamedKey{key = .F7, name = "F7"},
+  NamedKey{key = .F8, name = "F8"},
+  NamedKey{key = .F9, name = "F9"},
+  NamedKey{key = .F10, name = "F10"},
+  NamedKey{key = .F11, name = "F11"},
+  NamedKey{key = .F12, name = "F12"},
+  NamedKey{key = .KpEnter, name = "Keypad Enter"},
+  NamedKey{key = .LeftShift, name = "Left Shift"},
+  NamedKey{key = .LeftControl, name = "Left Ctrl"},
+  NamedKey{key = .LeftAlt, name = "Left Alt"},
+  NamedKey{key = .LeftSuper, name = "Left Super"},
+  NamedKey{key = .RightShift, name = "Right Shift"},
+  NamedKey{key = .RightControl, name = "Right Ctrl"},
+  NamedKey{key = .RightAlt, name = "Right Alt"},
+  NamedKey{key = .RightSuper, name = "Right Super"}
+];
+
+const num MOUSE_BUTTONS = 3;
+
+const str[MOUSE_BUTTONS] MOUSE_NAMES = ["Left mouse", "Right mouse", "Middle mouse"];
+
+const str[PAD_PUSHES] PUSH_NAMES = [
+  "Left stick left",
+  "Left stick right",
+  "Left stick up",
+  "Left stick down",
+  "Right stick left",
+  "Right stick right",
+  "Right stick up",
+  "Right stick down",
+  "Left trigger",
+  "Right trigger"
+];
+
+pub fun key_name(Key key) str {
+  for k : KEYS {
+    if k.key == key {
+      ret k.name;
+    }
+  }
+  ret "?";
+}
+
+// What `push` is called on a gamepad of `kind`.
+pub fun push_name(PadKind kind, PadPush push) str {
+  flag left = push == .LeftTrigger;
+  if left || push == .RightTrigger {
+    fit kind {
+      .PlayStation -> { ret left ? "L2" : "R2"; }
+      .Nintendo    -> { ret left ? "ZL" : "ZR"; }
+      .Xbox        -> { ret left ? "LT" : "RT"; }
+      _            -> {}
+    }
+  }
+  ret PUSH_NAMES[push as num];
+}
+
+// Whether `a` and `b` are the same control.
+pub fun same_source(Source a, Source b) flag {
+  fit a {
+    .Key(k) -> {
+      fit b {
+        .Key(o) -> { ret k == o; }
+        _       -> { ret false; }
+      }
+    }
+    .Mouse(m) -> {
+      fit b {
+        .Mouse(o) -> { ret m == o; }
+        _         -> { ret false; }
+      }
+    }
+    .Pad(p) -> {
+      fit b {
+        .Pad(o) -> { ret p == o; }
+        _       -> { ret false; }
+      }
+    }
+    .Push(p) -> {
+      fit b {
+        .Push(o) -> { ret p == o; }
+        _        -> { ret false; }
+      }
+    }
+  }
+}
+
+// Whether `s` is on a gamepad.
+pub fun on_pad(Source s) flag {
+  fit s {
+    .Pad(_)  -> { ret true; }
+    .Push(_) -> { ret true; }
+    _        -> { ret false; }
+  }
+}
+
+// What `s` is called, on a gamepad of `kind` when it's on one.
+pub fun source_name(Source s, PadKind kind) str {
+  fit s {
+    .Key(k)   -> { ret key_name(k); }
+    .Mouse(m) -> { ret MOUSE_NAMES[m as num]; }
+    .Pad(p)   -> { ret pad_button_name(kind, p); }
+    .Push(p)  -> { ret push_name(kind, p); }
+  }
+}
+
+// `s` as it's saved, whoever's gamepad it was bound on; the caller's to
+// free.
+pub fun source_code(Source s) str {
+  fit s {
+    .Key(k)   -> { ret format("key {str}", key_name(k)); }
+    .Mouse(m) -> { ret format("mouse {num}", m as num); }
+    .Pad(p)   -> { ret format("pad {num}", p as num); }
+    .Push(p)  -> { ret format("push {num}", p as num); }
+  }
+}
+
+// The control `source_code` made `code` of.
+pub fun source_of(str code) Option<Source> {
+  num at = index_of_str(code, " ");
+  if at < 0 {
+    ret .None;
+  }
+  str rest = substr(code, at + 1, len(code) - at - 1);
+  defer free(rest);
+  if starts_with(code, "key ") {
+    for k : KEYS {
+      if equals(k.name, rest) {
+        ret .Some(.Key(k.key));
+      }
+    }
+    ret .None;
+  }
+  num n = parse_int(rest);
+  if n < 0 {
+    ret .None;
+  }
+  if starts_with(code, "mouse ") && n < MOUSE_BUTTONS {
+    ret .Some(.Mouse(n as MouseButton));
+  }
+  if starts_with(code, "pad ") && n < PAD_BUTTONS {
+    ret .Some(.Pad(n as PadButton));
+  }
+  if starts_with(code, "push ") && n < PAD_PUSHES {
+    ret .Some(.Push(n as PadPush));
+  }
+  ret .None;
+}
+
+// The axis `push` is along, and the way along it.
+pub fun push_axis(PadPush push) PadAxis {
+  fit push {
+    .LeftStickLeft   -> { ret .LeftX; }
+    .LeftStickRight  -> { ret .LeftX; }
+    .LeftStickUp     -> { ret .LeftY; }
+    .LeftStickDown   -> { ret .LeftY; }
+    .RightStickLeft  -> { ret .RightX; }
+    .RightStickRight -> { ret .RightX; }
+    .RightStickUp    -> { ret .RightY; }
+    .RightStickDown  -> { ret .RightY; }
+    .LeftTrigger     -> { ret .LeftTrigger; }
+    .RightTrigger    -> { ret .RightTrigger; }
+  }
+}
+
+pub fun push_way(PadPush push) f32 {
+  num n = push as num;
+  ret n < 8 && n % 2 == 0 ? -1 : 1;
+}
+
+// How far `value` of an axis is pushed the way `push` goes, from 0 where
+// it's within `deadzone` of rest to 1.
+pub fun pushed(PadPush push, f32 value, f32 deadzone) f32 {
+  ret clamp((value * push_way(push) - deadzone) / (1 - deadzone), 0, 1);
+}
+
+// The `i`th control there is, of all `SOURCES`.
+pub const num SOURCES = NAMED_KEYS + MOUSE_BUTTONS + PAD_BUTTONS + PAD_PUSHES;
+
+pub fun source_at(num i) Source {
+  if i < NAMED_KEYS {
+    ret .Key(KEYS[i].key);
+  }
+  i -= NAMED_KEYS;
+  if i < MOUSE_BUTTONS {
+    ret .Mouse(i as MouseButton);
+  }
+  i -= MOUSE_BUTTONS;
+  if i < PAD_BUTTONS {
+    ret .Pad(i as PadButton);
+  }
+  ret .Push((i - PAD_BUTTONS) as PadPush);
+}
+
+test "every control is found again from what it's saved as" {
+  for i : 0..SOURCES {
+    Source s = source_at(i);
+    str code = source_code(s);
+    defer free(code);
+    let back = source_of(code);
+    assert back.is_some() && same_source(back.unwrap(), s), code;
+  }
+  assert source_of("key Nothing").is_none(), "a key there isn't";
+  assert source_of("pad 99").is_none(), "a button there isn't";
+  assert source_of("").is_none(), "nothing";
+}
+
+test "a stick is pushed one way only, and past its deadzone" {
+  assert pushed(.LeftStickLeft, -1, 0.2) == 1, "all the way";
+  assert pushed(.LeftStickLeft, 1, 0.2) == 0, "the other way";
+  assert pushed(.LeftStickUp, -0.1, 0.2) == 0, "at rest";
+  assert abs(pushed(.RightTrigger, 0.6, 0.2) - 0.5) < 0.001, "half of what's left";
+}

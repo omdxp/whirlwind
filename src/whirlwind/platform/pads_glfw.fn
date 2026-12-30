@@ -1,0 +1,105 @@
+// Gamepads read through GLFW, where SDL isn't there: every button and
+// stick, but nothing it can do back.
+
+use glfw;
+use pads;
+use ..core.types;
+use std.range;
+use std.string;
+
+// How many GLFW has room for, and how many of its buttons it gives.
+const num JOYSTICKS    = 16;
+const num GLFW_BUTTONS = 15;
+
+pub compound GlfwPads {
+  // The slot each gamepad is in; others hold keyboards and the like.
+  i32[MOST_PADS]          slots;
+  GamepadState[MOST_PADS] states;
+  num                     count;
+}
+
+pub fun glfw_pads(GlfwPads* out) Pads {
+  *out = GlfwPads{count = 0};
+  Pads p = out;
+  ret p;
+}
+
+impl GlfwPads as Pads {
+  pub refresh() {
+    self.count = 0;
+    for slot : 0..JOYSTICKS {
+      if self.count == MOST_PADS {
+        break;
+      }
+      if glfw.JoystickIsGamepad(slot as i32) != 0 &&
+        glfw.GetGamepadState(slot as i32, &self.states[self.count]) != 0 {
+        self.slots[self.count] = slot as i32;
+        self.count += 1;
+      }
+    }
+  }
+
+  pub present(num pad) flag {
+    ret pad >= 0 && pad < self.count;
+  }
+
+  pub name(num pad) str {
+    ret self.present(pad) ? glfw.GetGamepadName(self.slots[pad]) : "";
+  }
+
+  // By its name, which is all GLFW says.
+  pub kind(num pad) PadKind {
+    str called = self.name(pad);
+    for mark : ["PS3", "PS4", "PS5", "PlayStation", "DualShock", "DualSense"] {
+      if contains(called, mark) {
+        ret .PlayStation;
+      }
+    }
+    if contains(called, "Nintendo") || contains(called, "Switch") {
+      ret .Nintendo;
+    }
+    ret contains(called, "Xbox") || contains(called, "XInput") ? .Xbox : .Other;
+  }
+
+  pub down(num pad, PadButton button) flag {
+    ret self.present(pad) && (button as num) < GLFW_BUTTONS &&
+      self.states[pad].buttons[button as num] == 1;
+  }
+
+  pub axis(num pad, PadAxis axis) f32 {
+    if !self.present(pad) {
+      ret 0;
+    }
+    f32 v = self.states[pad].axes[axis as num];
+    flag trigger = axis == .LeftTrigger || axis == .RightTrigger;
+    ret trigger ? trigger_from(v) : v;
+  }
+
+  pub rumble(num pad, f32 low, f32 high, f32 seconds) {
+    _ = pad;
+    _ = low;
+    _ = high;
+    _ = seconds;
+  }
+
+  pub rumble_triggers(num pad, f32 left, f32 right, f32 seconds) {
+    _ = pad;
+    _ = left;
+    _ = right;
+    _ = seconds;
+  }
+
+  pub resist(num pad, f32 left, f32 right) {
+    _ = pad;
+    _ = left;
+    _ = right;
+  }
+
+  pub glow(num pad, Color color) {
+    _ = pad;
+    _ = color;
+  }
+
+  pub close() {
+  }
+}

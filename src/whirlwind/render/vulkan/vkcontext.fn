@@ -71,6 +71,8 @@ pub compound VkContext {
   VkPhysicalDeviceMemoryProperties memory;
   raw*                          window;
   flag                          vsync;
+  // Whether the swapchain was made to be shown some other way.
+  flag                          stale;
   u64                           swapchain;
   u32                           format;
   VkExtent2D                    extent;
@@ -689,6 +691,7 @@ fun create_frames(VkContext* c) Result<flag, str> {
 pub fun vk_context_open(VkContext* c, raw* window, flag vsync) Result<flag, str> {
   c.window = window;
   c.vsync = vsync;
+  c.stale = false;
   c.swapchain = 0;
   c.frame = 0;
   c.frame_open = false;
@@ -869,10 +872,20 @@ impl VkContext {
     ret self.cmds[self.frame % FRAMES_IN_FLIGHT];
   }
 
+  // Whether frames wait for the screen, from the next on.
+  pub wait_for_screen(flag on) {
+    self.stale = self.stale || on != self.vsync;
+    self.vsync = on;
+  }
+
   // Waits for this frame slot's previous use, takes the next swapchain
   // image and starts recording. Returns false when there is nothing to
   // draw into this frame, as while the window is minimized.
   pub begin_frame() flag {
+    if self.stale {
+      self.stale = false;
+      _ = self.rebuild();
+    }
     num slot = self.frame % FRAMES_IN_FLIGHT;
     self.wait(self.slot_done[slot]);
     self.collect();

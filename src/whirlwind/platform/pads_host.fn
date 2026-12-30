@@ -1,0 +1,34 @@
+// Picks what reads gamepads: SDL where it's there, else GLFW.
+
+use pads;
+use pads_glfw;
+use pads_sdl;
+use ..core.logs;
+use std.log;
+
+// Whichever reads them, held where it can't move.
+pub compound PadsHost {
+  SdlPads  sdl;
+  GlfwPads glfw;
+  flag     by_sdl;
+}
+
+pub fun pads_open(PadsHost* host) {
+  str why = sdl_pads_open(&host.sdl);
+  host.by_sdl = len(why) == 0;
+  if !host.by_sdl {
+    log_now(logs_for("whirlwind").info_r("gamepads won't shake").str_field("why", why));
+    _ = glfw_pads(&host.glfw);
+  }
+}
+
+impl PadsHost {
+  pub pads() Pads {
+    if self.by_sdl {
+      Pads p = &self.sdl;
+      ret p;
+    }
+    Pads p = &self.glfw;
+    ret p;
+  }
+}
