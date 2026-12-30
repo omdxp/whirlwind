@@ -11,6 +11,7 @@
 # Blender's z is up; the engine's y is, so a point (x, y, z) here is
 # (x, z, -y) there.
 import bpy
+import functools
 import math
 import numpy as np
 import os
@@ -21,6 +22,7 @@ import zlib
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import alps
 import common
+import farmland
 import polyhaven
 import streets
 from common import MeshBuilder, box
@@ -50,7 +52,12 @@ WOODS_FAR = (0.17, 0.29, 0.34, 1)
 # Grass's own tint, and what ground is tinted from lush to parched, as
 # shaders/include/ground.glsl has it.
 GRASS = (0.78, 0.75, 0.95)
-LUSH, PARCHED = (0.62, 0.84, 0.95), (1.5, 1.16, 1.1)
+LUSH, PARCHED = (0.62, 0.84, 0.95), (1.36, 1.12, 1.05)
+# Where farmland's laid out: how far off the river, the town and the glade
+# it starts, how high up it goes, and how steep.
+FARMED_OFF, FARMED_HIGH, FARMED_STEEP = 6.0, 46.0, 0.16
+# How many trees stand along its tracks.
+FARM_TREES = 900
 
 
 def depth_in_woods(x, y):
@@ -67,8 +74,70 @@ def dryness(x, y):
     hollows, drier on the rises, so from above it isn't one wash of
     green."""
     n = noise.noise(Vector((x / 160.0, y / 160.0, 9.0))) + 0.5 * noise.noise(Vector((x / 45.0, y / 45.0, 3.0)))
-    # Mown and grown field by field, as the survey's photographs have them.
-    return max(0.0, min(1.0, 0.12 + 0.62 * alps.told_at("dry", x, y) + n * 0.3))
+    dry = max(0.0, min(1.0, 0.12 + 0.62 * alps.told_at("dry", x, y) + n * 0.3))
+    # The slopes keep greener, wetter and never mown.
+    up = max(0.0, min(1.0, (alps.height(x, y) - 18.0) / 40.0))
+    return dry * (1.0 - 0.62 * up)
+
+
+# The picture of the farmland laid over the valley's own land: how far it
+# reaches either side of the world's middle, in metres, how many
+# pixels that is, and how many times lighter than white it may leave the
+# ground, as ground.glsl has it.
+LAID_REACH, LAID, LAID_LIGHTER = 656.0, 1024, 4.0
+
+
+@functools.cache
+def _laid():
+    """That picture: how each spot's tinted, as a share of what the grass
+    is by itself, and how far, from the south."""
+    at = (np.arange(LAID) + 0.5) / LAID * 2 * LAID_REACH - LAID_REACH
+    gx, gy = np.meshgrid(at, at)
+    texel = at[1] - at[0]
+    dy, dx = np.gradient(alps.blurred(alps.heights(gx, gy).astype(np.float32), 6), texel)
+    h, woods, off = (between(np.array([[f(x, y) for x in at[::8]] for y in at[::8]], np.float32), *2 * (np.arange(LAID) / 8,))
+                     for f in (land_height, forest_in, lambda x, y: abs(river_off(x, y))))
+    share = farmed(gx, gy, h, np.hypot(dx, dy), woods, off)
+    rough = ragged((LAID, LAID), 20, 5)
+    own = fields_colour(farmland.Farmland(gx, gy), grass_palette(), rough, "laid")
+    return (own / mean_colour("Grass004", GRASS + (1,))).astype(np.float32), share.astype(np.float32)
+
+
+def farmed_at(x, y):
+    """How far the valley's own land is farmed at (x, y)."""
+    share = _laid()[1]
+    i, j = (min(max(int((c + LAID_REACH) / (2 * LAID_REACH) * LAID), 0), LAID - 1) for c in (x, y))
+    return float(share[j, i])
+
+
+def laid_material(name):
+    """The material carrying that picture into the land's file."""
+    tint, share = _laid()
+    light = np.clip(tint / LAID_LIGHTER, 0.0, 1.0)
+    px = np.dstack([np.where(light <= 0.0031308, light * 12.92, 1.055 * light ** (1 / 2.4) - 0.055), share]).astype(np.float32)
+    im = bpy.data.images.new(name, LAID, LAID, alpha=True)
+    im.alpha_mode = "CHANNEL_PACKED"
+    im.pixels.foreach_set(px.ravel())
+    im.file_format = "PNG"
+    im.pack()
+    return common.material(name, colour=im, alpha=True)
+
+
+def grass_palette():
+    """The colour of grass from lush to parched, in fourths."""
+    return np.array([mean_colour("Grass004", grass_tint(k / 4)) for k in range(5)], np.float32)
+
+
+def farmed(x, y, h, steep, woods, off):
+    """How far the ground at (x, y) is farmed, 0 to 1: `h` high and
+    `steep`, `woods` metres inside the forest and `off` the river's
+    middle."""
+    def beyond(box, wide):
+        out = np.maximum(np.maximum(box[0] - x, x - box[1]), np.maximum(box[2] - y, y - box[3]))
+        return smooth(FARMED_OFF, FARMED_OFF + wide, out)
+    share = beyond((TOWN[0] - 40.0, TOWN[1], TOWN[2], TOWN[3]), 14.0) * beyond(GLADE, 30.0)
+    share = share * smooth(BANK + FARMED_OFF, BANK + FARMED_OFF + 9.0, off) * (1 - smooth(-14.0, -5.0, woods))
+    return share * (1 - smooth(FARMED_STEEP * 0.7, FARMED_STEEP * 1.3, steep)) * (1 - smooth(FARMED_HIGH * 0.7, FARMED_HIGH, h)) * smooth(WATER + 1.8, WATER + 2.6, h)
 
 
 def forest_in(x, y):
@@ -148,7 +217,7 @@ def ground_at(x, y, z):
     woods *= max(0.0, min(1.0, (abs(off) - BANK - 2.0) / 8.0))
     if woods > 0.0:
         return 2.0 + woods
-    worn = max(0.0, wide + 0.35 * broken - 0.62)
+    worn = max(0.0, wide + 0.35 * broken - 0.62) * (1.0 - farmed_at(x, y))
     return 2.0 - min(0.75, worn * 2.6)
 
 
@@ -301,6 +370,10 @@ def build_land(m, out_dir):
     for j in range(-1, ny + 1):
         for i in range(-1, nx + 1) if j in (-1, ny) else (-1, nx):
             face([edge(i, j), edge(i + 1, j), edge(i + 1, j + 1), edge(i, j + 1)])
+    # What's laid over it comes along on a speck deep under it.
+    laid = laid_material("strips")
+    speck = b.add([(0.0, 0.0, -90.0), (0.1, 0.0, -90.0), (0.0, 0.1, -90.0)])
+    b.face([speck, speck + 1, speck + 2], [(0, 0), (1, 0), (0, 1)], laid)
     ob = b.build("land")
     # Lit by the slope of the ground round each point, not of its own piece.
     normals = []
@@ -321,7 +394,8 @@ def build_land(m, out_dir):
         normals.append(n.normalized())
     ob.data.normals_split_custom_set_from_vertices(normals)
     print("LAND", len(b.faces), "faces")
-    common.export(os.path.join(out_dir, "land.glb"), [], [ob], ground=dict(zip(GROUNDS, GROUNDS[1:] + GROUNDS[-1:])))
+    common.export(os.path.join(out_dir, "land.glb"), [], [ob], ground=dict(zip(GROUNDS, GROUNDS[1:] + GROUNDS[-1:])),
+                  laid={kind: ("strips", LAID_REACH) for kind in GROUNDS[1:]})
 
 
 # The bridge's three openings between its end walls and the two piers
@@ -472,6 +546,19 @@ def square_maps(name, x0, y0, wide, grid_step, fields, picture, broad, palette):
     colour = grass + (colour - grass) * smooth(6.0, 110.0, away + 22 * rough)[..., None]
     bank = palette["bank"] * (1 + 0.12 * rough)[..., None]
     colour = colour + (bank - colour) * (1 - smooth(BED + 4, BED + 9, wet + 2.5 * rough))[..., None]
+    # The plain's farmed, strip by strip; what stood there in the
+    # photographs only tells in it.
+    calm = max(int(8 / texel), 1)
+    cy, cx = np.gradient(alps.blurred(h, calm), texel)
+    share = farmed(gx, gy, h, np.hypot(cx, cy), np.where(wood < 1e3, wood, -1e3), wet)
+    told_woods = between(alps.told()[1], np.clip((ys - alps.REACH[2]) / alps.told()[2], 0, alps.told()[1].shape[0] - 1.01),
+                         np.clip((xs - alps.REACH[0]) / alps.told()[2], 0, alps.told()[1].shape[1] - 1.01))
+    share = (share * (1 - smooth(0.25, 0.6, told_woods)))[..., None].astype(np.float32)
+    if share.max() > 0:
+        strips = fields_colour(farmland.Farmland(gx, gy), palette["grass"], rough, name)
+        light = colour.mean(axis=2, keepdims=True)
+        grain = np.clip(light / (alps.blurred(light[..., 0], max(int(9 / texel), 1))[..., None] + 0.005), 0.8, 1.25)
+        colour = colour + (strips * (0.5 + 0.5 * grain) - colour) * share
     snow = smooth(980, 1330, h + 90 * rough) * (1 - smooth(0.75, 1.35, slope + 0.2 * rough))
     colour = colour + (np.array([0.78, 0.81, 0.87], np.float32) - colour) * snow[..., None]
     # A picture from above smears down a cliff: there only its broad colour,
@@ -492,11 +579,29 @@ def square_maps(name, x0, y0, wide, grid_step, fields, picture, broad, palette):
     return painted(name + "_colour", encoded, True), painted(name + "_relief", relief, False)
 
 
+def fields_colour(farm, grass, rough, name):
+    """The colour of the strips of `farm`, `grass` its from lush to parched,
+    broken up by `rough` and by tufts drawn from `name`."""
+    def grown(dry):
+        d = np.clip(dry * 4, 0, 3.999)
+        k = d.astype(int)
+        f = (d - k)[..., None]
+        return grass[k] * (1 - f) + grass[k + 1] * f
+    own = grown(farm.dry()) * farm.light()[..., None]
+    rim = np.clip((farm.edge - 0.4) / 1.6, 0.0, 1.0)[..., None]
+    middle = grass[2].mean()
+    for kind, tint, how in ((farmland.CORN, (1.55, 1.16, 0.5), 0.75), (farmland.PLOUGHED, (0.95, 0.72, 0.5), 0.85), (farmland.HAY, (1.65, 1.38, 0.72), 0.5)):
+        own = np.where((farm.kind == kind)[..., None], own + (np.array(tint) * middle * farm.light()[..., None] - own) * how * rim, own)
+    own = own + (np.array((1.7, 1.52, 1.2)) * middle - own) * 0.8 * farm.track()[..., None]
+    tufts = np.random.default_rng(zlib.crc32(name.encode()) + 1).random(rough.shape, np.float32)
+    return (own * (1 + 0.1 * rough + 0.13 * (alps.blurred(tufts, 1) - 0.5))[..., None]).astype(np.float32)
+
+
 def build_mountains(out_dir):
     fields = Fields()
     picture = alps.picture()
     broad = np.dstack([alps.blurred(picture[..., k], 12) for k in range(3)]).astype(np.float16)
-    palette = {"grass": np.array([mean_colour("Grass004", grass_tint(k / 4)) for k in range(5)], np.float32),
+    palette = {"grass": grass_palette(),
                "floor": mean_colour("Ground078", WOODS_FAR), "bank": mean_colour("Ground106")}
     verts, faces, uvs, slots, mats = [], [], [], [], []
     count = 0
@@ -928,6 +1033,28 @@ def scatter(layout, rng):
         climbing += 1
         layout["props"].append((trees % (rng.choice(["pine_a", "pine_b"]) if rng.random() < 0.95 else "beech_a"),
                                 engine((x, y, z - 0.35)), (0.0, rng.uniform(0, 360), 0.0), rng.uniform(0.75, 1.25)))
+    # Trees along some of the farmland's tracks, broad ones with gaps
+    # between, and one here and there in the corner of a field.
+    # Drawn apart from the rest, so it's left as it was.
+    own = random.Random(71)
+    spots = np.random.default_rng(71).uniform((-1500.0, -2500.0), (1500.0, 2300.0), (600000, 2))
+    farm = farmland.Farmland(spots[:, 0], spots[:, 1])
+    by_track = (np.abs(farm.off - 4.2) < 1.3) & farm.lined()
+    corner = np.random.default_rng(72).random(len(spots)) < 0.0004
+    lined = 0
+    for x, y in spots[by_track | corner].tolist():
+        if lined >= FARM_TREES:
+            break
+        if noise.noise(Vector((x / 40.0, y / 40.0, 33.0))) < -0.25 or alps.told_at("woods", x, y) > 0.4 or not free(x, y, 3.0):
+            continue
+        z = mountain_height(x, y) if outside(x, y) > 0 else land_height(x, y)
+        steep = math.hypot(land_height(x + 8, y) - z, land_height(x, y + 8) - z) / 8
+        if farmed(x, y, z, steep, forest_in(x, y), abs(river_off(x, y))) < 0.6:
+            continue
+        cells.setdefault((int(x // 6), int(y // 6)), []).append((x, y, 3.0))
+        lined += 1
+        layout["props"].append((trees % own.choice(["beech_a", "beech_b"]), engine((x, y, z - 0.2)), (0.0, own.uniform(0, 360), 0.0), own.uniform(0.6, 1.05)))
+    print("FARM TREES", lined)
     for _ in range(420):
         put(ph("fern_02"), rng.uniform(FOREST_X, 480), rng.uniform(-300, 300), scale=rng.uniform(0.8, 1.4))
     for _ in range(90):
