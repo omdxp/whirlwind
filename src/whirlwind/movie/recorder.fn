@@ -17,6 +17,7 @@ use std.vec;
 use std.c.mem;
 use std.io;
 use std.math;
+use std.range;
 use std.string;
 use std.sys;
 use std.time;
@@ -25,8 +26,18 @@ use std.time;
 pub const num RECORD_RATE = 48000;
 // How long a recording lasts with nothing else to end it, in seconds.
 const f64 UNLESS_SAID = 10;
+// How loud the loudest a recording holds is, of all it could: what turns
+// sound into a movie's strays over what it's given, and would flatten a
+// peak already at the top.
+const f32 LOUDEST = 0.86;
 // Rows one job copies.
 const num ROWS = 64;
+
+fun leave_headroom(i16* samples, num many) {
+  for i : 0..many {
+    samples[i] = ((samples[i] as f32) * LOUDEST) as i16;
+  }
+}
 
 // What a recording is asked to be: where it goes, pictures a second (0 for
 // 60, or 25 in a GIF), how long it lasts in seconds or in pictures (0 for
@@ -272,6 +283,7 @@ impl Recorder {
     if self.device != nil && until > self.heard {
       num count = min(until - self.heard, RECORD_RATE);
       self.mix(self.device, self.samples as raw*, count as i32);
+      leave_headroom(self.samples, count * 2);
       ok = self.writer.sound(self.samples, count) && ok;
     }
     self.heard = until;
@@ -325,4 +337,10 @@ impl Recorder {
       (monotonic_seconds() - self.began) as num
     );
   }
+}
+
+test "the loudest a recording can be stays short of the top, either way" {
+  i16[3] samples = [32767, 0, -32768];
+  leave_headroom(&samples[0], 3);
+  assert samples[0] == 28179 && samples[1] == 0 && samples[2] == -28180, samples[0];
 }
