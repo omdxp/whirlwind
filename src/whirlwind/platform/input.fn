@@ -16,7 +16,11 @@ use std.vec;
 
 // How far a stick or trigger is pushed before what it's bound to counts as
 // pressed.
-const f32 PRESSED_FROM = 0.45;
+const f32     PRESSED_FROM = 0.45;
+// How far the mouse turns a camera for each unit it moves, in radians, and
+// a stick held over in a second, before the player changes either.
+pub const f32 MOUSE_TURNS  = 0.0018;
+pub const f32 STICK_TURNS  = 2.4;
 
 compound ButtonBinding {
   num    action;
@@ -38,6 +42,12 @@ compound LookBinding {
   PadAxis pad_axis;
 }
 
+// An action the player may choose controls for, and what it's called.
+pub compound ToldAction {
+  str action;
+  str label;
+}
+
 pub compound Input {
   Vec<str>           names;
   Vec<flag>          now;
@@ -49,6 +59,10 @@ pub compound Input {
   Vec<ButtonBinding> buttons;
   Vec<AxisBinding>   axis_bindings;
   Vec<LookBinding>   looks;
+  // The actions a player's shown, in order, and what everything was bound
+  // to before they changed any.
+  Vec<ToldAction>    told;
+  Vec<ButtonBinding> usual;
   // Which gamepad to read, or -1 for whichever was last touched; the one
   // read, and whether it's what was last played with, rather than the
   // keyboard and mouse.
@@ -76,14 +90,16 @@ pub fun input_new() Input {
   in.buttons.init(8);
   in.axis_bindings.init(4);
   in.looks.init(2);
+  in.told.init(8);
+  in.usual.init(8);
   in.amounts.init(8);
   in.gamepad = -1;
   in.pad = 0;
   in.by_pad = false;
   in.upside_down = false;
   in.shakes = 1;
-  in.mouse_turns = 0.0018;
-  in.stick_turns = 2.4;
+  in.mouse_turns = MOUSE_TURNS;
+  in.stick_turns = STICK_TURNS;
   in.deadzone = 0.2;
   ret in;
 }
@@ -109,6 +125,40 @@ impl Input {
   // Holding `source` holds `action`. An action can have many bindings.
   pub bind(str action, Source source) {
     self.buttons.push(ButtonBinding{action = self.action_id(action), source = source});
+  }
+
+  // Shows the player `action` as `label` among those they may choose
+  // controls for.
+  pub tell(str action, str label) {
+    self.told.push(ToldAction{action = action, label = label});
+  }
+
+  // Whether `action` has what `as_usual` would give it, on pads or else on
+  // keys and the mouse.
+  pub is_as_usual(str action, flag pads) flag {
+    let now = self.bound(action, pads);
+    num id = self.action_id(action);
+    for b : self.usual {
+      if b.action == id && on_pad(b.source) == pads {
+        ret now.is_some() && same_source(now.unwrap(), b.source);
+      }
+    }
+    ret now.is_none();
+  }
+
+  // Has what's bound now be what `as_usual` puts back.
+  pub keep_as_usual() {
+    self.usual.clear();
+    for b : self.buttons {
+      self.usual.push(b);
+    }
+  }
+
+  pub as_usual() {
+    self.buttons.clear();
+    for b : self.usual {
+      self.buttons.push(b);
+    }
   }
 
   // Has `source` hold `action` in place of every control of its own kind,
@@ -323,6 +373,13 @@ impl Input {
     ret found;
   }
 
+  // What `action` is asked for by, as it's written on whatever's being
+  // played with, or "" for nothing.
+  pub written(Gfx g, str action) str {
+    let source = self.bound(action, self.by_pad);
+    ret source.is_some() ? source_name(source.unwrap(), self.pad_kind(g)) : "";
+  }
+
   // Whose gamepad is read.
   pub pad_kind(Gfx g) PadKind {
     ret g.pads().kind(self.pad);
@@ -378,6 +435,8 @@ impl Input {
     self.buttons.free();
     self.axis_bindings.free();
     self.looks.free();
+    self.told.free();
+    self.usual.free();
   }
 }
 

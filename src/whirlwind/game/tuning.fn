@@ -1,0 +1,218 @@
+// What a machine's given to draw before its player says: how good a
+// picture for the GPU it has, and how much of the window is drawn, less
+// where frames come late and more where there's time to spare.
+
+use ..render.caps;
+use std.math;
+
+// The presets, by their places among `options`' own.
+pub enum Preset {
+  Low    = 0,
+  Medium = 1,
+  High   = 2,
+  Ultra  = 3,
+}
+
+// The memory a GPU's own from which it's given the higher presets,
+// megabytes: a little under what's on its box, some always being kept.
+const num MEDIUM_FROM = 3500;
+const num HIGH_FROM   = 7500;
+const num ULTRA_FROM  = 11500;
+
+// The shares of the window's width and height there are to draw, the
+// largest first.
+const num         SHARES     = 8;
+const f32[SHARES] SHARE      = [1, 0.9, 0.8, 0.72, 0.65, 0.58, 0.5, 0.42];
+// The fewest rows drawn where the window has more. And how many times
+// running frames have to come late with so few for it to be more than
+// drawing less can mend.
+const f32         LEAST_ROWS = 540;
+const num         STRAINS    = 4;
+// Seconds frames are timed over before anything's changed, those let go by
+// after it is, and those a world that's just opened takes to come to rest.
+const f32         TIMED      = 0.7;
+const f32         SETTLES    = 0.4;
+const f32         OPENS      = 4;
+// The share of a frame's work that's the same however much is drawn.
+const f32         FIXED      = 0.35;
+// How many times over there has to have been time to spare for more to be
+// drawn, and how much of a frame's time it may then take.
+const num         SPARED     = 3;
+const f32         FILLS      = 0.85;
+// A frame longer than this was held up by something else, seconds.
+const f32         HELD_UP    = 0.2;
+
+// The preset a machine with `g` starts from.
+pub fun preset_for(Gpu g) Preset {
+  if g.kind != .Discrete || g.megabytes < MEDIUM_FROM {
+    ret .Low;
+  }
+  // Without rays there's nothing the presets over it could trace.
+  if !g.traces_rays || g.megabytes < HIGH_FROM {
+    ret .Medium;
+  }
+  ret g.megabytes < ULTRA_FROM ? .High : .Ultra;
+}
+
+// Keeps a frame rate by drawing more or less of the window.
+pub compound Governor {
+  // Which of the shares is drawn.
+  num at;
+  // The frames timed so far: how many, the seconds they and the GPU took,
+  // and those since anything last changed.
+  num frames;
+  f32 took;
+  f32 worked;
+  f32 since;
+  // How many times running there's been time to spare.
+  num spared;
+  // How many times running frames came late with a coarse picture.
+  num strains;
+  // The window's rows.
+  f32 rows;
+}
+
+// One beginning with as much of a window `rows` tall as makes `most` rows.
+pub fun governor(f32 rows, f32 most) Governor {
+  Governor g = Governor{
+    at      = 0,
+    frames  = 0,
+    took    = 0,
+    worked  = 0,
+    since   = SETTLES - OPENS,
+    spared  = 0,
+    strains = 0,
+    rows    = rows
+  };
+  for g.at < SHARES - 1 && rows * SHARE[g.at] > most {
+    g.at += 1;
+  }
+  ret g;
+}
+
+impl Governor {
+  pub share() f32 {
+    ret SHARE[self.at];
+  }
+
+  // Whether frames go on coming late though the picture's coarse already.
+  pub strained() flag {
+    ret self.strains >= STRAINS;
+  }
+
+  start_over() {
+    self.frames = 0;
+    self.took = 0;
+    self.worked = 0;
+  }
+
+  // The smallest of the shares that still draws enough rows.
+  last() num {
+    num i = 0;
+    for i < SHARES - 1 && self.rows * SHARE[i + 1] >= LEAST_ROWS {
+      i += 1;
+    }
+    ret i;
+  }
+
+  // How many times as long a frame should take with share `to` drawn.
+  costs(num to) f32 {
+    f32 more = SHARE[to] / self.share();
+    ret FIXED + (1 - FIXED) * more * more;
+  }
+
+  go(num to) {
+    self.at = clamp(to, 0, max(self.last(), self.at));
+    self.since = 0;
+    self.spared = 0;
+  }
+
+  // Takes in a frame that took `frame` seconds, the GPU `gpu` of them, 0
+  // when that isn't known, where there should be `rate` a second. Returns
+  // whether frames come late.
+  pub step(f32 frame, f32 gpu, f32 rate) flag {
+    self.since += frame;
+    if self.since < SETTLES || frame > HELD_UP || gpu > HELD_UP {
+      ret false;
+    }
+    self.frames += 1;
+    self.took += frame;
+    self.worked += gpu;
+    if self.took < TIMED {
+      ret false;
+    }
+    f32 due = 1 / rate;
+    f32 took = self.took / (self.frames as f32);
+    f32 worked = self.worked / (self.frames as f32);
+    self.start_over();
+    // Late for the GPU's sake: drawing less wouldn't help a processor.
+    flag late = worked > 0 ? took > due * 1.08 && worked > due * 0.9 : took > due * 1.2;
+    self.strains = late && self.at >= self.last() ? self.strains + 1 : 0;
+    if late {
+      f32 took_up = worked > 0 ? worked : took;
+      num to = self.at + 1;
+      for to < SHARES - 1 && took_up * self.costs(to) > due * FILLS {
+        to += 1;
+      }
+      self.go(to);
+      ret true;
+    }
+    if worked > 0 && self.at > 0 {
+      self.spared = worked * self.costs(self.at - 1) < due * FILLS ? self.spared + 1 : 0;
+      if self.spared >= SPARED {
+        self.go(self.at - 1);
+      }
+    }
+    ret false;
+  }
+}
+
+fun some_gpu(GpuKind kind, num megabytes, flag rays) Gpu {
+  ret Gpu{name = "", kind = kind, megabytes = megabytes, traces_rays = rays};
+}
+
+test "a machine starts from a picture its GPU has the memory and the means for" {
+  assert preset_for(some_gpu(.Software, 64000, true)) == .Low, "software";
+  assert preset_for(some_gpu(.Integrated, 16000, true)) == .Low, "integrated";
+  assert preset_for(some_gpu(.Discrete, 12000, false)) == .Medium, "no rays";
+  assert preset_for(some_gpu(.Discrete, 8000, true)) == .High, "8 GB";
+  assert preset_for(some_gpu(.Discrete, 16000, true)) == .Ultra, "16 GB";
+}
+
+// Runs `g` for `seconds` on a machine whose GPU needs `whole` seconds for
+// all of the window, `fixed` of them whatever's drawn.
+fun played(Governor* g, f32 whole, f32 fixed, f32 seconds) {
+  f32 t = 0;
+  for t < seconds {
+    f32 s = g.share();
+    f32 gpu = fixed + (whole - fixed) * s * s;
+    f32 frame = max(gpu, 1.0 / 60);
+    _ = g.step(frame, gpu, 60);
+    t += frame;
+  }
+}
+
+test "less is drawn till frames come on time, and more again once there's time" {
+  Governor g = governor(1440, 4000);
+  assert g.share() == 1, "expected all of it to begin with";
+  played(&g, 0.03, 0.003, 16);
+  f32 found = g.share();
+  f32 needs = 0.003 + 0.027 * found * found;
+  assert needs < 1.0 / 60 && needs > 0.009, "expected frames on time, and most of that used";
+  played(&g, 0.03, 0.003, 12);
+  assert g.share() == found, "expected it to stay";
+  played(&g, 0.008, 0.002, 40);
+  assert g.share() == 1, "expected all of it again";
+}
+
+test "only frames late for seconds on end, the picture coarse already, are a strain" {
+  Governor g = governor(1440, 1080);
+  played(&g, 0.05, 0.03, 2);
+  assert !g.strained(), "expected a couple of seconds let go by";
+  played(&g, 0.05, 0.03, 14);
+  assert g.strained(), "expected a strain";
+}
+
+test "a very large window begins with only so many rows" {
+  assert governor(2160, 1080).share() == 0.5, "expected half of 4K";
+}

@@ -1,0 +1,673 @@
+// The settings every game made with the engine has, and what each does:
+// how it's shown, how much the picture's given, how it sounds, and how
+// its controls feel. A game opens them once its window is, puts any of its
+// own beside them, and calls `apply` each frame.
+
+use settings;
+use tuning;
+use ..audio.audio;
+use ..core.files;
+use ..platform.display;
+use ..platform.input;
+use ..render.gfx;
+use ..render.quality;
+use ..render.scene3d_host;
+use std.io;
+use std.math;
+use std.path;
+use std.range;
+use std.string;
+use std.vec;
+
+// The menu's pages, in order.
+pub const num        PAGES      = 5;
+pub const str[PAGES] PAGE_NAMES = ["Display", "Graphics", "Camera", "Sound", "Controls"];
+
+const num         MODES       = 3;
+const str[MODES]  MODE_NAMES  = ["Windowed", "Borderless", "Fullscreen"];
+const num         LIMITS      = 9;
+const num[LIMITS] LIMIT_RATES = [0, 30, 60, 75, 90, 120, 144, 165, 240];
+const str[LIMITS] LIMIT_NAMES = ["None", "30", "60", "75", "90", "120", "144", "165", "240"];
+
+// How much of the window's width and height is drawn, the rest built up
+// from frame to frame. The first draws so many rows at most and no more.
+const num UPSCALES = 6;
+const str[UPSCALES] UPSCALE_NAMES = [
+  "Automatic", "Off", "Quality", "Balanced", "Performance", "Ultra performance"
+];
+const f32[UPSCALES] UPSCALE_TO = [1, 1, 0.667, 0.58, 0.5, 0.334];
+const f32           AUTO_ROWS  = 1080;
+// The frames a second it draws as much as keeps.
+const f32           KEEPS_RATE = 60;
+
+const num          LEVELS       = 4;
+const str[LEVELS]  LEVEL_NAMES  = ["Off", "Low", "Medium", "High"];
+const num          DETAILS      = 3;
+const str[DETAILS] DETAIL_NAMES = ["Low", "Medium", "High"];
+
+// Whole pictures by name, the last being anything else.
+const num          PRESETS      = 5;
+const num          CUSTOM       = PRESETS - 1;
+const str[PRESETS] PRESET_NAMES = ["Low", "Medium", "High", "Ultra", "Custom"];
+
+// What each preset has every setting it covers at.
+const num COVERED = 10;
+const str[COVERED] COVERS = [
+  "shadows", "reflections", "bounces", "detail", "shafts", "bloom", "flares",
+  "motion_blur", "depth_of_field", "lens"
+];
+const f32[CUSTOM * COVERED] AT = [
+  1, 0, 0, 0, 0, 1, 0, 0, 0, 0,
+  2, 1, 1, 1, 1, 1, 1, 0, 0, 1,
+  3, 2, 2, 2, 1, 1, 1, 1, 1, 1,
+  3, 3, 3, 2, 1, 1, 1, 1, 1, 1
+];
+
+// Seconds after the last change to how the window's shown that it is.
+const f32 SHOWS_AFTER = 0.7;
+// The smallest window offered.
+const i32 LEAST_WIDTH = 1024;
+
+pub compound Options {
+  Settings        settings;
+  // The sizes offered, and their names.
+  Vec<ScreenSize> sizes;
+  Vec<str>        names;
+  // How it's shown now, and the settings as they last were applied.
+  Showing         shown;
+  num             applied;
+  // Seconds until a new way of showing it is, 0 for none.
+  f32             shows_in;
+  f32             scale;
+  // The preset as it was last, to tell choosing one from choosing a
+  // setting it covers.
+  num             preset;
+  // How much of the window `Automatic` upscaling draws, whether it's left
+  // to find that as it goes, and whether the preset is the machine's own
+  // still, to be lowered if it's too much for it.
+  Governor        governor;
+  flag            tunes;
+  flag            unchosen;
+  // Whether it has been, which it only is once.
+  flag            lowered;
+  // Pictures a second the screen shows, 0 when that isn't known.
+  f32             refresh;
+}
+
+// The options of the game called `game`, whose window `g` is, `fov`
+// degrees wide to begin with; what a player chose before is read back.
+// Add the game's own to `settings`, then call `load`.
+pub fun options_new(str game, Gfx g, f32 fov) Options {
+  str dir = player_dir(game);
+  defer free(dir);
+  str path = path_join(dir, "settings.toml");
+  defer free(path);
+  Options o = Options{
+    settings = settings_new(path),
+    applied  = 0,
+    scale    = 0,
+    preset   = PRESETS - 2,
+    governor = governor(0, AUTO_ROWS),
+    tunes    = false,
+    unchosen = false,
+    refresh  = 0,
+    lowered  = false
+  };
+  o.sizes.init(16);
+  o.names.init(16);
+  o.add_display(g);
+  o.add_graphics();
+  o.add_feel(fov);
+  ret o;
+}
+
+impl Options {
+  add_display(Gfx g) {
+    ScreenSize now = ScreenSize{width = g.width() as i32, height = g.height() as i32};
+    Vec<Screen> all = screens();
+    defer free_screens(&all);
+    self.shown = Showing{mode = .Windowed, screen = 0, size = now, vsync = true, limit = 0};
+    self.sizes.push(now);
+    for s : all {
+      for size : s.sizes {
+        self.offer(size);
+      }
+    }
+    self.sizes.sort_by(fun(ScreenSize a, ScreenSize b) num {
+      ret a.width != b.width ? (b.width - a.width) as num : (b.height - a.height) as num;
+    });
+    num usual = 0;
+    for i, size :: self.sizes {
+      self.names.push(format("{num} x {num}", size.width as num, size.height as num));
+      if same_size(size, now) {
+        usual = i;
+      }
+    }
+    Settings* s = &self.settings;
+    s.choice(
+      "Display",
+      "window",
+      "Window",
+      "Borderless covers the screen with other windows a key away; Fullscreen takes the screen over at the resolution below.",
+      &MODE_NAMES[0],
+      MODES,
+      0
+    );
+    if all.len() > 1 {
+      Vec<str> called;
+      called.init(all.len());
+      defer called.free();
+      for i, screen :: all {
+        str name = format("{num}: {str}", i + 1, screen.name);
+        self.names.push(name);
+        called.push(name);
+      }
+      s.choice(
+        "Display",
+        "screen",
+        "Screen",
+        "Which screen it's on.",
+        called.data,
+        called.len(),
+        0
+      );
+    }
+    s.choice(
+      "Display",
+      "resolution",
+      "Resolution",
+      "The window's size, or the screen's when it's Fullscreen. Borderless is always the screen's own.",
+      self.names.data,
+      self.sizes.len(),
+      usual
+    );
+    s.switch_on(
+      "Display",
+      "vsync",
+      "Vertical sync",
+      "Waits for the screen between frames, so none is seen torn. Off answers a little quicker.",
+      true
+    );
+    s.choice(
+      "Display",
+      "frame_limit",
+      "Frame rate limit",
+      "Holds the frame rate steady, and the machine cooler and quieter.",
+      &LIMIT_NAMES[0],
+      LIMITS,
+      0
+    );
+    s.slider(
+      "Display",
+      "brightness",
+      "Brightness",
+      "How bright the picture is shown.",
+      -1.5,
+      1.5,
+      0.1,
+      0,
+      1,
+      ""
+    );
+    s.switch_on("Display", "show_fps", "Show frame rate", "Frames a second, in a corner.", false);
+  }
+
+  offer(ScreenSize size) {
+    if size.width < LEAST_WIDTH {
+      ret;
+    }
+    for s : self.sizes {
+      if same_size(s, size) {
+        ret;
+      }
+    }
+    self.sizes.push(size);
+  }
+
+  add_graphics() {
+    Settings* s = &self.settings;
+    s.choice(
+      "Graphics",
+      "preset",
+      "Quality",
+      "Sets everything below but upscaling at once. It begins at what suits this machine, and Reset puts that back.",
+      &PRESET_NAMES[0],
+      PRESETS,
+      PRESETS - 2
+    );
+    s.choice(
+      "Graphics",
+      "upscaling",
+      "Upscaling",
+      "Draws fewer pixels and builds the rest up from frame to frame: much faster for about the same look. Automatic draws as many as keep 60 frames a second.",
+      &UPSCALE_NAMES[0],
+      UPSCALES,
+      0
+    );
+    s.choice(
+      "Graphics",
+      "shadows",
+      "Shadows",
+      "How far off things are looked for that stand in the sun's way.",
+      &LEVEL_NAMES[0],
+      LEVELS,
+      3
+    );
+    s.choice(
+      "Graphics",
+      "reflections",
+      "Reflections",
+      "What surfaces show of what's round them, by tracing rays where the machine can.",
+      &LEVEL_NAMES[0],
+      LEVELS,
+      3
+    );
+    s.choice(
+      "Graphics",
+      "bounces",
+      "Bounced light",
+      "The light and shade things close together throw on each other.",
+      &LEVEL_NAMES[0],
+      LEVELS,
+      3
+    );
+    s.choice(
+      "Graphics",
+      "detail",
+      "Detail",
+      "How fine what's far off is drawn.",
+      &DETAIL_NAMES[0],
+      DETAILS,
+      2
+    );
+    s.switch_on(
+      "Graphics",
+      "shafts",
+      "Light shafts",
+      "Beams of light and shade through haze and mist.",
+      true
+    );
+    s.switch_on("Graphics", "bloom", "Bloom", "The glow round what's very bright.", true);
+    s.switch_on("Graphics", "flares", "Lens flare", "The sun scattering in the lens.", true);
+    s.switch_on(
+      "Graphics",
+      "motion_blur",
+      "Motion blur",
+      "What moves fast smears a little, as on film.",
+      true
+    );
+    s.switch_on(
+      "Graphics",
+      "depth_of_field",
+      "Depth of field",
+      "What's out of focus is soft.",
+      true
+    );
+    s.switch_on(
+      "Graphics",
+      "lens",
+      "Lens effects",
+      "Water on the lens, and its darker corners.",
+      true
+    );
+  }
+
+  add_feel(f32 fov) {
+    Settings* s = &self.settings;
+    s.slider(
+      "Camera",
+      "fov",
+      "Field of view",
+      "How wide the camera sees.",
+      40,
+      100,
+      1,
+      fov,
+      1,
+      " deg"
+    );
+    s.slider(
+      "Camera",
+      "camera_shake",
+      "Camera shake",
+      "How much bumps and wind move the camera.",
+      0,
+      1,
+      0.1,
+      1,
+      100,
+      "%"
+    );
+    s.slider("Sound", "master", "Everything", "How loud it all is.", 0, 1, 0.05, 1, 100, "%");
+    s.slider("Sound", "music", "Music", "How loud the music is.", 0, 1, 0.05, 1, 100, "%");
+    s.slider(
+      "Sound",
+      "effects",
+      "World",
+      "How loud the world and what's in it are.",
+      0,
+      1,
+      0.05,
+      1,
+      100,
+      "%"
+    );
+    s.slider(
+      "Controls",
+      "mouse_speed",
+      "Mouse sensitivity",
+      "How far the camera turns as the mouse moves.",
+      0.1,
+      3,
+      0.1,
+      1,
+      1,
+      ""
+    );
+    s.slider(
+      "Controls",
+      "stick_speed",
+      "Stick sensitivity",
+      "How fast the camera turns with a gamepad's stick held over.",
+      0.1,
+      3,
+      0.1,
+      1,
+      1,
+      ""
+    );
+    s.switch_on(
+      "Controls",
+      "upside_down",
+      "Invert looking up",
+      "Up looks down, as in a plane.",
+      false
+    );
+    s.slider(
+      "Controls",
+      "deadzone",
+      "Stick deadzone",
+      "How far a stick goes before it counts: more if the camera drifts by itself.",
+      0.05,
+      0.5,
+      0.01,
+      0.15,
+      100,
+      "%"
+    );
+    s.slider(
+      "Controls",
+      "vibration",
+      "Vibration",
+      "How hard a gamepad shakes.",
+      0,
+      1,
+      0.1,
+      1,
+      100,
+      "%"
+    );
+    s.switch_on(
+      "Controls",
+      "triggers",
+      "Trigger resistance",
+      "A DualSense's triggers push back as what they work does.",
+      true
+    );
+  }
+
+  // Begins from what suits this machine, `g`'s screen and GPU: all of the
+  // screen, as good a picture as the GPU should manage, and as much of it
+  // drawn as keeps frames coming, which it goes on finding out. What the
+  // player chose before still comes first; call it before `load`.
+  pub suit(Gfx g) {
+    Settings* s = &self.settings;
+    Vec<Screen> all = screens();
+    defer free_screens(&all);
+    if all.len() > 0 {
+      self.refresh = all.get(0).rate as f32;
+      s.begin_at("window", (WindowMode.Borderless as num) as f32);
+      for i, size :: self.sizes {
+        if same_size(size, all.get(0).now) {
+          s.begin_at("resolution", i as f32);
+        }
+      }
+    }
+    self.begin_with(preset_for(g.gpu()) as num);
+    self.tunes = true;
+    self.unchosen = true;
+  }
+
+  // Has `preset` and all it covers be what they're put back to.
+  begin_with(num preset) {
+    Settings* s = &self.settings;
+    for k : 0..COVERED {
+      s.begin_at(COVERS[k], AT[preset * COVERED + k]);
+    }
+    s.begin_at("preset", preset as f32);
+    self.preset = preset;
+  }
+
+  // Draws less while frames come late, and more once there's time; and
+  // where that'd be coarse, takes a lower preset than the machine
+  // looked good for, unless the player chose it.
+  tune(Gfx g) {
+    f32 rate = LIMIT_RATES[self.settings.picked("frame_limit")] as f32;
+    rate = rate > 0 ? rate : KEEPS_RATE;
+    if self.settings.on("vsync") && self.refresh > 0 {
+      rate = min(rate, self.refresh);
+    }
+    _ = self.governor.step(g.frame_time(), g.gpu_time(), rate);
+    if self.governor.strained() && self.unchosen && !self.lowered && self.preset > 0 {
+      self.lowered = true;
+      self.begin_with(self.preset - 1);
+      self.governor = governor(g.height(), AUTO_ROWS);
+    }
+  }
+
+  // Reads back what the player chose before, once every setting's there.
+  pub load() {
+    num suits = self.preset;
+    self.settings.load();
+    self.preset = self.settings.picked("preset");
+    self.unchosen = self.unchosen && self.preset == suits;
+    // Only what's not as the machine suits was saved of what it covers.
+    if self.preset != suits && self.preset != CUSTOM {
+      self.cover(self.preset);
+    }
+    self.settle_preset();
+  }
+
+  // Has all that `preset` covers be as it says.
+  cover(num preset) {
+    for k : 0..COVERED {
+      self.settings.put(COVERS[k], AT[preset * COVERED + k]);
+    }
+  }
+
+  // Sets what a preset just chosen covers, or, when any of that was
+  // changed instead, says which preset it now is.
+  settle_preset() {
+    Settings* s = &self.settings;
+    num chosen = s.picked("preset");
+    self.unchosen = self.unchosen && chosen == self.preset;
+    if chosen != self.preset && chosen != CUSTOM {
+      self.cover(chosen);
+    }
+    num is = CUSTOM;
+    for p : 0..CUSTOM {
+      flag same = true;
+      for k : 0..COVERED {
+        same = same && abs(s.number(COVERS[k]) - AT[p * COVERED + k]) < 0.01;
+      }
+      if same {
+        is = p;
+      }
+    }
+    s.put("preset", is as f32);
+    self.preset = is;
+  }
+
+  // How much the picture's given.
+  pub quality() Quality {
+    Settings* s = &self.settings;
+    ret Quality{
+      shadows        = s.picked("shadows") as Level,
+      reflections    = s.picked("reflections") as Level,
+      bounces        = s.picked("bounces") as Level,
+      detail         = (s.picked("detail") + 1) as Level,
+      shafts         = s.on("shafts"),
+      bloom          = s.on("bloom"),
+      flares         = s.on("flares"),
+      motion_blur    = s.on("motion_blur"),
+      depth_of_field = s.on("depth_of_field"),
+      lens           = s.on("lens"),
+      brighter       = s.number("brightness")
+    };
+  }
+
+  // How much of a window `rows` tall is drawn.
+  pub drawn_scale(f32 rows) f32 {
+    num how = self.settings.picked("upscaling");
+    if how == 0 && self.tunes {
+      ret self.governor.share();
+    }
+    ret how == 0 ? min(1, AUTO_ROWS / max(rows, 1)) : UPSCALE_TO[how];
+  }
+
+  showing() Showing {
+    Settings* s = &self.settings;
+    ret Showing{
+      mode   = s.picked("window") as WindowMode,
+      screen = s.picked("screen"),
+      size   = self.sizes.get(s.picked("resolution")),
+      vsync  = s.on("vsync"),
+      limit  = LIMIT_RATES[s.picked("frame_limit")]
+    };
+  }
+
+  // Shows the window as the settings say, at once.
+  pub show_now(Gfx g) {
+    Showing want = self.showing();
+    if !same_showing(want, self.shown) {
+      g.show_as(want);
+      self.shown = want;
+      self.governor = governor(g.height(), AUTO_ROWS);
+    }
+  }
+
+  // Goes back to showing the window as `was`.
+  pub show_again(Showing was) {
+    Settings* s = &self.settings;
+    s.put("window", (was.mode as num) as f32);
+    s.put("screen", was.screen as f32);
+    for i, size :: self.sizes {
+      if same_size(size, was.size) {
+        s.put("resolution", i as f32);
+      }
+    }
+  }
+
+  // Has everything as the settings say, changing only what they changed.
+  pub apply(Gfx g, SceneRenderer* r, Input* in) {
+    if self.tunes && self.settings.picked("upscaling") == 0 {
+      self.tune(g);
+    }
+    f32 scale = self.drawn_scale(g.height());
+    if r != nil && scale != self.scale {
+      r.render_scale(scale);
+      self.scale = scale;
+    }
+    if self.shows_in > 0 {
+      self.shows_in -= g.frame_time();
+      if self.shows_in <= 0 {
+        self.show_now(g);
+      }
+    }
+    if self.applied == self.settings.changes {
+      ret;
+    }
+    flag first = self.applied == 0;
+    self.settle_preset();
+    self.applied = self.settings.changes;
+    Settings* s = &self.settings;
+    // What a player's still going through isn't shown one by one.
+    self.shows_in = first || same_showing(self.showing(), self.shown) ? 0 : SHOWS_AFTER;
+    if first {
+      self.show_now(g);
+    }
+    if r != nil {
+      r.quality(self.quality());
+    }
+    in.mouse_turns = MOUSE_TURNS * s.number("mouse_speed");
+    in.stick_turns = STICK_TURNS * s.number("stick_speed");
+    in.upside_down = s.on("upside_down");
+    in.deadzone = s.number("deadzone");
+    in.shakes = s.number("vibration");
+  }
+
+  // Has `au` as loud as the settings say, times `world` and `music`, less
+  // than 1 while the game's paused.
+  pub apply_sound(Audio* au, f32 world, f32 music) {
+    Settings* s = &self.settings;
+    f32 all = s.number("master");
+    au.mix(all * s.number("effects") * world, all * s.number("music") * music);
+  }
+
+  pub free() {
+    self.settings.free();
+    self.sizes.free();
+    for n : self.names {
+      free(n);
+    }
+    self.names.free();
+  }
+}
+
+fun same_showing(Showing a, Showing b) flag {
+  ret a.mode == b.mode && a.screen == b.screen && same_size(a.size, b.size) &&
+    a.vsync == b.vsync && a.limit == b.limit;
+}
+
+fun options_for_tests() Options {
+  Options o = Options{
+    settings = settings_new(""),
+    applied  = 0,
+    scale    = 0,
+    preset   = PRESETS - 2,
+    governor = governor(0, AUTO_ROWS),
+    tunes    = false,
+    unchosen = false,
+    refresh  = 0,
+    lowered  = false
+  };
+  o.sizes.init(1);
+  o.names.init(1);
+  o.add_graphics();
+  ret o;
+}
+
+test "a preset sets all it covers, and changing any of that makes it a custom one" {
+  Options o = options_for_tests();
+  defer o.free();
+  Settings* s = &o.settings;
+  s.put("preset", 0);
+  o.settle_preset();
+  assert s.picked("reflections") == 0 && s.picked("upscaling") == 0, "expected the least";
+  assert o.quality().shadows == .Low && !o.quality().shafts, "expected it given least";
+  s.put("reflections", 3);
+  o.settle_preset();
+  assert s.picked("preset") == CUSTOM, "expected none of them";
+  assert s.picked("shadows") == 1, "expected the rest left alone";
+  s.put("reflections", 0);
+  o.settle_preset();
+  assert s.picked("preset") == 0, "expected the first again";
+}
+
+test "a very large window is drawn with fewer rows, and one that isn't with all" {
+  Options o = options_for_tests();
+  defer o.free();
+  assert o.drawn_scale(2160) == 0.5 && o.drawn_scale(720) == 1, "expected so many rows at most";
+  o.settings.put("upscaling", 1);
+  assert o.drawn_scale(2160) == 1, "expected every row";
+}

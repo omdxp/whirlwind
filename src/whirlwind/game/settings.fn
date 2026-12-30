@@ -1,0 +1,434 @@
+// A game's settings: what a player may choose, each said once with what
+// it's called, what it does and what it is to begin with, so one menu
+// shows them all and one file keeps them. The engine's own are added by
+// `options`; a game adds its own beside them.
+
+use ..core.files;
+use std.fs;
+use std.io;
+use std.map;
+use std.math;
+use std.option;
+use std.path;
+use std.range;
+use std.result;
+use std.string;
+use std.toml;
+use std.vec;
+
+pub enum SettingKind {
+  Choice,
+  Switch,
+  Slider,
+}
+
+pub compound Setting {
+  // What it's saved as, the page of the menu it's on, what it's called
+  // there and what it does.
+  str         id;
+  str         page;
+  str         label;
+  str         help;
+  SettingKind kind;
+  // A choice's names, its value being which.
+  Vec<str>    choices;
+  // A slider's ends, how far one press moves it, and what's written after
+  // its number, which is shown times `shown_as`.
+  f32         least;
+  f32         most;
+  f32         step;
+  f32         shown_as;
+  str         unit;
+  f32         value;
+  f32         usual;
+}
+
+// Something saved with the settings that isn't one: a key an action's
+// bound to.
+compound SavedText {
+  str id;
+  str text;
+}
+
+pub compound Settings {
+  Vec<Setting>   all;
+  Vec<SavedText> texts;
+  // Where they're kept.
+  str            path;
+  // Goes up by one each time any changes, for whoever goes by them to see
+  // that one has.
+  num            changes;
+  num            saved;
+}
+
+pub fun settings_new(str path) Settings {
+  Settings s = Settings{path = format("{str}", path), changes = 1, saved = 1};
+  s.all.init(32);
+  s.texts.init(32);
+  ret s;
+}
+
+impl Settings {
+  add(Setting s) {
+    self.all.push(s);
+  }
+
+  // One of `count` `names`, `usual` of them to begin with.
+  pub choice(str page, str id, str label, str help, str* names, num count, num usual) {
+    Setting s = Setting{
+      id    = id,
+      page  = page,
+      label = label,
+      help  = help,
+      kind  = .Choice,
+      value = usual as f32,
+      usual = usual as f32
+    };
+    s.choices.init(count);
+    s.choices.push_many(names, count);
+    self.add(s);
+  }
+
+  // Something on or off.
+  pub switch_on(str page, str id, str label, str help, flag usual) {
+    Setting s = Setting{
+      id    = id,
+      page  = page,
+      label = label,
+      help  = help,
+      kind  = .Switch,
+      value = usual ? 1 : 0,
+      usual = usual ? 1 : 0
+    };
+    s.choices.init(0);
+    self.add(s);
+  }
+
+  // A number from `least` to `most` in steps of `step`, shown times
+  // `shown_as` with `unit` after it.
+  pub slider(
+    str page,
+    str id,
+    str label,
+    str help,
+    f32 least,
+    f32 most,
+    f32 step,
+    f32 usual,
+    f32 shown_as,
+    str unit
+  ) {
+    Setting s = Setting{
+      id       = id,
+      page     = page,
+      label    = label,
+      help     = help,
+      kind     = .Slider,
+      least    = least,
+      most     = most,
+      step     = step,
+      shown_as = shown_as,
+      unit     = unit,
+      value    = usual,
+      usual    = usual
+    };
+    s.choices.init(0);
+    self.add(s);
+  }
+
+  // Which setting is `id`, or -1.
+  pub place(str id) num {
+    for i, s :: self.all {
+      if equals(s.id, id) {
+        ret i;
+      }
+    }
+    ret -1;
+  }
+
+  // Its value: which choice, 1 for on, or a slider's number; 0 for one
+  // there isn't.
+  pub number(str id) f32 {
+    num i = self.place(id);
+    ret i < 0 ? 0 : self.all.get(i).value;
+  }
+
+  pub on(str id) flag {
+    ret self.number(id) > 0.5;
+  }
+
+  pub picked(str id) num {
+    ret round_f32(self.number(id)) as num;
+  }
+
+  // Sets setting `i`, held to what it may be.
+  pub put_at(num i, f32 value) {
+    Setting* s = self.all.get_ptr(i);
+    fit s.kind {
+      .Choice -> { value = clamp(round_f32(value), 0, max(s.choices.len() - 1, 0) as f32); }
+      .Switch -> { value = value > 0.5 ? 1 : 0; }
+      .Slider -> { value = clamp(value, s.least, s.most); }
+    }
+    if value != s.value {
+      s.value = value;
+      self.changes += 1;
+    }
+  }
+
+  pub put(str id, f32 value) {
+    num i = self.place(id);
+    if i >= 0 {
+      self.put_at(i, value);
+    }
+  }
+
+  // Moves setting `i` on by `by` steps: a choice or a switch round to its
+  // first after its last, a slider to its end.
+  pub move_by(num i, num by) {
+    Setting* s = self.all.get_ptr(i);
+    fit s.kind {
+      .Choice -> {
+        num n = max(s.choices.len(), 1);
+        self.put_at(i, ((s.value as num + by + n) % n) as f32);
+      }
+      .Switch -> { self.put_at(i, 1 - s.value); }
+      .Slider -> { self.put_at(i, round_f32(s.value / s.step + (by as f32)) * s.step); }
+    }
+  }
+
+  // How many values setting `i` has, 0 for a slider.
+  pub steps(num i) num {
+    Setting* s = self.all.get_ptr(i);
+    ret s.kind == .Choice ? s.choices.len() : (s.kind == .Switch ? 2 : 0);
+  }
+
+  // What setting `i` is, as it's written beside it; the caller's to free.
+  pub written(num i) str {
+    Setting* s = self.all.get_ptr(i);
+    fit s.kind {
+      .Choice -> { ret format("{str}", s.choices.len() > 0 ? s.choices.get(s.value as num) : ""); }
+      .Switch -> { ret format("{str}", s.value > 0.5 ? "On" : "Off"); }
+      .Slider -> {
+        f32 v = s.value * s.shown_as;
+        if abs(s.step * s.shown_as) >= 0.99 {
+          ret format("{num}{str}", round_f32(v) as num, s.unit);
+        }
+        num tenths = round_f32(abs(v) * 10) as num;
+        ret format(
+          "{str}{num}.{num}{str}",
+          v < 0 && tenths > 0 ? "-" : "",
+          tenths / 10,
+          tenths % 10,
+          s.unit
+        );
+      }
+    }
+  }
+
+  // Everything on `page` as it was to begin with.
+  pub as_usual(str page) {
+    for i : 0..self.all.len() {
+      Setting* s = self.all.get_ptr(i);
+      if equals(s.page, page) {
+        self.put_at(i, s.usual);
+      }
+    }
+  }
+
+  // Has setting `id` be `value` till the player says otherwise, and once
+  // it's put back.
+  pub begin_at(str id, f32 value) {
+    num i = self.place(id);
+    if i >= 0 {
+      self.put_at(i, value);
+      Setting* s = self.all.get_ptr(i);
+      s.usual = s.value;
+    }
+  }
+
+  // Text saved as `id`, or "".
+  pub text(str id) str {
+    for t : self.texts {
+      if equals(t.id, id) {
+        ret t.text;
+      }
+    }
+    ret "";
+  }
+
+  pub put_text(str id, str text) {
+    for i : 0..self.texts.len() {
+      SavedText* t = self.texts.get_ptr(i);
+      if equals(t.id, id) {
+        if !equals(t.text, text) {
+          free(t.text);
+          t.text = format("{str}", text);
+          self.changes += 1;
+        }
+        ret;
+      }
+    }
+    self.texts.push(SavedText{id = format("{str}", id), text = format("{str}", text)});
+    self.changes += 1;
+  }
+
+  // Reads what's kept, if anything is; what isn't known any more, or isn't
+  // one of what it may be, is left as it was.
+  pub load() {
+    if !exists(self.path) {
+      ret;
+    }
+    str text = read_to_string(self.path);
+    defer free(text);
+    let read = try_parse_document(text);
+    if read.is_err() {
+      ret;
+    }
+    TomlDoc doc = read.unwrap();
+    defer doc.free();
+    for i : 0..self.all.len() {
+      let kept = doc.get(self.all.get(i).id);
+      if kept.is_none() {
+        continue;
+      }
+      TomlValue v = kept.unwrap();
+      fit self.all.get(i).kind {
+        .Choice -> {
+          str name = v.as_str().unwrap_or("");
+          for k, choice :: self.all.get(i).choices {
+            if equals(choice, name) {
+              self.put_at(i, k as f32);
+            }
+          }
+        }
+        .Switch -> { self.put_at(i, v.as_bool().unwrap_or(false) ? 1 : 0); }
+        .Slider -> {
+          let n = v.as_num();
+          if n.is_some() {
+            self.put_at(i, n.unwrap() as f32);
+          }
+        }
+      }
+    }
+    let keys = doc.table("controls");
+    if keys.is_some() {
+      TomlTable controls = keys.unwrap();
+      for id : controls.order {
+        str bound = controls.get_str(id);
+        self.put_text(id, bound);
+      }
+    }
+    self.saved = self.changes;
+  }
+
+  // Keeps them, if any changed since they were last. Why it couldn't, or
+  // "".
+  pub save() str {
+    if self.saved == self.changes {
+      ret "";
+    }
+    TomlDoc doc = toml_doc_init();
+    defer doc.free();
+    for s : self.all {
+      // What's as usual follows what's usual, on another machine too.
+      if s.value == s.usual {
+        continue;
+      }
+      str key = format("{str}", s.id);
+      fit s.kind {
+        .Choice -> {
+          if s.choices.len() > 0 {
+            doc.set(key, .Str(format("{str}", s.choices.get(s.value as num))));
+          }
+        }
+        .Switch -> { doc.set(key, .Bool(s.value > 0.5)); }
+        .Slider -> { doc.set(key, .Float(s.value as dec)); }
+      }
+    }
+    if self.texts.len() > 0 {
+      TomlTable controls = toml_table_init(format("controls"));
+      for t : self.texts {
+        if len(t.text) > 0 {
+          controls.set(format("{str}", t.id), .Str(format("{str}", t.text)));
+        }
+      }
+      doc.add_table(controls);
+    }
+    str text = doc.stringify();
+    defer free(text);
+    if make_dir_all(dirname(self.path)).is_err() || !write_string(self.path, text) {
+      ret format("could not write {str}", self.path);
+    }
+    self.saved = self.changes;
+    ret "";
+  }
+
+  pub free() {
+    for s : self.all {
+      s.choices.free();
+    }
+    self.all.free();
+    for t : self.texts {
+      free(t.id);
+      free(t.text);
+    }
+    self.texts.free();
+    free(self.path);
+  }
+}
+
+fun some_settings(str path) Settings {
+  Settings s = settings_new(path);
+  str[3] names = ["Low", "Medium", "High"];
+  s.choice("Graphics", "shadows", "Shadows", "", &names[0], 3, 2);
+  s.switch_on("Graphics", "bloom", "Bloom", "", true);
+  s.slider("Camera", "fov", "Field of view", "", 40, 100, 1, 60, 1, " deg");
+  s.slider("Sound", "music", "Music", "", 0, 1, 0.05, 0.8, 100, "%");
+  ret s;
+}
+
+test "settings are held to what they may be, and move round or to their end" {
+  Settings s = some_settings("");
+  defer s.free();
+  s.move_by(0, 1);
+  assert s.picked("shadows") == 0, "expected it round to the first";
+  s.move_by(0, -1);
+  assert s.picked("shadows") == 2, "expected it back round to the last";
+  s.put("fov", 500);
+  assert s.number("fov") == 100, "expected the most";
+  s.move_by(1, 1);
+  assert !s.on("bloom"), "expected it off";
+  num before = s.changes;
+  s.put("fov", 100);
+  assert s.changes == before, "expected nothing changed";
+  str music = s.written(3);
+  defer free(music);
+  assert equals(music, "80%"), music;
+  s.as_usual("Camera");
+  assert s.number("fov") == 60 && !s.on("bloom"), "expected only that page put back";
+}
+
+test "settings are read back as they were saved, and what isn't known is left" {
+  str path = path_join(exe_dir(), "settings-test/settings.toml");
+  Settings s = some_settings(path);
+  defer s.free();
+  s.put("shadows", 0);
+  s.put("bloom", 0);
+  s.put("fov", 75);
+  s.put_text("up_keys", "key Space");
+  str why = s.save();
+  assert len(why) == 0, why;
+  Settings again = some_settings(path);
+  defer again.free();
+  again.load();
+  assert again.picked("shadows") == 0 && !again.on("bloom"), "expected its choices";
+  assert again.number("fov") == 75 && abs(again.number("music") - 0.8) < 0.001, "expected its numbers";
+  assert equals(again.text("up_keys"), "key Space"), "expected what it's bound to";
+  assert write_string(path, "shadows = \"Ultra\"\nfov = \"wide\"\nold = 3\n"), "expected it written";
+  Settings odd = some_settings(path);
+  defer odd.free();
+  odd.load();
+  assert odd.picked("shadows") == 2 && odd.number("fov") == 60, "expected them left alone";
+  _ = remove_file(path);
+  _ = remove_dir(dirname(path));
+}

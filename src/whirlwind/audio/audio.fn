@@ -10,6 +10,7 @@ use std.dynlib;
 use std.c.mem;
 use std.math;
 use std.option;
+use std.range;
 use std.result;
 use std.vec;
 use ..movie.recorder;
@@ -78,6 +79,12 @@ pub compound Audio {
   flag[VOICES]                 held;
   // The voices heard clear however muffled the rest are.
   flag[VOICES]                 clear;
+  // The voices that are music, how loud each voice was asked to be, and
+  // the share of that music and the rest are given.
+  flag[VOICES]                 musical;
+  f32[VOICES]                  asked;
+  f32                          of_music;
+  f32                          of_world;
   // The filter that muffles, 0 where OpenAL has none, and how muffled
   // everything is now, from 0 to 1.
   u32                          filter;
@@ -236,8 +243,12 @@ pub fun audio_open(Audio* a) {
   for v < VOICES {
     a.held[v] = false;
     a.clear[v] = false;
+    a.musical[v] = false;
+    a.asked[v] = 0;
     v += 1;
   }
+  a.of_music = 1;
+  a.of_world = 1;
   // Muffling takes filters, which OpenAL Soft has and others may not.
   num no_filters = 0;
   a.filter = 0;
@@ -313,7 +324,7 @@ impl Audio {
     u32 src = self.voices[v];
     self.alSourcei(src, AL_SOURCE_RELATIVE, 1);
     self.alSource3f(src, AL_POSITION, 0, 0, 0);
-    self.start(src, s, volume, 1, false);
+    self.start(v, s, volume, 1, false);
   }
 
   // Plays `s` once from the point (`x`, `y`, `z`), at `volume` where it's
@@ -326,7 +337,7 @@ impl Audio {
     u32 src = self.voices[v];
     self.place(src, x, y, z, near);
     self.alSource3f(src, AL_VELOCITY, 0, 0, 0);
-    self.start(src, s, volume, pitch, false);
+    self.start(v, s, volume, pitch, false);
   }
 
   // Starts `s` looping from the point (`x`, `y`, `z`), heard at `volume`
@@ -352,7 +363,7 @@ impl Audio {
     } else {
       self.place(src, x, y, z, near);
     }
-    self.start(src, s, volume, 1, true);
+    self.start(v, s, volume, 1, true);
     ret v;
   }
 
@@ -365,7 +376,7 @@ impl Audio {
     u32 src = self.voices[v];
     self.alSource3f(src, AL_POSITION, x, y, z);
     self.alSource3f(src, AL_VELOCITY, vx, vy, vz);
-    self.alSourcef(src, AL_GAIN, volume);
+    self.set_gain(v, volume);
     self.alSourcef(src, AL_PITCH, max(pitch, 0.05));
   }
 
@@ -438,6 +449,7 @@ impl Audio {
     }
     self.alSourceStop(self.voices[v]);
     self.held[v] = false;
+    self.musical[v] = false;
     if self.clear[v] {
       self.clear[v] = false;
       self.alSourcei(self.voices[v], AL_DIRECT_FILTER, self.filter as i32);
@@ -454,6 +466,34 @@ impl Audio {
     self.alListener3f(AL_VELOCITY, vx, vy, vz);
     f32[6] facing = [fx, fy, fz, 0, 1, 0];
     self.alListenerfv(AL_ORIENTATION, &facing[0]);
+  }
+
+  // Has held voice `v` be music to `mix`, rather than part of the world.
+  pub is_music(num v) {
+    if !self.ready || v < SHOTS || v >= VOICES || !self.held[v] {
+      ret;
+    }
+    self.musical[v] = true;
+    self.set_gain(v, self.asked[v]);
+  }
+
+  // How loud the world and the music are heard beside each other, each
+  // from 0, not at all, to 1, as a player has them.
+  pub mix(f32 world, f32 music) {
+    if !self.ready || (world == self.of_world && music == self.of_music) {
+      ret;
+    }
+    self.of_world = world;
+    self.of_music = music;
+    for v : 0..VOICES {
+      self.set_gain(v, self.asked[v]);
+    }
+  }
+
+  set_gain(num v, f32 volume) {
+    self.asked[v] = volume;
+    f32 share = self.musical[v] ? self.of_music : self.of_world;
+    self.alSourcef(self.voices[v], AL_GAIN, volume * share);
   }
 
   // How loud everything is heard, 1 as it was recorded.
@@ -488,11 +528,12 @@ impl Audio {
     self.alSourcef(src, AL_MAX_DISTANCE, 2000);
   }
 
-  start(u32 src, Sound s, f32 volume, f32 pitch, flag looping) {
+  start(num v, Sound s, f32 volume, f32 pitch, flag looping) {
+    u32 src = self.voices[v];
     self.alSourceStop(src);
     self.alSourcei(src, AL_BUFFER, s.buffer as i32);
     self.alSourcei(src, AL_LOOPING, looping ? 1 : 0);
-    self.alSourcef(src, AL_GAIN, volume);
+    self.set_gain(v, volume);
     self.alSourcef(src, AL_PITCH, pitch);
     self.alSourcePlay(src);
   }
@@ -579,6 +620,12 @@ test "the audio device opens when OpenAL is installed, and closes again" {
     Sound s = a.tone(.Square, 880, 0.02);
     assert s.buffer != 0, "expected a buffer from a ready device";
     a.play(s, 0);
+    num v = a.hold(s, 0.5, 0, 0, 0, 0);
+    a.is_music(v);
+    a.mix(1, 0);
+    assert a.asked[v] == 0.5 && a.of_music == 0, "expected it to know how loud it was asked to be";
+    a.release(v);
+    assert !a.musical[v], "expected its voice free for any sound";
     a.unload(&s);
   }
   a.close();

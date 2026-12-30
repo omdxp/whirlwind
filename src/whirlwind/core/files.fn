@@ -12,6 +12,7 @@ use std.string;
 use std.io;
 use std.dynlib;
 use std.result;
+use std.sys;
 use std.vec;
 
 // The directory the running executable is in, or "" when the system can't
@@ -56,6 +57,25 @@ pub fun shipped_file(str rel) str {
     }
   }
   ret rel;
+}
+
+// Where the player's own files of a game called `game` go, as their
+// settings: where each system keeps programs' own for the user, or beside
+// the program where it won't say.
+pub fun player_dir(str game) str {
+  if equals(TARGET_OS, "windows") {
+    str roaming = env_or("APPDATA", "");
+    ret len(roaming) > 0 ? path_join(roaming, game) : path_join(exe_dir(), game);
+  }
+  str home = env_or("HOME", "");
+  if equals(TARGET_OS, "macos") && len(home) > 0 {
+    ret path_join(path_join(home, "Library/Application Support"), game);
+  }
+  str config = env_or("XDG_CONFIG_HOME", "");
+  if len(config) > 0 {
+    ret path_join(config, game);
+  }
+  ret len(home) > 0 ? path_join(path_join(home, ".config"), game) : path_join(exe_dir(), game);
 }
 
 // Where a library scripts/fetch-NAME.sh puts in vendor/`vendor` is, from the
@@ -107,6 +127,11 @@ pub fun model_file(str rel) str {
     ret cooked;
   }
   ret shipped_file(rel);
+}
+
+test "a player's files have somewhere of the game's own to go" {
+  str dir = player_dir("Hop");
+  assert is_abs(dir) && ends_with(dir, "Hop"), dir;
 }
 
 test "a source model's cooked form is the same path under cooked/" {
