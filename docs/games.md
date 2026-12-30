@@ -183,6 +183,27 @@ if map.open {
 `map.show` opens the page, `map.sky` gives it the hour and the season, and
 `map.mark` is where the player's going.
 
+`game/autosave` keeps a game for the next time to go on from: numbers by name,
+in a file of the player's own, written every so often and whenever the game
+says. `ui/saving` is the mark that shows it's being done:
+
+```fun
+Autosave kept = autosave("My game");
+SavingMark mark = saving_mark(gfx, emblem_line);
+if kept.load() {
+  player.x = kept.number("x", 0);
+}
+
+// Each frame, and on pausing and quitting.
+if kept.due(dt) {
+  kept.put("x", player.x);
+  if kept.changed && len(kept.save()) == 0 {
+    mark.show();
+  }
+}
+mark.draw(gfx, gfx.width() - 80, gfx.height() - 80, dt);
+```
+
 `game/haptics` shakes the gamepad: `strike` for a knock, `hum` for what goes
 on, and `push_back` for a trigger that resists, where a pad has those.
 
