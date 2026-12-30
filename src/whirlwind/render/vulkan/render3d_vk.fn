@@ -40,6 +40,7 @@ use ..probes;
 use ....core.types;
 use ..atmosphere;
 use std.math;
+use std.range;
 use std.c.mem;
 use std.c.string;
 use std.result;
@@ -82,6 +83,8 @@ pub const f32 SUN_ANGULAR_RADIUS = 0.004654;
 pub const num MAX_LIGHTS = 1024;
 // The most threads decoding a model's images beside the one uploading it.
 const num IMAGE_DECODERS = 15;
+// How many images are held as pixels at once while models upload.
+const num IMAGES_AT_ONCE = 48;
 // Added to a copy's `params.w` when it moved since last frame, above its
 // cutoff and whether it has a normal texture.
 const f32 MOVED_FLAG = 1024.0;
@@ -482,7 +485,6 @@ compound DrawRun {
   flag masked;
 }
 
-// One of a model's images as pixels, when it could be read.
 // Gives `img`'s wholly clear pixels the mean colour of its solid ones:
 // what's cut away shows in the smaller levels sampled from afar, where a
 // white behind a dark brow or a leaf would bleed round its edges.
@@ -544,9 +546,95 @@ compound SharedImage {
   num users;
 }
 
+// One of a model's images as pixels, when it could be read, and what its
+// colour comes to on the whole, linear, read as sRGB and as it is.
 compound DecodedImage {
   Image pixels;
   flag ok;
+  f32[3] srgb_mean;
+  f32[3] plain_mean;
+}
+
+impl DecodedImage {
+  // Reads `file` into it, unless it's been read.
+  read(ModelImage* file) {
+    if self.ok {
+      ret;
+    }
+    let pixels = file.decode();
+    if pixels.is_ok() {
+      self.pixels = pixels.unwrap();
+      self.ok = true;
+      fill_clear(&self.pixels);
+      self.find_means();
+    }
+  }
+
+  // Every seventh pixel is plenty for a mean. They're counted by value, so
+  // each value's made linear once.
+  find_means() {
+    num[3][256] counts;
+    memset(&counts, 0, sizeof(num) * 3 * 256);
+    num count = 0;
+    u8* px = self.pixels.rgba.data;
+    num last = self.pixels.width * self.pixels.height * 4;
+    num at = 0;
+    for at < last {
+      for c : 0..3 {
+        counts[c][px[at + c]] = counts[c][px[at + c]] + 1;
+      }
+      count += 1;
+      at += 28;
+    }
+    for c : 0..3 {
+      f64 srgb = 0;
+      f64 plain = 0;
+      for v : 0..256 {
+        f64 many = counts[c][v] as f64;
+        srgb += many * (srgb_to_linear(v as f32 / 255) as f64);
+        plain += many * (v as f64 / 255);
+      }
+      self.srgb_mean[c] = count > 0 ? (srgb / count as f64) as f32 : 1;
+      self.plain_mean[c] = count > 0 ? (plain / count as f64) as f32 : 1;
+    }
+  }
+}
+
+// What of a model's been made ready to upload: a hash of each image's file,
+// and the images it needs that no model before it brought, as pixels.
+compound ReadyModel {
+  Vec<u64> keys;
+  Vec<flag> wanted;
+  Vec<DecodedImage> decoded;
+}
+
+// Whether one of the models `ready`, the first of those from `first`, has
+// the image whose file hashes to `key`, `length` bytes long, made ready.
+fun brings(Vec<ReadyModel>* ready, Model* first, u64 key, num length) flag {
+  for k : 0..ready.len() {
+    ReadyModel* one = ready.get_ptr(k);
+    for i : 0..one.keys.len() {
+      if one.wanted.get(i) && one.keys.get(i) == key &&
+        first[k].images.get(i).encoded.len() == length {
+        ret true;
+      }
+    }
+  }
+  ret false;
+}
+
+impl ReadyModel {
+  free() {
+    for d : self.decoded {
+      if d.ok {
+        Image pixels = d.pixels;
+        pixels.free();
+      }
+    }
+    self.decoded.free();
+    self.wanted.free();
+    self.keys.free();
+  }
 }
 
 pub compound Render3D {
@@ -594,6 +682,8 @@ pub compound Render3D {
   // The sky Earth's atmosphere gives, drawn when `physical_sky` is on.
   Sky* sky;
   flag physical_sky;
+  // How much of its stars are out.
+  f32 stars_shown;
   // The colour of the land under the sky beyond what's drawn, linear.
   Vec3 land;
   // How much of that sky clouds cover, 0 for none, and how far they've
@@ -615,6 +705,9 @@ pub compound Render3D {
   // How much water is on the lens, 0 to 1, and the seconds it's run.
   f32 lens_water;
   f32 lens_water_for;
+  // How much of the signal the picture's sent by is lost, and the seconds.
+  f32 signal_lost;
+  f32 signal_for;
   // The sea, set up the first time it's drawn, whether it's drawn this
   // frame, and how: its height, the wind's x and z, and the time.
   Ocean* ocean;
@@ -682,8 +775,6 @@ pub compound Render3D {
   f32 render_scale;
   num taa_frame;
   Mat4 prev_view_proj;
-  // How much of its stars are out.
-  f32 stars_shown;
   // What the camera sees, from `view_proj`.
   Frustum view;
   flag has_prev;
@@ -707,9 +798,6 @@ pub compound Render3D {
   // The version of the traced textures each frame slot's set points at.
   num[2] frame_texture_versions;
   // Last frame as anti-aliasing kept it, or 0 for none this frame, and
-  // How much of the signal the picture's sent by is lost, and the seconds.
-  f32 signal_lost;
-  f32 signal_for;
   // the view each frame slot's sets point at.
   u64 last_frame;
   u64[2] last_frame_written;
@@ -2084,33 +2172,20 @@ impl Render3D {
       g.shared.push(held);
       ret s.image.view;
     }
+    // Not made ready where a model just before it brought it in another
+    // format.
+    decoded.get_ptr(index).read(m.images.get_ptr(index));
     if !decoded.get(index).ok {
       ret fallback;
     }
     Image pixels = decoded.get(index).pixels;
-    fill_clear(&pixels);
-    if pixels.width * pixels.height > 0 {
-      // Every seventh pixel is plenty for a mean.
-      flag srgb = format == VK_FORMAT_R8G8B8A8_SRGB;
-      f64[3] sum = [0, 0, 0];
-      num count = 0;
-      num p = 0;
-      for p < pixels.width * pixels.height {
-        u8* px = pixels.rgba.get_ptr(p * 4);
-        num c = 0;
-        for c < 3 {
-          f32 value = (px[c] as f32) / 255;
-          sum[c] += (srgb ? srgb_to_linear(value) : value) as f64;
-          c += 1;
-        }
-        count += 1;
-        p += 7;
-      }
-      num c = 0;
-      for c < 3 && count > 0 {
-        means.set(index * 3 + c, (sum[c] / (count as f64)) as f32);
-        c += 1;
-      }
+    for c : 0..3 {
+      means.set(
+        index * 3 + c,
+        format == VK_FORMAT_R8G8B8A8_SRGB
+        ? decoded.get(index).srgb_mean[c]
+        : decoded.get(index).plain_mean[c]
+      );
     }
     let made = cutoff > 0 &&
       pixels.width * pixels.height > 0 ? self.upload_cutout(
@@ -2203,47 +2278,66 @@ impl Render3D {
     ret wanted;
   }
 
-  // Those of model `m`'s images `wanted` decoded, on every core at once: a model may read
-  // dozens, each a good part of the time it takes to load.
-  decode_images(Model* m, Vec<flag>* wanted) Vec<DecodedImage> {
-    Vec<DecodedImage> out;
-    out.init(m.images.len());
-    for k : m.images {
-      _ = k;
-      out.push(DecodedImage{ok = false});
-    }
-    if m.images.len() == 0 {
-      ret out;
-    }
+  // As many of the `count` models from `first` made ready to upload as
+  // bring `IMAGES_AT_ONCE` images between them, one at least: their images
+  // are read on every core at once, which is most of the time a model takes
+  // to load.
+  ready_models(Model* first, num count) Vec<ReadyModel> {
     if self.decoders == nil {
       self.decoders = job_system_new(clamp(cpu_count() - 1, 0, IMAGE_DECODERS));
     }
-    ModelImage* images = m.images.data;
-    DecodedImage* into = out.data;
-    flag* asked = wanted.data;
+    Vec<ReadyModel> ready;
+    ready.init(count);
+    // Which model and which of its images each to decode is.
+    Vec<num> models;
+    models.init(IMAGES_AT_ONCE);
+    defer models.free();
+    Vec<num> images;
+    images.init(IMAGES_AT_ONCE);
+    defer images.free();
+    for ready.len() < count && (ready.len() == 0 || images.len() < IMAGES_AT_ONCE) {
+      Model* m = &first[ready.len()];
+      ReadyModel one;
+      one.keys.init(m.images.len());
+      one.keys.resize(m.images.len(), 0);
+      ModelImage* files = m.images.data;
+      u64* keys = one.keys.data;
+      let hash = fun(num start, num end) {
+        for i : start..end {
+          keys[i] = bytes_key(files[i].encoded.data, files[i].encoded.len());
+        }
+      };
+      self.decoders.parallel_for(m.images.len(), 1, hash);
+      hash.free();
+      one.wanted = self.images_wanted(m, keys);
+      one.decoded.init(m.images.len());
+      for i : 0..m.images.len() {
+        one.decoded.push(DecodedImage{ok = false});
+        // One a model before it in here brings is shared by its turn.
+        if one.wanted.get(i) && !brings(&ready, first, keys[i], files[i].encoded.len()) {
+          models.push(ready.len());
+          images.push(i);
+        }
+      }
+      ready.push(one);
+    }
+    ReadyModel* into = ready.data;
+    num* of = models.data;
+    num* which = images.data;
     let decode = fun(num start, num end) {
-      num i = start;
-      for i < end {
-        if !asked[i] {
-          i += 1;
-          continue;
-        }
-        let read = images[i].decode();
-        if read.is_ok() {
-          into[i].pixels = read.unwrap();
-          into[i].ok = true;
-        }
-        i += 1;
+      for i : start..end {
+        into[of[i]].decoded.get_ptr(which[i]).read(first[of[i]].images.get_ptr(which[i]));
       }
     };
-    self.decoders.parallel_for(out.len(), 1, decode);
+    self.decoders.parallel_for(images.len(), 1, decode);
     decode.free();
-    ret out;
+    ret ready;
   }
 
-  // Uploads model `m`: its meshes, the images its materials read, and its
-  // materials. An image that can't be decoded reads as untextured.
-  upload_gpu_model(Model* m) Result<GpuModel*, str> {
+  // Uploads model `m`, made `ready`: its meshes, the images its materials
+  // read, and its materials. An image that can't be decoded reads as
+  // untextured.
+  upload_gpu_model(Model* m, ReadyModel* ready) Result<GpuModel*, str> {
     GpuModel* g = malloc(sizeof(GpuModel));
     g.meshes.init(m.meshes.len());
     g.images.init(m.images.len());
@@ -2274,24 +2368,6 @@ impl Render3D {
       uploaded.push(-1);
       i += 1;
     }
-    Vec<u64> keys;
-    keys.init(m.images.len());
-    defer keys.free();
-    for img : m.images {
-      keys.push(bytes_key(img.encoded.data, img.encoded.len()));
-    }
-    Vec<flag> wanted = self.images_wanted(m, keys.data);
-    defer wanted.free();
-    Vec<DecodedImage> decoded = self.decode_images(m, &wanted);
-    defer {
-      for d : decoded {
-        if d.ok {
-          Image pixels = d.pixels;
-          pixels.free();
-        }
-      }
-      decoded.free();
-    }
     for mat : m.materials {
       ModelMaterial mm = mat;
       u64 base = self.image_view(
@@ -2299,8 +2375,8 @@ impl Render3D {
         g,
         &uploaded,
         &means,
-        &decoded,
-        keys.data,
+        &ready.decoded,
+        ready.keys.data,
         mm.base_texture,
         VK_FORMAT_R8G8B8A8_SRGB,
         self.white.view,
@@ -2311,8 +2387,8 @@ impl Render3D {
         g,
         &uploaded,
         &means,
-        &decoded,
-        keys.data,
+        &ready.decoded,
+        ready.keys.data,
         mm.metal_rough_texture,
         VK_FORMAT_R8G8B8A8_UNORM,
         self.white.view
@@ -2322,8 +2398,8 @@ impl Render3D {
         g,
         &uploaded,
         &means,
-        &decoded,
-        keys.data,
+        &ready.decoded,
+        ready.keys.data,
         mm.normal_texture,
         VK_FORMAT_R8G8B8A8_UNORM,
         self.flat.view
@@ -2333,8 +2409,8 @@ impl Render3D {
         g,
         &uploaded,
         &means,
-        &decoded,
-        keys.data,
+        &ready.decoded,
+        ready.keys.data,
         mm.emissive_texture,
         VK_FORMAT_R8G8B8A8_SRGB,
         self.white.view
@@ -2344,8 +2420,8 @@ impl Render3D {
         g,
         &uploaded,
         &means,
-        &decoded,
-        keys.data,
+        &ready.decoded,
+        ready.keys.data,
         mm.sheen_texture,
         VK_FORMAT_R8G8B8A8_SRGB,
         self.white.view
@@ -3235,6 +3311,8 @@ impl Render3D {
       CameraLens dry = camera_lens_none();
       dry.wet = self.lens_water;
       dry.wet_for = self.lens_water_for;
+      dry.lost = self.signal_lost;
+      dry.lost_for = self.signal_for;
       // A pinhole's shutter smears what moves as any other's does.
       if self.shutter > SHUTTER_LEAST && frame_seconds > 0 {
         dry.shutter_share = clamp(self.shutter / frame_seconds, 0, 1);
@@ -3315,8 +3393,6 @@ impl Render3D {
     );
   }
 
-      dry.lost = self.signal_lost;
-      dry.lost_for = self.signal_for;
   // Whether it's all water the camera sees through, not air.
   pub river_sees_through() flag {
     ret self.river_drawn &&
@@ -4871,12 +4947,44 @@ impl Render3D as Scene3D {
   }
 
   pub upload_model(Model* m) Result<ModelId, str> {
-    let up = self.upload_gpu_model(m);
+    let up = self.upload_models(m, 1);
     if up.is_err() {
       ret .Err(up.unwrap_err());
     }
-    self.models.push(up.unwrap());
-    ret .Ok(ModelId{id = (self.models.len() - 1) as u32});
+    Vec<ModelId> ids = up.unwrap();
+    defer ids.free();
+    ret .Ok(ids.get(0));
+  }
+
+  pub upload_models(Model* first, num count) Result<Vec<ModelId>, str> {
+    Vec<ModelId> ids;
+    ids.init(count);
+    str why = "";
+    for ids.len() < count && len(why) == 0 {
+      Model* next = &first[ids.len()];
+      Vec<ReadyModel> ready = self.ready_models(next, count - ids.len());
+      for i : 0..ready.len() {
+        if len(why) == 0 {
+          let up = self.upload_gpu_model(&next[i], ready.get_ptr(i));
+          if up.is_err() {
+            why = up.unwrap_err();
+          } else {
+            self.models.push(up.unwrap());
+            ids.push(ModelId{id = (self.models.len() - 1) as u32});
+          }
+        }
+        ready.get_ptr(i).free();
+      }
+      ready.free();
+    }
+    if len(why) > 0 {
+      for id : ids {
+        self.unload_model(id);
+      }
+      ids.free();
+      ret .Err(why);
+    }
+    ret .Ok(ids);
   }
 
   pub unload_model(ModelId model) {
@@ -4931,6 +5039,11 @@ impl Render3D as Scene3D {
     self.sun_light(self.sun, self.sun_color);
   }
 
+  pub stars(f32 shown) {
+    self.stars_shown = clamp(shown, 0, 1);
+    self.sun_light(self.sun, self.sun_color);
+  }
+
   pub season(Season now) {
     self.block.season = [
       now.snow_line,
@@ -4967,6 +5080,11 @@ impl Render3D as Scene3D {
   pub wet_lens(f32 amount, f32 seconds) {
     self.lens_water = clamp(amount, 0, 1);
     self.lens_water_for = seconds;
+  }
+
+  pub weak_signal(f32 lost, f32 seconds) {
+    self.signal_lost = clamp(lost, 0, 1);
+    self.signal_for = seconds;
   }
 
   pub lens_flare(f32 strength) {
@@ -5039,11 +5157,6 @@ impl Render3D as Scene3D {
     self.sea = [level, wind.x(), wind.z(), seconds];
   }
 
-  pub stars(f32 shown) {
-    self.stars_shown = clamp(shown, 0, 1);
-    self.sun_light(self.sun, self.sun_color);
-  }
-
   pub clouds(f32 coverage, Vec3 drift) {
     self.cloud_cover = clamp(coverage, 0, 1);
     self.cloud_drift = drift;
@@ -5089,11 +5202,6 @@ impl Render3D as Scene3D {
   }
 
   pub reference_paths() num {
-  pub weak_signal(f32 lost, f32 seconds) {
-    self.signal_lost = clamp(lost, 0, 1);
-    self.signal_for = seconds;
-  }
-
     ret self.tracing_reference() ? self.reference.gathered_paths() : 0;
   }
 
