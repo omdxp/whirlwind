@@ -1,0 +1,36 @@
+// The valley as a game of its own, as `ww release` ships it: `ww valley`
+// with nothing else round it.
+
+use scenes.valley.options;
+use scenes.valley.valley;
+use deps.whirlwind.platform.alert;
+use deps.whirlwind.render.gfx;
+use std.cli;
+use std.io;
+use std.string;
+use std.vec;
+
+fun main(str[] args) num {
+  Vec<str> value_flags;
+  value_flags.init(20);
+  valley_flags(&value_flags);
+  value_flags.push("size");
+  let cli = cli_parse_flags(args, &value_flags);
+  value_flags.free();
+  if cli.has("size") && !gfx_force_window_size_named(cli.get_or("size", "")) {
+    println_fmt("-size takes a size like 2560x1440 or 4k, not '{str}'", cli.get_or("size", ""));
+    ret 2;
+  }
+  ValleyOptions asked = valley_asked(&cli);
+  let stats = run_valley(asked);
+  asked.stops.free();
+  if stats.frames == NO_WINDOW {
+    println_fmt("could not start: {str}", stats.error);
+    // Whoever started it from the desktop has nowhere else to read it.
+    if asked.frames == 0 {
+      _ = alert("Whirlwind Valley could not start", stats.error);
+    }
+    ret 3;
+  }
+  ret 0;
+}

@@ -10,6 +10,8 @@ use deps.whirlwind.platform.glfw;
 use deps.whirlwind.platform.pads_sdl;
 use deps.whirlwind.platform.icon;
 use deps.whirlwind.platform.exe_icon;
+use deps.whirlwind.platform.exe_window;
+use deps.whirlwind.audio.audio;
 use deps.whirlwind.assets.image;
 use deps.whirlwind.physics.physics_jolt;
 use deps.whirlwind.mods.mods_wamr;
@@ -28,8 +30,8 @@ use std.zip;
 use std.c.mem;
 
 // The engine's default font and its licence, which every game ships.
-const str FONT         = "assets/fonts/whirlwind/Whirlwind-Regular.ttf";
-const str FONT_LICENCE = "assets/fonts/whirlwind/OFL.txt";
+pub const str FONT         = "assets/fonts/whirlwind/Whirlwind-Regular.ttf";
+pub const str FONT_LICENCE = "assets/fonts/whirlwind/OFL.txt";
 
 // `path` with `/` between its parts, as TOML strings and Fun paths take it.
 fun forward_slashes(str path) str {
@@ -607,9 +609,9 @@ fun copy_if_newer(str from, str to) str {
 }
 
 // The engine's libraries a game ships, relative to the engine: GLFW, SDL
-// and Jolt, WAMR too for a game with mods, and FSR where the engine has
-// it, which it only does on Windows. Why one is missing, or "".
-fun engine_libraries(str root, flag mods, Vec<str>* out) str {
+// and Jolt, WAMR too for a game with mods, and FSR and OpenAL where the
+// engine has them, which it only does on Windows. Why one is missing, or "".
+pub fun engine_libraries(str root, flag mods, Vec<str>* out) str {
   out.push(glfw_library());
   out.push(sdl_library());
   out.push(jolt_library());
@@ -625,15 +627,17 @@ fun engine_libraries(str root, flag mods, Vec<str>* out) str {
       );
     }
   }
-  if exists(path_join(root, fsr_library())) {
-    out.push(fsr_library());
+  for lib : [fsr_library(), openal_library()] {
+    if exists(path_join(root, lib)) {
+      out.push(lib);
+    }
   }
   ret "";
 }
 
 // The licences of the libraries a game ships from the engine at `root`,
 // relative to it.
-fun engine_library_licences(str root, flag mods, Vec<str>* out) {
+pub fun engine_library_licences(str root, flag mods, Vec<str>* out) {
   out.push("vendor/glfw/LICENSE.glfw");
   out.push("vendor/sdl/LICENSE.sdl");
   out.push("vendor/joltc/LICENSE.jolt");
@@ -643,6 +647,10 @@ fun engine_library_licences(str root, flag mods, Vec<str>* out) {
   }
   if exists(path_join(root, fsr_library())) {
     out.push("vendor/fsr/LICENSE.fsr");
+  }
+  if exists(path_join(root, openal_library())) {
+    out.push("vendor/openal/LICENSE.openal");
+    out.push("vendor/openal/LICENSE.pffft");
   }
 }
 
@@ -755,7 +763,7 @@ fun is_notice(str name) flag {
 // On Windows, the Visual C++ runtime the game and Jolt were built against,
 // from the newest Visual Studio's redistributables, so the game starts on
 // a machine without it installed. Empty elsewhere, or when there's none.
-fun windows_runtime_files() Vec<str> {
+pub fun windows_runtime_files() Vec<str> {
   Vec<str> out;
   out.init(12);
   if !equals(TARGET_OS, "windows") {
@@ -900,24 +908,77 @@ pub fun package_project(str out_dir) num {
 }
 
 // Why a step of packaging failed, or "".
-fun why_not(Result<flag, Error> r) str {
+pub fun why_not(Result<flag, Error> r) str {
   ret r.is_err() ? r.unwrap_err().message : "";
 }
 
 // The program at `exe` as it ships: on Windows a copy of it showing the
-// game's icon, or Whirlwind's where the game has none, elsewhere as it is.
-fun with_icon(str exe) Result<str, str> {
+// game's icon, or Whirlwind's where the game has none, and opening no
+// console when it has a window of its own; elsewhere as it is.
+pub fun dressed(str exe, flag windowed) Result<str, str> {
   if !equals(TARGET_OS, "windows") {
     ret .Ok(exe);
   }
-  str dressed = format("fun-out/package/{str}", basename(exe));
-  if make_dir_all("fun-out/package").is_err() || !copy_file(exe, dressed) {
+  str copy = format("fun-out/package/{str}", basename(exe));
+  if make_dir_all("fun-out/package").is_err() || !copy_file(exe, copy) {
     ret .Err(format("could not copy {str}", exe));
   }
   Vec<Image> images = icon_images(ICON_FILE);
   defer free_icon_images(&images);
-  str why = stamp_exe_icon(dressed, &images);
-  ret len(why) > 0 ? .Err(why) : .Ok(dressed);
+  str why = stamp_exe_icon(copy, &images);
+  if len(why) == 0 && windowed {
+    why = without_console(copy);
+  }
+  ret len(why) > 0 ? .Err(why) : .Ok(copy);
+}
+
+// Puts what every game ships of the engine at `root` into `z` under `top`:
+// its libraries, WAMR's only with `mods`, their licences under licences/, on
+// Windows the Visual C++ runtime they were built against, and its font.
+// Why it couldn't, or "".
+pub fun add_engine_files(ZipWriter* z, str root, str top, flag mods) str {
+  Vec<str> libs;
+  libs.init(5);
+  defer libs.free();
+  str missing = engine_libraries(root, mods, &libs);
+  if len(missing) > 0 {
+    ret missing;
+  }
+  for lib : libs {
+    str failed = why_not(
+      z.add_file(format("{str}/{str}", top, basename(lib)), path_join(root, lib))
+    );
+    if len(failed) > 0 {
+      ret failed;
+    }
+  }
+  Vec<str> licences;
+  licences.init(4);
+  defer licences.free();
+  engine_library_licences(root, mods, &licences);
+  for licence : licences {
+    str failed = why_not(
+      z.add_file(format("{str}/licences/{str}", top, basename(licence)), path_join(root, licence))
+    );
+    if len(failed) > 0 {
+      ret failed;
+    }
+  }
+  Vec<str> runtime = windows_runtime_files();
+  defer runtime.free();
+  for dll : runtime {
+    str failed = why_not(z.add_file(format("{str}/{str}", top, basename(dll)), dll));
+    if len(failed) > 0 {
+      ret failed;
+    }
+  }
+  for rel : [FONT, FONT_LICENCE] {
+    str failed = why_not(z.add_file(format("{str}/{str}", top, rel), path_join(root, rel)));
+    if len(failed) > 0 {
+      ret failed;
+    }
+  }
+  ret "";
 }
 
 // Puts the package's files into `z` under the program's name, the built
@@ -936,60 +997,24 @@ fun add_package_files(
       continue;
     }
     str exe = format("{str}{str}", name, exe_suffix);
-    let dressed = with_icon(path_join("fun-out/bin", exe));
-    if dressed.is_err() {
-      ret dressed.unwrap_err();
+    // A server says what it does in its console.
+    let ready = dressed(path_join("fun-out/bin", exe), equals(name, program));
+    if ready.is_err() {
+      ret ready.unwrap_err();
     }
-    let added = z.add_file(format("{str}/{str}", top, exe), dressed.unwrap());
+    let added = z.add_file(format("{str}/{str}", top, exe), ready.unwrap());
     if added.is_err() {
       ret format("could not add {str}: {str}", exe, added.unwrap_err().message);
     }
   }
-  Vec<str> libs;
-  libs.init(5);
-  defer libs.free();
-  str missing = engine_libraries(root, mods.len() > 0, &libs);
-  if len(missing) > 0 {
-    ret missing;
-  }
-  for lib : libs {
-    str failed1 = why_not(
-      z.add_file(format("{str}/{str}", top, basename(lib)), path_join(root, lib))
-    );
-    if len(failed1) > 0 {
-      ret failed1;
-    }
-  }
-  Vec<str> licences;
-  licences.init(4);
-  defer licences.free();
-  engine_library_licences(root, mods.len() > 0, &licences);
-  for licence : licences {
-    str failed8 = why_not(
-      z.add_file(format("{str}/licences/{str}", top, basename(licence)), path_join(root, licence))
-    );
-    if len(failed8) > 0 {
-      ret failed8;
-    }
+  str engine = add_engine_files(z, root, top, mods.len() > 0);
+  if len(engine) > 0 {
+    ret engine;
   }
   for module : *mods {
     str failed9 = why_not(z.add_file(format("{str}/mods/{str}", top, basename(module)), module));
     if len(failed9) > 0 {
       ret failed9;
-    }
-  }
-  Vec<str> runtime = windows_runtime_files();
-  defer runtime.free();
-  for dll : runtime {
-    str failed2 = why_not(z.add_file(format("{str}/{str}", top, basename(dll)), dll));
-    if len(failed2) > 0 {
-      ret failed2;
-    }
-  }
-  for rel : [FONT, FONT_LICENCE] {
-    str failed3 = why_not(z.add_file(format("{str}/{str}", top, rel), path_join(root, rel)));
-    if len(failed3) > 0 {
-      ret failed3;
     }
   }
   str failed4 = why_not(add_project_tree(z, "scenes", format("{str}/scenes", top)));

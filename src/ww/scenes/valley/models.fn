@@ -13,6 +13,7 @@ use deps.whirlwind.world.scene;
 use std.c.mem;
 use std.fs;
 use std.io;
+use std.option;
 use std.path;
 use std.range;
 use std.result;
@@ -27,6 +28,9 @@ const str        RAIN_DIR   = "assets/models/valley/rain/";
 const num        UMBRELLAS  = 8;
 // How many models go up between two looks at the window.
 const num        UPLOADED_AT_ONCE = 6;
+// Where a packed valley keeps its models, all of them cooked, so it needs
+// none of the files they were made from.
+const str        PACKED_DIR = "cooked/valley/";
 // Why there's no valley once its window's closed while it loads.
 pub const str    GIVEN_UP   = "closed while loading";
 const str        CARS_DIR   = "assets/models/valley/cars/";
@@ -55,6 +59,65 @@ pub fun names_any(str path, str[] parts, num count) flag {
     }
   }
   ret false;
+}
+
+// Where a packed valley keeps the model at `path`: under one name, what
+// can't be in a file's name left out.
+fun packed_file(str path) str {
+  str name = copied(path);
+  defer free(name);
+  for i : 0..len(name) {
+    chr c = name[i];
+    flag kept = (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9');
+    if !kept {
+      name[i] = '_';
+    }
+  }
+  ret format("{str}{str}.wwm", PACKED_DIR, name);
+}
+
+// Whether there's a model at `path`, packed or as it was made.
+pub fun model_there(str path) flag {
+  str packed = packed_file(path);
+  defer free(packed);
+  ret exists(shipped_file(packed)) || exists(shipped_file(path));
+}
+
+// The model at `path` a packed valley has, or nothing where it isn't one.
+fun packed_model(str path) Option<Model> {
+  str packed = packed_file(path);
+  defer free(packed);
+  str file = shipped_file(packed);
+  if !exists(file) {
+    ret .None;
+  }
+  let read = model_load(file);
+  ret read.is_ok() ? .Some(read.unwrap()) : .None;
+}
+
+// The model at `path`, packed or as it was made, with nothing done to it
+// to draw it faster.
+pub fun model_read(str path) Option<Model> {
+  let packed = packed_model(path);
+  if packed.is_some() {
+    ret packed;
+  }
+  let read = gltf_load(shipped_file(path));
+  ret read.is_ok() ? .Some(read.unwrap()) : .None;
+}
+
+// Keeps `m`, the model at `path`, in the packed valley under `dir`; why it
+// couldn't, or "".
+pub fun pack_model(Model* m, str path, str dir) str {
+  str packed = packed_file(path);
+  defer free(packed);
+  str to = path_join(dir, packed);
+  defer free(to);
+  str folder = dirname(to);
+  defer free(folder);
+  _ = make_dir_all(folder);
+  let saved = m.save(to);
+  ret saved.is_err() ? format("could not write {str}: {str}", to, saved.unwrap_err().message) : "";
 }
 
 // A kind of car on the road: its body, its wheel and where the four go,
@@ -131,6 +194,12 @@ impl Models {
         ret i;
       }
       i += 1;
+    }
+    let packed = packed_model(path);
+    if packed.is_some() {
+      self.models.push(packed.unwrap());
+      self.paths.push(path);
+      ret self.models.len() - 1;
     }
     // The parts a kit keeps, after a `#`, go to the loader; the file is the rest.
     num hash = index_of_char(path, '#');
@@ -290,7 +359,7 @@ pub fun models_load(Layout* layout, Loading* screen, f32 to) Result<Models, str>
 // Adds `path` to what's `wanted` where the file's been made; returns its
 // place there, or -1.
 fun wanted_if_made(Vec<str>* wanted, str path) num {
-  if !exists(shipped_file(path)) {
+  if !model_there(path) {
     ret -1;
   }
   wanted.push(path);

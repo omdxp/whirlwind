@@ -1,0 +1,198 @@
+// `ww release`: Whirlwind itself, zipped for others: `ww` with all it
+// needs beside it, and the valley to play.
+
+use project;
+use deps.whirlwind.core.files;
+use std.fs;
+use std.io;
+use std.path;
+use std.range;
+use std.result;
+use std.string;
+use std.sys;
+use std.vec;
+use std.zip;
+
+// The valley's folder, and its program there.
+const str VALLEY  = "Whirlwind Valley";
+// How hard it's packed: its pictures and sounds are most of it, and hardly
+// get any smaller.
+const num SQUEEZE = 6;
+
+const str VALLEY_README = `Whirlwind Valley
+`
+`Start {str} to watch the valley go by, and take hold of the mouse,
+`the keys or a gamepad at any time to fly a drone over it yourself.
+`
+`  W A S D        fly        Mouse   look round
+`  Space, Ctrl    up, down   M       the map
+`  Escape         pause, options and every other control
+`
+`It needs a GPU with Vulkan 1.3 and its latest driver. The options are
+`set for your machine the first time; the graphics page has the rest.
+`
+`Made with Whirlwind, https://github.com/omdxp/whirlwind. Whose work it's
+`made of, and on what terms, is in licences/.
+``;
+
+const str WW_README = `Whirlwind {str}
+`
+`{str} is the engine's tool. Put this folder on PATH, then
+`
+`  ww new hop
+`  cd hop
+`  ww run
+`
+`makes a small game and plays it. Games are written in Fun, which has to be
+`installed: https://github.com/omdxp/fun. The tutorial and guides are at
+`https://github.com/omdxp/whirlwind/tree/v{str}/docs.
+``;
+
+fun program_file(str name) str {
+  ret equals(TARGET_OS, "windows") ? format("{str}.exe", name) : name;
+}
+
+// The licences of the engine and of everything it's made with.
+fun add_notices(ZipWriter* z, str root, str top) str {
+  for name : ["LICENSE", "THIRD_PARTY_NOTICES.md"] {
+    str why = why_not(z.add_file(format("{str}/{str}", top, name), path_join(root, name)));
+    if len(why) > 0 {
+      ret why;
+    }
+  }
+  ret "";
+}
+
+fun add_text(ZipWriter* z, str name, str text) str {
+  ret why_not(z.add_bytes(name, text as u8*, len(text)));
+}
+
+// Puts `ww` and what it needs into `z`: its libraries where it looks for
+// the engine's, the fox a new game begins with, and the fonts.
+fun add_ww(ZipWriter* z, str root) str {
+  str top = "whirlwind";
+  str exe = program_file("ww");
+  let ready = dressed(path_join("fun-out/bin", exe), false);
+  if ready.is_err() {
+    ret ready.unwrap_err();
+  }
+  str why = why_not(z.add_file(format("{str}/{str}", top, exe), ready.unwrap()));
+  Vec<str> files;
+  files.init(24);
+  defer files.free();
+  if len(why) == 0 {
+    why = engine_libraries(root, true, &files);
+  }
+  engine_library_licences(root, true, &files);
+  files.push(FONT);
+  files.push(FONT_LICENCE);
+  for rel : files {
+    if len(why) == 0 {
+      why = why_not(z.add_file(format("{str}/{str}", top, rel), path_join(root, rel)));
+    }
+  }
+  Vec<str> runtime = windows_runtime_files();
+  defer runtime.free();
+  for dll : runtime {
+    if len(why) == 0 {
+      why = why_not(z.add_file(format("{str}/{str}", top, basename(dll)), dll));
+    }
+  }
+  str fox = "assets/models/fox";
+  if len(why) == 0 {
+    why = why_not(z.add_tree(path_join(root, fox), format("{str}/{str}", top, fox), 9));
+  }
+  if len(why) == 0 {
+    why = add_notices(z, root, top);
+  }
+  if len(why) == 0 {
+    str readme = format(WW_README, PACKAGE_VERSION, exe, PACKAGE_VERSION);
+    defer free(readme);
+    why = add_text(z, format("{str}/README.txt", top), readme);
+  }
+  ret why;
+}
+
+// Puts the valley to play into `z`, what it reads from `packed`, where
+// `ww valley -pack` put it.
+fun add_valley(ZipWriter* z, str root, str packed) str {
+  let ready = dressed(path_join("fun-out/bin", program_file("valley")), true);
+  if ready.is_err() {
+    ret ready.unwrap_err();
+  }
+  str exe = program_file(VALLEY);
+  str why = why_not(z.add_file(format("{str}/{str}", VALLEY, exe), ready.unwrap()));
+  if len(why) == 0 {
+    why = add_engine_files(z, root, VALLEY, false);
+  }
+  if len(why) == 0 {
+    why = add_notices(z, root, format("{str}/licences", VALLEY));
+  }
+  if len(why) == 0 {
+    why = why_not(
+      z.add_file(
+        format("{str}/licences/people.md", VALLEY),
+        path_join(root, "assets/makehuman/LICENSE.md")
+      )
+    );
+  }
+  if len(why) == 0 {
+    str readme = format(VALLEY_README, exe);
+    defer free(readme);
+    why = add_text(z, format("{str}/README.txt", VALLEY), readme);
+  }
+  if len(why) == 0 {
+    why = why_not(z.add_tree(packed, VALLEY, SQUEEZE));
+  }
+  ret why;
+}
+
+// Zips `ww`, and the valley too when `packed` is where it was packed, into
+// `out_dir`/NAME-VERSION-OS-ARCH.zip, from this checkout as it's built.
+// Its exit code.
+pub fun release(str packed, str out_dir) num {
+  str root = engine_root();
+  if !exists("src/ww/main.fn") || len(root) == 0 {
+    println("ww: release zips up Whirlwind itself, in its own checkout");
+    ret 1;
+  }
+  if len(packed) > 0 && !is_dir(path_join(packed, "cooked")) {
+    println_fmt(
+      "ww: there's no valley packed in {str}; `ww valley -pack {str}` makes it",
+      packed,
+      packed
+    );
+    ret 1;
+  }
+  if make_dir_all(out_dir).is_err() {
+    println_fmt("ww: could not make {str}", out_dir);
+    ret 1;
+  }
+  for part : 0..(len(packed) > 0 ? 2 : 1) {
+    str zip_path = path_join(
+      out_dir,
+      format(
+        "{str}-{str}-{str}-{str}.zip",
+        part == 0 ? "whirlwind" : "whirlwind-valley",
+        PACKAGE_VERSION,
+        TARGET_OS,
+        TARGET_ARCH
+      )
+    );
+    let opened = zip_create(zip_path);
+    if opened.is_err() {
+      println_fmt("ww: could not write {str}", zip_path);
+      ret 1;
+    }
+    ZipWriter z = opened.unwrap();
+    str why = part == 0 ? add_ww(&z, root) : add_valley(&z, root, packed);
+    let finished = z.finish();
+    if len(why) > 0 || finished.is_err() {
+      println_fmt("ww: {str}", len(why) > 0 ? why : finished.unwrap_err().message);
+      _ = remove_file(zip_path);
+      ret 1;
+    }
+    println_fmt("packaged {str} ({num} MB)", zip_path, size(zip_path) / 1048576);
+  }
+  ret 0;
+}

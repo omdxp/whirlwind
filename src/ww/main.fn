@@ -39,6 +39,7 @@ use std.cli;
 use std.vec;
 use std.string;
 use commands.project;
+use commands.release;
 use commands.check;
 use std.fs;
 use std.process;
@@ -100,7 +101,7 @@ fun print_usage() {
     `  valley [-time HOUR] [-eye X,Y,Z -at X,Y,Z] [-moment SECONDS] [-clouds C]
     `      [-rain R] [-wet W] [-haze H] [-score NAME]
     `      [-season NAME] [-fly] [-resume] [-menu PAGE] [-profile] [-frames N] [-uncapped]
-    `      [-set NAME=N,...] [-shot FILE]
+    `      [-set NAME=N,...] [-shot FILE] [-pack DIR]
     `      a trailer, from SECONDS in, of a town and a ranch in a valley, the sun at HOUR (18.6), walked by people
     `      whose hair swings as they go; WASD or a click takes over with a
     `      drone, the mouse looking, as -fly begins, or a gamepad; the drone's kept where it is as it's
@@ -113,7 +114,8 @@ fun print_usage() {
     `      -haze stops H of the light each metre (0.0006), -score plays the
     `      trailer to another of its scores: wind, park, leaves or joined;
     `      -season holds it in spring, summer, autumn or winter; -set begins with
-    `      settings from the options menu, as upscaling=3,shadows=1.
+    `      settings from the options menu, as upscaling=3,shadows=1;
+    `      -pack puts all it reads into DIR instead, for ``ww release`` to ship.
     `      Needs scripts/fetch-assets.sh
     `  characters [-time HOUR] [-strands N] [-moment SECONDS] [-reference] [-profile]
     `      [-frames N] [-uncapped] [-shot FILE]
@@ -215,6 +217,10 @@ fun print_usage() {
     `      server, its mods, Jolt's library, WAMR's for mods, on Windows the
     `      Visual C++ runtime, the engine's font, the scenes, cooked models and
     `      licences) into DIR/NAME-VERSION-OS-ARCH.zip (DIR is dist by default)
+    `  release [-valley DIR] [-out DIR]
+    `      in Whirlwind's own checkout, built: zip ``ww`` with all it needs, and
+    `      with -valley the valley to play, from where ``ww valley -pack`` put
+    `      what it reads, into DIR (dist by default)
     `  mods [-out DIR]
     `      build every mod under mods/, each a Fun package with a [[wasm]]
     `      target, into DIR (fun-out/mods); see docs/mods.md
@@ -238,7 +244,7 @@ fun print_usage() {
     `
     `every command takes -paths FEATURE=PATH,... to force a feature's path,
     `fast, fallback or auto, for draw-count, visibility-buffer, compute-raster,
-    `ray-query or mesh-shaders, -size to open its window at a size, WIDTHxHEIGHT
+    `ray-query, mesh-shaders or packed-textures, -size to open its window at a size, WIDTHxHEIGHT
     `or 8k, 4k, 1440p, 1080p, 720p or 480p, and -no-hud to leave the panel in
     `the corner out of its frames
     `
@@ -281,7 +287,6 @@ fun run_command(str[] args) num {
   value_flags.init(1);
   value_flags.push("frames");
   value_flags.push("shot");
-  value_flags.push("menu");
   value_flags.push("count");
   value_flags.push("zoom");
   value_flags.push("gpu");
@@ -309,7 +314,6 @@ fun run_command(str[] args) num {
   value_flags.push("directory");
   value_flags.push("name");
   value_flags.push("seconds");
-  value_flags.push("steer");
   value_flags.push("paths");
   value_flags.push("size");
   value_flags.push("in");
@@ -321,11 +325,6 @@ fun run_command(str[] args) num {
   value_flags.push("within");
   value_flags.push("wind");
   value_flags.push("rain");
-  value_flags.push("wet");
-  value_flags.push("score");
-  value_flags.push("season");
-  value_flags.push("set");
-  value_flags.push("haze");
   value_flags.push("aperture");
   value_flags.push("shutter");
   value_flags.push("iso");
@@ -339,7 +338,8 @@ fun run_command(str[] args) num {
   value_flags.push("mods");
   value_flags.push("eye");
   value_flags.push("at");
-  value_flags.push("follow");
+  value_flags.push("valley");
+  valley_flags(&value_flags);
   record_flags(&value_flags);
   let cli = cli_parse_flags(args, &value_flags);
   value_flags.free();
@@ -449,39 +449,7 @@ fun run_command(str[] args) num {
     ret 0;
   }
   if equals(command, "valley") {
-    ValleyOptions vo = valley_options();
-    vo.frames = parse_int(cli.get_or("frames", "0"));
-    vo.shot = cli.get_or("shot", "");
-    vo.menu = cli.get_or("menu", "");
-    vo.uncapped = cli.has("uncapped");
-    vo.profile = cli.has("profile");
-    vo.follow = parse_int(cli.get_or("follow", "-1"));
-    vo.clouds = parse_dec(cli.get_or("clouds", "0.25")) as f32;
-    vo.rain = parse_dec(cli.get_or("rain", "0")) as f32;
-    vo.haze = cli.has("haze") ? parse_dec(cli.get("haze")) as f32 : vo.haze;
-    vo.wet = parse_dec(cli.get_or("wet", "0")) as f32;
-    vo.score = cli.get_or("score", "");
-    vo.flown = cli.has("fly") || cli.has("steer");
-    vo.steered = steered(cli.get_or("steer", ""));
-    vo.season = season_named(cli.get_or("season", "summer"));
-    vo.stops = valley_stops(
-      cli.get_or("moment", "0"),
-      cli.get_or("eye", ""),
-      cli.get_or("at", "0,1.2,0"),
-      cli.get_or("time", "19.5")
-    );
-    vo.season_asked = cli.has("season");
-    vo.hour_asked = cli.has("time");
-    vo.rain_asked = cli.has("rain");
-    vo.placed = cli.has("moment") || cli.has("eye") || cli.has("follow");
-    vo.resumes = cli.has("resume");
-    vo.settings = cli.get_or("set", "");
-    ValleyStop first = vo.stops.get(0);
-    vo.hour = first.hour;
-    vo.moment = first.moment;
-    vo.framed = first.framed;
-    vo.eye = first.eye;
-    vo.at = first.at;
+    ValleyOptions vo = valley_asked(&cli);
     let stats = run_valley(vo);
     vo.stops.free();
     if stats.frames == NO_WINDOW {
@@ -1033,6 +1001,9 @@ fun run_command(str[] args) num {
   }
   if equals(command, "package") {
     ret package_project(cli.get_or("out", "dist"));
+  }
+  if equals(command, "release") {
+    ret release(cli.get_or("valley", ""), cli.get_or("out", "dist"));
   }
   if equals(command, "mods") {
     Vec<str> made;
