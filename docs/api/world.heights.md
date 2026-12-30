@@ -29,6 +29,15 @@ pub sample(f32 x, f32 z) f32
 
 The land's height at (`x`, `z`), between its grid's points; 0 off it.
 
+### LandHeights.covers
+
+```fun
+pub covers(f32 x, f32 z) flag
+```
+
+Whether there's land at (`x`, `z`), all of its grid's points round it
+there: not off its edges, nor in or beside a hole.
+
 ### LandHeights.raise_by
 
 ```fun

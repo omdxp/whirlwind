@@ -8,6 +8,9 @@ use std.math;
 use std.range;
 use std.vec;
 
+// The height of its grid's points where there's no land.
+const f32 NOTHING = -1000;
+
 // The land's height on a grid, read from its mesh, which lays its
 // vertices on one: `step` metres apart from (`x0`, `z0`), `nx` by `nz`.
 pub compound LandHeights {
@@ -55,7 +58,7 @@ pub fun heights_of(Model* land, f32 x0, f32 z0, f32 step, num nx, num nz) LandHe
   h.at.init(nx * nz);
   num i = 0;
   for i < nx * nz {
-    h.at.push(-1000);
+    h.at.push(NOTHING);
     i += 1;
   }
   let meshes = whole_meshes(land);
@@ -98,6 +101,21 @@ impl LandHeights {
     f32 c = self.at.get((gz + 1) * self.nx + gx);
     f32 d = self.at.get((gz + 1) * self.nx + gx + 1);
     ret (a * (1 - tx) + b * tx) * (1 - tz) + (c * (1 - tx) + d * tx) * tz;
+  }
+
+  // Whether there's land at (`x`, `z`), all of its grid's points round it
+  // there: not off its edges, nor in or beside a hole.
+  pub covers(f32 x, f32 z) flag {
+    num gx = floor_f32((x - self.x0) / self.step) as num;
+    num gz = floor_f32((z - self.z0) / self.step) as num;
+    if gx < 0 || gz < 0 || gx + 1 >= self.nx || gz + 1 >= self.nz {
+      ret false;
+    }
+    num i = gz * self.nx + gx;
+    ret self.at.get(i) > NOTHING &&
+      self.at.get(i + 1) > NOTHING &&
+      self.at.get(i + self.nx) > NOTHING &&
+      self.at.get(i + self.nx + 1) > NOTHING;
   }
 
   // Raises it to the top of model `over` wherever that's higher, its
@@ -162,6 +180,18 @@ test "the land between its grid's points slopes from one to the next, and is 0 o
   assert h.sample(-1.5, 0) == 3, "expected halfway up the near edge";
   assert h.sample(-1.5, 1.5) == 4.5, "expected the middle of all four";
   assert h.sample(4, 0) == 0, "expected nothing off the grid";
+}
+
+test "the land covers neither a hole nor what's beside one" {
+  LandHeights h = LandHeights{x0 = 0, z0 = 0, step = 1, nx = 4, nz = 2};
+  h.at.init(8);
+  defer h.free();
+  for y : [1, 1, 1, NOTHING, 1, 1, 1, 1] {
+    h.at.push(y);
+  }
+  assert h.covers(0.5, 0.5) && h.covers(1.5, 0.5), "expected land";
+  assert !h.covers(2.1, 0.9), "expected none beside the hole";
+  assert !h.covers(-0.5, 0.5) && !h.covers(3.5, 0.5), "expected none past its edges";
 }
 
 test "a triangle over the land raises just what's under it" {
