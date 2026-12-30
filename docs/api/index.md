@@ -45,6 +45,7 @@
 - [game.drone](game.drone.md): A drone flown by hand: it goes where it's sent the way four rotors would take it, gathering speed and sliding to a stop, leaning into both, and hangs still when it's sent nowhere.
 - [game.game](game.game.md): A game: a scene file played in third person.
 - [game.haptics](game.haptics.md): What's felt through a gamepad: thuds that die away, a hum under them for as long as something works, and triggers that push back.
+- [game.map](game.map.md): A game's map, a model of its world in relief: small in a corner of the screen, turning with whoever's playing, and a page of its own to look round, where places are named and one can be marked to head for.
 - [game.netgame](game.netgame.md): Games played together over a network: an authoritative server owns the physics, every player's body and every crate, and each player's client sends what it wants to do and mirrors the world from the server's snapshots.
 - [game.options](game.options.md): The settings every game made with the engine has, and what each does: how it's shown, how much the picture's given, how it sounds, and how its controls feel.
 - [game.pause](game.pause.md): The menu a game shows when it's paused, by Escape or a gamepad's Options or Menu button: going on, the options, the controls, whatever the game adds, and quitting.
@@ -114,6 +115,7 @@
 - [render.camera3d](render.camera3d.md): A 3D camera that flies: a position and which way it faces, as yaw around the vertical and pitch up or down, moved by keys each frame.
 - [render.caps](render.caps.md): What a GPU offers beyond the baseline every Whirlwind machine runs, and the path each feature with a faster way takes on it.
 - [render.gfx](render.gfx.md): What game code draws and reads input through, whichever backend runs underneath: `GlGfx` on OpenGL or `VkGfx` on Vulkan, picked by name with `gfx_open`.
+- [render.gfx_dry](render.gfx_dry.md): A `Gfx` with no window behind it, for tests: it draws nothing, and what's held down and where the mouse is are whatever the test says.
 - [render.gfx_host](render.gfx_host.md): Opens the `Gfx` backend a scene asked for by name: "gl" for OpenGL, the default, or "vulkan".
 - [render.gl.batch_gl](render.gl.batch_gl.md): The sprite batcher's OpenGL side: one vertex array, a dynamic vertex buffer refilled for each draw, and an index buffer shared by every quad.
 - [render.gl.gfx_gl](render.gl.gfx_gl.md): Whirlwind's own backend for `Gfx`: a GLFW window and the OpenGL sprite batcher.
@@ -121,6 +123,7 @@
 - [render.gl.shader](render.gl.shader.md): Compiling and linking GLSL programs, with the driver's own error text when one fails.
 - [render.probes](render.probes.md): Where the light probes are, and which to capture next: a box of probes `spacing` apart following the camera, snapped to its spacing.
 - [render.quality](render.quality.md): How much the picture is given: what a player's graphics settings turn up and down, whatever scene is drawn.
+- [render.relief](render.relief.md): How a map in relief is seen: the picture `world/relief` made of a world, up on the GPU, and the view of it a frame's drawn with.
 - [render.rendergraph](render.rendergraph.md): A render graph's plan, independent of any GPU API.
 - [render.residency](render.residency.md): Which pages of streamed data are loaded, within a budget: each frame, the pages wanted lately are loaded, those whose parents already are, and when the budget is spent the pages unused the longest make room, any page's children going before it.
 - [render.scene3d](render.scene3d.md): What game code draws a 3D world through, whichever renderer runs underneath: `Render3D` on Vulkan today.
@@ -169,6 +172,7 @@
 - [world.level](world.level.md): A scene's boxes in a physics world: each a body, still or one that can be shoved, kept with what it takes to draw it, and room to read where each is every frame.
 - [world.props](world.props.md): Models placed in scenes: how big each model is, read once however many worlds and programs ask, the still box a solid one stands in, and the models a renderer has uploaded to draw them.
 - [world.regions](world.regions.md): A shared world cut into regions, each simulated by its own server.
+- [world.relief](world.relief.md): A world laid out as a map in relief: over a grid, the height of the ground, the height of whatever stands on it, what that is and its colour, taken from the models the world's built of.
 - [world.river](world.river.md): A river to simulate: the bed it runs over, on a grid fixed in the world, with whatever stands in the water raised out of it, the way it runs, and where spray rises.
 - [world.scene](world.scene.md): A level as data: where the player starts, the boxes it's built from, and the stops a character tours when nobody steers it.
 - [world.terrain](world.terrain.md): Rolling ground for a large world: heights from fractal noise, the same at any point on every machine, and meshes of square tiles of it.

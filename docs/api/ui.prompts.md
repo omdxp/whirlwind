@@ -92,6 +92,15 @@ pub add_look(str does)
 
 Adds what turns the camera.
 
+### Prompts.add_stick
+
+```fun
+pub add_stick(flag left, str does)
+```
+
+Adds one of a gamepad's sticks, the left or the right, whichever way
+it's pushed.
+
 ### Prompts.add_wheel
 
 ```fun

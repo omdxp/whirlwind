@@ -42,3 +42,11 @@ pub compound Rectangle {
 ```
 
 An axis-aligned rectangle.
+
+### Rectangle.overlaps
+
+```fun
+pub overlaps(Rectangle other) flag
+```
+
+Whether the two share any ground.
