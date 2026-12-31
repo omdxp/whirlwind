@@ -498,8 +498,10 @@ vec4 shade_surface(Surface s) {
   // Light from all round: the probes' where they're on and captured, the
   // sky's otherwise.
   vec3 around = sky_irradiance(n);
+  Held held = Held(vec4(0.0), vec3(0.0), vec3(0.0), vec3(0.0));
   if (frame.gi_grid.w != 0) {
-    around = probes_light(s.world, n, around);
+    held = probes_held(s.world, n);
+    around = held_light(held, n, around);
   }
 #ifdef RAY_QUERY
   // Where rays are traced, what a surface reflects is what's there,
@@ -552,13 +554,14 @@ vec4 shade_surface(Surface s) {
     bool leafy = look_is(kind, LOOK_LEAF);
     float far_off = leafy ? smoothstep(LEAF_RAYS_NEAR, LEAF_RAYS_FAR, length(s.world - frame.eye.xyz)) : 0.0;
     rays = far_off > 0.0 && pixel_noise(s.pixel, frame.trace.y, 1).x < far_off ? 0 : rays;
-    vec3 held = around * LEAF_SHELTER;
+    vec3 sheltered = around * LEAF_SHELTER;
+    Lobes lobes = lobes_of(held);
     around = vec3(0.0);
     for (int i = 0; i < rays; i++) {
       vec2 at = fract(u + float(i) * vec2(0.7548777, 0.5698403));
-      around += ray_clamped(traced_diffuse_near(leaves, face, n, at), typical * 4.0);
+      around += ray_clamped(traced_diffuse_near(leaves, face, n, at, lobes), typical * 4.0);
     }
-    around = rays > 0 ? around / float(rays) : held;
+    around = rays > 0 ? around / float(rays) : sheltered;
     // The leaves round a leaf shade what it reflects as they do the rest.
     if (leafy) {
       env *= min(dot(around, vec3(0.2126, 0.7152, 0.0722)) / max(open_light, 1e-6), 1.0);

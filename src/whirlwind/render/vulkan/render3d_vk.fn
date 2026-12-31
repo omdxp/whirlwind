@@ -111,17 +111,26 @@ const num     PROBES_X          = 16;
 const num     PROBES_Y          = 8;
 const num     PROBES_Z          = 16;
 const num     PROBES_PER_FRAME  = 4;
+// Two levels of them, as `gi_levels.glsl` has them: near ones, and as many
+// again this many times further apart, for what's past the near ones' box.
+const num     PROBE_LEVELS      = 2;
+const f32     PROBES_FAR_APART  = 4;
+// Of those captured a frame, how many are far ones.
+const num     PROBES_FAR_PER_FRAME = 1;
 // Volume textures the probes are kept in, one for each of their light's
 // harmonics.
 const num     PROBE_VOLUMES     = 4;
-// Where rays are traced: probes gathered a frame, so the whole grid is
-// gathered again every 16 frames and its light follows what moves; and
-// rays each probe gathers by.
-const num     PROBES_TRACED_PER_FRAME = 128;
+// Where rays are traced: probes gathered a frame and how many of them are
+// far ones, so all the near are gathered again every 16 frames and their
+// light follows what moves, the far every 32; and rays each gathers by.
+const num     PROBES_TRACED_PER_FRAME = 192;
+const num     PROBES_FAR_TRACED_PER_FRAME = 64;
 const num     PROBE_RAYS        = 256;
 // How much of what a traced probe held for the same place stays when it's
 // gathered again: its rays are fewer than a capture's texels, so more.
 const f32     TRACED_PROBE_KEEP = 0.7;
+// The same for a far one, gathered half as often: as long to settle.
+const f32     TRACED_FAR_KEEP   = 0.4;
 pub const num PROBE_FACE        = 16;
 // Faces drawn a frame for the light probes, and after them a reflection
 // probe's six.
@@ -751,13 +760,15 @@ pub compound Render3D {
   flag                    gi;
   GpuBuffer               probe_buffer;
   // What shading reads of the probes: their harmonics in four volume
-  // textures, one texel a probe, sampled wrapping round.
+  // textures, one texel a probe, sampled wrapping round, one level behind
+  // the other.
   GpuImage[PROBE_VOLUMES] probe_volumes;
   u64                     probe_sampler;
   GpuBuffer[60]           probe_frames;
   u64[60]                 probe_sets;
   ProbeGrid               probe_grid;
-  Vec<num>                picked;
+  ProbeGrid               far_probes;
+  Vec<PickedProbe>        picked;
   GpuPipeline             gi_pipe;
   u64                     gi_layout;
   u64                     gi_pool;
@@ -1032,7 +1043,7 @@ fun frame_descriptors(VkContext* c, Render3D* r) flag {
   // Every probe starts holding nothing.
   // Four vec4s of harmonics and an ivec4 a probe, as `gi_fold.glsl` has
   // them.
-  num probe_bytes = PROBES_X * PROBES_Y * PROBES_Z * 80;
+  num probe_bytes = PROBE_LEVELS * PROBES_X * PROBES_Y * PROBES_Z * 80;
   let probe_made = c.device_buffer(
     probe_bytes as u64,
     VK_BUFFER_USAGE_STORAGE_BUFFER_BIT | VK_BUFFER_USAGE_TRANSFER_DST_BIT
@@ -1198,7 +1209,8 @@ fun probe_volumes(VkContext* c, Render3D* r) flag {
     let made = c.create_volume(
       PROBES_X as u32,
       PROBES_Y as u32,
-      PROBES_Z as u32,
+      // A slice more at each end of a level, holding what wraps to there.
+      (PROBE_LEVELS * (PROBES_Z + 2)) as u32,
       HDR_FORMAT,
       VK_IMAGE_USAGE_STORAGE_BIT | VK_IMAGE_USAGE_SAMPLED_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT
     );
@@ -1252,6 +1264,17 @@ fun probe_volumes(VkContext* c, Render3D* r) flag {
     maxAnisotropy = 1,
   };
   ret c.vk.CreateSampler(c.device, &info, nil, &r.probe_sampler) == 0;
+}
+
+// A light probe to capture: its position in `grid`, where of all the
+// probes it's kept, and where it stands in the world.
+compound PickedProbe {
+  num        x;
+  num        y;
+  num        z;
+  num        slot;
+  Vec3       at;
+  ProbeGrid* grid;
 }
 
 // What folding probe captures takes: each probe's grid position with
@@ -1963,8 +1986,8 @@ pub fun render3d_new(VkContext* c) Result<Render3D*, str> {
     r.free();
     ret .Err("could not set up the light probes");
   }
-  r.probe_grid = probe_grid(PROBES_X, PROBES_Y, PROBES_Z, 4);
-  r.picked.init(PROBES_PER_FRAME * 3);
+  r.place_probes(4);
+  r.picked.init(PROBES_TRACED_PER_FRAME);
   // Reads depths as they are; the shader compares them.
   VkSamplerCreateInfo shadow_info = VkSamplerCreateInfo{
     sType         = VK_STRUCTURE_TYPE_SAMPLER_CREATE_INFO,
@@ -2792,19 +2815,59 @@ impl Render3D {
     self.block.cascade_ends = [self.cascades.ends[0], self.cascades.ends[1], self.cascades.ends[2], 0];
     // The light probes round `eye` to capture this frame.
     if self.gi {
-      self.probe_grid.follow(eye);
-      self.probe_grid.pick(
-        eye,
-        forward,
-        self.accel != nil ? PROBES_TRACED_PER_FRAME : PROBES_PER_FRAME,
-        &self.picked
-      );
+      self.pick_probes(eye, forward);
       self.block.gi_grid = [PROBES_X as i32, PROBES_Y as i32, PROBES_Z as i32, 1];
       self.block.gi_params = [self.probe_grid.spacing, 0, 0, 0];
     } else {
       self.picked.clear();
       self.block.gi_grid = [PROBES_X as i32, PROBES_Y as i32, PROBES_Z as i32, 0];
     }
+  }
+
+  // Makes the grids of light probes, the near ones `spacing` metres apart.
+  place_probes(f32 spacing) {
+    self.probe_grid = probe_grid(PROBES_X, PROBES_Y, PROBES_Z, spacing);
+    self.far_probes = probe_grid(PROBES_X, PROBES_Y, PROBES_Z, spacing * PROBES_FAR_APART);
+  }
+
+  // Picks the probes to capture this frame round `eye`, what the camera
+  // looking along `forward` sees first: the near ones, then the far.
+  pick_probes(Vec3 eye, Vec3 forward) {
+    self.picked.clear();
+    flag traced = self.accel != nil;
+    num all = traced ? PROBES_TRACED_PER_FRAME : PROBES_PER_FRAME;
+    num far = traced ? PROBES_FAR_TRACED_PER_FRAME : PROBES_FAR_PER_FRAME;
+    Vec<num> at;
+    at.init(all * 3);
+    defer at.free();
+    for level : [0, 1] {
+      ProbeGrid* grid = level == 0 ? &self.probe_grid : &self.far_probes;
+      grid.follow(eye);
+      grid.pick(eye, forward, level == 0 ? all - far : far, &at);
+      num i = 0;
+      for i < at.len() / 3 {
+        num x = at.get(i * 3);
+        num y = at.get(i * 3 + 1);
+        num z = at.get(i * 3 + 2);
+        self.picked.push(
+          PickedProbe{
+            x    = x,
+            y    = y,
+            z    = z,
+            slot = level * grid.count() + grid.slot(x, y, z),
+            at   = grid.position(x, y, z),
+            grid = grid
+          }
+        );
+        i += 1;
+      }
+    }
+  }
+
+  // Notes that the `i`th probe picked was captured this frame.
+  captured(num i) {
+    PickedProbe probe = self.picked.get(i);
+    probe.grid.captured_at(probe.x, probe.y, probe.z);
   }
 
   // Whether the world is lit by light probes, and the buffer they're in.
@@ -2827,10 +2890,10 @@ impl Render3D {
     // many more than the faces drawn here hold; on a frame whose structure
     // couldn't be built, only those that fit are captured, and folded
     // after.
-    if self.picked.len() > PROBES_PER_FRAME * 3 {
-      self.picked.resize(PROBES_PER_FRAME * 3, 0);
+    for self.picked.len() > PROBES_PER_FRAME {
+      _ = self.picked.pop();
     }
-    num count = self.picked.len() / 3;
+    num count = self.picked.len();
     if count == 0 {
       ret;
     }
@@ -2850,10 +2913,7 @@ impl Render3D {
     face.screen = [PROBE_FACE as f32, PROBE_FACE as f32, 0.05, far];
     num i = 0;
     for i < count {
-      num gx = self.picked.get(i * 3);
-      num gy = self.picked.get(i * 3 + 1);
-      num gz = self.picked.get(i * 3 + 2);
-      Vec3 at = self.probe_grid.position(gx, gy, gz);
+      Vec3 at = self.picked.get(i).at;
       face.gi_params = [self.probe_grid.spacing, at.x(), at.y(), at.z()];
       num f = 0;
       for f < 6 {
@@ -2875,7 +2935,7 @@ impl Render3D {
         c.vk.CmdDraw(c.cmd(), 3, 1, 0, 0);
         f += 1;
       }
-      self.probe_grid.captured_at(gx, gy, gz);
+      self.captured(i);
       i += 1;
     }
   }
@@ -2884,7 +2944,7 @@ impl Render3D {
   // probe faces in image view `faces` into what each picked probe holds.
   pub record_probe_light(u64 faces) {
     VkContext* c = self.ctx;
-    num count = self.picked.len() / 3;
+    num count = self.picked.len();
     if count == 0 {
       ret;
     }
@@ -2940,13 +3000,11 @@ impl Render3D {
     memset(&push, 0, sizeof(GiPush));
     num i = 0;
     for i < count {
-      num gx = self.picked.get(i * 3);
-      num gy = self.picked.get(i * 3 + 1);
-      num gz = self.picked.get(i * 3 + 2);
-      push.at[i * 4] = gx as i32;
-      push.at[i * 4 + 1] = gy as i32;
-      push.at[i * 4 + 2] = gz as i32;
-      push.at[i * 4 + 3] = self.probe_grid.slot(gx, gy, gz) as i32;
+      PickedProbe probe = self.picked.get(i);
+      push.at[i * 4] = probe.x as i32;
+      push.at[i * 4 + 1] = probe.y as i32;
+      push.at[i * 4 + 2] = probe.z as i32;
+      push.at[i * 4 + 3] = probe.slot as i32;
       i += 1;
     }
     push.info = [PROBE_FACE as i32, count as i32, 0, 0];
@@ -2981,7 +3039,7 @@ impl Render3D {
   pub record_probe_rays() {
     VkContext* c = self.ctx;
     num slot = c.slot();
-    num count = min(self.picked.len() / 3, PROBES_TRACED_PER_FRAME);
+    num count = min(self.picked.len(), PROBES_TRACED_PER_FRAME);
     if count == 0 {
       ret;
     }
@@ -2989,13 +3047,11 @@ impl Render3D {
     i32* picked = self.picked_buffers[slot].mapped as i32*;
     num i = 0;
     for i < count {
-      num gx = self.picked.get(i * 3);
-      num gy = self.picked.get(i * 3 + 1);
-      num gz = self.picked.get(i * 3 + 2);
-      picked[i * 4] = gx as i32;
-      picked[i * 4 + 1] = gy as i32;
-      picked[i * 4 + 2] = gz as i32;
-      picked[i * 4 + 3] = self.probe_grid.slot(gx, gy, gz) as i32;
+      PickedProbe probe = self.picked.get(i);
+      picked[i * 4] = probe.x as i32;
+      picked[i * 4 + 1] = probe.y as i32;
+      picked[i * 4 + 2] = probe.z as i32;
+      picked[i * 4 + 3] = probe.slot as i32;
       i += 1;
     }
     VkDescriptorBufferInfo[5] buffers = [
@@ -3107,7 +3163,7 @@ impl Render3D {
     StoreProbePush store_push = StoreProbePush{
       info = [count as i32, 0, 0, 0],
       dims = [PROBES_X as i32, PROBES_Y as i32, PROBES_Z as i32, 0],
-      keep = [TRACED_PROBE_KEEP, 0, 0, 0],
+      keep = [TRACED_PROBE_KEEP, TRACED_FAR_KEEP, 0, 0],
     };
     self.store_probe_pipe.bind(c);
     self.store_probe_pipe.bind_set(c, store_set);
@@ -3122,11 +3178,7 @@ impl Render3D {
     );
     i = 0;
     for i < count {
-      self.probe_grid.captured_at(
-        self.picked.get(i * 3),
-        self.picked.get(i * 3 + 1),
-        self.picked.get(i * 3 + 2)
-      );
+      self.captured(i);
       i += 1;
     }
   }
@@ -4994,6 +5046,7 @@ impl Render3D {
     }
     if self.probe_grid.held_x != nil {
       self.probe_grid.free();
+      self.far_probes.free();
     }
     self.picked.free();
     self.reflections.free();
@@ -5283,7 +5336,8 @@ impl Render3D as Scene3D {
     self.gi = spacing > 0;
     if self.gi && spacing != self.probe_grid.spacing {
       self.probe_grid.free();
-      self.probe_grid = probe_grid(PROBES_X, PROBES_Y, PROBES_Z, spacing);
+      self.far_probes.free();
+      self.place_probes(spacing);
     }
   }
 

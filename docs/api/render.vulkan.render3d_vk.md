@@ -271,13 +271,15 @@ pub compound Render3D {
   flag                    gi;
   GpuBuffer               probe_buffer;
   // What shading reads of the probes: their harmonics in four volume
-  // textures, one texel a probe, sampled wrapping round.
+  // textures, one texel a probe, sampled wrapping round, one level behind
+  // the other.
   GpuImage[PROBE_VOLUMES] probe_volumes;
   u64                     probe_sampler;
   GpuBuffer[60]           probe_frames;
   u64[60]                 probe_sets;
   ProbeGrid               probe_grid;
-  Vec<num>                picked;
+  ProbeGrid               far_probes;
+  Vec<PickedProbe>        picked;
   GpuPipeline             gi_pipe;
   u64                     gi_layout;
   u64                     gi_pool;

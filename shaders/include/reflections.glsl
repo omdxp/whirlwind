@@ -233,17 +233,17 @@ const float NEAR_FADE = 2.5;
 // picks, drawn by the cosine about `n`, which anti-aliasing's blend of
 // frames averages, its mean the irradiance over pi. Only what's close by
 // is traced, the ray going no further: past a few metres, or into the
-// sky, it takes what the probes hold along it.
+// sky, it takes what the probes round there hold along it, `lobes`.
 // One ray a pixel sees the sky or a wall down the street by turns, which
 // no blend of frames settles on a bright surface in shade; the probes'
 // light changes smoothly from one direction to the next. The ray keeps
 // what they're too coarse for: a step's riser, the wall beside a doorway.
-vec3 traced_diffuse_near(vec3 world, vec3 geometric, vec3 n, vec2 u) {
+vec3 traced_diffuse_near(vec3 world, vec3 geometric, vec3 n, vec2 u, Lobes lobes) {
   vec3 dir = cosine_dir(n, u.x, u.y);
   if (dot(dir, geometric) <= 0.0) {
     dir = geometric;
   }
-  vec3 far = probes_light(world, dir, sky_irradiance(dir));
+  vec3 far = lobes_along(lobes, dir);
   TracedSurface hit;
   vec3 p;
   vec3 nrm;
