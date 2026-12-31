@@ -38,7 +38,8 @@ const str[UPSCALES] UPSCALE_NAMES = [
 ];
 const f32[UPSCALES] UPSCALE_TO = [1, 1, 0.667, 0.58, 0.5, 0.334];
 const f32           AUTO_ROWS  = 1080;
-// The frames a second it draws as much as keeps.
+// The frames a second it draws as much as keeps, whatever that takes; it
+// aims for the screen's own while the picture stays sharp.
 const f32           KEEPS_RATE = 60;
 
 const num           LEVELS      = 4;
@@ -246,7 +247,7 @@ impl Options {
       "Graphics",
       "upscaling",
       "Upscaling",
-      "Draws fewer pixels and builds the rest up from frame to frame: much faster for about the same look. Automatic draws as many as keep 60 frames a second.",
+      "Draws fewer pixels and builds the rest up from frame to frame: much faster for about the same look. Automatic keeps up with the screen while the picture stays sharp, and 60 frames a second whatever that takes.",
       &UPSCALE_NAMES[0],
       UPSCALES,
       0
@@ -517,12 +518,10 @@ impl Options {
   // where that'd be coarse, takes a lower preset than the machine
   // looked good for, unless the player chose it.
   tune(Gfx g) {
-    f32 rate = LIMIT_RATES[self.settings.picked("frame_limit")] as f32;
-    rate = rate > 0 ? rate : KEEPS_RATE;
-    if self.settings.on("vsync") && self.refresh > 0 {
-      rate = min(rate, self.refresh);
-    }
-    _ = self.governor.step(g.frame_time(), g.gpu_time(), rate);
+    f32 limit = LIMIT_RATES[self.settings.picked("frame_limit")] as f32;
+    f32 hoped = self.refresh > 0 ? self.refresh : KEEPS_RATE;
+    hoped = limit > 0 ? min(hoped, limit) : hoped;
+    _ = self.governor.step(g.frame_time(), g.gpu_time(), min(KEEPS_RATE, hoped), hoped);
     if self.governor.strained() && self.unchosen && !self.lowered && self.preset > 0 {
       self.lowered = true;
       self.begin_with(self.preset - 1);

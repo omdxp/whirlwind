@@ -67,12 +67,13 @@ Whether frames go on coming late though the picture's coarse already.
 ### Governor.step
 
 ```fun
-pub step(f32 frame, f32 gpu, f32 rate) flag
+pub step(f32 frame, f32 gpu, f32 rate, f32 hoped) flag
 ```
 
 Takes in a frame that took `frame` seconds, the GPU `gpu` of them, 0
-when that isn't known, where there should be `rate` a second. Returns
-whether frames come late.
+when that isn't known, where there have to be `rate` a second and, as
+long as the picture stays sharp, should be `hoped`. Returns whether
+frames come late.
 
 ## governor
 

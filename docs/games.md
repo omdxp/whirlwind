@@ -155,6 +155,10 @@ changed, with nothing to restart: Textures are most of it, then Upscaling and
 Detail, and Quality sets Textures and Detail with the rest. What costs speed
 and not memory says so.
 
+Upscaling on Automatic draws as much of the picture as lets the game keep up
+with the screen while it stays sharp, and as much as keeps 60 frames a second
+beyond that.
+
 A game's own settings go in `options.settings` with `choice`, `switch_on` or
 `slider`, before `load`. `input.tell("jump", "Jump")` puts an action among
 those a player can bind, and `input.keep_as_usual()` keeps what's bound as
