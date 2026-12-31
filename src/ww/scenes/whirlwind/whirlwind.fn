@@ -1,0 +1,370 @@
+// `ww whirlwind`, which the help leaves out: the engine's emblem alive over
+// a night sea. The butterfly draws itself, beats its wings, and each beat
+// stirs up more of the whirlwind it stands in, made of small butterflies,
+// and of the whirlpool that turns the sea under it.
+// Space or a click has it beat; the mouse looks round.
+
+use swirl;
+use ....lorenz;
+use deps.whirlwind.audio.audio;
+use deps.whirlwind.audio.soundscape;
+use deps.whirlwind.core.app;
+use deps.whirlwind.core.color;
+use deps.whirlwind.geometry.mesh;
+use deps.whirlwind.math.vmath;
+use deps.whirlwind.movie.recorder;
+use deps.whirlwind.platform.keys;
+use deps.whirlwind.render.gfx;
+use deps.whirlwind.render.gfx_host;
+use deps.whirlwind.render.scene3d;
+use deps.whirlwind.render.scene3d_host;
+use std.c.mem;
+use std.math;
+use std.range;
+use std.string;
+use std.vec;
+
+// Where the emblem's foot is over the sea, how tall it stands, in metres,
+// and how thick its line is, in shares of that.
+const Vec3 FOOT        = vec3(0, 4.2, 0);
+const f32  TALL        = 10;
+const f32  THICK       = 0.0105;
+const Vec3 NEAR_LIGHT  = vec3(0.95, 0.35, 0.032);
+const Vec3 FAR_LIGHT   = vec3(0.42, 0.08, 0.006);
+// How much of its depth it keeps, and how many sides its line has.
+const f32  DEEP        = 0.45;
+const num  SIDES       = 6;
+// Points of its line drawn as one, and how long it takes to draw itself.
+const num  PIECE       = 16;
+const f32  DRAWN_IN    = 9;
+// How far a beat folds its wings, in radians, and how much they sway
+// between beats.
+const f32  FOLDS       = 1.0;
+const f32  SWAYS       = 0.07;
+// How long it waits before beating by itself.
+const f32  BEATS_AGAIN = 6.5;
+const Vec3 MOONLIGHT   = vec3(0.1, 0.13, 0.2);
+const Vec3 MOON        = vec3(-0.5, 0.42, -0.75);
+const f32  FOV         = 0.95;
+// The night kept dark, though the camera would open up to it.
+const Grade NIGHT = Grade{
+  shadows    = vec3(0.3, 0.32, 0.4),
+  highlights = vec3(0.92, 0.9, 0.9),
+  contrast   = 1.18,
+  saturation = 0.95
+};
+// How far off the camera is, and how far the mouse takes it round and up.
+const f32 AWAY        = 27;
+const f32 LOOKS_ROUND = 1.5;
+const f32 LOOKS_UP    = 0.55;
+
+// What `run_whirlwind` reports back: frames drawn, or `NO_WINDOW` and why.
+pub compound WhirlwindStats {
+  num frames;
+  f64 seconds;
+  str error;
+}
+
+compound WingPiece {
+  MeshId form;
+  Vec3   light;
+  flag   right;
+}
+
+compound Emblem {
+  Gfx            gfx;
+  SceneRenderer* r;
+  Vec<WingPiece> line;
+  MeshId         wing;
+  MeshId         drop;
+  Swirl          swirl;
+  Audio          audio;
+  Sound          rush;
+  Sound          flutter;
+  num            wind;
+  f32            clock;
+  // When it last began to beat.
+  f32            beat_at;
+  // Whether the button that has it beat was down a frame ago.
+  flag           held;
+  // Where the camera is, round and up, as the mouse leads it.
+  f32            round;
+  f32            up;
+}
+
+// Points `from` to `to` of `line` as a round one, `wide` across, so it's
+// whole seen from anywhere.
+fun round_line(Vec<Vec3>* line, num from, num to, f32 wide) MeshData {
+  MeshData m = mesh_new();
+  num last = min(to, line.len() - 1);
+  for i : from..last + 1 {
+    Vec3 p = line.get(i);
+    Vec3 on = (line.get(min(i + 1, line.len() - 1)) - line.get(max(i - 1, 0))).normalize();
+    Vec3 across = on.cross(vec3(0, 0, 1)).normalize();
+    Vec3 deep = across.cross(on);
+    for k : 0..SIDES {
+      f32 a = k as f32 / SIDES as f32 * 2 * PI as f32;
+      Vec3 out = across.scale(cos_f32(a)) + deep.scale(sin_f32(a));
+      Vec3 q = p + out.scale(wide / 2);
+      for f : [q.x(), q.y(), q.z(), out.x(), out.y(), out.z(), 0, 0] {
+        m.vertices.push(f);
+      }
+    }
+  }
+  for i : 0..max(last - from, 0) {
+    for k : 0..SIDES {
+      num a = i * SIDES + k;
+      num b = i * SIDES + (k + 1) % SIDES;
+      for at : [a, b, a + SIDES, a + SIDES, b, b + SIDES] {
+        m.indices.push(at as u32);
+      }
+    }
+  }
+  ret two_sided(m);
+}
+
+fun line_pieces(SceneRenderer* r) Vec<WingPiece> {
+  Vec<Vec3> line = butterfly();
+  defer line.free();
+  for i : 0..line.len() {
+    Vec3 p = line.get(i);
+    line.set(i, vec3(p.x(), p.y(), p.z() * DEEP));
+  }
+  Vec<WingPiece> out;
+  out.init(line.len() / PIECE + 1);
+  num from = 0;
+  for from < line.len() - 1 {
+    MeshData form = round_line(&line, from, from + PIECE, THICK);
+    Vec3 middle = line.get(min(from + PIECE / 2, line.len() - 1));
+    out.push(
+      WingPiece{
+        form = r.upload_mesh(&form).unwrap(),
+        light = FAR_LIGHT + (NEAR_LIGHT - FAR_LIGHT).scale(
+          clamp(0.5 + middle.z() * 1.1 / DEEP, 0, 1)
+        ),
+        right = middle.x() > 0,
+      }
+    );
+    form.free();
+    from += PIECE;
+  }
+  ret out;
+}
+
+// The rush of air one beat makes.
+fun flutter_sound() Vec<i16> {
+  Vec<i16> air = wind_loop(2);
+  num n = air.len();
+  for i : 0..n {
+    f32 t = i as f32 / n as f32;
+    f32 loud = sin_f32(pow_f32(t, 0.45) * PI as f32);
+    air.set(i, (air.get(i) as f32 * loud * loud) as i16);
+  }
+  ret air;
+}
+
+fun loaded(Audio* a, Vec<i16> samples) Sound {
+  Sound s = a.load_samples(samples.data, samples.len(), TONE_RATE);
+  samples.free();
+  ret s;
+}
+
+impl Emblem {
+  build() {
+    SceneRenderer* r = self.r;
+    self.line = line_pieces(r);
+    MeshData wing = wing_mesh();
+    self.wing = r.upload_mesh(&wing).unwrap();
+    wing.free();
+    MeshData drop = mesh_sphere(0.5, 4, 6);
+    self.drop = r.upload_mesh(&drop).unwrap();
+    drop.free();
+    self.swirl = swirl(BUTTERFLIES);
+    audio_open(&self.audio);
+    self.rush = loaded(&self.audio, wind_loop(12));
+    self.flutter = loaded(&self.audio, flutter_sound());
+    self.wind = self.audio.hold(self.rush, 0, 0, 0, 0, 0);
+    self.clock = 0;
+    self.beat_at = -100;
+    self.held = false;
+    self.round = 0;
+    self.up = 0;
+    r.light(MOON.normalize().scale(-1), MOONLIGHT);
+    r.atmosphere(true, vec3(0.05, 0.08, 0.1));
+    r.stars(1);
+    r.clouds(0.22, vec3(3, 0, 1));
+    r.lens_flare(0.15);
+    r.grade(NIGHT);
+  }
+
+  // One beat of the wings, unless it's still in one.
+  beat() {
+    if self.clock - self.beat_at < BEAT_LONG * 0.8 {
+      ret;
+    }
+    self.beat_at = self.clock;
+    self.swirl.stir();
+    self.audio.play(self.flutter, 0.5);
+  }
+
+  step(f32 dt) {
+    self.clock += dt;
+    if self.clock > DRAWN_IN && self.clock - self.beat_at > BEATS_AGAIN {
+      self.beat();
+    }
+    self.swirl.step(dt);
+    f32 s = self.swirl.strength;
+    self.audio.move(self.wind, 0, 0, 0, 0, 0, 0, 0.05 + 0.4 * s, 0.8 + 0.35 * s);
+  }
+
+  // Leads the camera after the mouse, and has it beat when asked.
+  follow_hand(f32 dt) {
+    Gfx gfx = self.gfx;
+    flag asked = gfx.key_down(.Space) || gfx.mouse_down(.Left);
+    if asked && !self.held {
+      self.beat();
+    }
+    self.held = asked;
+    f32 across = clamp(gfx.mouse_x() / max(gfx.width(), 1) * 2 - 1, -1, 1);
+    f32 down = clamp(gfx.mouse_y() / max(gfx.height(), 1) * 2 - 1, -1, 1);
+    f32 near = 1 - exp_f32(0 - dt * 2.5);
+    self.round += (across * LOOKS_ROUND - self.round) * near;
+    self.up += (down * LOOKS_UP - self.up) * near;
+  }
+
+  look() {
+    f32 t = self.clock;
+    f32 turn = 0.35 * sin_f32(t * 0.11) - self.round;
+    f32 grown = self.swirl.strength;
+    f32 high = clamp(
+      0.03 * sin_f32(t * 0.17) - 0.2 + 0.52 * smooth_step(grown) + self.up * 0.8,
+      -0.27,
+      0.9
+    );
+    // It backs away as the whirlwind grows, to have all of it.
+    f32 away = AWAY + 13 * grown;
+    Vec3 at = vec3(0, 10.5 - 1.2 * grown, 0);
+    Vec3 eye = at +
+      vec3(sin_f32(turn) * cos_f32(high), sin_f32(high), cos_f32(turn) * cos_f32(high))
+      .scale(away);
+    self.r.look(
+      mat4_look_at(eye, at, vec3(0, 1, 0)),
+      FOV,
+      self.gfx.width() / max(self.gfx.height(), 1),
+      0.1,
+      6000,
+      eye
+    );
+  }
+
+  // Draws it, the camera `led` by the mouse.
+  draw(f32 dt, flag led) {
+    if led {
+      self.follow_hand(dt);
+    }
+    self.look();
+    SceneRenderer* r = self.r;
+    f32 t = self.clock;
+    self.swirl.stir_sea(r);
+    r.draw_ocean(0, vec3(4.5, 0, 2.5), t);
+    self.draw_line(t);
+    self.swirl.draw(r, self.wing);
+    self.swirl.draw_drops(r, self.drop);
+    // The light it gives the water and the air round it.
+    f32 lit = clamp(t / DRAWN_IN, 0, 1);
+    r.point_light(FOOT + vec3(0, TALL * 0.2, 1), vec3(34, 15, 3.4).scale(lit), 60);
+    self.swirl.light_sea(r);
+  }
+
+  draw_line(f32 t) {
+    f32 share = smooth_step(clamp((t - 0.6) / (DRAWN_IN - 0.6), 0, 1));
+    num pieces = self.line.len();
+    f32 till = share * pieces as f32;
+    f32 whole = smooth_step(clamp(t - DRAWN_IN, 0, 1));
+    f32 folded = FOLDS * wing_beat(t - self.beat_at) + SWAYS * sin_f32(t * 0.9) * whole;
+    f32 floats = 0.25 * sin_f32(t * 0.7) * whole;
+    // Once it's drawn, a spark goes on along the line for ever, as the
+    // line itself does.
+    f32 spark = t * 26;
+    spark -= floor_f32(spark / pieces as f32) * pieces as f32;
+    for i : 0..pieces {
+      if i as f32 >= till {
+        break;
+      }
+      WingPiece w = self.line.get(i);
+      f32 fresh = exp_f32((i as f32 - till) * 0.12) * (1 - whole);
+      f32 behind = spark - i as f32;
+      if behind < 0 {
+        behind += pieces as f32;
+      }
+      f32 lit = 1 + 6 * fresh + 2.2 * exp_f32(0 - behind * 0.16) * whole;
+      self.r.draw_glow(
+        w.form,
+        mat4_trs(
+          FOOT + vec3(0, floats, 0),
+          quat_axis_angle(vec3(0, 1, 0), w.right ? 0 - folded : folded),
+          vec3_splat(TALL)
+        ),
+        w.light.scale(lit)
+      );
+    }
+  }
+
+  free() {
+    for w : self.line {
+      self.r.unload_mesh(w.form);
+    }
+    self.line.free();
+    self.r.unload_mesh(self.wing);
+    self.r.unload_mesh(self.drop);
+    self.swirl.free();
+    self.audio.release(self.wind);
+    self.audio.unload(&self.rush);
+    self.audio.unload(&self.flutter);
+    self.audio.close();
+  }
+}
+
+// Runs it for `frames` frames, or until the window closes when 0; `shot`
+// saves the last.
+pub fun run_whirlwind(num frames, str shot) WhirlwindStats {
+  WhirlwindStats stats = WhirlwindStats{frames = NO_WINDOW, seconds = 0, error = ""};
+  GfxHost* host = malloc(sizeof(GfxHost));
+  defer free(host);
+  stats.error = gfx_open(host, "vulkan", 1280, 720, "Whirlwind", true);
+  if len(stats.error) > 0 {
+    ret stats;
+  }
+  SceneRenderer* r = scene3d_open(host, &stats.error);
+  if r == nil {
+    host.close();
+    ret stats;
+  }
+  Emblem* e = malloc(sizeof(Emblem));
+  defer free(e);
+  e.gfx = host.gfx();
+  e.r = r;
+  e.build();
+  // A run that stops by itself goes by its frames, so it ends the same.
+  flag counted = frames > 0 && !recorder().on;
+  let on_step = fun(f32 dt) {
+    if !counted {
+      e.step(dt);
+    }
+  };
+  let on_draw = fun(f32 alpha) {
+    _ = alpha;
+    if counted {
+      e.step(1.0 / 60);
+    }
+    e.draw(e.gfx.frame_time(), !counted && !recorder().on);
+  };
+  f64 started = e.gfx.time();
+  stats.frames = loop_gfx(e.gfx, rgba(4, 6, 12, 255), frames, shot, 60, on_step, on_draw);
+  stats.seconds = e.gfx.time() - started;
+  on_step.free();
+  on_draw.free();
+  e.free();
+  host.close();
+  ret stats;
+}

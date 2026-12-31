@@ -1,0 +1,2236 @@
+// A Vulkan 1.3 device drawing into a window: the instance, the window's
+// surface, one graphics queue, the swapchain, and the per-frame command
+// buffers and synchronization. Frames render with dynamic rendering, so
+// there are no render pass or framebuffer objects.
+
+use ..caps;
+use vk;
+use ....platform.glfw;
+use ....platform.memory;
+use ....assets.image;
+use ....assets.png;
+use ....core.files;
+use std.fs;
+use std.path;
+use std.range;
+use std.math;
+use std.c.mem;
+use std.c.string;
+use std.result;
+use std.io;
+use std.vec;
+use std.string;
+
+// Frames the CPU records ahead of the GPU.
+pub const num FRAMES_IN_FLIGHT = 2;
+// What the 3D world is drawn into: linear light, brighter than white
+// allowed, tone mapped for the window once the frame is whole.
+pub const u32 HDR_FORMAT       = VK_FORMAT_R16G16B16A16_SFLOAT;
+
+// The most swapchain images Whirlwind asks for or keeps track of.
+const num MAX_IMAGES = 8;
+
+// What GPU memory is held for.
+pub enum HeldKind {
+  Images = 0,
+  Meshes = 1,
+  Rays   = 2,
+  Data   = 3,
+  Shared = 4,
+}
+
+const num HELD_KINDS = 5;
+
+pub compound GpuHeld {
+  num[5] bytes;
+  num    all;
+}
+
+pub compound VkContext {
+  Vk                            vk;
+  // Pipelines built before, kept from run to run in `PIPELINE_CACHE`
+  // beside the executable, so a run builds them without compiling their
+  // shaders again; 0 without one.
+  u64                           pipeline_cache;
+  raw*                          instance;
+  u64                           surface;
+  raw*                          physical;
+  raw*                          device;
+  raw*                          queue;
+  u32                           queue_family;
+  // The GPU's name and the Vulkan version its driver offers, and the
+  // nanoseconds one count of its timestamps is.
+  str                           device_name;
+  GpuKind                       kind;
+  u32                           api_version;
+  f32                           timestamp_ns;
+  // When the GPU began and ended each frame slot's work, 0 where it can't
+  // say, whether a slot has been timed, and the seconds the latest took.
+  u64                           stamps;
+  flag[FRAMES_IN_FLIGHT]        stamped;
+  f32                           gpu_seconds;
+  // The most bytes one storage buffer binding may span.
+  num                           storage_range;
+  // What the GPU offers beyond the baseline, and so which paths it takes.
+  GpuCaps                       caps;
+  // Whether the driver says how much memory's being used.
+  flag                          tells_memory;
+  // How many invocations the GPU prefers a mesh shader's workgroup to
+  // have, 0 when it doesn't say.
+  u32                           mesh_preferred_threads;
+  VkPhysicalDeviceMemoryProperties memory;
+  raw*                          window;
+  flag                          vsync;
+  // Whether the swapchain was made to be shown some other way.
+  flag                          stale;
+  u64                           swapchain;
+  u32                           format;
+  VkExtent2D                    extent;
+  u32                           image_count;
+  u64[8]                        images;
+  u64[8]                        views;
+  // Signaled when an image's rendering is done; one per image, since an
+  // image can't be presented twice before it comes back.
+  u64[8]                        render_done;
+  // Given each frame's pixels as it's finished, while set: four bytes
+  // each, `width` by `height`, blue first when `bgra`, top row first.
+  fun(u8*, num, num, flag) void taker;
+  // Where they are copied back to, kept from frame to frame.
+  GpuBuffer                     taken;
+  // What it holds now and the most it has held, kind by kind, in bytes.
+  GpuHeld                       held;
+  GpuHeld                       most;
+  // Whether frames can be copied back for screenshots.
+  flag                          readable;
+  u64                           pool;
+  raw*[2]                       cmds;
+  u64[2]                        image_ready;
+  // Counts the GPU's finished submits: every submit signals the next
+  // value, so a value reached means everything up to that submit is done.
+  u64                           timeline;
+  u64                           submitted;
+  // The value each frame slot's last submit signals.
+  u64[2]                        slot_done;
+  // Frees waiting for the GPU to finish the work that used them.
+  Vec<Retired>                  retired;
+  num                           frame;
+  u32                           image_index;
+  flag                          frame_open;
+}
+
+// A free to run once the timeline reaches `after`.
+pub compound Retired {
+  // The timeline value after which it runs; 0 while that is the frame
+  // being recorded, not yet submitted.
+  u64            after;
+  closure() void run;
+}
+
+// The NUL-terminated name in a Vulkan fixed-size name field.
+fun name_of(u8* field) str {
+  ret field as str;
+}
+
+// True when `wanted` is among the `count` extensions in `list`.
+fun has_extension(VkExtensionProperties* list, u32 count, str wanted) flag {
+  u32 i = 0;
+  for i < count {
+    if strcmp(name_of(&list[i].extensionName[0]), wanted) == 0 {
+      ret true;
+    }
+    i += 1;
+  }
+  ret false;
+}
+
+fun create_instance(VkContext* c) Result<flag, str> {
+  u32 version = 0;
+  if c.vk.EnumerateInstanceVersion(&version) != 0 || version < vk_version(1, 3, 0) {
+    ret .Err("the Vulkan loader is older than Vulkan 1.3");
+  }
+  u32 glfw_count = 0;
+  str* glfw_exts = glfw.GetRequiredInstanceExtensions(&glfw_count);
+  if glfw_exts == nil {
+    ret .Err("GLFW found no way to show Vulkan in a window");
+  }
+  u32 avail_count = 0;
+  _ = c.vk.EnumerateInstanceExtensionProperties(nil, &avail_count, nil);
+  VkExtensionProperties* avail = malloc(
+    (avail_count as num) * sizeof(VkExtensionProperties)
+  );
+  defer free(avail);
+  _ = c.vk.EnumerateInstanceExtensionProperties(nil, &avail_count, avail);
+  str[] exts = malloc(((glfw_count as num) + 1) * 8);
+  defer free(exts);
+  u32 n = 0;
+  for n < glfw_count {
+    exts[n] = glfw_exts[n];
+    n += 1;
+  }
+  u32 flags = 0;
+  // MoltenVK and other layered drivers only show up when asked for.
+  if has_extension(avail, avail_count, "VK_KHR_portability_enumeration") {
+    exts[n] = "VK_KHR_portability_enumeration";
+    n += 1;
+    flags = VK_INSTANCE_CREATE_ENUMERATE_PORTABILITY_BIT_KHR;
+  }
+  VkApplicationInfo app = VkApplicationInfo{
+    sType            = VK_STRUCTURE_TYPE_APPLICATION_INFO,
+    pApplicationName = "Whirlwind",
+    pEngineName      = "Whirlwind",
+    apiVersion       = vk_version(1, 3, 0),
+  };
+  VkInstanceCreateInfo info = VkInstanceCreateInfo{
+    sType                   = VK_STRUCTURE_TYPE_INSTANCE_CREATE_INFO,
+    flags                   = flags,
+    pApplicationInfo        = &app,
+    enabledExtensionCount   = n,
+    ppEnabledExtensionNames = &exts[0],
+  };
+  if c.vk.CreateInstance(&info, nil, &c.instance) != 0 {
+    ret .Err("could not create a Vulkan instance");
+  }
+  if c.vk.load_instance(c.instance) > 0 {
+    c.vk.DestroyInstance(c.instance, nil);
+    ret .Err("the Vulkan instance lacks functions Whirlwind calls");
+  }
+  ret .Ok(true);
+}
+
+// The graphics queue family of `gpu` that can also show frames on the
+// surface, or -1.
+fun present_family(VkContext* c, raw* gpu) num {
+  u32 count = 0;
+  c.vk.GetPhysicalDeviceQueueFamilyProperties(gpu, &count, nil);
+  VkQueueFamilyProperties* fams = malloc((count as num) * sizeof(VkQueueFamilyProperties));
+  defer free(fams);
+  c.vk.GetPhysicalDeviceQueueFamilyProperties(gpu, &count, fams);
+  u32 i = 0;
+  for i < count {
+    u32 present = 0;
+    _ = c.vk.GetPhysicalDeviceSurfaceSupportKHR(gpu, i, c.surface, &present);
+    if (fams[i].queueFlags & VK_QUEUE_GRAPHICS_BIT) != 0 && present == VK_TRUE {
+      ret i as num;
+    }
+    i += 1;
+  }
+  ret -1;
+}
+
+// Picks the GPU: one with Vulkan 1.3, a swapchain and a queue that draws
+// and presents, preferring a discrete GPU over an integrated one over
+// anything else.
+fun pick_device(VkContext* c) Result<flag, str> {
+  u32 count = 0;
+  _ = c.vk.EnumeratePhysicalDevices(c.instance, &count, nil);
+  if count == 0 {
+    ret .Err("no Vulkan GPU found");
+  }
+  raw** gpus = malloc((count as num) * 8);
+  defer free(gpus);
+  _ = c.vk.EnumeratePhysicalDevices(c.instance, &count, gpus);
+  num best_score = -1;
+  u32 i = 0;
+  for i < count {
+    VkPhysicalDeviceProperties props = VkPhysicalDeviceProperties{apiVersion = 0};
+    c.vk.GetPhysicalDeviceProperties(gpus[i], &props);
+    num family = present_family(c, gpus[i]);
+    u32 ext_count = 0;
+    _ = c.vk.EnumerateDeviceExtensionProperties(gpus[i], nil, &ext_count, nil);
+    VkExtensionProperties* exts = malloc((ext_count as num) * sizeof(VkExtensionProperties));
+    _ = c.vk.EnumerateDeviceExtensionProperties(gpus[i], nil, &ext_count, exts);
+    flag swapchain = has_extension(exts, ext_count, "VK_KHR_swapchain");
+    free(exts);
+    if props.apiVersion >= vk_version(1, 3, 0) && family >= 0 && swapchain {
+      num score = 1;
+      if props.deviceType == VK_PHYSICAL_DEVICE_TYPE_DISCRETE_GPU {
+        score = 3;
+      } elif props.deviceType == VK_PHYSICAL_DEVICE_TYPE_INTEGRATED_GPU {
+        score = 2;
+      }
+      if score > best_score {
+        best_score = score;
+        c.physical = gpus[i];
+        c.queue_family = family as u32;
+        c.api_version = props.apiVersion;
+        c.kind = score == 3 ? .Discrete : (score == 2 ? .Integrated : .Software);
+        c.device_name = format("{str}", name_of(&props.deviceName[0]));
+        u8* prop_bytes = &props as u8*;
+        f32* period = &prop_bytes[VK_TIMESTAMP_PERIOD_OFFSET] as f32*;
+        c.timestamp_ns = *period;
+        u32* range = &prop_bytes[VK_MAX_STORAGE_BUFFER_RANGE_OFFSET] as u32*;
+        c.storage_range = *range as num;
+      }
+    }
+    i += 1;
+  }
+  if best_score < 0 {
+    ret .Err("no GPU with Vulkan 1.3 that can draw into this window");
+  }
+  ret .Ok(true);
+}
+
+// Reads what the picked GPU offers beyond the baseline into `c.caps`,
+// asking only about features whose extensions it lists.
+fun query_caps(VkContext* c) {
+  u32 ext_count = 0;
+  _ = c.vk.EnumerateDeviceExtensionProperties(c.physical, nil, &ext_count, nil);
+  VkExtensionProperties* exts = malloc((ext_count as num) * sizeof(VkExtensionProperties));
+  defer free(exts);
+  _ = c.vk.EnumerateDeviceExtensionProperties(c.physical, nil, &ext_count, exts);
+  VkPhysicalDeviceVulkan12Features v12 = VkPhysicalDeviceVulkan12Features{
+    sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_2_FEATURES,
+  };
+  VkPhysicalDeviceFeatures2 features = VkPhysicalDeviceFeatures2{
+    sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FEATURES_2,
+    pNext = &v12,
+  };
+  VkPhysicalDeviceFragmentShaderBarycentricFeaturesKHR bary = VkPhysicalDeviceFragmentShaderBarycentricFeaturesKHR{
+    sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FRAGMENT_SHADER_BARYCENTRIC_FEATURES_KHR,
+  };
+  VkPhysicalDeviceRayQueryFeaturesKHR ray = VkPhysicalDeviceRayQueryFeaturesKHR{
+    sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_RAY_QUERY_FEATURES_KHR,
+  };
+  VkPhysicalDeviceAccelerationStructureFeaturesKHR accel = VkPhysicalDeviceAccelerationStructureFeaturesKHR{
+    sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_ACCELERATION_STRUCTURE_FEATURES_KHR,
+  };
+  VkPhysicalDeviceMeshShaderFeaturesEXT mesh = VkPhysicalDeviceMeshShaderFeaturesEXT{
+    sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_MESH_SHADER_FEATURES_EXT,
+  };
+  // Each structure joins the chain only when its extension is listed, so
+  // the driver is never asked about one it doesn't know.
+  flag has_bary = has_extension(exts, ext_count, "VK_KHR_fragment_shader_barycentric");
+  flag has_ray = has_extension(exts, ext_count, "VK_KHR_ray_query") &&
+    has_extension(exts, ext_count, "VK_KHR_acceleration_structure") &&
+    has_extension(exts, ext_count, "VK_KHR_deferred_host_operations");
+  flag has_mesh = has_extension(exts, ext_count, "VK_EXT_mesh_shader");
+  if has_bary {
+    bary.pNext = v12.pNext;
+    v12.pNext = &bary;
+  }
+  if has_ray {
+    ray.pNext = v12.pNext;
+    accel.pNext = &ray;
+    v12.pNext = &accel;
+  }
+  if has_mesh {
+    mesh.pNext = v12.pNext;
+    v12.pNext = &mesh;
+  }
+  c.vk.GetPhysicalDeviceFeatures2(c.physical, &features);
+  c.caps = GpuCaps{device = c.device_name, api_version = c.api_version};
+  c.caps.draw_count = v12.features[VK12_FEATURE_DRAW_INDIRECT_COUNT] == VK_TRUE &&
+    features.features[VK_FEATURE_MULTI_DRAW_INDIRECT] == VK_TRUE;
+  c.caps.atomics64 = features.features[VK_FEATURE_SHADER_INT64] == VK_TRUE &&
+    v12.features[VK12_FEATURE_SHADER_BUFFER_INT64_ATOMICS] == VK_TRUE &&
+    features.features[VK_FEATURE_FRAGMENT_STORES_AND_ATOMICS] == VK_TRUE;
+  c.caps.packed_textures = features.features[VK_FEATURE_TEXTURE_COMPRESSION_BC] == VK_TRUE;
+  c.caps.barycentrics = has_bary && bary.fragmentShaderBarycentric == VK_TRUE;
+  // Builds read their vertices, indices and instances by device address.
+  c.caps.ray_query = has_ray && ray.rayQuery == VK_TRUE && accel.accelerationStructure == VK_TRUE &&
+    v12.features[VK12_FEATURE_BUFFER_DEVICE_ADDRESS] == VK_TRUE;
+  // Clusters are drawn by mesh shaders alone, with no task shader.
+  c.caps.mesh_shader = has_mesh && mesh.meshShader == VK_TRUE;
+  c.caps.texture_arrays = features.features[VK_FEATURE_SHADER_SAMPLED_IMAGE_ARRAY_DYNAMIC_INDEXING] == VK_TRUE &&
+    v12.features[VK12_FEATURE_SHADER_SAMPLED_IMAGE_ARRAY_NON_UNIFORM_INDEXING] == VK_TRUE;
+  if c.caps.mesh_shader {
+    VkPhysicalDeviceMeshShaderPropertiesEXT limits = VkPhysicalDeviceMeshShaderPropertiesEXT{
+      sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_MESH_SHADER_PROPERTIES_EXT,
+    };
+    VkPhysicalDeviceProperties2 props = VkPhysicalDeviceProperties2{
+      sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_PROPERTIES_2,
+      pNext = &limits,
+    };
+    c.vk.GetPhysicalDeviceProperties2(c.physical, &props);
+    c.mesh_preferred_threads = limits.maxPreferredMeshWorkGroupInvocations;
+  }
+}
+
+// The file pipelines built are kept in from run to run, beside the
+// executable.
+const str PIPELINE_CACHE = "whirlwind-pipelines.cache";
+
+fun pipeline_cache_path() str {
+  str dir = exe_dir();
+  if len(dir) == 0 {
+    ret "";
+  }
+  ret path_join(dir, PIPELINE_CACHE);
+}
+
+// Starts the pipeline cache with what an earlier run kept. The driver
+// checks what it's given is its own, for this GPU, and starts empty when it
+// isn't; and with no cache at all, pipelines are only built more slowly.
+fun open_pipeline_cache(VkContext* c) {
+  str path = pipeline_cache_path();
+  defer free(path);
+  Vec<u8> kept;
+  kept.init(0);
+  if len(path) > 0 && exists(path) {
+    let read = read_binary(path);
+    if read.is_ok() {
+      kept.free();
+      kept = read.unwrap();
+    }
+  }
+  defer kept.free();
+  VkPipelineCacheCreateInfo info = VkPipelineCacheCreateInfo{
+    sType           = VK_STRUCTURE_TYPE_PIPELINE_CACHE_CREATE_INFO,
+    initialDataSize = kept.len() as u64,
+    pInitialData    = kept.len() > 0 ? kept.data as raw * : nil,
+  };
+  if c.vk.CreatePipelineCache(c.device, &info, nil, &c.pipeline_cache) != 0 {
+    c.pipeline_cache = 0;
+  }
+}
+
+// Turns on, in `features`, `v12` and `sizes`, those of the features that
+// upscaling libraries' shaders use that the GPU has; they look at what it
+// offers for themselves, and take it that all of that is on.
+fun enable_for_upscalers(
+  VkContext*                 c,
+  VkPhysicalDeviceFeatures2* features,
+  VkPhysicalDeviceVulkan12Features* v12,
+  VkPhysicalDeviceSubgroupSizeControlFeatures* sizes
+) {
+  VkPhysicalDeviceSubgroupSizeControlFeatures has_sizes = VkPhysicalDeviceSubgroupSizeControlFeatures{
+    sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_SUBGROUP_SIZE_CONTROL_FEATURES,
+  };
+  VkPhysicalDeviceVulkan12Features has12 = VkPhysicalDeviceVulkan12Features{
+    sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_2_FEATURES,
+    pNext = &has_sizes,
+  };
+  VkPhysicalDeviceFeatures2 has = VkPhysicalDeviceFeatures2{
+    sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FEATURES_2,
+    pNext = &has12,
+  };
+  c.vk.GetPhysicalDeviceFeatures2(c.physical, &has);
+  for f : [
+    VK_FEATURE_SHADER_STORAGE_IMAGE_READ_WITHOUT_FORMAT,
+    VK_FEATURE_SHADER_STORAGE_IMAGE_WRITE_WITHOUT_FORMAT,
+    VK_FEATURE_SHADER_INT16
+  ] {
+    features.features[f] = has.features[f];
+  }
+  for f : [VK12_FEATURE_SHADER_FLOAT16, VK12_FEATURE_SHADER_SUBGROUP_EXTENDED_TYPES] {
+    v12.features[f] = has12.features[f];
+  }
+  sizes.subgroupSizeControl = has_sizes.subgroupSizeControl;
+  sizes.computeFullSubgroups = has_sizes.computeFullSubgroups;
+  // Only a GPU that knows the structure is given it.
+  if sizes.subgroupSizeControl != 0 {
+    v12.pNext = sizes;
+  }
+}
+
+fun create_device(VkContext* c) Result<flag, str> {
+  u32 ext_count = 0;
+  _ = c.vk.EnumerateDeviceExtensionProperties(c.physical, nil, &ext_count, nil);
+  VkExtensionProperties* avail = malloc((ext_count as num) * sizeof(VkExtensionProperties));
+  defer free(avail);
+  _ = c.vk.EnumerateDeviceExtensionProperties(c.physical, nil, &ext_count, avail);
+  str[7] exts = ["VK_KHR_swapchain", "", "", "", "", "", ""];
+  u32 n = 1;
+  // A layered driver such as MoltenVK must be told the program knows it
+  // isn't a full Vulkan implementation.
+  if has_extension(avail, ext_count, "VK_KHR_portability_subset") {
+    exts[n] = "VK_KHR_portability_subset";
+    n += 1;
+  }
+  if has_extension(avail, ext_count, "VK_EXT_memory_budget") {
+    exts[n] = "VK_EXT_memory_budget";
+    n += 1;
+    c.tells_memory = true;
+  }
+  flag ray = c.caps.path(.RayQuery).fast;
+  flag meshes = c.caps.path(.MeshShaders).fast;
+  if meshes {
+    exts[n] = "VK_EXT_mesh_shader";
+    n += 1;
+  }
+  if ray {
+    for name : ["VK_KHR_acceleration_structure", "VK_KHR_ray_query", "VK_KHR_deferred_host_operations"] {
+      exts[n] = name;
+      n += 1;
+    }
+  }
+  f32 priority = 1;
+  VkDeviceQueueCreateInfo queue = VkDeviceQueueCreateInfo{
+    sType            = VK_STRUCTURE_TYPE_DEVICE_QUEUE_CREATE_INFO,
+    queueFamilyIndex = c.queue_family,
+    queueCount       = 1,
+    pQueuePriorities = &priority,
+  };
+  // Every machine's features, then those of the fast paths taken here.
+  VkPhysicalDeviceVulkan12Features v12 = VkPhysicalDeviceVulkan12Features{
+    sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_2_FEATURES,
+  };
+  v12.features[VK12_FEATURE_TIMELINE_SEMAPHORE] = VK_TRUE;
+  VkPhysicalDeviceDynamicRenderingFeatures dynamic = VkPhysicalDeviceDynamicRenderingFeatures{
+    sType            = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_DYNAMIC_RENDERING_FEATURES,
+    pNext            = &v12,
+    dynamicRendering = VK_TRUE,
+  };
+  VkPhysicalDeviceFeatures2 features = VkPhysicalDeviceFeatures2{
+    sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FEATURES_2,
+    pNext = &dynamic,
+  };
+  VkPhysicalDeviceSubgroupSizeControlFeatures sizes = VkPhysicalDeviceSubgroupSizeControlFeatures{
+    sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_SUBGROUP_SIZE_CONTROL_FEATURES,
+  };
+  enable_for_upscalers(c, &features, &v12, &sizes);
+  if c.caps.path(.PackedTextures).fast {
+    features.features[VK_FEATURE_TEXTURE_COMPRESSION_BC] = VK_TRUE;
+  }
+  if c.caps.path(.VisibilityBuffer).fast {
+    features.features[VK_FEATURE_SHADER_INT64] = VK_TRUE;
+    features.features[VK_FEATURE_FRAGMENT_STORES_AND_ATOMICS] = VK_TRUE;
+    v12.features[VK12_FEATURE_SHADER_BUFFER_INT64_ATOMICS] = VK_TRUE;
+  }
+  VkPhysicalDeviceRayQueryFeaturesKHR ray_query = VkPhysicalDeviceRayQueryFeaturesKHR{
+    sType    = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_RAY_QUERY_FEATURES_KHR,
+    rayQuery = VK_TRUE,
+  };
+  VkPhysicalDeviceAccelerationStructureFeaturesKHR accel = VkPhysicalDeviceAccelerationStructureFeaturesKHR{
+    sType                 = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_ACCELERATION_STRUCTURE_FEATURES_KHR,
+    accelerationStructure = VK_TRUE,
+  };
+  VkPhysicalDeviceMeshShaderFeaturesEXT mesh = VkPhysicalDeviceMeshShaderFeaturesEXT{
+    sType      = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_MESH_SHADER_FEATURES_EXT,
+    meshShader = VK_TRUE,
+  };
+  if meshes {
+    mesh.pNext = v12.pNext;
+    v12.pNext = &mesh;
+  }
+  // Path tracing, on the ray query path, reads each hit's textures from
+  // one array.
+  if ray && c.caps.texture_arrays {
+    features.features[VK_FEATURE_SHADER_SAMPLED_IMAGE_ARRAY_DYNAMIC_INDEXING] = VK_TRUE;
+    v12.features[VK12_FEATURE_SHADER_SAMPLED_IMAGE_ARRAY_NON_UNIFORM_INDEXING] = VK_TRUE;
+  }
+  if ray {
+    v12.features[VK12_FEATURE_BUFFER_DEVICE_ADDRESS] = VK_TRUE;
+    ray_query.pNext = v12.pNext;
+    accel.pNext = &ray_query;
+    v12.pNext = &accel;
+  }
+  VkDeviceCreateInfo info = VkDeviceCreateInfo{
+    sType                   = VK_STRUCTURE_TYPE_DEVICE_CREATE_INFO,
+    pNext                   = &features,
+    queueCreateInfoCount    = 1,
+    pQueueCreateInfos       = &queue,
+    enabledExtensionCount   = n,
+    ppEnabledExtensionNames = &exts[0],
+  };
+  if c.vk.CreateDevice(c.physical, &info, nil, &c.device) != 0 {
+    ret .Err("could not create the Vulkan device");
+  }
+  if c.vk.load_device(c.device) > 0 {
+    ret .Err("the Vulkan device lacks functions Whirlwind calls");
+  }
+  if meshes && c.vk.load_mesh(c.device) > 0 {
+    ret .Err("the Vulkan device offers mesh shaders but lacks the function drawing with them");
+  }
+  if ray && c.vk.load_ray(c.device) > 0 {
+    ret .Err("the Vulkan device offers ray queries but lacks functions they need");
+  }
+  c.vk.GetDeviceQueue(c.device, c.queue_family, 0, &c.queue);
+  open_pipeline_cache(c);
+  c.vk.GetPhysicalDeviceMemoryProperties(c.physical, &c.memory);
+  c.stamps = 0;
+  c.gpu_seconds = 0;
+  for s : 0..FRAMES_IN_FLIGHT {
+    c.stamped[s] = false;
+  }
+  VkQueryPoolCreateInfo timing = VkQueryPoolCreateInfo{
+    sType      = VK_STRUCTURE_TYPE_QUERY_POOL_CREATE_INFO,
+    queryType  = VK_QUERY_TYPE_TIMESTAMP,
+    queryCount = (FRAMES_IN_FLIGHT * 2) as u32,
+  };
+  if c.vk.CreateQueryPool(c.device, &timing, nil, &c.stamps) != 0 {
+    c.stamps = 0;
+  }
+  ret .Ok(true);
+}
+
+// The surface format to draw in: 8-bit BGRA or RGBA without sRGB
+// encoding, which matches what the OpenGL backend shows.
+fun pick_format(VkContext* c, u32* color_space) u32 {
+  u32 count = 0;
+  _ = c.vk.GetPhysicalDeviceSurfaceFormatsKHR(c.physical, c.surface, &count, nil);
+  VkSurfaceFormatKHR* formats = malloc((count as num) * sizeof(VkSurfaceFormatKHR));
+  defer free(formats);
+  _ = c.vk.GetPhysicalDeviceSurfaceFormatsKHR(c.physical, c.surface, &count, formats);
+  u32 i = 0;
+  for i < count {
+    u32 f = formats[i].format;
+    if (f == VK_FORMAT_B8G8R8A8_UNORM || f == VK_FORMAT_R8G8B8A8_UNORM) &&
+      formats[i].colorSpace == VK_COLOR_SPACE_SRGB_NONLINEAR_KHR {
+      *color_space = formats[i].colorSpace;
+      ret f;
+    }
+    i += 1;
+  }
+  *color_space = formats[0].colorSpace;
+  ret formats[0].format;
+}
+
+// FIFO waits for the display and every driver has it. Without vsync,
+// mailbox replaces queued frames and immediate tears; either beats waiting.
+fun pick_present_mode(VkContext* c) u32 {
+  if c.vsync {
+    ret VK_PRESENT_MODE_FIFO_KHR;
+  }
+  u32 count = 0;
+  _ = c.vk.GetPhysicalDeviceSurfacePresentModesKHR(c.physical, c.surface, &count, nil);
+  u32* modes = malloc((count as num) * 4);
+  defer free(modes);
+  _ = c.vk.GetPhysicalDeviceSurfacePresentModesKHR(c.physical, c.surface, &count, modes);
+  u32 best = VK_PRESENT_MODE_FIFO_KHR;
+  u32 i = 0;
+  for i < count {
+    if modes[i] == VK_PRESENT_MODE_MAILBOX_KHR {
+      ret modes[i];
+    }
+    if modes[i] == VK_PRESENT_MODE_IMMEDIATE_KHR {
+      best = modes[i];
+    }
+    i += 1;
+  }
+  ret best;
+}
+
+fun destroy_swapchain_views(VkContext* c) {
+  u32 i = 0;
+  for i < c.image_count {
+    c.vk.DestroyImageView(c.device, c.views[i], nil);
+    c.vk.DestroySemaphore(c.device, c.render_done[i], nil);
+    i += 1;
+  }
+}
+
+// Creates the swapchain at the window's current size, replacing the old
+// one if there is one. Returns false while the window has no area, as
+// when minimized.
+fun create_swapchain(VkContext* c) Result<flag, str> {
+  VkSurfaceCapabilitiesKHR caps = VkSurfaceCapabilitiesKHR{minImageCount = 0};
+  if c.vk.GetPhysicalDeviceSurfaceCapabilitiesKHR(c.physical, c.surface, &caps) != 0 {
+    ret .Err("could not read the window surface's capabilities");
+  }
+  VkExtent2D extent = caps.currentExtent;
+  if extent.width == 0xFFFFFFFF {
+    i32 w = 0;
+    i32 h = 0;
+    glfw.GetFramebufferSize(c.window, &w, &h);
+    extent = VkExtent2D{width = w as u32, height = h as u32};
+  }
+  if extent.width == 0 || extent.height == 0 {
+    ret .Ok(false);
+  }
+  u32 images = caps.minImageCount + 1;
+  if caps.maxImageCount > 0 && images > caps.maxImageCount {
+    images = caps.maxImageCount;
+  }
+  if images > MAX_IMAGES as u32 {
+    images = MAX_IMAGES as u32;
+  }
+  u32 usage = VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT;
+  c.readable = (caps.supportedUsageFlags & VK_IMAGE_USAGE_TRANSFER_SRC_BIT) != 0;
+  if c.readable {
+    usage = usage | VK_IMAGE_USAGE_TRANSFER_SRC_BIT;
+  }
+  u32 color_space = 0;
+  c.format = pick_format(c, &color_space);
+  u64 old = c.swapchain;
+  VkSwapchainCreateInfoKHR info = VkSwapchainCreateInfoKHR{
+    sType            = VK_STRUCTURE_TYPE_SWAPCHAIN_CREATE_INFO_KHR,
+    surface          = c.surface,
+    minImageCount    = images,
+    imageFormat      = c.format,
+    imageColorSpace  = color_space,
+    imageExtent      = extent,
+    imageArrayLayers = 1,
+    imageUsage       = usage,
+    imageSharingMode = VK_SHARING_MODE_EXCLUSIVE,
+    preTransform     = caps.currentTransform,
+    compositeAlpha   = VK_COMPOSITE_ALPHA_OPAQUE_BIT_KHR,
+    presentMode      = pick_present_mode(c),
+    clipped          = VK_TRUE,
+    oldSwapchain     = old,
+  };
+  if c.vk.CreateSwapchainKHR(c.device, &info, nil, &c.swapchain) != 0 {
+    ret .Err("could not create the swapchain");
+  }
+  if old != 0 {
+    destroy_swapchain_views(c);
+    c.vk.DestroySwapchainKHR(c.device, old, nil);
+  }
+  c.extent = extent;
+  u32 count = 0;
+  _ = c.vk.GetSwapchainImagesKHR(c.device, c.swapchain, &count, nil);
+  if count > MAX_IMAGES as u32 {
+    count = MAX_IMAGES as u32;
+  }
+  _ = c.vk.GetSwapchainImagesKHR(c.device, c.swapchain, &count, &c.images[0]);
+  c.image_count = count;
+  u32 i = 0;
+  for i < count {
+    VkImageViewCreateInfo view = VkImageViewCreateInfo{
+      sType            = VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO,
+      image            = c.images[i],
+      viewType         = VK_IMAGE_VIEW_TYPE_2D,
+      format           = c.format,
+      subresourceRange = color_range(),
+    };
+    if c.vk.CreateImageView(c.device, &view, nil, &c.views[i]) != 0 {
+      ret .Err("could not create a swapchain image view");
+    }
+    VkSemaphoreCreateInfo sem = VkSemaphoreCreateInfo{
+      sType = VK_STRUCTURE_TYPE_SEMAPHORE_CREATE_INFO
+    };
+    _ = c.vk.CreateSemaphore(c.device, &sem, nil, &c.render_done[i]);
+    i += 1;
+  }
+  ret .Ok(true);
+}
+
+// The whole of a single-layer color image.
+pub fun color_range() VkImageSubresourceRange {
+  ret VkImageSubresourceRange{
+    aspectMask     = VK_IMAGE_ASPECT_COLOR_BIT,
+    baseMipLevel   = 0,
+    levelCount     = 1,
+    baseArrayLayer = 0,
+    layerCount     = 1,
+  };
+}
+
+pub fun depth_range() VkImageSubresourceRange {
+  ret VkImageSubresourceRange{
+    aspectMask     = VK_IMAGE_ASPECT_DEPTH_BIT,
+    baseMipLevel   = 0,
+    levelCount     = 1,
+    baseArrayLayer = 0,
+    layerCount     = 1,
+  };
+}
+
+fun create_frames(VkContext* c) Result<flag, str> {
+  VkCommandPoolCreateInfo pool = VkCommandPoolCreateInfo{
+    sType            = VK_STRUCTURE_TYPE_COMMAND_POOL_CREATE_INFO,
+    flags            = VK_COMMAND_POOL_CREATE_RESET_COMMAND_BUFFER_BIT,
+    queueFamilyIndex = c.queue_family,
+  };
+  if c.vk.CreateCommandPool(c.device, &pool, nil, &c.pool) != 0 {
+    ret .Err("could not create a command pool");
+  }
+  VkCommandBufferAllocateInfo alloc = VkCommandBufferAllocateInfo{
+    sType              = VK_STRUCTURE_TYPE_COMMAND_BUFFER_ALLOCATE_INFO,
+    commandPool        = c.pool,
+    level              = VK_COMMAND_BUFFER_LEVEL_PRIMARY,
+    commandBufferCount = FRAMES_IN_FLIGHT as u32,
+  };
+  if c.vk.AllocateCommandBuffers(c.device, &alloc, &c.cmds[0]) != 0 {
+    ret .Err("could not allocate command buffers");
+  }
+  VkSemaphoreTypeCreateInfo kind = VkSemaphoreTypeCreateInfo{
+    sType         = VK_STRUCTURE_TYPE_SEMAPHORE_TYPE_CREATE_INFO,
+    semaphoreType = VK_SEMAPHORE_TYPE_TIMELINE,
+    initialValue  = 0,
+  };
+  VkSemaphoreCreateInfo counter = VkSemaphoreCreateInfo{
+    sType = VK_STRUCTURE_TYPE_SEMAPHORE_CREATE_INFO,
+    pNext = &kind,
+  };
+  if c.vk.CreateSemaphore(c.device, &counter, nil, &c.timeline) != 0 {
+    ret .Err("could not create the frame timeline");
+  }
+  c.submitted = 0;
+  c.retired.init(8);
+  num i = 0;
+  for i < FRAMES_IN_FLIGHT {
+    c.slot_done[i] = 0;
+    VkSemaphoreCreateInfo sem = VkSemaphoreCreateInfo{
+      sType = VK_STRUCTURE_TYPE_SEMAPHORE_CREATE_INFO
+    };
+    if c.vk.CreateSemaphore(c.device, &sem, nil, &c.image_ready[i]) != 0 {
+      ret .Err("could not create frame synchronization");
+    }
+    i += 1;
+  }
+  ret .Ok(true);
+}
+
+// Sets up Vulkan on `window`, a GLFW window opened without an OpenGL
+// context, with the loader already in `c.vk`.
+pub fun vk_context_open(VkContext* c, raw* window, flag vsync) Result<flag, str> {
+  c.window = window;
+  c.vsync = vsync;
+  c.stale = false;
+  c.swapchain = 0;
+  c.frame = 0;
+  c.frame_open = false;
+  let inst = create_instance(c);
+  if inst.is_err() {
+    ret inst;
+  }
+  if glfw.CreateWindowSurface(c.instance, window, nil, &c.surface) != 0 {
+    ret .Err("could not make a Vulkan surface for the window");
+  }
+  let picked = pick_device(c);
+  if picked.is_err() {
+    ret picked;
+  }
+  query_caps(c);
+  str refused = c.caps.refusal();
+  if len(refused) > 0 {
+    ret .Err(refused);
+  }
+  let dev = create_device(c);
+  if dev.is_err() {
+    ret dev;
+  }
+  let sc = create_swapchain(c);
+  if sc.is_err() {
+    ret sc;
+  }
+  ret create_frames(c);
+}
+
+impl VkContext {
+  // Records a layout change for color image `image`.
+  pub barrier(
+    raw* cmd,
+    u64  image,
+    u32  old_layout,
+    u32  new_layout,
+    u32  src_access,
+    u32  dst_access,
+    u32  src_stage,
+    u32  dst_stage
+  ) {
+    self.image_barrier(
+      cmd,
+      image,
+      color_range(),
+      old_layout,
+      new_layout,
+      src_access,
+      dst_access,
+      src_stage,
+      dst_stage
+    );
+  }
+
+  // Records a layout change for the part `range` of `image`.
+  pub image_barrier(
+    raw*                    cmd,
+    u64                     image,
+    VkImageSubresourceRange range,
+    u32                     old_layout,
+    u32                     new_layout,
+    u32                     src_access,
+    u32                     dst_access,
+    u32                     src_stage,
+    u32                     dst_stage
+  ) {
+    VkImageMemoryBarrier b = VkImageMemoryBarrier{
+      sType               = VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER,
+      srcAccessMask       = src_access,
+      dstAccessMask       = dst_access,
+      oldLayout           = old_layout,
+      newLayout           = new_layout,
+      srcQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED,
+      dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED,
+      image               = image,
+      subresourceRange    = range,
+    };
+    self.vk.CmdPipelineBarrier(cmd, src_stage, dst_stage, 0, 0, nil, 0, nil, 1, &b);
+  }
+
+  // Which of the `FRAMES_IN_FLIGHT` frame slots is being recorded; what
+  // a slot's frame uses is free again once it comes round to it.
+  pub slot() num {
+    ret self.frame % FRAMES_IN_FLIGHT;
+  }
+
+  // Starts recording commands to run once, outside any frame, as for an
+  // upload. `run_once_end` submits them and waits.
+  pub run_once_begin() raw* {
+    raw* cmd = nil;
+    VkCommandBufferAllocateInfo alloc = VkCommandBufferAllocateInfo{
+      sType              = VK_STRUCTURE_TYPE_COMMAND_BUFFER_ALLOCATE_INFO,
+      commandPool        = self.pool,
+      level              = VK_COMMAND_BUFFER_LEVEL_PRIMARY,
+      commandBufferCount = 1,
+    };
+    _ = self.vk.AllocateCommandBuffers(self.device, &alloc, &cmd);
+    VkCommandBufferBeginInfo begin = VkCommandBufferBeginInfo{
+      sType = VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO,
+      flags = VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT,
+    };
+    _ = self.vk.BeginCommandBuffer(cmd, &begin);
+    ret cmd;
+  }
+
+  pub run_once_end(raw* cmd) {
+    _ = self.vk.EndCommandBuffer(cmd);
+    self.submitted += 1;
+    VkTimelineSemaphoreSubmitInfo values = VkTimelineSemaphoreSubmitInfo{
+      sType                     = VK_STRUCTURE_TYPE_TIMELINE_SEMAPHORE_SUBMIT_INFO,
+      signalSemaphoreValueCount = 1,
+      pSignalSemaphoreValues    = &self.submitted,
+    };
+    VkSubmitInfo submit = VkSubmitInfo{
+      sType                = VK_STRUCTURE_TYPE_SUBMIT_INFO,
+      pNext                = &values,
+      commandBufferCount   = 1,
+      pCommandBuffers      = &cmd,
+      signalSemaphoreCount = 1,
+      pSignalSemaphores    = &self.timeline,
+    };
+    _ = self.vk.QueueSubmit(self.queue, 1, &submit, 0);
+    self.wait(self.submitted);
+    self.vk.FreeCommandBuffers(self.device, self.pool, 1, &cmd);
+  }
+
+  // The timeline value the GPU has reached.
+  pub completed() u64 {
+    u64 value = 0;
+    _ = self.vk.GetSemaphoreCounterValue(self.device, self.timeline, &value);
+    ret value;
+  }
+
+  // Waits until the GPU has finished every submit up to `value`.
+  pub wait(u64 value) {
+    VkSemaphoreWaitInfo info = VkSemaphoreWaitInfo{
+      sType          = VK_STRUCTURE_TYPE_SEMAPHORE_WAIT_INFO,
+      semaphoreCount = 1,
+      pSemaphores    = &self.timeline,
+      pValues        = &value,
+    };
+    _ = self.vk.WaitSemaphores(self.device, &info, VK_NO_TIMEOUT);
+  }
+
+  // Runs `free` once the GPU is done with all work recorded so far,
+  // including the frame being recorded, without waiting for it now.
+  pub later(closure() void free) {
+    u64 after = self.frame_open ? 0 : self.submitted;
+    self.retired.push(Retired{after = after, run = free});
+  }
+
+  // Runs the frees whose work the GPU has finished.
+  collect() {
+    u64 done = self.completed();
+    num i = 0;
+    for i < self.retired.len() {
+      Retired r = self.retired.get(i);
+      if r.after != 0 && r.after <= done {
+        r.run();
+        r.run.free();
+        _ = self.retired.swap_remove(i);
+      } else {
+        i += 1;
+      }
+    }
+  }
+
+  // Waits for all submitted work and runs every pending free, as before
+  // releasing what those frees use.
+  pub drain() {
+    self.wait(self.submitted);
+    self.collect();
+  }
+
+  // The command buffer of the frame being recorded.
+  pub cmd() raw* {
+    ret self.cmds[self.frame % FRAMES_IN_FLIGHT];
+  }
+
+  // Whether frames wait for the screen, from the next on.
+  pub wait_for_screen(flag on) {
+    self.stale = self.stale || on != self.vsync;
+    self.vsync = on;
+  }
+
+  // Waits for this frame slot's previous use, takes the next swapchain
+  // image and starts recording. Returns false when there is nothing to
+  // draw into this frame, as while the window is minimized.
+  // Reads how long the GPU took over what `slot` last held, now it's done,
+  // and times what's recorded into `cmd` next.
+  begin_timing(raw* cmd, num slot) {
+    if self.stamps == 0 {
+      ret;
+    }
+    if self.stamped[slot] {
+      u64[2] when;
+      i32 got = self.vk.GetQueryPoolResults(
+        self.device,
+        self.stamps,
+        (slot * 2) as u32,
+        2,
+        16,
+        &when[0] as raw*,
+        8,
+        VK_QUERY_RESULT_64_BIT
+      );
+      if got == 0 && when[1] > when[0] {
+        f64 took = ((when[1] - when[0]) as f64) * (self.timestamp_ns as f64);
+        self.gpu_seconds = (took / 1000000000) as f32;
+      }
+    }
+    self.vk.CmdResetQueryPool(cmd, self.stamps, (slot * 2) as u32, 2);
+    self.vk.CmdWriteTimestamp(
+      cmd,
+      VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT,
+      self.stamps,
+      (slot * 2) as u32
+    );
+  }
+
+  // The largest heap of the GPU's own memory, or -1.
+  own_heap() num {
+    num found = -1;
+    for i : 0..(self.memory.memoryHeapCount as num) {
+      VkMemoryHeap h = self.memory.memoryHeaps[i];
+      if (h.flags & VK_MEMORY_HEAP_DEVICE_LOCAL_BIT) != 0 &&
+        (found < 0 || h.size > self.memory.memoryHeaps[found].size) {
+        found = i;
+      }
+    }
+    ret found;
+  }
+
+  // What the GPU's memory is given to just now: this program's share, and
+  // what the driver keeps from it for everything else.
+  pub gpu_memory() MemoryUse {
+    MemoryUse m = MemoryUse{used = 0, others = 0, whole = 0};
+    num heap = self.own_heap();
+    if heap < 0 || !self.tells_memory {
+      ret m;
+    }
+    VkPhysicalDeviceMemoryBudgetPropertiesEXT now = VkPhysicalDeviceMemoryBudgetPropertiesEXT{
+      sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_MEMORY_BUDGET_PROPERTIES_EXT,
+    };
+    VkPhysicalDeviceMemoryProperties2 all = VkPhysicalDeviceMemoryProperties2{
+      sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_MEMORY_PROPERTIES_2,
+      pNext = &now,
+    };
+    self.vk.GetPhysicalDeviceMemoryProperties2(self.physical, &all);
+    f64 megabyte = 1048576;
+    m.whole = (self.memory.memoryHeaps[heap].size as f64 / megabyte) as f32;
+    m.used = (now.heapUsage[heap] as f64 / megabyte) as f32;
+    m.others = clamp(
+      m.whole - (now.heapBudget[heap] as f64 / megabyte) as f32,
+      0,
+      max(m.whole - m.used, 0)
+    );
+    ret m;
+  }
+
+  // The GPU's name, sort and memory.
+  pub gpu() Gpu {
+    num heap = self.own_heap();
+    u64 most = heap >= 0 ? self.memory.memoryHeaps[heap].size : 0;
+    ret Gpu{
+      name        = self.device_name,
+      kind        = self.kind,
+      megabytes   = (most / 1048576) as num,
+      traces_rays = self.caps.path(.RayQuery).fast
+    };
+  }
+
+  pub begin_frame() flag {
+    if self.stale {
+      self.stale = false;
+      _ = self.rebuild();
+    }
+    num slot = self.frame % FRAMES_IN_FLIGHT;
+    self.wait(self.slot_done[slot]);
+    self.collect();
+    if self.swapchain == 0 || self.extent.width == 0 {
+      if !self.rebuild() {
+        ret false;
+      }
+    }
+    i32 got = self.vk.AcquireNextImageKHR(
+      self.device,
+      self.swapchain,
+      VK_NO_TIMEOUT,
+      self.image_ready[slot],
+      0,
+      &self.image_index
+    );
+    if got == VK_ERROR_OUT_OF_DATE_KHR {
+      _ = self.rebuild();
+      ret false;
+    }
+    raw* cmd = self.cmds[slot];
+    _ = self.vk.ResetCommandBuffer(cmd, 0);
+    VkCommandBufferBeginInfo begin = VkCommandBufferBeginInfo{
+      sType = VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO,
+      flags = VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT,
+    };
+    _ = self.vk.BeginCommandBuffer(cmd, &begin);
+    self.begin_timing(cmd, slot);
+    self.barrier(
+      cmd,
+      self.images[self.image_index],
+      VK_IMAGE_LAYOUT_UNDEFINED,
+      VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL,
+      0,
+      VK_ACCESS_COLOR_ATTACHMENT_READ_BIT | VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT,
+      VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT,
+      VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT
+    );
+    self.frame_open = true;
+    ret true;
+  }
+
+  // Starts drawing into the frame's image, cleared to `r`, `g`, `b`, `a`.
+  pub begin_pass(f32 r, f32 g, f32 b, f32 a) {
+    VkRenderingAttachmentInfo color = VkRenderingAttachmentInfo{
+      sType       = VK_STRUCTURE_TYPE_RENDERING_ATTACHMENT_INFO,
+      imageView   = self.views[self.image_index],
+      imageLayout = VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL,
+      resolveMode = VK_RESOLVE_MODE_NONE,
+      loadOp      = VK_ATTACHMENT_LOAD_OP_CLEAR,
+      storeOp     = VK_ATTACHMENT_STORE_OP_STORE,
+      clearValue  = [r, g, b, a],
+    };
+    VkRenderingInfo info = VkRenderingInfo{
+      sType = VK_STRUCTURE_TYPE_RENDERING_INFO,
+      renderArea = VkRect2D{offset = VkOffset2D{x = 0, y = 0}, extent = self.extent},
+      layerCount           = 1,
+      colorAttachmentCount = 1,
+      pColorAttachments    = &color,
+    };
+    self.vk.CmdBeginRendering(self.cmd(), &info);
+    self.set_viewport();
+  }
+
+  // Draws to the whole frame. Flipped, so clip space points up as it does
+  // in OpenGL and the same matrices draw the same picture on either
+  // backend.
+  pub set_viewport() {
+    self.set_viewport_area(0, 0, self.extent.width, self.extent.height);
+  }
+
+  // Draws into the `width` by `height` region at `x`, `y` of what is
+  // being drawn into, flipped as everywhere else so +y in clip space is up.
+  pub set_viewport_area(u32 x, u32 y, u32 width, u32 height) {
+    VkViewport vp = VkViewport{
+      x        = x as f32,
+      y        = (y + height) as f32,
+      width    = width as f32,
+      height   = 0 - (height as f32),
+      minDepth = 0,
+      maxDepth = 1,
+    };
+    self.vk.CmdSetViewport(self.cmd(), 0, 1, &vp);
+    VkRect2D scissor = VkRect2D{
+      offset = VkOffset2D{x = x as i32, y = y as i32},
+      extent = VkExtent2D{width = width, height = height},
+    };
+    self.vk.CmdSetScissor(self.cmd(), 0, 1, &scissor);
+  }
+
+  pub end_pass() {
+    self.vk.CmdEndRendering(self.cmd());
+  }
+
+  // Finishes the frame and shows it. With `shot` set, the frame is also
+  // copied back and written there as a PNG; returns false if that failed.
+  pub end_frame(str shot) flag {
+    if !self.frame_open {
+      ret len(shot) == 0;
+    }
+    self.frame_open = false;
+    num slot = self.frame % FRAMES_IN_FLIGHT;
+    raw* cmd = self.cmds[slot];
+    u64 image = self.images[self.image_index];
+    flag capture = (len(shot) > 0 || self.taker != nil) && self.readable;
+    Readback rb = Readback{width = 0};
+    if capture {
+      rb = self.readback_begin(cmd, image);
+    }
+    self.barrier(
+      cmd,
+      image,
+      capture ? VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL : VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL,
+      VK_IMAGE_LAYOUT_PRESENT_SRC_KHR,
+      capture ? VK_ACCESS_TRANSFER_READ_BIT : VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT,
+      0,
+      capture ? VK_PIPELINE_STAGE_TRANSFER_BIT : VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT,
+      VK_PIPELINE_STAGE_BOTTOM_OF_PIPE_BIT
+    );
+    if self.stamps != 0 {
+      self.vk.CmdWriteTimestamp(
+        cmd,
+        VK_PIPELINE_STAGE_BOTTOM_OF_PIPE_BIT,
+        self.stamps,
+        (self.slot() * 2 + 1) as u32
+      );
+      self.stamped[self.slot()] = true;
+    }
+    _ = self.vk.EndCommandBuffer(cmd);
+    u32 wait_stage = VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT;
+    if capture {
+      wait_stage = wait_stage | VK_PIPELINE_STAGE_TRANSFER_BIT;
+    }
+    self.submitted += 1;
+    self.slot_done[slot] = self.submitted;
+    // What was retired while recording this frame runs once it's done.
+    num i = 0;
+    for i < self.retired.len() {
+      Retired* r = self.retired.get_ptr(i);
+      if r.after == 0 {
+        r.after = self.submitted;
+      }
+      i += 1;
+    }
+    // Signals the image's binary semaphore for presenting and the
+    // timeline for the CPU; the binary one's value is ignored.
+    u64[2] signals = [self.render_done[self.image_index], self.timeline];
+    u64[2] signal_values = [0, self.submitted];
+    u64 wait_value = 0;
+    VkTimelineSemaphoreSubmitInfo values = VkTimelineSemaphoreSubmitInfo{
+      sType                     = VK_STRUCTURE_TYPE_TIMELINE_SEMAPHORE_SUBMIT_INFO,
+      waitSemaphoreValueCount   = 1,
+      pWaitSemaphoreValues      = &wait_value,
+      signalSemaphoreValueCount = 2,
+      pSignalSemaphoreValues    = &signal_values[0],
+    };
+    VkSubmitInfo submit = VkSubmitInfo{
+      sType                = VK_STRUCTURE_TYPE_SUBMIT_INFO,
+      pNext                = &values,
+      waitSemaphoreCount   = 1,
+      pWaitSemaphores      = &self.image_ready[slot],
+      pWaitDstStageMask    = &wait_stage,
+      commandBufferCount   = 1,
+      pCommandBuffers      = &self.cmds[slot],
+      signalSemaphoreCount = 2,
+      pSignalSemaphores    = &signals[0],
+    };
+    _ = self.vk.QueueSubmit(self.queue, 1, &submit, 0);
+    VkPresentInfoKHR present = VkPresentInfoKHR{
+      sType              = VK_STRUCTURE_TYPE_PRESENT_INFO_KHR,
+      waitSemaphoreCount = 1,
+      pWaitSemaphores    = &self.render_done[self.image_index],
+      swapchainCount     = 1,
+      pSwapchains        = &self.swapchain,
+      pImageIndices      = &self.image_index,
+    };
+    i32 shown = self.vk.QueuePresentKHR(self.queue, &present);
+    self.frame += 1;
+    flag saved = len(shot) == 0;
+    if capture {
+      self.wait(self.slot_done[slot]);
+      if self.taker != nil && rb.buf.buffer != 0 {
+        self.taker(rb.buf.mapped as u8*, rb.width as num, rb.height as num, self.shows_bgra());
+      }
+      if len(shot) > 0 {
+        saved = self.readback_finish(&rb, shot);
+      }
+    }
+    if shown == VK_ERROR_OUT_OF_DATE_KHR || shown == VK_SUBOPTIMAL_KHR {
+      _ = self.rebuild();
+    }
+    ret saved;
+  }
+
+  // Recreates the swapchain after the window changed size. Returns false
+  // while the window has no area.
+  pub rebuild() flag {
+    _ = self.vk.DeviceWaitIdle(self.device);
+    let made = create_swapchain(self);
+    if made.is_err() {
+      ret false;
+    }
+    ret made.unwrap();
+  }
+
+  // The index of a memory type allowed by `bits` with every flag in
+  // `wanted`, or -1.
+  pub memory_type(u32 bits, u32 wanted) num {
+    u32 i = 0;
+    for i < self.memory.memoryTypeCount {
+      if (bits & ((1 as u32) << i)) != 0 &&
+        (self.memory.memoryTypes[i].propertyFlags & wanted) == wanted {
+        ret i as num;
+      }
+      i += 1;
+    }
+    ret -1;
+  }
+
+  // Counts `bytes` more of `kind` held, or fewer.
+  hold(HeldKind kind, num bytes) {
+    num k = kind as num;
+    self.held.bytes[k] += bytes;
+    self.most.bytes[k] = max(self.most.bytes[k], self.held.bytes[k]);
+    self.held.all += bytes;
+    self.most.all = max(self.most.all, self.held.all);
+  }
+
+  // How much GPU memory it holds and the most it has, a line a kind, in
+  // megabytes.
+  pub memory_held() str {
+    str[5] names = ["images", "meshes", "ray structures", "other data", "shared with the CPU"];
+    StringBuilder out = string_builder_init(256);
+    str first = format(
+      "GPU memory: {num} MB, {num} at most\n",
+      self.held.all >> 20,
+      self.most.all >> 20
+    );
+    out.append(first);
+    free(first);
+    num k = 0;
+    for k < HELD_KINDS {
+      str line = format(
+        "  {str}: {num} MB, {num} at most\n",
+        names[k],
+        self.held.bytes[k] >> 20,
+        self.most.bytes[k] >> 20
+      );
+      out.append(line);
+      free(line);
+      k += 1;
+    }
+    ret out.build();
+  }
+
+  // A buffer of `size` bytes for `usage` in memory with `properties`,
+  // mapped for the CPU when `map` is set.
+  make_buffer(u64 size, u32 usage, u32 properties, flag map) Result<GpuBuffer, str> {
+    GpuBuffer b = GpuBuffer{buffer = 0, memory = 0, mapped = nil, size = size, held = .Data};
+    VkBufferCreateInfo binfo = VkBufferCreateInfo{
+      sType       = VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO,
+      size        = size,
+      usage       = usage,
+      sharingMode = VK_SHARING_MODE_EXCLUSIVE,
+    };
+    if self.vk.CreateBuffer(self.device, &binfo, nil, &b.buffer) != 0 {
+      ret .Err("could not create a buffer");
+    }
+    VkMemoryRequirements req = VkMemoryRequirements{size = 0};
+    self.vk.GetBufferMemoryRequirements(self.device, b.buffer, &req);
+    num kind = self.memory_type(req.memoryTypeBits, properties);
+    if kind < 0 {
+      self.vk.DestroyBuffer(self.device, b.buffer, nil);
+      ret .Err("no suitable memory for a buffer");
+    }
+    VkMemoryAllocateInfo ainfo = VkMemoryAllocateInfo{
+      sType           = VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO,
+      allocationSize  = req.size,
+      memoryTypeIndex = kind as u32,
+    };
+    // A buffer read by its device address needs memory that has one.
+    VkMemoryAllocateFlagsInfo addressed = VkMemoryAllocateFlagsInfo{
+      sType = VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_FLAGS_INFO,
+      flags = VK_MEMORY_ALLOCATE_DEVICE_ADDRESS_BIT,
+    };
+    if (usage & VK_BUFFER_USAGE_SHADER_DEVICE_ADDRESS_BIT) != 0 {
+      ainfo.pNext = &addressed;
+    }
+    if self.vk.AllocateMemory(self.device, &ainfo, nil, &b.memory) != 0 {
+      self.vk.DestroyBuffer(self.device, b.buffer, nil);
+      ret .Err("out of memory for a buffer");
+    }
+    _ = self.vk.BindBufferMemory(self.device, b.buffer, b.memory, 0);
+    if (properties & VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT) == 0 {
+      b.held = .Shared;
+    } elif (usage & VK_BUFFER_USAGE_ACCELERATION_STRUCTURE_STORAGE_BIT_KHR) != 0 {
+      b.held = .Rays;
+    } elif (usage & (VK_BUFFER_USAGE_VERTEX_BUFFER_BIT | VK_BUFFER_USAGE_INDEX_BUFFER_BIT | VK_BUFFER_USAGE_ACCELERATION_STRUCTURE_BUILD_INPUT_READ_ONLY_BIT_KHR)) != 0 {
+      b.held = .Meshes;
+    }
+    b.taken = req.size;
+    self.hold(b.held, b.taken as num);
+    if map {
+      _ = self.vk.MapMemory(self.device, b.memory, 0, size, 0, &b.mapped);
+    }
+    ret .Ok(b);
+  }
+
+  // A buffer the CPU writes or reads directly, through `mapped`.
+  pub host_buffer(u64 size, u32 usage) Result<GpuBuffer, str> {
+    ret self.make_buffer(
+      size,
+      usage,
+      VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT,
+      true
+    );
+  }
+
+  // A buffer the GPU writes and the CPU reads back, through `mapped`: in
+  // memory the CPU caches where there's any, reading uncached memory word
+  // by word being many times slower.
+  pub readback_buffer(u64 size, u32 usage) Result<GpuBuffer, str> {
+    let cached = self.make_buffer(
+      size,
+      usage,
+      VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT | VK_MEMORY_PROPERTY_HOST_CACHED_BIT,
+      true
+    );
+    if cached.is_ok() {
+      ret cached;
+    }
+    ret self.host_buffer(size, usage);
+  }
+
+  // How many of `count` items, `stride` bytes each, one storage buffer
+  // binding can hold on this device: all of them, or as many as fit.
+  pub storage_fits(num count, num stride) num {
+    ret min(count, self.storage_range / stride);
+  }
+
+  // A buffer only the GPU reads and writes, in its own memory.
+  pub device_buffer(u64 size, u32 usage) Result<GpuBuffer, str> {
+    ret self.make_buffer(size, usage, VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT, false);
+  }
+
+  // Whether the device was made with mesh shaders, so clusters are drawn by
+  // them.
+  pub draws_meshes() flag {
+    ret self.caps.path(.MeshShaders).fast;
+  }
+
+  // The stages that place vertices, which descriptor sets read while
+  // placing them must name: vertex shaders, and mesh shaders on a device
+  // drawing with them.
+  pub vertex_stages() u32 {
+    ret self.draws_meshes() ? VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_MESH_BIT_EXT : VK_SHADER_STAGE_VERTEX_BIT;
+  }
+
+  // Whether the device was made with ray queries, so acceleration
+  // structures can be built and traced.
+  pub traces() flag {
+    ret self.caps.path(.RayQuery).fast;
+  }
+
+  // The usage a buffer needs, on top of `usage`, to be read by a build of
+  // an acceleration structure: none on a device that doesn't trace.
+  pub build_input_usage(u32 usage) u32 {
+    if !self.traces() {
+      ret usage;
+    }
+    ret usage | VK_BUFFER_USAGE_SHADER_DEVICE_ADDRESS_BIT |
+      VK_BUFFER_USAGE_ACCELERATION_STRUCTURE_BUILD_INPUT_READ_ONLY_BIT_KHR;
+  }
+
+  // Where `b` is on the device, for a buffer made with
+  // `VK_BUFFER_USAGE_SHADER_DEVICE_ADDRESS_BIT`.
+  pub address(GpuBuffer* b) u64 {
+    VkBufferDeviceAddressInfo info = VkBufferDeviceAddressInfo{
+      sType  = VK_STRUCTURE_TYPE_BUFFER_DEVICE_ADDRESS_INFO,
+      buffer = b.buffer,
+    };
+    ret self.vk.GetBufferDeviceAddress(self.device, &info);
+  }
+
+  // An image in GPU memory, `width` by `height` in `format` with `levels`
+  // mip levels, for `usage`, with a view of all its levels as `aspect`
+  // (color or depth); its contents start undefined.
+  pub create_image(
+    u32 width,
+    u32 height,
+    u32 format,
+    u32 levels,
+    u32 usage,
+    u32 aspect
+  ) Result<GpuImage, str> {
+    ret self.create_image_deep(width, height, 1, format, levels, usage, aspect);
+  }
+
+  // A three-dimensional image, `width` by `height` by `depth`, in
+  // `format`, with a view of it.
+  pub create_volume(u32 width, u32 height, u32 depth, u32 format, u32 usage) Result<GpuImage, str> {
+    ret self.create_image_deep(width, height, depth, format, 1, usage, VK_IMAGE_ASPECT_COLOR_BIT);
+  }
+
+  // An array of `layers` images, each `width` by `height` in `format`
+  // with `levels` mip levels, for `usage`, with a view of every layer and
+  // level as an array; its contents start undefined.
+  pub create_layers(
+    u32 width,
+    u32 height,
+    u32 layers,
+    u32 format,
+    u32 levels,
+    u32 usage
+  ) Result<GpuImage, str> {
+    GpuImage g = GpuImage{
+      image  = 0,
+      memory = 0,
+      view   = 0,
+      width  = width,
+      height = height,
+      levels = levels
+    };
+    VkImageCreateInfo info = VkImageCreateInfo{
+      sType     = VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO,
+      imageType = VK_IMAGE_TYPE_2D,
+      format    = format,
+      extent = VkExtent3D{width = width, height = height, depth = 1},
+      mipLevels     = levels,
+      arrayLayers   = layers,
+      samples       = VK_SAMPLE_COUNT_1_BIT,
+      tiling        = VK_IMAGE_TILING_OPTIMAL,
+      usage         = usage,
+      sharingMode   = VK_SHARING_MODE_EXCLUSIVE,
+      initialLayout = VK_IMAGE_LAYOUT_UNDEFINED,
+    };
+    if self.vk.CreateImage(self.device, &info, nil, &g.image) != 0 {
+      g.image = 0;
+      ret .Err("could not create an image array");
+    }
+    VkMemoryRequirements req = VkMemoryRequirements{size = 0};
+    self.vk.GetImageMemoryRequirements(self.device, g.image, &req);
+    num kind = self.memory_type(req.memoryTypeBits, VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT);
+    VkMemoryAllocateInfo alloc = VkMemoryAllocateInfo{
+      sType           = VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO,
+      allocationSize  = req.size,
+      memoryTypeIndex = kind as u32,
+    };
+    if kind < 0 ||
+      self.vk.AllocateMemory(self.device, &alloc, nil, &g.memory) != 0 {
+      g.memory = 0;
+      self.free_image(&g);
+      ret .Err("no GPU memory for an image array");
+    }
+    _ = self.vk.BindImageMemory(self.device, g.image, g.memory, 0);
+    g.taken = req.size;
+    self.hold(.Images, g.taken as num);
+    VkImageSubresourceRange all = color_range();
+    all.levelCount = levels;
+    all.layerCount = layers;
+    VkImageViewCreateInfo view = VkImageViewCreateInfo{
+      sType            = VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO,
+      image            = g.image,
+      viewType         = VK_IMAGE_VIEW_TYPE_2D_ARRAY,
+      format           = format,
+      subresourceRange = all,
+    };
+    if self.vk.CreateImageView(self.device, &view, nil, &g.view) != 0 {
+      g.view = 0;
+      self.free_image(&g);
+      ret .Err("could not create an image array's view");
+    }
+    ret .Ok(g);
+  }
+
+  // An image `depth` deep, three-dimensional when that's above 1.
+  create_image_deep(
+    u32 width,
+    u32 height,
+    u32 depth,
+    u32 format,
+    u32 levels,
+    u32 usage,
+    u32 aspect
+  ) Result<GpuImage, str> {
+    GpuImage g = GpuImage{
+      image  = 0,
+      memory = 0,
+      view   = 0,
+      width  = width,
+      height = height,
+      levels = levels
+    };
+    VkImageCreateInfo info = VkImageCreateInfo{
+      sType     = VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO,
+      imageType = depth > 1 ? VK_IMAGE_TYPE_3D : VK_IMAGE_TYPE_2D,
+      format    = format,
+      extent = VkExtent3D{width = width, height = height, depth = depth},
+      mipLevels     = levels,
+      arrayLayers   = 1,
+      samples       = VK_SAMPLE_COUNT_1_BIT,
+      tiling        = VK_IMAGE_TILING_OPTIMAL,
+      usage         = usage,
+      sharingMode   = VK_SHARING_MODE_EXCLUSIVE,
+      initialLayout = VK_IMAGE_LAYOUT_UNDEFINED,
+    };
+    if self.vk.CreateImage(self.device, &info, nil, &g.image) != 0 {
+      g.image = 0;
+      ret .Err("could not create an image");
+    }
+    VkMemoryRequirements req = VkMemoryRequirements{size = 0};
+    self.vk.GetImageMemoryRequirements(self.device, g.image, &req);
+    num kind = self.memory_type(req.memoryTypeBits, VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT);
+    VkMemoryAllocateInfo alloc = VkMemoryAllocateInfo{
+      sType           = VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO,
+      allocationSize  = req.size,
+      memoryTypeIndex = kind as u32,
+    };
+    if kind < 0 ||
+      self.vk.AllocateMemory(self.device, &alloc, nil, &g.memory) != 0 {
+      g.memory = 0;
+      self.free_image(&g);
+      ret .Err("no GPU memory for an image");
+    }
+    _ = self.vk.BindImageMemory(self.device, g.image, g.memory, 0);
+    g.taken = req.size;
+    self.hold(.Images, g.taken as num);
+    VkImageSubresourceRange all = color_range();
+    all.aspectMask = aspect;
+    all.levelCount = levels;
+    VkImageViewCreateInfo view = VkImageViewCreateInfo{
+      sType            = VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO,
+      image            = g.image,
+      viewType         = depth > 1 ? VK_IMAGE_VIEW_TYPE_3D : VK_IMAGE_VIEW_TYPE_2D,
+      format           = format,
+      subresourceRange = all,
+    };
+    if self.vk.CreateImageView(self.device, &view, nil, &g.view) != 0 {
+      g.view = 0;
+      self.free_image(&g);
+      ret .Err("could not create an image view");
+    }
+    ret .Ok(g);
+  }
+
+  // A `width` by `height` image in GPU memory holding the RGBA pixels at
+  // `rgba`, in `format`, sampled by shaders. With `mips`, every smaller
+  // level down to one pixel is made from the one above by linear blits.
+  pub upload_image(u8* rgba, num width, num height, u32 format, flag mips) Result<GpuImage, str> {
+    u32 levels = mips ? level_count(width, height) as u32 : 1;
+    let made = self.create_image(
+      width as u32,
+      height as u32,
+      format,
+      levels,
+      VK_IMAGE_USAGE_TRANSFER_SRC_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT | VK_IMAGE_USAGE_SAMPLED_BIT,
+      VK_IMAGE_ASPECT_COLOR_BIT
+    );
+    if made.is_err() {
+      ret .Err(made.unwrap_err());
+    }
+    GpuImage g = made.unwrap();
+    u64 bytes = (width as u64) * (height as u64) * 4;
+    let staged = self.host_buffer(bytes, VK_BUFFER_USAGE_TRANSFER_SRC_BIT);
+    if staged.is_err() {
+      self.free_image(&g);
+      ret .Err("no memory to stage an image");
+    }
+    GpuBuffer staging = staged.unwrap();
+    memcpy(staging.mapped, rgba, bytes as num);
+    raw* cmd = self.run_once_begin();
+    VkImageSubresourceRange all = color_range();
+    all.levelCount = g.levels;
+    self.image_barrier(
+      cmd,
+      g.image,
+      all,
+      VK_IMAGE_LAYOUT_UNDEFINED,
+      VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,
+      0,
+      VK_ACCESS_TRANSFER_WRITE_BIT,
+      VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT,
+      VK_PIPELINE_STAGE_TRANSFER_BIT
+    );
+    VkBufferImageCopy region = VkBufferImageCopy{
+      bufferOffset = 0,
+      imageSubresource = VkImageSubresourceLayers{
+        aspectMask     = VK_IMAGE_ASPECT_COLOR_BIT,
+        mipLevel       = 0,
+        baseArrayLayer = 0,
+        layerCount     = 1,
+      },
+      imageExtent = VkExtent3D{width = g.width, height = g.height, depth = 1},
+    };
+    self.vk.CmdCopyBufferToImage(
+      cmd,
+      staging.buffer,
+      g.image,
+      VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,
+      1,
+      &region
+    );
+    // Each level is read once the one above is written, then handed to
+    // shaders once the one below is made from it.
+    i32 w = width as i32;
+    i32 h = height as i32;
+    u32 level = 1;
+    for level < g.levels {
+      VkImageSubresourceRange above = color_range();
+      above.baseMipLevel = level - 1;
+      self.image_barrier(
+        cmd,
+        g.image,
+        above,
+        VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,
+        VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL,
+        VK_ACCESS_TRANSFER_WRITE_BIT,
+        VK_ACCESS_TRANSFER_READ_BIT,
+        VK_PIPELINE_STAGE_TRANSFER_BIT,
+        VK_PIPELINE_STAGE_TRANSFER_BIT
+      );
+      i32 nw = w > 1 ? w / 2 : 1;
+      i32 nh = h > 1 ? h / 2 : 1;
+      VkImageBlit blit = VkImageBlit{
+        srcSubresource = VkImageSubresourceLayers{
+          aspectMask     = VK_IMAGE_ASPECT_COLOR_BIT,
+          mipLevel       = level - 1,
+          baseArrayLayer = 0,
+          layerCount     = 1,
+        },
+        dstSubresource = VkImageSubresourceLayers{
+          aspectMask     = VK_IMAGE_ASPECT_COLOR_BIT,
+          mipLevel       = level,
+          baseArrayLayer = 0,
+          layerCount     = 1,
+        },
+      };
+      blit.srcOffsets[1] = VkOffset3D{x = w, y = h, z = 1};
+      blit.dstOffsets[1] = VkOffset3D{x = nw, y = nh, z = 1};
+      self.vk.CmdBlitImage(
+        cmd,
+        g.image,
+        VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL,
+        g.image,
+        VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,
+        1,
+        &blit,
+        VK_FILTER_LINEAR
+      );
+      self.image_barrier(
+        cmd,
+        g.image,
+        above,
+        VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL,
+        VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL,
+        VK_ACCESS_TRANSFER_READ_BIT,
+        VK_ACCESS_SHADER_READ_BIT,
+        VK_PIPELINE_STAGE_TRANSFER_BIT,
+        VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT
+      );
+      w = nw;
+      h = nh;
+      level += 1;
+    }
+    VkImageSubresourceRange last = color_range();
+    last.baseMipLevel = g.levels - 1;
+    self.image_barrier(
+      cmd,
+      g.image,
+      last,
+      VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,
+      VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL,
+      VK_ACCESS_TRANSFER_WRITE_BIT,
+      VK_ACCESS_SHADER_READ_BIT,
+      VK_PIPELINE_STAGE_TRANSFER_BIT,
+      VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT
+    );
+    self.run_once_end(cmd);
+    self.free_buffer(&staging);
+    ret .Ok(g);
+  }
+
+  // A `width` by `height` image like `upload_image`'s, with every level
+  // given: `chain` holds them one after another, each half the one above.
+  pub upload_levels(Vec<u8> chain, num width, num height, u32 format) Result<GpuImage, str> {
+    u32 levels = level_count(width, height) as u32;
+    let made = self.create_image(
+      width as u32,
+      height as u32,
+      format,
+      levels,
+      VK_IMAGE_USAGE_TRANSFER_SRC_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT | VK_IMAGE_USAGE_SAMPLED_BIT,
+      VK_IMAGE_ASPECT_COLOR_BIT
+    );
+    if made.is_err() {
+      ret .Err(made.unwrap_err());
+    }
+    GpuImage g = made.unwrap();
+    let staged = self.host_buffer(chain.len() as u64, VK_BUFFER_USAGE_TRANSFER_SRC_BIT);
+    if staged.is_err() {
+      self.free_image(&g);
+      ret .Err("no memory to stage an image");
+    }
+    GpuBuffer staging = staged.unwrap();
+    memcpy(staging.mapped, chain.data, chain.len());
+    raw* cmd = self.run_once_begin();
+    VkImageSubresourceRange all = color_range();
+    all.levelCount = levels;
+    self.image_barrier(
+      cmd,
+      g.image,
+      all,
+      VK_IMAGE_LAYOUT_UNDEFINED,
+      VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,
+      0,
+      VK_ACCESS_TRANSFER_WRITE_BIT,
+      VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT,
+      VK_PIPELINE_STAGE_TRANSFER_BIT
+    );
+    num w = width;
+    num h = height;
+    u64 at = 0;
+    u32 level = 0;
+    for level < levels {
+      VkBufferImageCopy region = VkBufferImageCopy{
+        bufferOffset = at,
+        imageSubresource = VkImageSubresourceLayers{
+          aspectMask     = VK_IMAGE_ASPECT_COLOR_BIT,
+          mipLevel       = level,
+          baseArrayLayer = 0,
+          layerCount     = 1,
+        },
+        imageExtent = VkExtent3D{width = w as u32, height = h as u32, depth = 1},
+      };
+      self.vk.CmdCopyBufferToImage(
+        cmd,
+        staging.buffer,
+        g.image,
+        VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,
+        1,
+        &region
+      );
+      at += (w * h * 4) as u64;
+      w = max(w / 2, 1);
+      h = max(h / 2, 1);
+      level += 1;
+    }
+    self.image_barrier(
+      cmd,
+      g.image,
+      all,
+      VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,
+      VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL,
+      VK_ACCESS_TRANSFER_WRITE_BIT,
+      VK_ACCESS_SHADER_READ_BIT,
+      VK_PIPELINE_STAGE_TRANSFER_BIT,
+      VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT
+    );
+    self.run_once_end(cmd);
+    self.free_buffer(&staging);
+    ret .Ok(g);
+  }
+
+  // Copies `layers` layers of `from`, from layer `first` on, every level of
+  // them below its first `skip`, into the levels of `to` from layer `at`
+  // on, which are that size, recorded into `cmd`: `from` as shaders read
+  // it, before and after, and `to`, whatever it held, after.
+  pub copy_levels(
+    raw*      cmd,
+    GpuImage* from,
+    u32       skip,
+    GpuImage* to,
+    u32       first  = 0,
+    u32       at     = 0,
+    u32       layers = 1
+  ) {
+    VkImageSubresourceRange read = color_range();
+    read.levelCount = from.levels;
+    read.baseArrayLayer = first;
+    read.layerCount = layers;
+    VkImageSubresourceRange written = color_range();
+    written.levelCount = to.levels;
+    written.baseArrayLayer = at;
+    written.layerCount = layers;
+    self.image_barrier(
+      cmd,
+      from.image,
+      read,
+      VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL,
+      VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL,
+      VK_ACCESS_SHADER_READ_BIT,
+      VK_ACCESS_TRANSFER_READ_BIT,
+      VK_PIPELINE_STAGE_ALL_COMMANDS_BIT,
+      VK_PIPELINE_STAGE_TRANSFER_BIT
+    );
+    self.image_barrier(
+      cmd,
+      to.image,
+      written,
+      VK_IMAGE_LAYOUT_UNDEFINED,
+      VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,
+      VK_ACCESS_SHADER_READ_BIT,
+      VK_ACCESS_TRANSFER_WRITE_BIT,
+      VK_PIPELINE_STAGE_ALL_COMMANDS_BIT,
+      VK_PIPELINE_STAGE_TRANSFER_BIT
+    );
+    u32 level = 0;
+    for level < to.levels && level + skip < from.levels {
+      VkImageCopy same = VkImageCopy{
+        srcSubresource = VkImageSubresourceLayers{
+          aspectMask     = VK_IMAGE_ASPECT_COLOR_BIT,
+          mipLevel       = level + skip,
+          baseArrayLayer = first,
+          layerCount     = layers,
+        },
+        dstSubresource = VkImageSubresourceLayers{
+          aspectMask     = VK_IMAGE_ASPECT_COLOR_BIT,
+          mipLevel       = level,
+          baseArrayLayer = at,
+          layerCount     = layers,
+        },
+        extent = VkExtent3D{
+          width  = max(to.width >> level, 1),
+          height = max(to.height >> level, 1),
+          depth  = 1
+        },
+      };
+      self.vk.CmdCopyImage(
+        cmd,
+        from.image,
+        VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL,
+        to.image,
+        VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,
+        1,
+        &same
+      );
+      level += 1;
+    }
+    self.image_barrier(
+      cmd,
+      from.image,
+      read,
+      VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL,
+      VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL,
+      VK_ACCESS_TRANSFER_READ_BIT,
+      VK_ACCESS_SHADER_READ_BIT,
+      VK_PIPELINE_STAGE_TRANSFER_BIT,
+      VK_PIPELINE_STAGE_ALL_COMMANDS_BIT
+    );
+    self.image_barrier(
+      cmd,
+      to.image,
+      written,
+      VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,
+      VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL,
+      VK_ACCESS_TRANSFER_WRITE_BIT,
+      VK_ACCESS_SHADER_READ_BIT,
+      VK_PIPELINE_STAGE_TRANSFER_BIT,
+      VK_PIPELINE_STAGE_ALL_COMMANDS_BIT
+    );
+  }
+
+  // Destroys `g` now; the caller makes sure no frame still reads it.
+  pub free_image(GpuImage* g) {
+    if g.view != 0 {
+      self.vk.DestroyImageView(self.device, g.view, nil);
+    }
+    if g.image != 0 {
+      self.vk.DestroyImage(self.device, g.image, nil);
+    }
+    if g.memory != 0 {
+      self.vk.FreeMemory(self.device, g.memory, nil);
+      self.hold(.Images, 0 - (g.taken as num));
+      g.taken = 0;
+    }
+    g.image = 0;
+    g.view = 0;
+    g.memory = 0;
+  }
+
+  // A buffer in GPU memory holding a copy of `size` bytes at `data`, for
+  // `usage`; the copy goes through a staging buffer, and is done when
+  // this returns.
+  pub upload_buffer(raw* data, u64 size, u32 usage) Result<GpuBuffer, str> {
+    let made = self.device_buffer(size, usage | VK_BUFFER_USAGE_TRANSFER_DST_BIT);
+    if made.is_err() {
+      ret made;
+    }
+    GpuBuffer dst = made.unwrap();
+    str failed = self.upload_into(&dst, 0, data, size);
+    if len(failed) > 0 {
+      self.free_buffer(&dst);
+      ret .Err(failed);
+    }
+    ret .Ok(dst);
+  }
+
+  // Copies the first `size` bytes of `from` into `dst`, after whatever
+  // used either before and before whatever does after.
+  pub copy_into(GpuBuffer* dst, GpuBuffer* from, u64 size) {
+    raw* cmd = self.frame_open ? self.cmd() : self.run_once_begin();
+    u32 uses = VK_ACCESS_SHADER_READ_BIT | VK_ACCESS_SHADER_WRITE_BIT |
+      VK_ACCESS_TRANSFER_READ_BIT | VK_ACCESS_TRANSFER_WRITE_BIT;
+    self.memory_barrier(
+      cmd,
+      uses,
+      VK_ACCESS_TRANSFER_READ_BIT | VK_ACCESS_TRANSFER_WRITE_BIT,
+      VK_PIPELINE_STAGE_ALL_COMMANDS_BIT,
+      VK_PIPELINE_STAGE_TRANSFER_BIT
+    );
+    VkBufferCopy region = VkBufferCopy{srcOffset = 0, dstOffset = 0, size = size};
+    self.vk.CmdCopyBuffer(cmd, from.buffer, dst.buffer, 1, &region);
+    self.memory_barrier(
+      cmd,
+      VK_ACCESS_TRANSFER_WRITE_BIT,
+      uses,
+      VK_PIPELINE_STAGE_TRANSFER_BIT,
+      VK_PIPELINE_STAGE_ALL_COMMANDS_BIT
+    );
+    if !self.frame_open {
+      self.run_once_end(cmd);
+    }
+  }
+
+  // Copies `size` bytes at `data` into `dst` from byte `offset` on, through
+  // a staging buffer. While a frame is being recorded the copy goes into
+  // that frame, ahead of its drawing, so nothing waits for the GPU;
+  // otherwise it is done when this returns. `dst` must allow transfers
+  // into it. Returns why it failed, or "".
+  pub upload_into(GpuBuffer* dst, u64 offset, raw* data, u64 size) str {
+    let staged = self.host_buffer(size, VK_BUFFER_USAGE_TRANSFER_SRC_BIT);
+    if staged.is_err() {
+      ret staged.unwrap_err();
+    }
+    GpuBuffer staging = staged.unwrap();
+    memcpy(staging.mapped, data, size as num);
+    VkBufferCopy region = VkBufferCopy{srcOffset = 0, dstOffset = offset, size = size};
+    raw* cmd = self.frame_open ? self.cmd() : self.run_once_begin();
+    u32 reads = VK_ACCESS_VERTEX_ATTRIBUTE_READ_BIT | VK_ACCESS_INDEX_READ_BIT |
+      VK_ACCESS_SHADER_READ_BIT | VK_ACCESS_UNIFORM_READ_BIT |
+      VK_ACCESS_INDIRECT_COMMAND_READ_BIT | VK_ACCESS_TRANSFER_READ_BIT;
+    u32 uses = reads | VK_ACCESS_SHADER_WRITE_BIT | VK_ACCESS_TRANSFER_WRITE_BIT;
+    // Earlier uses of `dst` finish before the copy writes it, and the copy
+    // before anything after uses it, in this submit or a later one.
+    self.memory_barrier(
+      cmd,
+      uses,
+      VK_ACCESS_TRANSFER_WRITE_BIT,
+      VK_PIPELINE_STAGE_ALL_COMMANDS_BIT,
+      VK_PIPELINE_STAGE_TRANSFER_BIT
+    );
+    self.vk.CmdCopyBuffer(cmd, staging.buffer, dst.buffer, 1, &region);
+    self.memory_barrier(
+      cmd,
+      VK_ACCESS_TRANSFER_WRITE_BIT,
+      uses,
+      VK_PIPELINE_STAGE_TRANSFER_BIT,
+      VK_PIPELINE_STAGE_ALL_COMMANDS_BIT
+    );
+    if self.frame_open {
+      VkContext* me = self;
+      self.later(fun() {
+        me.free_buffer(&staging);
+      });
+      ret "";
+    }
+    self.run_once_end(cmd);
+    self.free_buffer(&staging);
+    ret "";
+  }
+
+  // Records a barrier making `buffer`'s earlier accesses visible to later
+  // ones.
+  // Orders all memory accesses `src_access` at `src_stage` before those
+  // `dst_access` at `dst_stage`, in whatever buffers.
+  pub memory_barrier(raw* cmd, u32 src_access, u32 dst_access, u32 src_stage, u32 dst_stage) {
+    VkMemoryBarrier b = VkMemoryBarrier{
+      sType         = VK_STRUCTURE_TYPE_MEMORY_BARRIER,
+      srcAccessMask = src_access,
+      dstAccessMask = dst_access,
+    };
+    self.vk.CmdPipelineBarrier(cmd, src_stage, dst_stage, 0, 1, &b as raw*, 0, nil, 0, nil);
+  }
+
+  pub buffer_barrier(
+    raw* cmd,
+    u64  buffer,
+    u32  src_access,
+    u32  dst_access,
+    u32  src_stage,
+    u32  dst_stage
+  ) {
+    VkBufferMemoryBarrier b = VkBufferMemoryBarrier{
+      sType               = VK_STRUCTURE_TYPE_BUFFER_MEMORY_BARRIER,
+      srcAccessMask       = src_access,
+      dstAccessMask       = dst_access,
+      srcQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED,
+      dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED,
+      buffer              = buffer,
+      offset              = 0,
+      size                = VK_WHOLE_SIZE,
+    };
+    self.vk.CmdPipelineBarrier(
+      cmd,
+      src_stage,
+      dst_stage,
+      0,
+      0,
+      nil,
+      1,
+      &b as raw*,
+      0,
+      nil
+    );
+  }
+
+  pub free_buffer(GpuBuffer* b) {
+    if b.buffer == 0 {
+      ret;
+    }
+    if b.mapped != nil {
+      self.vk.UnmapMemory(self.device, b.memory);
+    }
+    self.vk.DestroyBuffer(self.device, b.buffer, nil);
+    self.vk.FreeMemory(self.device, b.memory, nil);
+    self.hold(b.held, 0 - (b.taken as num));
+    b.buffer = 0;
+  }
+
+  // Whether the window's pixels are blue first.
+  shows_bgra() flag {
+    ret self.format == VK_FORMAT_B8G8R8A8_UNORM || self.format == VK_FORMAT_B8G8R8A8_SRGB;
+  }
+
+  // Records a copy of `image`, moved to a transfer layout, into the
+  // buffer frames are read back through, made again when it's too small.
+  pub readback_begin(raw* cmd, u64 image) Readback {
+    Readback rb = Readback{width = self.extent.width, height = self.extent.height};
+    u64 size = (rb.width as u64) * (rb.height as u64) * 4;
+    if self.taken.buffer == 0 || self.taken.size < size {
+      self.free_buffer(&self.taken);
+      let made = self.readback_buffer(size, VK_BUFFER_USAGE_TRANSFER_DST_BIT);
+      if made.is_err() {
+        ret rb;
+      }
+      self.taken = made.unwrap();
+    }
+    rb.buf = self.taken;
+    self.barrier(
+      cmd,
+      image,
+      VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL,
+      VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL,
+      VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT,
+      VK_ACCESS_TRANSFER_READ_BIT,
+      VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT,
+      VK_PIPELINE_STAGE_TRANSFER_BIT
+    );
+    VkImageSubresourceLayers layers = VkImageSubresourceLayers{
+      aspectMask     = VK_IMAGE_ASPECT_COLOR_BIT,
+      mipLevel       = 0,
+      baseArrayLayer = 0,
+      layerCount     = 1,
+    };
+    VkBufferImageCopy region = VkBufferImageCopy{
+      bufferOffset     = 0,
+      imageSubresource = layers,
+      imageExtent = VkExtent3D{width = rb.width, height = rb.height, depth = 1},
+    };
+    self.vk.CmdCopyImageToBuffer(
+      cmd,
+      image,
+      VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL,
+      rb.buf.buffer,
+      1,
+      &region
+    );
+    ret rb;
+  }
+
+  // Writes a finished readback to `path` as a PNG.
+  pub readback_finish(Readback* rb, str path) flag {
+    if rb.buf.buffer == 0 {
+      ret false;
+    }
+    u8* px = rb.buf.mapped as u8*;
+    num count = (rb.width as num) * (rb.height as num);
+    u8* rgba = malloc(count * 4);
+    flag bgra = self.shows_bgra();
+    num i = 0;
+    for i < count {
+      rgba[i * 4] = bgra ? px[i * 4 + 2] : px[i * 4];
+      rgba[i * 4 + 1] = px[i * 4 + 1];
+      rgba[i * 4 + 2] = bgra ? px[i * 4] : px[i * 4 + 2];
+      rgba[i * 4 + 3] = 255;
+      i += 1;
+    }
+    flag ok = png_write(path, rgba, rb.width as num, rb.height as num);
+    free(rgba);
+    ret ok;
+  }
+
+  // Keeps the pipelines built for the next run, then lets the cache go.
+  // A directory it can't write to only costs the next run its speed.
+  keep_pipeline_cache() {
+    if self.pipeline_cache == 0 {
+      ret;
+    }
+    u64 size = 0;
+    str path = pipeline_cache_path();
+    defer free(path);
+    if len(path) > 0 &&
+      self.vk.GetPipelineCacheData(self.device, self.pipeline_cache, &size, nil) == 0 && size > 0 {
+      u8* data = malloc(size as num);
+      if self.vk.GetPipelineCacheData(self.device, self.pipeline_cache, &size, data as raw*) == 0 {
+        _ = write_binary(path, data, size as num);
+      }
+      free(data);
+    }
+    self.vk.DestroyPipelineCache(self.device, self.pipeline_cache, nil);
+    self.pipeline_cache = 0;
+  }
+
+  // Waits for the GPU and destroys everything, the instance last.
+  pub close() {
+    if self.device != nil {
+      _ = self.vk.DeviceWaitIdle(self.device);
+      self.collect();
+      self.retired.free();
+      self.free_buffer(&self.taken);
+      num i = 0;
+      for i < FRAMES_IN_FLIGHT {
+        self.vk.DestroySemaphore(self.device, self.image_ready[i], nil);
+        i += 1;
+      }
+      self.vk.DestroySemaphore(self.device, self.timeline, nil);
+      self.vk.DestroyCommandPool(self.device, self.pool, nil);
+      if self.swapchain != 0 {
+        destroy_swapchain_views(self);
+        self.vk.DestroySwapchainKHR(self.device, self.swapchain, nil);
+      }
+      self.keep_pipeline_cache();
+      if self.stamps != 0 {
+        self.vk.DestroyQueryPool(self.device, self.stamps, nil);
+      }
+      self.vk.DestroyDevice(self.device, nil);
+    }
+    if self.instance != nil {
+      if self.surface != 0 {
+        self.vk.DestroySurfaceKHR(self.instance, self.surface, nil);
+      }
+      self.vk.DestroyInstance(self.instance, nil);
+    }
+    self.vk.lib.close();
+  }
+}
+
+// An image in GPU memory, the view shaders sample it through, its size,
+// how many mip levels it has, and whether it's packed into blocks.
+pub compound GpuImage {
+  u64  image;
+  u64  memory;
+  u64  view;
+  u32  width;
+  u32  height;
+  u32  levels;
+  u64  taken;
+  flag packed;
+}
+
+// A Vulkan buffer and its memory, mapped at `mapped` when the CPU can
+// reach it, or nil.
+pub compound GpuBuffer {
+  u64      buffer;
+  u64      memory;
+  raw*     mapped;
+  u64      size;
+  // What it's counted as holding, and how much with its alignment.
+  HeldKind held;
+  u64      taken;
+}
+
+// A frame being copied back from the GPU for a screenshot.
+pub compound Readback {
+  GpuBuffer buf;
+  u32       width;
+  u32       height;
+}

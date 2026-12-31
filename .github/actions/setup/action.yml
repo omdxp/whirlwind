@@ -1,0 +1,109 @@
+name: Set up
+description: Fun, the libraries Whirlwind loads and a software GPU, as every workflow needs them.
+inputs:
+  token:
+    description: A token to read Fun's releases with.
+    required: true
+runs:
+  using: composite
+  steps:
+    - name: Set up fun
+      uses: omdxp/setup-fun@v1
+      with:
+        version: latest
+        token: ${{ inputs.token }}
+
+    - name: Set up MSVC
+      if: runner.os == 'Windows'
+      uses: omdxp/msvc-dev-cmd@v1
+
+    # GLFW is built from source on Linux, which needs the X11 headers.
+    # Mesa's software drivers draw OpenGL and Vulkan under the virtual
+    # display.
+    - name: Install X11 headers, Mesa, OpenAL and a virtual display on Linux
+      if: runner.os == 'Linux'
+      shell: bash
+      run: |
+        sudo apt-get update -y
+        sudo apt-get install -y xvfb libx11-dev libxrandr-dev libxinerama-dev libxcursor-dev libxi-dev libgl1-mesa-dri mesa-vulkan-drivers libvulkan1 libopenal1
+
+    - name: Install Vulkan on macOS
+      if: runner.os == 'macOS'
+      shell: bash
+      run: brew install vulkan-loader molten-vk
+
+    # Hosted Windows runners have no OpenGL driver, so this installs
+    # Mesa's software one for the demo to draw with.
+    - name: Install a software OpenGL driver on Windows
+      if: runner.os == 'Windows'
+      uses: ssciwr/setup-mesa-dist-win@v3
+
+    # And Mesa's software Vulkan driver, lavapipe, kept where the registry
+    # tells the Vulkan loader to find it. It is pinned to 25.3.6, built
+    # with LLVM 21: the 26.x releases' LLVM 22 fails to compile the
+    # masked gathers in compute shaders ("Cannot select ... MGATHER"). The
+    # runner is elevated, and an elevated process's loader ignores the
+    # driver environment variables, so the registry is the only way.
+    - name: Install a software Vulkan driver on Windows
+      if: runner.os == 'Windows'
+      shell: pwsh
+      run: |
+        $dir = Join-Path $env:RUNNER_TEMP "mesa-vulkan"
+        New-Item -ItemType Directory -Force $dir | Out-Null
+        $archive = Join-Path $dir "mesa.7z"
+        Invoke-WebRequest "https://github.com/pal1000/mesa-dist-win/releases/download/25.3.6/mesa3d-25.3.6-release-msvc.7z" -OutFile $archive
+        7z x $archive "-o$dir" x64 | Out-Null
+        $icd = Join-Path $dir "x64\lvp_icd.x86_64.json"
+        if (-not (Test-Path $icd)) { throw "lavapipe's driver manifest is missing from the Mesa release" }
+        $key = "HKLM:\SOFTWARE\Khronos\Vulkan\Drivers"
+        if (-not (Test-Path $key)) { New-Item -Path $key -Force | Out-Null }
+        New-ItemProperty -Path $key -Name $icd -Value 0 -PropertyType DWord -Force | Out-Null
+
+    - name: Fetch GLFW
+      shell: bash
+      run: bash scripts/fetch-glfw.sh
+
+    # Built from source on Linux, so it's kept between runs until the
+    # script that pins it changes.
+    - name: Cache SDL
+      uses: actions/cache@v6
+      with:
+        path: vendor/sdl
+        key: sdl-${{ runner.os }}-${{ hashFiles('scripts/fetch-sdl.sh') }}
+
+    - name: Fetch SDL
+      shell: bash
+      run: bash scripts/fetch-sdl.sh
+
+    # Upscales on Windows; elsewhere the engine's own does.
+    - name: Fetch FSR
+      shell: bash
+      run: bash scripts/fetch-fsr.sh
+
+    # Plays sound on Windows; elsewhere the system's own does.
+    - name: Fetch OpenAL Soft
+      shell: bash
+      run: bash scripts/fetch-openal.sh
+
+    # joltc and Jolt Physics take a few minutes to build, so the library
+    # is kept between runs until the script that pins it changes.
+    - name: Cache joltc
+      uses: actions/cache@v6
+      with:
+        path: vendor/joltc
+        key: joltc-${{ runner.os }}-${{ hashFiles('scripts/fetch-jolt.sh') }}
+
+    - name: Build joltc
+      shell: bash
+      run: bash scripts/fetch-jolt.sh
+
+    # WAMR runs mods, and is kept between runs the same way.
+    - name: Cache WAMR
+      uses: actions/cache@v6
+      with:
+        path: vendor/wamr
+        key: wamr-${{ runner.os }}-${{ hashFiles('scripts/fetch-wamr.sh') }}
+
+    - name: Build WAMR
+      shell: bash
+      run: bash scripts/fetch-wamr.sh

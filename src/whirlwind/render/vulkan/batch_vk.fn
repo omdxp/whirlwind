@@ -1,0 +1,482 @@
+// The sprite batcher's Vulkan side. Each frame slot has its own vertex
+// buffer, written front to back as the frame's draws arrive, so a draw
+// never overwrites vertices the GPU may still be reading. The draws
+// themselves are queued and recorded by `replay`, inside whichever render
+// graph pass draws the scene. Textures are
+// images in GPU memory, each with the descriptor set that samples it;
+// a `GpuTexture`'s `id` here is its slot in `textures`, counting from 1.
+
+use ..batch;
+use ..relief;
+use ..shaders;
+use ..texture;
+use vkcontext;
+use vkpipeline;
+use vk;
+use ....math.vmath;
+use std.c.mem;
+use std.c.string;
+use std.range;
+use std.result;
+use std.vec;
+
+// Quads a frame can draw in all; further ones that frame are dropped.
+pub const num VK_FRAME_QUADS = 131072;
+
+// Textures alive at once.
+const num MAX_TEXTURES = 1024;
+
+// A texture uploaded to the GPU, and the descriptor set that samples it.
+pub compound VkTexture {
+  u64  image;
+  u64  memory;
+  u64  view;
+  u64  set;
+  // False for an image someone else owns, lent to the batch to sample.
+  flag owned;
+}
+
+// One queued step of the frame's drawing: a new projection, or `quads`
+// quads from `first` on with `texture`.
+pub compound QuadOp {
+  flag    projection;
+  f32[16] matrix;
+  u32     texture;
+  num     first;
+  num     quads;
+  // Which of the frame's maps in relief it draws instead, or -1.
+  num     relief;
+}
+
+// A map in relief to draw: its picture, and what its shader's told.
+compound ReliefOp {
+  u32                texture;
+  f32[RELIEF_FLOATS] view;
+}
+
+pub compound VkQuads {
+  VkContext*     ctx;
+  GpuPipeline    pipe;
+  u64            set_layout;
+  u64            pool;
+  u64            sampler;
+  GpuBuffer      indices;
+  GpuBuffer[2]   frames;
+  // Quads already in this frame's vertex buffer.
+  num            used;
+  // Quads the last frame had to drop for want of room.
+  num            dropped;
+  // False while there is no frame to draw into, as while minimized.
+  flag           live;
+  u32            bound;
+  Vec<QuadOp>    ops;
+  // The maps in relief this frame draws, and what draws them.
+  Vec<ReliefOp>  reliefs;
+  GpuPipeline    relief_pipe;
+  // Slot `i` holds texture id `i + 1`; a freed slot has an image of 0.
+  Vec<VkTexture> textures;
+  GpuTexture     white;
+  GpuTexture     font;
+}
+
+fun descriptors(VkContext* c, VkQuads* q) flag {
+  VkDescriptorSetLayoutBinding binding = VkDescriptorSetLayoutBinding{
+    binding         = 0,
+    descriptorType  = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER,
+    descriptorCount = 1,
+    stageFlags      = VK_SHADER_STAGE_FRAGMENT_BIT,
+  };
+  VkDescriptorSetLayoutCreateInfo layout_info = VkDescriptorSetLayoutCreateInfo{
+    sType        = VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO,
+    bindingCount = 1,
+    pBindings    = &binding,
+  };
+  if c.vk.CreateDescriptorSetLayout(c.device, &layout_info, nil, &q.set_layout) != 0 {
+    ret false;
+  }
+  VkDescriptorPoolSize size = VkDescriptorPoolSize{
+    kind            = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER,
+    descriptorCount = MAX_TEXTURES as u32,
+  };
+  VkDescriptorPoolCreateInfo pool_info = VkDescriptorPoolCreateInfo{
+    sType         = VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO,
+    flags         = VK_DESCRIPTOR_POOL_CREATE_FREE_DESCRIPTOR_SET_BIT,
+    maxSets       = MAX_TEXTURES as u32,
+    poolSizeCount = 1,
+    pPoolSizes    = &size,
+  };
+  if c.vk.CreateDescriptorPool(c.device, &pool_info, nil, &q.pool) != 0 {
+    ret false;
+  }
+  // Nearest filtering keeps pixel art sharp, as the OpenGL side does.
+  VkSamplerCreateInfo sampler_info = VkSamplerCreateInfo{
+    sType         = VK_STRUCTURE_TYPE_SAMPLER_CREATE_INFO,
+    magFilter     = VK_FILTER_NEAREST,
+    minFilter     = VK_FILTER_NEAREST,
+    mipmapMode    = VK_SAMPLER_MIPMAP_MODE_NEAREST,
+    addressModeU  = VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_EDGE,
+    addressModeV  = VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_EDGE,
+    addressModeW  = VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_EDGE,
+    maxAnisotropy = 1,
+  };
+  ret c.vk.CreateSampler(c.device, &sampler_info, nil, &q.sampler) == 0;
+}
+
+// A sprite batch drawing through Vulkan on `ctx`, up to `capacity` quads
+// per draw call.
+pub fun vk_batch_new(VkContext* ctx, num capacity) Result<SpriteBatch, str> {
+  VkQuads* q = malloc(sizeof(VkQuads));
+  memset(q, 0, sizeof(VkQuads));
+  q.ctx = ctx;
+  q.textures.init(16);
+  q.ops.init(64);
+  q.reliefs.init(2);
+  if !descriptors(ctx, q) {
+    free(q);
+    ret .Err("could not set up texture sampling");
+  }
+  VkVertexInputAttributeDescription[3] attrs = [
+    vertex_attr(0, VK_FORMAT_R32G32_SFLOAT, 0),
+    vertex_attr(1, VK_FORMAT_R32G32_SFLOAT, 8),
+    vertex_attr(2, VK_FORMAT_R32G32B32A32_SFLOAT, 16)
+  ];
+  let made = gpu_pipeline_new(
+    ctx,
+    &BATCH_VERT_SPV[0],
+    BATCH_VERT_SPV_WORDS,
+    &BATCH_FRAG_SPV[0],
+    BATCH_FRAG_SPV_WORDS,
+    BYTES_PER_VERTEX as u32,
+    &attrs[0],
+    3,
+    64,
+    q.set_layout,
+    true
+  );
+  if made.is_err() {
+    ret .Err(made.unwrap_err());
+  }
+  q.pipe = made.unwrap();
+  let relief = gpu_pipeline_new(
+    ctx,
+    &RELIEF_VERT_SPV[0],
+    RELIEF_VERT_SPV_WORDS,
+    &RELIEF_FRAG_SPV[0],
+    RELIEF_FRAG_SPV_WORDS,
+    0,
+    nil,
+    0,
+    (RELIEF_FLOATS * 4) as u32,
+    q.set_layout,
+    true
+  );
+  if relief.is_err() {
+    ret .Err(relief.unwrap_err());
+  }
+  q.relief_pipe = relief.unwrap();
+  u64 index_bytes = (capacity * 6 * 4) as u64;
+  q.indices = ctx.host_buffer(index_bytes, VK_BUFFER_USAGE_INDEX_BUFFER_BIT)!;
+  u32* idx = quad_indices(capacity);
+  memcpy(q.indices.mapped, idx, index_bytes as num);
+  free(idx);
+  u64 frame_bytes = (VK_FRAME_QUADS * 4 * BYTES_PER_VERTEX) as u64;
+  num f = 0;
+  for f < FRAMES_IN_FLIGHT {
+    q.frames[f] = ctx.host_buffer(frame_bytes, VK_BUFFER_USAGE_VERTEX_BUFFER_BIT)!;
+    f += 1;
+  }
+  u8[4] white_px = [255, 255, 255, 255];
+  q.white = q.upload(&white_px[0], 1, 1);
+  u8* font_px = font_atlas_pixels();
+  q.font = q.upload(font_px, 128, 64);
+  free(font_px);
+  QuadSink sink = q;
+  ret .Ok(sprite_batch_new(sink, q, capacity, q.white, q.font));
+}
+
+impl VkQuads {
+  // Uploads `width` by `height` RGBA pixels, top row first, and returns the
+  // texture, or one with an id of 0 when it couldn't.
+  pub upload(u8* pixels, i32 width, i32 height) GpuTexture {
+    // Sprites are drawn texel for texel, so they need no smaller levels.
+    let made = self.ctx.upload_image(
+      pixels,
+      width as num,
+      height as num,
+      VK_FORMAT_R8G8B8A8_UNORM,
+      false
+    );
+    if made.is_err() {
+      ret GpuTexture{id = 0, width = width, height = height};
+    }
+    GpuImage g = made.unwrap();
+    VkTexture t = VkTexture{
+      image  = g.image,
+      memory = g.memory,
+      view   = g.view,
+      owned  = true
+    };
+    ret self.add(t, width, height);
+  }
+
+  // Gives `t` a descriptor set and a slot, returning its texture.
+  add(VkTexture t, i32 width, i32 height) GpuTexture {
+    VkContext* c = self.ctx;
+    GpuTexture none = GpuTexture{id = 0, width = width, height = height};
+    VkDescriptorSetAllocateInfo set_info = VkDescriptorSetAllocateInfo{
+      sType              = VK_STRUCTURE_TYPE_DESCRIPTOR_SET_ALLOCATE_INFO,
+      descriptorPool     = self.pool,
+      descriptorSetCount = 1,
+      pSetLayouts        = &self.set_layout,
+    };
+    if c.vk.AllocateDescriptorSets(c.device, &set_info, &t.set) != 0 {
+      self.destroy(&t);
+      ret none;
+    }
+    VkDescriptorImageInfo image_info = VkDescriptorImageInfo{
+      sampler     = self.sampler,
+      imageView   = t.view,
+      imageLayout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL,
+    };
+    VkWriteDescriptorSet write = VkWriteDescriptorSet{
+      sType           = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET,
+      dstSet          = t.set,
+      dstBinding      = 0,
+      descriptorCount = 1,
+      descriptorType  = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER,
+      pImageInfo      = &image_info,
+    };
+    c.vk.UpdateDescriptorSets(c.device, 1, &write, 0, nil);
+    // Reuses a freed slot before growing the table.
+    num slot = 0;
+    for slot < self.textures.len() {
+      if self.textures.get(slot).set == 0 {
+        break;
+      }
+      slot += 1;
+    }
+    if slot == self.textures.len() {
+      self.textures.push(t);
+    } else {
+      self.textures.set(slot, t);
+    }
+    ret GpuTexture{id = (slot + 1) as u32, width = width, height = height};
+  }
+
+  // Lends `view`, an image someone else owns, to be sampled as a texture
+  // until `unload` gives its slot back.
+  pub lend(u64 view, i32 width, i32 height) GpuTexture {
+    ret self.add(
+      VkTexture{image = 0, memory = 0, view = view, set = 0, owned = false},
+      width,
+      height
+    );
+  }
+
+  // Binds texture `id` for the draws that follow, through pipeline layout
+  // `layout`, which must take the batch's descriptor set layout.
+  pub bind_post_texture(u64 layout, u32 id) {
+    num slot = (id as num) - 1;
+    if slot < 0 || slot >= self.textures.len() {
+      ret;
+    }
+    u64 set = self.textures.get(slot).set;
+    self.ctx.vk.CmdBindDescriptorSets(
+      self.ctx.cmd(),
+      VK_PIPELINE_BIND_POINT_GRAPHICS,
+      layout,
+      0,
+      1,
+      &set,
+      0,
+      nil
+    );
+  }
+
+  // Binds texture `id` for the batch's own draws that follow.
+  pub bind_texture(u32 id) {
+    num slot = (id as num) - 1;
+    if slot < 0 || slot >= self.textures.len() {
+      ret;
+    }
+    u64 set = self.textures.get(slot).set;
+    self.ctx.vk.CmdBindDescriptorSets(
+      self.ctx.cmd(),
+      VK_PIPELINE_BIND_POINT_GRAPHICS,
+      self.pipe.layout,
+      0,
+      1,
+      &set,
+      0,
+      nil
+    );
+  }
+
+  destroy(VkTexture* t) {
+    VkContext* c = self.ctx;
+    if t.set != 0 {
+      _ = c.vk.FreeDescriptorSets(c.device, self.pool, 1, &t.set);
+    }
+    if t.owned {
+      c.vk.DestroyImageView(c.device, t.view, nil);
+      c.vk.DestroyImage(c.device, t.image, nil);
+      c.vk.FreeMemory(c.device, t.memory, nil);
+    }
+    t.image = 0;
+    t.set = 0;
+  }
+
+  // Frees texture `id`, once the GPU is done with every frame using it.
+  pub unload(u32 id) {
+    num slot = (id as num) - 1;
+    if slot < 0 || slot >= self.textures.len() {
+      ret;
+    }
+    VkTexture t = self.textures.get(slot);
+    if t.set == 0 {
+      ret;
+    }
+    self.textures.set(slot, VkTexture{image = 0});
+    VkQuads* q = self;
+    self.ctx.later(fun() {
+      VkTexture gone = t;
+      q.destroy(&gone);
+    });
+  }
+
+  // Starts collecting the frame `ctx` just began, or drops this frame's
+  // draws when `live` is false.
+  pub begin_frame(flag live) {
+    self.live = live;
+    self.used = 0;
+    self.dropped = 0;
+    self.ops.clear();
+    self.reliefs.clear();
+  }
+
+  // Records the frame's queued drawing into the pass being recorded.
+  pub replay() {
+    VkContext* c = self.ctx;
+    raw* cmd = c.cmd();
+    self.pipe.bind(c);
+    c.vk.CmdBindIndexBuffer(cmd, self.indices.buffer, 0, VK_INDEX_TYPE_UINT32);
+    GpuBuffer* frame = &self.frames[c.slot()];
+    self.bound = 0;
+    f32* projection = nil;
+    for i : 0..self.ops.len() {
+      QuadOp* op = self.ops.get_ptr(i);
+      if op.relief >= 0 {
+        ReliefOp* map = self.reliefs.get_ptr(op.relief);
+        self.relief_pipe.bind(c);
+        self.bind_post_texture(self.relief_pipe.layout, map.texture);
+        self.relief_pipe.push(c, &map.view[0]);
+        c.vk.CmdDraw(cmd, 6, 1, 0, 0);
+        // Back to quads as they were.
+        self.pipe.bind(c);
+        self.bound = 0;
+        if projection != nil {
+          self.pipe.push(c, projection);
+        }
+        continue;
+      }
+      if op.projection {
+        projection = &op.matrix[0];
+        self.pipe.push(c, &op.matrix[0]);
+        continue;
+      }
+      if op.texture != self.bound {
+        self.bind_texture(op.texture);
+        self.bound = op.texture;
+      }
+      // Each draw binds the buffer where its own vertices start rather
+      // than passing a vertex offset, which some layered drivers ignore.
+      u64 offset = (op.first * 4 * BYTES_PER_VERTEX) as u64;
+      c.vk.CmdBindVertexBuffers(cmd, 0, 1, &frame.buffer, &offset);
+      c.vk.CmdDrawIndexed(cmd, (op.quads * 6) as u32, 1, 0, 0, 0);
+    }
+  }
+}
+
+impl VkQuads as QuadSink {
+  pub upload_texture(u8* rgba, i32 w, i32 h) GpuTexture {
+    ret self.upload(rgba, w, h);
+  }
+
+  pub unload_texture(GpuTexture tex) {
+    self.unload(tex.id);
+  }
+
+  pub set_projection(Mat4 projection) {
+    if !self.live {
+      ret;
+    }
+    QuadOp op = QuadOp{projection = true, relief = -1};
+    projection.store(&op.matrix[0]);
+    self.ops.push(op);
+  }
+
+  pub draw_quads(f32* verts, num quads, u32 texture) {
+    if !self.live {
+      ret;
+    }
+    if self.used + quads > VK_FRAME_QUADS {
+      self.dropped += quads;
+      ret;
+    }
+    num slot = (texture as num) - 1;
+    if slot < 0 || slot >= self.textures.len() {
+      ret;
+    }
+    GpuBuffer* frame = &self.frames[self.ctx.slot()];
+    u8* dst = frame.mapped as u8*;
+    memcpy(&dst[self.used * 4 * BYTES_PER_VERTEX], verts, quads * 4 * BYTES_PER_VERTEX);
+    self.ops.push(
+      QuadOp{
+        projection = false,
+        relief     = -1,
+        texture    = texture,
+        first      = self.used,
+        quads      = quads
+      }
+    );
+    self.used += quads;
+  }
+
+  pub draw_relief(u32 texture, f32* view) {
+    num slot = (texture as num) - 1;
+    if !self.live || slot < 0 || slot >= self.textures.len() {
+      ret;
+    }
+    ReliefOp op = ReliefOp{texture = texture};
+    memcpy(&op.view[0], view, RELIEF_FLOATS * 4);
+    self.reliefs.push(op);
+    self.ops.push(QuadOp{projection = false, relief = self.reliefs.len() - 1});
+  }
+
+  pub release() {
+    VkContext* c = self.ctx;
+    c.drain();
+    self.relief_pipe.free(c);
+    self.reliefs.free();
+    num i = 0;
+    for i < self.textures.len() {
+      VkTexture t = self.textures.get(i);
+      if t.set != 0 {
+        self.destroy(&t);
+      }
+      i += 1;
+    }
+    self.textures.free();
+    self.ops.free();
+    num f = 0;
+    for f < FRAMES_IN_FLIGHT {
+      c.free_buffer(&self.frames[f]);
+      f += 1;
+    }
+    c.free_buffer(&self.indices);
+    self.pipe.free(c);
+    c.vk.DestroySampler(c.device, self.sampler, nil);
+    c.vk.DestroyDescriptorPool(c.device, self.pool, nil);
+    c.vk.DestroyDescriptorSetLayout(c.device, self.set_layout, nil);
+  }
+}

@@ -1,46 +1,52 @@
 // `ww`, Whirlwind's command-line tool.
 
-use demo;
-use swarm;
-use gltest;
-use batchtest;
-use vktest;
-use particles;
-use world;
-use ocean;
-use characters;
-use city;
-use dense;
-use openworld;
-use gi;
-use physicsdemo;
-use walk;
-use ..whirlwind.game;
-use ..whirlwind.profiler;
-use ..whirlwind.editor;
-use ..whirlwind.files;
-use netwalk;
-use ..whirlwind.model;
-use ..whirlwind.gltf;
-use ..whirlwind.app;
-use ..vulkan.vk;
-use ..gpu.caps;
-use ..whirlwind.gfx_vk;
+use scenes.demo.demo;
+use scenes.swarm.swarm;
+use scenes.gltest.gltest;
+use scenes.batchtest.batchtest;
+use scenes.vktest.vktest;
+use scenes.particles.particles;
+use scenes.world.world;
+use scenes.ocean.ocean;
+use scenes.characters.characters;
+use scenes.city.city;
+use scenes.valley.options;
+use scenes.valley.valley;
+use scenes.whirlwind.whirlwind;
+use scenes.dense.dense;
+use scenes.openworld.openworld;
+use scenes.gi.gi;
+use scenes.physics.physicsdemo;
+use scenes.walk.walk;
+use deps.whirlwind.movie.recorder;
+use lorenz;
+use deps.whirlwind.assets.image;
+use deps.whirlwind.assets.png;
+use deps.whirlwind.game.game;
+use deps.whirlwind.core.profiler;
+use deps.whirlwind.edit.editor;
+use deps.whirlwind.core.files;
+use scenes.netwalk.netwalk;
+use deps.whirlwind.assets.model;
+use deps.whirlwind.assets.gltf;
+use deps.whirlwind.core.app;
+use deps.whirlwind.render.vulkan.vk;
+use deps.whirlwind.render.caps;
+use deps.whirlwind.render.vulkan.gfx_vk;
 use std.io;
 use std.sys;
 use std.cli;
 use std.vec;
 use std.string;
-use project;
-use check;
+use commands.project;
+use commands.release;
+use commands.check;
 use std.fs;
 use std.process;
 
-const str VERSION = "0.1.0";
-
 // The exit status when no window could be opened, so a headless run can
 // tell it apart from a failure.
-const num EXIT_NO_WINDOW = 3;
+const num EXIT_NO_WINDOW  = 3;
 // The exit status when the GPU lacks what the scene needs.
 const num EXIT_NO_FEATURE = 4;
 
@@ -92,6 +98,25 @@ fun print_usage() {
     `      and foaming where they break, rocks standing out of it; the sun at
     `      HOUR (17), C of the sky clouded (0.3); -still and -reference as for
     `      world
+    `  valley [-time HOUR] [-eye X,Y,Z -at X,Y,Z] [-moment SECONDS] [-clouds C]
+    `      [-rain R] [-wet W] [-haze H] [-score NAME]
+    `      [-season NAME] [-fly] [-resume] [-menu PAGE] [-profile] [-frames N] [-uncapped]
+    `      [-set NAME=N,...] [-shot FILE] [-pack DIR]
+    `      a trailer, from SECONDS in, of a town and a ranch in a valley, the sun at HOUR (18.6), walked by people
+    `      whose hair swings as they go; WASD or a click takes over with a
+    `      drone, the mouse looking, as -fly begins, or a gamepad; the drone's kept where it is as it's
+    `      flown, and the next time begins there, which -resume does for -frames too; Escape or its
+    `      Menu button pauses it for the options, and -menu begins it there, on
+    `      its main, display, graphics, camera, sound, controls, bindings or credits page, or on the map, which M or
+    `      the pad's touchpad opens; -eye and -at hold the camera there. Several moments parted by commas, or several places parted by
+    `      semicolons, are seen in turn for N frames each, each saved to FILE
+    `      with its number. -rain rains (0 to 1), -wet leaves the ground wet,
+    `      -haze stops H of the light each metre (0.0006), -score plays the
+    `      trailer to another of its scores: wind, park, leaves or joined;
+    `      -season holds it in spring, summer, autumn or winter; -set begins with
+    `      settings from the options menu, as upscaling=3,shadows=1;
+    `      -pack puts all it reads into DIR instead, for ``ww release`` to ship.
+    `      Needs scripts/fetch-assets.sh
     `  characters [-time HOUR] [-strands N] [-moment SECONDS] [-reference] [-profile]
     `      [-frames N] [-uncapped] [-shot FILE]
     `      a scanned head lit as skin, N hairs (70000) grown over it, a pair of eyes,
@@ -192,6 +217,10 @@ fun print_usage() {
     `      server, its mods, Jolt's library, WAMR's for mods, on Windows the
     `      Visual C++ runtime, the engine's font, the scenes, cooked models and
     `      licences) into DIR/NAME-VERSION-OS-ARCH.zip (DIR is dist by default)
+    `  release [-valley DIR] [-out DIR]
+    `      in Whirlwind's own checkout, built: zip ``ww`` with all it needs, and
+    `      with -valley the valley to play, from where ``ww valley -pack`` put
+    `      what it reads, into DIR (dist by default)
     `  mods [-out DIR]
     `      build every mod under mods/, each a Fun package with a [[wasm]]
     `      target, into DIR (fun-out/mods); see docs/mods.md
@@ -215,12 +244,29 @@ fun print_usage() {
     `
     `every command takes -paths FEATURE=PATH,... to force a feature's path,
     `fast, fallback or auto, for draw-count, visibility-buffer, compute-raster,
-    `ray-query or mesh-shaders, -size WIDTHxHEIGHT to open its window at that
-    `size, and -no-hud to leave the panel in the corner out of its frames`
+    `ray-query, mesh-shaders or packed-textures, -size to open its window at a size, WIDTHxHEIGHT
+    `or 8k, 4k, 1440p, 1080p, 720p or 480p, and -no-hud to leave the panel in
+    `the corner out of its frames
+    `
+    `every scene and game records itself, sound and all, with
+    `  -record FILE [-size SIZE] [-fps N] [-seconds S] [-codec h264|h265|av1]
+    `      [-megabits M] [-show]
+    `  into an .mp4, a .gif, numbered PNGs with a .wav beside them (a name
+    `  ending .png, or a folder), or with ffmpeg installed a .webm, .mkv or
+    `  .mov. It takes as long as each picture needs, so the movie is smooth at
+    `  any size: 60 pictures a second (25 in a GIF) for 10 seconds, or the
+    `  scene's own length, unless told otherwise. -show opens the window, to
+    `  play while it records, until it's closed`
   );
 }
 
 fun main(str[] args) num {
+  num code = run_command(args);
+  ret code == 0 && recorder().went_wrong() ? 1 : code;
+}
+
+// Runs the command `args` name, and what it exits with.
+fun run_command(str[] args) num {
   // The engine's own files, such as its font, when ww runs in a game's
   // directory.
   look_in_engine(engine_root());
@@ -290,9 +336,14 @@ fun main(str[] args) num {
   value_flags.push("strands");
   value_flags.push("moment");
   value_flags.push("mods");
+  value_flags.push("eye");
+  value_flags.push("at");
+  value_flags.push("valley");
+  valley_flags(&value_flags);
+  record_flags(&value_flags);
   let cli = cli_parse_flags(args, &value_flags);
   value_flags.free();
-  str command = cli.at_positional(0).unwrap_or("help");
+  str command = cli.has("help") ? "help" : cli.at_positional(0).unwrap_or("help");
   if cli.has("paths") {
     str bad = gpu_paths_force(cli.get_or("paths", ""));
     if len(bad) > 0 {
@@ -302,22 +353,15 @@ fun main(str[] args) num {
   }
   if cli.has("size") {
     str size = cli.get_or("size", "");
-    num x = index_of_char(size, 'x');
-    num width = 0;
-    num height = 0;
-    if x > 0 {
-      str w = substr(size, 0, x);
-      str h = substr(size, x + 1, len(size) - x - 1);
-      width = parse_int(w);
-      height = parse_int(h);
-      free(w);
-      free(h);
-    }
-    if width <= 0 || height <= 0 {
-      println_fmt("ww: -size takes a size like 2560x1440, not '{str}'", size);
+    if !gfx_force_window_size_named(size) {
+      println_fmt("ww: -size takes a size like 2560x1440 or 4k, not '{str}'", size);
       ret 2;
     }
-    gfx_force_window_size(width as i32, height as i32);
+  }
+  str unrecorded = record_as_asked(&cli);
+  if len(unrecorded) > 0 {
+    println_fmt("ww: {str}", unrecorded);
+    ret 2;
   }
   if cli.has("no-hud") {
     hud_hide();
@@ -378,6 +422,36 @@ fun main(str[] args) num {
       println_fmt("ww: {str}", stats.error);
       ret EXIT_NO_FEATURE;
     }
+    if stats.frames == NO_WINDOW {
+      println_fmt("ww: could not start ({str})", stats.error);
+      ret EXIT_NO_WINDOW;
+    }
+    f64 fps = stats.seconds > 0 ? (stats.frames as f64) / stats.seconds : 0;
+    println_fmt("ran {num} frames, {dec} fps on average", stats.frames, fps);
+    ret 0;
+  }
+  if equals(command, "emblem") {
+    // The engine's emblem as a picture: ww emblem FILE [PIXELS].
+    num size = parse_int(cli.at_positional(2).unwrap_or("1024"));
+    str to = cli.at_positional(1).unwrap_or("whirlwind.png");
+    Image drawn = emblem(size);
+    defer drawn.free();
+    flag wrote = png_write(to, drawn.rgba.data, size, size, 9);
+    println_fmt("{str} {str}", wrote ? "drew" : "ww: couldn't write", to);
+    ret wrote ? 0 : 1;
+  }
+  if equals(command, "whirlwind") {
+    let stats = run_whirlwind(parse_int(cli.get_or("frames", "0")), cli.get_or("shot", ""));
+    if stats.frames == NO_WINDOW {
+      println_fmt("ww: could not start ({str})", stats.error);
+      ret EXIT_NO_WINDOW;
+    }
+    ret 0;
+  }
+  if equals(command, "valley") {
+    ValleyOptions vo = valley_asked(&cli);
+    let stats = run_valley(vo);
+    vo.stops.free();
     if stats.frames == NO_WINDOW {
       println_fmt("ww: could not start ({str})", stats.error);
       ret EXIT_NO_WINDOW;
@@ -704,22 +778,22 @@ fun main(str[] args) num {
     flag joining = equals(command, "join");
     num bots = parse_int(cli.get_or("bots", equals(command, "host") ? "0" : "3"));
     NetWalkSetup setup = NetWalkSetup{
-      host = !joining,
-      port = equals(command, "host") ? parse_int(cli.get_or("port", "4040")) : 0,
-      seats = equals(command, "host") ? parse_int(cli.get_or("players", "8")) : bots + 1,
+      host    = !joining,
+      port    = equals(command, "host") ? parse_int(cli.get_or("port", "4040")) : 0,
+      seats   = equals(command, "host") ? parse_int(cli.get_or("players", "8")) : bots + 1,
       address = cli.get_or("address", ""),
       clients = joining ? 1 : bots + 1,
       latency = parse_dec(
         cli.get_or("latency", equals(command, "netwalk") ? "0.075" : "0")
       ) as f64,
-      loss = parse_dec(cli.get_or("loss", equals(command, "netwalk") ? "0.02" : "0")) as f64,
+      loss       = parse_dec(cli.get_or("loss", equals(command, "netwalk") ? "0.02" : "0")) as f64,
       scene_path = cli.get_or("scene", "assets/scenes/walk.toml"),
       interest = parse_dec(
         cli.get_or("interest", equals(command, "host") ? "30" : "0")
       ) as f32,
       directory = cli.get_or("directory", ""),
-      name = cli.get_or("name", ""),
-      drive = cli.has("drive")
+      name      = cli.get_or("name", ""),
+      drive     = cli.has("drive")
     };
     if joining && len(setup.address) == 0 && len(setup.directory) == 0 {
       println("ww: join needs -address host:port or -directory host:port");
@@ -928,6 +1002,9 @@ fun main(str[] args) num {
   if equals(command, "package") {
     ret package_project(cli.get_or("out", "dist"));
   }
+  if equals(command, "release") {
+    ret release(cli.get_or("valley", ""), cli.get_or("out", "dist"));
+  }
   if equals(command, "mods") {
     Vec<str> made;
     made.init(4);
@@ -972,7 +1049,7 @@ fun main(str[] args) num {
     ret 0;
   }
   if equals(command, "version") {
-    println_fmt("whirlwind {str}", VERSION);
+    println_fmt("whirlwind {str}", PACKAGE_VERSION);
     ret 0;
   }
   if equals(command, "help") {

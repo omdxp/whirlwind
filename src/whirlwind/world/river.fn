@@ -1,0 +1,206 @@
+// A river to simulate: the bed it runs over, on a grid fixed in the world,
+// with whatever stands in the water raised out of it, the way it runs, and
+// where spray rises. What draws it (`Scene3D.river`) moves the water over
+// this by the physics of shallow water, so the current parts round piers
+// and stones by itself.
+
+use ..math.vmath;
+use std.vec;
+use std.math;
+
+// How many half widths tell a hull's outline at the water.
+pub const num HULL_WIDTHS = 8;
+
+pub compound RiverBed {
+  // The grid's corner, its cell in metres, and its cells across x and z.
+  // The river runs in across one z end and out across the other.
+  f32      x;
+  f32      z;
+  f32      cell;
+  num      nx;
+  num      nz;
+  // The water's height at rest, and how fast it runs, metres a second.
+  f32      level;
+  f32      speed;
+  // Four numbers a cell: the bed's height, the way the river runs there
+  // along x and z, and how freely, 1 where nothing slows it.
+  Vec<f32> cells;
+  // Where spray rises: x and z, how wide, and how hard.
+  Vec<f32> spray;
+}
+
+// A bed `nx` by `nz` cells of `cell` metres from (`x`, `z`), flat
+// `depth` under water standing at `level`, running along +z at `speed`.
+pub fun river_bed(f32 x, f32 z, num nx, num nz, f32 cell, f32 level, f32 speed, f32 depth) RiverBed {
+  RiverBed b = RiverBed{x = x, z = z, cell = cell, nx = nx, nz = nz, level = level, speed = speed};
+  b.cells.init(nx * nz * 4);
+  b.spray.init(32);
+  num i = 0;
+  for i < nx * nz {
+    b.cells.push(level - depth);
+    b.cells.push(0);
+    b.cells.push(1);
+    b.cells.push(1);
+    i += 1;
+  }
+  ret b;
+}
+
+impl RiverBed {
+  // The middle of cell `i`, `k`.
+  pub middle(num i, num k) Vec3 {
+    ret vec3(
+      self.x + ((i as f32) + 0.5) * self.cell,
+      self.level,
+      self.z + ((k as f32) + 0.5) * self.cell
+    );
+  }
+
+  pub height(num i, num k) f32 {
+    ret self.cells.get((k * self.nx + i) * 4);
+  }
+
+  // The bed's height, or that of what stands in the water, at (`x`, `z`);
+  // off the grid, at its nearest edge.
+  pub height_at(f32 x, f32 z) f32 {
+    num i = clamp((x - self.x) / self.cell, 0, (self.nx - 1) as f32) as num;
+    num k = clamp((z - self.z) / self.cell, 0, (self.nz - 1) as f32) as num;
+    ret self.height(i, k);
+  }
+
+  // Shapes the bed: each cell's height is what `height` gives at its
+  // middle.
+  pub shape_by(closure(Vec3) f32 height) {
+    num k = 0;
+    for k < self.nz {
+      num i = 0;
+      for i < self.nx {
+        self.cells.set((k * self.nx + i) * 4, height(self.middle(i, k)));
+        i += 1;
+      }
+      k += 1;
+    }
+  }
+
+  // Stands whatever `inside` holds true for in the water, up out of it.
+  pub stand_by(closure(Vec3) flag inside) {
+    num k = 0;
+    for k < self.nz {
+      num i = 0;
+      for i < self.nx {
+        if inside(self.middle(i, k)) {
+          self.cells.set((k * self.nx + i) * 4, self.level + 3);
+        }
+        i += 1;
+      }
+      k += 1;
+    }
+  }
+
+  // A stone at `at`, `radius` across half of it and its top `rise` over
+  // the water (under it below 0), rounded off to the bed.
+  pub stone(Vec3 at, f32 radius, f32 rise) {
+    num i0 = max(floor_f32((at.x() - radius - self.x) / self.cell) as num, 0);
+    num i1 = min(ceil_f32((at.x() + radius - self.x) / self.cell) as num, self.nx - 1);
+    num k0 = max(floor_f32((at.z() - radius - self.z) / self.cell) as num, 0);
+    num k1 = min(ceil_f32((at.z() + radius - self.z) / self.cell) as num, self.nz - 1);
+    num k = k0;
+    for k <= k1 {
+      num i = i0;
+      for i <= i1 {
+        Vec3 m = self.middle(i, k);
+        f32 dx = (m.x() - at.x()) / radius;
+        f32 dz = (m.z() - at.z()) / radius;
+        f32 r2 = dx * dx + dz * dz;
+        if r2 < 1 {
+          num c = (k * self.nx + i) * 4;
+          f32 top = self.level + rise;
+          f32 was = self.cells.get(c);
+          f32 round_top = was + (top - was) * sqrt_f32(1 - r2);
+          self.cells.set(c, max(was, round_top));
+        }
+        i += 1;
+      }
+      k += 1;
+    }
+  }
+
+  // Turns the current along the course `points`, downstream, slower toward
+  // the banks: `half` metres from its middle it runs at a third.
+  pub run_along(Vec<Vec3>* points, f32 half) {
+    if points.len() < 2 {
+      ret;
+    }
+    num k = 0;
+    // The course's nearest leg moves on slowly from row to row.
+    for k < self.nz {
+      num i = 0;
+      for i < self.nx {
+        Vec3 m = self.middle(i, k);
+        f32 best = 1e30;
+        Vec3 way = vec3(0, 0, 1);
+        num p = 0;
+        for p + 1 < points.len() {
+          Vec3 a = points.get(p);
+          Vec3 b = points.get(p + 1);
+          if max(a.z(), b.z()) > m.z() - 40 && min(a.z(), b.z()) < m.z() + 40 {
+            Vec3 leg = vec3(b.x() - a.x(), 0, b.z() - a.z());
+            Vec3 to = vec3(m.x() - a.x(), 0, m.z() - a.z());
+            f32 t = clamp(to.dot(leg) / max(leg.dot(leg), 1e-6), 0, 1);
+            Vec3 off = to - leg.scale(t);
+            f32 d = off.dot(off);
+            if d < best {
+              best = d;
+              way = leg.normalize();
+            }
+          }
+          p += 1;
+        }
+        f32 out = clamp(sqrt_f32(best) / half, 0, 1);
+        num c = (k * self.nx + i) * 4;
+        self.cells.set(c + 1, way.x());
+        self.cells.set(c + 2, way.z());
+        self.cells.set(c + 3, 1 - out * out * 0.67);
+        i += 1;
+      }
+      k += 1;
+    }
+  }
+
+  // Spray rises within `wide` metres of (`x`, `z`), `hard` times as much as
+  // usual.
+  pub sprays(f32 x, f32 z, f32 wide, f32 hard) {
+    self.spray.push(x);
+    self.spray.push(z);
+    self.spray.push(wide);
+    self.spray.push(hard);
+  }
+
+  pub free() {
+    self.cells.free();
+    self.spray.free();
+  }
+}
+
+test "a bed holds what stands in it out of the water, and runs along its course" {
+  RiverBed b = river_bed(0, 0, 40, 40, 0.5, -2, 1.5, 1);
+  defer b.free();
+  assert b.height(3, 3) == -3, "expected a flat bed a metre down";
+  let pier = fun(Vec3 p) flag {
+    ret abs(p.x() - 10) < 1 && abs(p.z() - 10) < 2;
+  };
+  b.stand_by(pier);
+  pier.free();
+  assert b.height(20, 20) > -2 && b.height(5, 20) == -3, "expected the pier out of the water alone";
+  b.stone(vec3(5, 0, 5), 1.5, 0.2);
+  assert b.height(9, 9) > -2 && b.height(9, 9) < -1.5, "expected the stone's top a little over the water";
+  assert b.height(6, 9) == -3, "expected the bed untouched past the stone";
+  Vec<Vec3> course;
+  course.init(2);
+  defer course.free();
+  course.push(vec3(0, 0, 0));
+  course.push(vec3(20, 0, 20));
+  b.run_along(&course, 10);
+  num c = (10 * 40 + 10) * 4;
+  assert abs(b.cells.get(c + 1) - 0.7071) < 0.01 && b.cells.get(c + 3) > 0.99, "expected the current along the diagonal, freest in its middle";
+}

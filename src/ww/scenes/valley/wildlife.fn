@@ -1,0 +1,145 @@
+// What lives in the valley besides people: crows wheeling over the town and
+// the forest, and trout in the pools above and below the bridge.
+
+use water;
+use deps.whirlwind.assets.gltf;
+use deps.whirlwind.assets.model;
+use deps.whirlwind.core.files;
+use deps.whirlwind.geometry.mesh;
+use deps.whirlwind.life.birds;
+use deps.whirlwind.life.shoal;
+use deps.whirlwind.math.vmath;
+use deps.whirlwind.render.scene3d;
+use deps.whirlwind.render.scene3d_host;
+use deps.whirlwind.world.heights;
+use deps.whirlwind.world.river;
+use std.fs;
+use std.math;
+use std.range;
+use std.result;
+use std.string;
+use std.vec;
+
+// The trout, how long the model is, and how fast the water runs near
+// the bed, where they keep.
+pub const str TROUT         = "assets/models/valley/trout.glb";
+const f32     TROUT_LENGTH  = 0.44;
+const f32     TROUT_CURRENT = 0.7;
+
+const Vec3 CROW = vec3(0.05, 0.05, 0.055);
+
+pub compound Wildlife {
+  Vec<Flock> flocks;
+  MeshId     crow_body;
+  MeshId     crow_wing;
+  Shoal      trout;
+  ModelId    trout_id;
+  FishSpine  spine;
+}
+
+pub fun wildlife(Water* water, SceneRenderer* r) Wildlife {
+  Wildlife w = Wildlife{
+    trout = shoal_new(11),
+    trout_id = ModelId{id = -1},
+    spine = FishSpine{count = 0, joints = 0, length = TROUT_LENGTH}
+  };
+  w.flocks.init(2);
+  w.flocks.push(flock_new(vec3(-10, 0, 0), 110, 62, 22, 5));
+  w.flocks.push(flock_new(vec3(152, 0, -30), 90, 42, 26, 9));
+  MeshData body = bird_body();
+  w.crow_body = r.upload_mesh(&body).unwrap();
+  body.free();
+  MeshData wing = bird_wing();
+  w.crow_wing = r.upload_mesh(&wing).unwrap();
+  wing.free();
+  if water.flows {
+    let made = model_read(TROUT);
+    if made.is_some() {
+      Model fish = made.unwrap();
+      let up = r.upload_model(&fish);
+      if up.is_ok() {
+        w.trout_id = up.unwrap();
+        w.spine = fish_spine(&fish, TROUT_LENGTH);
+        put_trout(&w.trout, &water.bed, &water.course);
+      }
+      fish.free();
+    }
+  }
+  ret w;
+}
+
+impl Wildlife {
+  // Moves them all on by `dt` seconds, over `land` and in `water`, the
+  // birds nearest `eye` with the most care.
+  pub step(f32 dt, Vec3 eye, LandHeights* land, Water* water) {
+    let bed = fun(Vec3 at) f32 {
+      ret water.bed.height_at(at.x(), at.z());
+    };
+    defer bed.free();
+    self.trout.step(dt, vec3(0, 0, TROUT_CURRENT), RIVER_LEVEL, bed);
+    let ground = fun(Vec3 at) f32 {
+      ret land.sample(at.x(), at.z());
+    };
+    defer ground.free();
+    for i : 0..self.flocks.len() {
+      self.flocks.get_ptr(i).step(dt, eye, ground);
+    }
+  }
+
+  // The flock whose home is nearest `at`.
+  pub nearest_flock(Vec3 at) Flock* {
+    Flock* near = self.flocks.get_ptr(0);
+    for i : 1..self.flocks.len() {
+      Flock* f = self.flocks.get_ptr(i);
+      if (f.home - at).length() < (near.home - at).length() {
+        near = f;
+      }
+    }
+    ret near;
+  }
+
+  pub draw(SceneRenderer* r) {
+    for f : self.flocks {
+      f.draw(r, self.crow_body, self.crow_wing, CROW);
+    }
+    if self.trout.fish.len() > 0 {
+      self.trout.draw(r, self.trout_id, &self.spine);
+    }
+  }
+
+  pub free(SceneRenderer* r) {
+    if self.trout.fish.len() > 0 {
+      r.unload_model(self.trout_id);
+    }
+    self.trout.free();
+    for f : self.flocks {
+      f.free();
+    }
+    self.flocks.free();
+    r.unload_mesh(self.crow_body);
+    r.unload_mesh(self.crow_wing);
+  }
+}
+
+// Puts trout where the river's bed lies deep enough to hold them: a dozen
+// or so in the pool above the bridge, fewer below it.
+fun put_trout(Shoal* shoal, RiverBed* bed, Vec<Vec3>* course) {
+  num i = 0;
+  for i < 90 && shoal.fish.len() < 26 {
+    // Spread out evenly however many are asked for.
+    f32 u = (i as f32) * 0.7549;
+    f32 v = (i as f32) * 0.5698;
+    u -= floor_f32(u);
+    v -= floor_f32(v);
+    f32 z = i % 3 == 2 ? 33 + v * 12 : -41 + v * 9;
+    f32 x = river_middle_at(course, z) - 2.5 + u * 6;
+    f32 ground = bed.height_at(x, z);
+    if ground < RIVER_LEVEL - 0.8 {
+      shoal.add(
+        vec3(x, ground + 0.25 + 0.45 * u * v + 0.1 * ((i % 4) as f32), z),
+        TROUT_LENGTH * (0.75 + 0.4 * v)
+      );
+    }
+    i += 1;
+  }
+}

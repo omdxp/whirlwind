@@ -1,0 +1,346 @@
+// Where the light probes are, and which to capture next: a box of probes
+// `spacing` apart following the camera, snapped to its spacing. Probes
+// are kept in a wrapping grid, each at its world position's own place
+// modulo the box's size, so as the box moves only the probes coming into
+// it need capturing; the rest stay where they are. Each frame a few are
+// captured, those never captured first, nearest the camera first, then
+// the least recently captured. Nothing here touches the GPU.
+
+use ..math.vmath;
+use std.vec;
+use std.math;
+use std.c.mem;
+
+// Frames a box most of whose probes hold nothing is hurried for: enough to
+// fill it, and for light to bounce about it a few times.
+const num SETTLES_IN = 16;
+
+pub compound ProbeGrid {
+  // Probes along x, y and z, and how far apart they are.
+  num  nx;
+  num  ny;
+  num  nz;
+  f32  spacing;
+  // The world grid position of the box's first corner.
+  num  ox;
+  num  oy;
+  num  oz;
+  flag placed;
+  // Per stored probe: the world grid position it was captured at, and
+  // the frame it was, or -1 when it holds nothing for where it stands.
+  num* held_x;
+  num* held_y;
+  num* held_z;
+  num* captured;
+  num  frame;
+  // Frames left to hurry for, having been put somewhere new.
+  num  settling;
+}
+
+pub fun probe_grid(num nx, num ny, num nz, f32 spacing) ProbeGrid {
+  ProbeGrid g;
+  g.nx = nx;
+  g.ny = ny;
+  g.nz = nz;
+  g.spacing = spacing;
+  g.ox = 0;
+  g.oy = 0;
+  g.oz = 0;
+  g.placed = false;
+  num n = nx * ny * nz;
+  g.held_x = malloc(n * sizeof(num));
+  g.held_y = malloc(n * sizeof(num));
+  g.held_z = malloc(n * sizeof(num));
+  g.captured = malloc(n * sizeof(num));
+  num i = 0;
+  for i < n {
+    g.captured[i] = -1;
+    i += 1;
+  }
+  g.frame = 0;
+  g.settling = 0;
+  ret g;
+}
+
+// A probe that could be captured, and how much it wants to be.
+compound Want {
+  f64 score;
+  num x;
+  num y;
+  num z;
+}
+
+fun most_wanted(Want a, Want b) num {
+  ret a.score > b.score ? -1 : (a.score < b.score ? 1 : 0);
+}
+
+// Moves the `i`th of heap `h` up to where nothing above it scores more.
+fun rise(Vec<Want>* h, num i) {
+  num at = i;
+  for at > 0 && h.get(at).score < h.get((at - 1) / 2).score {
+    h.swap(at, (at - 1) / 2);
+    at = (at - 1) / 2;
+  }
+}
+
+// Moves the `i`th of heap `h` down to where nothing below it scores less.
+fun sink(Vec<Want>* h, num i) {
+  num at = i;
+  for at * 2 + 1 < h.len() {
+    num least = at * 2 + 1;
+    if least + 1 < h.len() && h.get(least + 1).score < h.get(least).score {
+      least += 1;
+    }
+    if h.get(at).score <= h.get(least).score {
+      ret;
+    }
+    h.swap(at, least);
+    at = least;
+  }
+}
+
+// `a` modulo `m`, never negative.
+fun wrap(num a, num m) num {
+  num r = a % m;
+  ret r < 0 ? r + m : r;
+}
+
+impl ProbeGrid {
+  pub count() num {
+    ret self.nx * self.ny * self.nz;
+  }
+
+  // Where the probe at world grid position (`x`, `y`, `z`) is kept.
+  pub slot(num x, num y, num z) num {
+    ret wrap(x, self.nx) + (wrap(y, self.ny) + wrap(z, self.nz) * self.ny) * self.nx;
+  }
+
+  // The world position of the probe at grid position (`x`, `y`, `z`).
+  pub position(num x, num y, num z) Vec3 {
+    ret vec3(
+      (x as f32) * self.spacing,
+      (y as f32) * self.spacing,
+      (z as f32) * self.spacing
+    );
+  }
+
+  // Centres the box on `eye`.
+  pub follow(Vec3 eye) {
+    self.ox = (floor_f32(eye.x() / self.spacing) as num) - self.nx / 2;
+    self.oy = (floor_f32(eye.y() / self.spacing) as num) - self.ny / 2;
+    self.oz = (floor_f32(eye.z() / self.spacing) as num) - self.nz / 2;
+    self.placed = true;
+  }
+
+  // True when the probe kept for grid position (`x`, `y`, `z`) was
+  // captured there.
+  pub holds(num x, num y, num z) flag {
+    num s = self.slot(x, y, z);
+    ret self.captured[s] >= 0 && self.held_x[s] == x && self.held_y[s] == y &&
+      self.held_z[s] == z;
+  }
+
+  // Picks up to `count` probes of the box to capture this frame, as grid
+  // positions into `out` (three numbers each), and counts the frame.
+  // Probes holding nothing for where they stand go first, nearest `eye`
+  // first, those ahead of a camera looking along `forward` before those
+  // behind it, which count as four times as far; then those captured
+  // longest ago.
+  pub pick(Vec3 eye, Vec3 forward, num count, Vec<num>* out) {
+    out.clear();
+    self.frame += 1;
+    self.settling = max(self.settling - 1, 0);
+    if !self.placed {
+      ret;
+    }
+    // The best few found so far, as a heap whose first is the one that wants
+    // capturing the least: most of the box is told to be no better by one
+    // look at it.
+    Vec<Want> best;
+    best.init(count);
+    defer best.free();
+    num empty = 0;
+    num z = self.oz;
+    for z < self.oz + self.nz {
+      num y = self.oy;
+      for y < self.oy + self.ny {
+        num x = self.ox;
+        for x < self.ox + self.nx {
+          num s = self.slot(x, y, z);
+          f64 score = 0;
+          if !self.holds(x, y, z) {
+            empty += 1;
+            // Never captured here: far ahead of anything that merely
+            // aged, the nearest first, what the camera sees before what's
+            // behind it.
+            Vec3 to = self.position(x, y, z) - eye;
+            f64 d = to.length() as f64;
+            if to.dot(forward) < 0 {
+              d = d * 4;
+            }
+            score = 1e12 - d;
+          } else {
+            score = (self.frame - self.captured[s]) as f64;
+          }
+          if best.len() < count {
+            best.push(Want{score = score, x = x, y = y, z = z});
+            rise(&best, best.len() - 1);
+          } elif count > 0 && best.get(0).score < score {
+            best.set(0, Want{score = score, x = x, y = y, z = z});
+            sink(&best, 0);
+          }
+          x += 1;
+        }
+        y += 1;
+      }
+      z += 1;
+    }
+    if empty > self.count() / 2 {
+      self.settling = SETTLES_IN;
+    }
+    best.sort_by(most_wanted);
+    for w : best {
+      out.push(w.x);
+      out.push(w.y);
+      out.push(w.z);
+    }
+  }
+
+  // Notes that the probe at grid position (`x`, `y`, `z`) was captured
+  // this frame.
+  pub captured_at(num x, num y, num z) {
+    num s = self.slot(x, y, z);
+    self.held_x[s] = x;
+    self.held_y[s] = y;
+    self.held_z[s] = z;
+    self.captured[s] = self.frame;
+  }
+
+  pub free() {
+    free(self.held_x);
+    free(self.held_y);
+    free(self.held_z);
+    free(self.captured);
+  }
+}
+
+test "probes wrap round the grid, each in its own slot" {
+  ProbeGrid g = probe_grid(4, 2, 4, 2);
+  defer g.free();
+  assert g.slot(0, 0, 0) == g.slot(4, 2, 4), "expected a whole grid over to wrap to the same slot";
+  assert g.slot(-1, 0, 0) == 3, "expected negative positions to wrap";
+  Vec<num> seen;
+  seen.init(32);
+  defer seen.free();
+  num z = 7;
+  for z < 11 {
+    num y = -3;
+    for y < -1 {
+      num x = 10;
+      for x < 14 {
+        num s = g.slot(x, y, z);
+        assert !seen.contains(s), "expected every probe of a box its own slot";
+        seen.push(s);
+        x += 1;
+      }
+      y += 1;
+    }
+    z += 1;
+  }
+  assert seen.len() == 32, "expected 32 slots";
+}
+
+test "the nearest uncaptured probes go first, then the oldest" {
+  ProbeGrid g = probe_grid(4, 2, 4, 2);
+  defer g.free();
+  Vec3 eye = vec3(1, 1, 1);
+  g.follow(eye);
+  Vec<num> picked;
+  picked.init(12);
+  defer picked.free();
+  // Looking toward the grid's corner at the origin.
+  Vec3 ahead = (vec3(0, 0, 0) - eye).normalize();
+  g.pick(eye, ahead, 3, &picked);
+  assert picked.len() == 9, "expected three probes";
+  // The nearest of all is the one at grid (0, 0, 0), at the origin.
+  Vec3 first = g.position(picked.get(0), picked.get(1), picked.get(2));
+  assert (first - eye).length() < 2, "expected the nearest first";
+  // Capture the whole box, a few at a time.
+  num rounds = 0;
+  for rounds < 20 {
+    g.pick(eye, ahead, 3, &picked);
+    num k = 0;
+    for k < picked.len() {
+      g.captured_at(picked.get(k), picked.get(k + 1), picked.get(k + 2));
+      k += 3;
+    }
+    rounds += 1;
+  }
+  num x = g.ox;
+  for x < g.ox + 4 {
+    assert g.holds(x, g.oy, g.oz), "expected every probe captured in time";
+    x += 1;
+  }
+  // Moving the box a step along x leaves most probes where they were.
+  g.follow(eye + vec3(2, 0, 0));
+  num kept = 0;
+  num zz = g.oz;
+  for zz < g.oz + 4 {
+    num yy = g.oy;
+    for yy < g.oy + 2 {
+      num xx = g.ox;
+      for xx < g.ox + 4 {
+        if g.holds(xx, yy, zz) {
+          kept += 1;
+        }
+        xx += 1;
+      }
+      yy += 1;
+    }
+    zz += 1;
+  }
+  assert kept == 24, "expected one slice of 8 probes to need capturing again";
+}
+
+test "a box put somewhere new is hurried until it has settled" {
+  ProbeGrid g = probe_grid(4, 2, 4, 2);
+  defer g.free();
+  Vec<num> picked;
+  picked.init(96);
+  defer picked.free();
+  Vec3 ahead = vec3(0, 0, -1);
+  for at : [vec3(0, 0, 0), vec3(100, 0, 0)] {
+    g.follow(at);
+    g.pick(at, ahead, 32, &picked);
+    assert g.settling > 0, "expected it hurried";
+    num k = 0;
+    for k < picked.len() {
+      g.captured_at(picked.get(k), picked.get(k + 1), picked.get(k + 2));
+      k += 3;
+    }
+    num i = 0;
+    for i < SETTLES_IN {
+      g.pick(at, ahead, 32, &picked);
+      i += 1;
+    }
+    assert g.settling == 0, "expected it settled";
+  }
+  // A step along, most of it still holds.
+  g.follow(vec3(102, 0, 0));
+  g.pick(vec3(102, 0, 0), ahead, 32, &picked);
+  assert g.settling == 0, "expected a step not to hurry it";
+}
+
+test "probes ahead of the camera go before nearer ones behind it" {
+  ProbeGrid g = probe_grid(8, 2, 8, 2);
+  defer g.free();
+  Vec3 eye = vec3(7, 1, 7);
+  g.follow(eye);
+  Vec<num> picked;
+  picked.init(3);
+  defer picked.free();
+  // Looking along -x: the probe 3 ahead goes before the one 1.5 behind.
+  g.pick(eye, vec3(-1, 0, 0), 1, &picked);
+  Vec3 first = g.position(picked.get(0), picked.get(1), picked.get(2));
+  assert (first - eye).dot(vec3(-1, 0, 0)) > 0, "expected a probe ahead first";
+}

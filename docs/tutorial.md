@@ -22,7 +22,8 @@ ww run
 ```
 
 `ww new hop` makes a game called hop in a new directory: a Fun package
-that depends on the engine where it is now. `ww run` cooks its models,
+that depends on the engine: this checkout when `ww` was built in one, or
+the same version from git for a released `ww`. `ww run` cooks its models,
 builds it and plays it. WASD walks the fox relative to the camera, the
 arrow keys turn the camera, space jumps and R starts over. Take the five
 coins, then reach the post past the ramp.
@@ -123,9 +124,9 @@ This is the whole of `src/play.fn` with those changes:
 // kinds "coin" and "goal", placed in the editor (`ww edit`). R starts
 // over when playing alone.
 
-use deps.whirlwind.src.whirlwind.game;
-use deps.whirlwind.src.whirlwind.scene;
-use deps.whirlwind.src.whirlwind.vmath;
+use deps.whirlwind.game.game;
+use deps.whirlwind.world.scene;
+use deps.whirlwind.math.vmath;
 use std.io;
 use std.math;
 use std.string;

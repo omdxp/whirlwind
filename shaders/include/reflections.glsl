@@ -11,30 +11,7 @@
 // Include after sun_shadow.glsl, gi.glsl and sky.glsl, with RAY_QUERY; the
 // shader enables GL_EXT_buffer_reference and its uvec2 form.
 
-#include "traced.glsl"
-
-layout(std430, set = 0, binding = 9) readonly buffer TracedSurfaces {
-  TracedSurface traced_surfaces[];
-};
-
-// Every material's textures, as the path tracer reads them.
-layout(set = 0, binding = 14) uniform sampler2D ray_textures[TRACED_TEXTURES];
-
-layout(buffer_reference, std430, buffer_reference_align = 4) readonly buffer ReflectFloats {
-  float v[];
-};
-
-layout(buffer_reference, std430, buffer_reference_align = 4) readonly buffer ReflectIndices {
-  uint i[];
-};
-
-vec3 reflect_vertex(ReflectFloats vertices, uint v) {
-  return vec3(vertices.v[v * 8u], vertices.v[v * 8u + 1u], vertices.v[v * 8u + 2u]);
-}
-
-vec2 reflect_uv(ReflectFloats vertices, uint v) {
-  return vec2(vertices.v[v * 8u + 6u], vertices.v[v * 8u + 7u]);
-}
+#include "traced_bindings.glsl"
 
 // A half-way vector drawn from the GGX normals about `n` that face `v`,
 // for roughness `rough`, by two numbers from 0 to 1: so few reflect `v`
@@ -56,20 +33,28 @@ vec3 ggx_visible_half(vec3 n, vec3 v, float rough, vec2 u) {
   return normalize(t * h.x + b * h.y + n * h.z);
 }
 
-// What a ray from `origin` along `dir` meets: false where it meets
+// Metres ground's surfaces repeat over.
+const float GROUND_TILE = 3.0;
+
+// Whether what the last ray traced met moved since last frame.
+bool traced_moved = false;
+
+// What a ray from `origin` along `dir` meets within `reach`: false where it meets
 // nothing, else the surface, where it was met and how far along, and its
 // own normal, taken to the world by the inverse transpose of its
 // instance's transform, facing back up the ray.
-bool traced_hit(vec3 origin, vec3 dir, out TracedSurface hit, out vec3 p, out vec3 nrm, out float dist, out vec2 uv, out float texels) {
+bool traced_hit(vec3 origin, vec3 dir, float reach, out TracedSurface hit, out vec3 p, out vec3 nrm, out float dist, out vec2 uv, out float texels) {
   rayQueryEXT q;
-  rayQueryInitializeEXT(q, scene, gl_RayFlagsOpaqueEXT, 0xFF, origin, 0.0, dir, 1e6);
+  rayQueryInitializeEXT(q, scene, gl_RayFlagsOpaqueEXT, 0xFF, origin, 0.0, dir, reach);
   while (rayQueryProceedEXT(q)) {
   }
   if (rayQueryGetIntersectionTypeEXT(q, true) == gl_RayQueryCommittedIntersectionNoneEXT) {
+    traced_moved = false;
     return false;
   }
   dist = rayQueryGetIntersectionTEXT(q, true);
   hit = traced_surfaces[rayQueryGetIntersectionInstanceIdEXT(q, true)];
+  traced_moved = hit.glow.w > 1.5;
   uint prim = rayQueryGetIntersectionPrimitiveIndexEXT(q, true);
   ReflectIndices indices = ReflectIndices(hit.geometry.zw);
   ReflectFloats vertices = ReflectFloats(hit.geometry.xy);
@@ -97,6 +82,13 @@ bool traced_hit(vec3 origin, vec3 dir, out TracedSurface hit, out vec3 p, out ve
     nrm = -nrm;
   }
   p = origin + dir * dist;
+  // Ground is laid over the world by where it lies, not by its texture
+  // coordinates, which hold how its two surfaces mix; so is what's worn
+  // where its metalness, below 0, says it's laid.
+  if (abs(hit.material.w - 8.0) < 0.5 || (abs(hit.material.w - 11.0) < 0.5 && (int(0.5 - hit.color.a) & 4) != 0)) {
+    uv = p.xz / GROUND_TILE;
+    texels = 1.0 / GROUND_TILE;
+  }
   return true;
 }
 
@@ -126,6 +118,9 @@ vec3 hit_light(TracedSurface hit, vec3 p, vec3 nrm, vec3 dir, float dist, vec2 u
     color = hit.color.rgb * ray_texture(first, 0u, uv, dist, texels).rgb;
     metallic = clamp(hit.color.a * ray_texture(first, 1u, uv, dist, texels).b, 0.0, 1.0);
     glow = hit.emissive.rgb * ray_texture(first, 3u, uv, dist, texels).rgb;
+  }
+  if (abs(hit.material.w - 1.0) > 0.5 && abs(hit.material.w - 2.0) > 0.5) {
+    color = season_met(color, p, nrm, hit.material.w, hit.look, uv);
   }
   vec3 diffuse = color * (1.0 - metallic);
   vec3 sun = toward_sun();
@@ -167,10 +162,18 @@ vec3 traced_light(vec3 origin, vec3 dir) {
   float dist;
   vec2 uv;
   float texels;
-  if (!traced_hit(origin, dir, hit, p, nrm, dist, uv, texels)) {
+  if (!traced_hit(origin, dir, 1e6, hit, p, nrm, dist, uv, texels)) {
     return sky_light(dir);
   }
   return hit_light(hit, p, nrm, dir, dist, uv, texels, probes_around(p, nrm));
+}
+
+// `c` brought down to no brighter than `most`: one ray a pixel that
+// happens on a lamp or a bright patch of sky would otherwise leave a
+// lone white dot no blend of frames can average out.
+vec3 ray_clamped(vec3 c, float most) {
+  float bright = max(c.r, max(c.g, c.b));
+  return bright > most ? c * (most / bright) : c;
 }
 
 // As `traced_light`, but what the ray meets is lit from all round by a
@@ -184,20 +187,30 @@ vec3 traced_light_twice(vec3 origin, vec3 dir, vec2 pixel) {
   float dist;
   vec2 uv;
   float texels;
-  if (!traced_hit(origin, dir, hit, p, nrm, dist, uv, texels)) {
+  if (!traced_hit(origin, dir, 1e6, hit, p, nrm, dist, uv, texels)) {
     return sky_light(dir);
   }
-  float u1 = pixel_noise(pixel + vec2(91.0, 13.0), frame.trace.y);
-  float u2 = pixel_noise(pixel + vec2(7.0, 43.0), frame.trace.y);
-  vec3 around = traced_light(p + nrm * max(1e-3, dist * 1e-4), cosine_dir(nrm, u1, u2));
+  // Whether the first ray met something that moved, not the second.
+  bool moved = traced_moved;
+  vec2 u = pixel_noise(pixel, frame.trace.y, 1);
+  vec3 around = traced_light(p + nrm * max(1e-3, dist * 1e-4), cosine_dir(nrm, u.x, u.y));
+  traced_moved = moved;
+  if (moved) {
+    // Its reflection starts afresh every frame: a ray that happened on a
+    // lamp would be a white dot there, and gone again the next.
+    vec3 usual = probes_around(p, nrm);
+    around = ray_clamped(around, 1.5 * max(usual.r, max(usual.g, usual.b)));
+  }
   return hit_light(hit, p, nrm, dir, dist, uv, texels, around);
 }
 
 // The light reflected toward the eye along `v` from `world`, with shading
 // normal `n`, geometric normal `geometric` and roughness `rough`, seen by
-// one ray this frame at `pixel`.
-vec3 traced_reflection(vec3 world, vec3 geometric, vec3 n, vec3 v, float rough, vec2 pixel) {
-  vec2 u = vec2(pixel_noise(pixel, frame.trace.y), pixel_noise(pixel + vec2(37.0, 17.0), frame.trace.y));
+// one ray this frame at `pixel`; what it meets lit by a second ray, or by
+// the probes alone when `steady`.
+// `ray` tells apart those of a pixel that sends several.
+vec3 traced_reflection(vec3 world, vec3 geometric, vec3 n, vec3 v, float rough, vec2 pixel, bool steady, int ray) {
+  vec2 u = fract(pixel_noise(pixel, frame.trace.y, 0) + float(ray) * vec2(0.6180340, 0.3247180));
   vec3 h = ggx_visible_half(n, v, rough, u);
   vec3 dir = reflect(-v, h);
   // A direction drawn under the surface is no reflection: take the mirror.
@@ -207,19 +220,45 @@ vec3 traced_reflection(vec3 world, vec3 geometric, vec3 n, vec3 v, float rough, 
       return sky_irradiance(n);
     }
   }
-  return traced_light_twice(off_surface(world, geometric), dir, pixel);
+  // A mirror keeps its bright reflections; the rougher a surface, the
+  // more a bright sample is noise rather than what it shows.
+  // What has little history to settle a second ray in, as what moves,
+  // has what it reflects lit by the probes alone.
+  vec3 origin = off_surface(world, geometric);
+  vec3 seen = steady ? traced_light(origin, dir) : traced_light_twice(origin, dir, pixel);
+  return ray_clamped(seen, mix(24.0, 2.0, sqrt(rough)));
 }
 
+// How far a diffuse ray's own hit is taken, in metres, and from where it
+// starts handing over to the probes.
+const float NEAR_REACH = 4.0;
+const float NEAR_FADE = 2.5;
+
 // The light arriving at `world` from all round, facing `n` with geometric
-// normal `geometric`, as a diffuse surface takes it: one ray this frame at
-// `pixel`, drawn by the cosine about `n`, which anti-aliasing's blend of
-// frames averages. Its mean is the irradiance over pi.
-vec3 traced_diffuse(vec3 world, vec3 geometric, vec3 n, vec2 pixel) {
-  float u1 = pixel_noise(pixel + vec2(11.0, 71.0), frame.trace.y);
-  float u2 = pixel_noise(pixel + vec2(53.0, 29.0), frame.trace.y);
-  vec3 dir = cosine_dir(n, u1, u2);
+// normal `geometric`, as a diffuse surface takes it: one ray the way `u`
+// picks, drawn by the cosine about `n`, which anti-aliasing's blend of
+// frames averages, its mean the irradiance over pi. Only what's close by
+// is traced, the ray going no further: past a few metres, or into the
+// sky, it takes what the probes round there hold along it, `lobes`.
+// One ray a pixel sees the sky or a wall down the street by turns, which
+// no blend of frames settles on a bright surface in shade; the probes'
+// light changes smoothly from one direction to the next. The ray keeps
+// what they're too coarse for: a step's riser, the wall beside a doorway.
+vec3 traced_diffuse_near(vec3 world, vec3 geometric, vec3 n, vec2 u, Lobes lobes) {
+  vec3 dir = cosine_dir(n, u.x, u.y);
   if (dot(dir, geometric) <= 0.0) {
     dir = geometric;
   }
-  return traced_light(off_surface(world, geometric), dir);
+  vec3 far = lobes_along(lobes, dir);
+  TracedSurface hit;
+  vec3 p;
+  vec3 nrm;
+  float dist;
+  vec2 uv;
+  float texels;
+  if (!traced_hit(off_surface(world, geometric), dir, NEAR_REACH, hit, p, nrm, dist, uv, texels)) {
+    return far;
+  }
+  vec3 near = ray_clamped(hit_light(hit, p, nrm, dir, dist, uv, texels, probes_around(p, nrm)), 3.0);
+  return mix(near, far, smoothstep(NEAR_FADE, NEAR_REACH, dist));
 }

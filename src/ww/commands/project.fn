@@ -1,0 +1,1179 @@
+// Game projects: `ww new` makes one, `ww cook` cooks its models,
+// `ww run` builds and plays it, and `ww package` zips it up to ship. A project is a Fun package depending on
+// this engine, its scenes under scenes/, its source models under assets/
+// and their cooked forms under cooked/.
+
+use deps.whirlwind.assets.model;
+use deps.whirlwind.assets.gltf;
+use deps.whirlwind.core.files;
+use deps.whirlwind.platform.glfw;
+use deps.whirlwind.platform.pads_sdl;
+use deps.whirlwind.platform.icon;
+use deps.whirlwind.platform.exe_icon;
+use deps.whirlwind.platform.exe_window;
+use deps.whirlwind.audio.audio;
+use deps.whirlwind.assets.image;
+use deps.whirlwind.physics.physics_jolt;
+use deps.whirlwind.mods.mods_wamr;
+use deps.whirlwind.render.vulkan.fsr_vk;
+use std.fs;
+use std.path;
+use std.toml;
+use std.process;
+use std.runtime_backend;
+use std.vec;
+use std.string;
+use std.io;
+use std.sys;
+use std.math;
+use std.zip;
+use std.c.mem;
+
+// The engine's default font and its licence, which every game ships.
+pub const str FONT         = "assets/fonts/whirlwind/Whirlwind-Regular.ttf";
+pub const str FONT_LICENCE = "assets/fonts/whirlwind/OFL.txt";
+
+// `path` with `/` between its parts, as TOML strings and Fun paths take it.
+fun forward_slashes(str path) str {
+  ret replace_char(path, '\\', '/');
+}
+
+// The engine as a package, from its checkout and in its repository, and
+// where that is.
+const str ENGINE_PACKAGE = "src/whirlwind";
+const str ENGINE_GIT     = "https://github.com/omdxp/whirlwind";
+
+// Whether `dir` holds the engine's own files: a checkout, or a released
+// `ww` with what it ships beside it.
+fun is_engine_root(str dir) flag {
+  ret exists(path_join(dir, FONT)) && is_dir(path_join(dir, "vendor"));
+}
+
+// What a game made with the engine at `root` depends on: its package in a
+// checkout, or in the repository, at this `ww`'s own version, for a
+// released one, which ships no source.
+fun engine_dependency(str root) str {
+  str package = path_join(root, ENGINE_PACKAGE);
+  if exists(path_join(package, "fun.toml")) {
+    ret format("{ path = \"{str}\" }", forward_slashes(package));
+  }
+  ret format(
+    "{ git = \"{str}\", path = \"{str}\", tag = \"v{str}\" }",
+    ENGINE_GIT,
+    ENGINE_PACKAGE,
+    PACKAGE_VERSION
+  );
+}
+
+// Where the engine's own files are: `WW_HOME` when set, else beside this
+// `ww` or up from it, as a checkout builds it in fun-out/bin. "" when
+// neither holds them.
+pub fun engine_root() str {
+  str home = env_or("WW_HOME", "");
+  if len(home) > 0 && is_engine_root(home) {
+    ret forward_slashes(home);
+  }
+  str dir = exe_dir();
+  num up = 0;
+  for up < 3 && len(dir) > 0 {
+    if is_engine_root(dir) {
+      ret forward_slashes(dir);
+    }
+    dir = dirname(dir);
+    up += 1;
+  }
+  ret "";
+}
+
+// Why `name` can't name a game, or "": it names its package and program,
+// so letters, digits and underscores, starting with a letter.
+fun bad_game_name(str name) str {
+  if len(name) == 0 {
+    ret "a game needs a name";
+  }
+  num i = 0;
+  for i < len(name) {
+    chr c = name[i];
+    flag letter = (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z');
+    flag digit = c >= '0' && c <= '9';
+    if !(letter || (i > 0 && (digit || c == '_'))) {
+      ret format(
+        "{str} isn't a game's name: letters, digits and underscores, starting with a letter",
+        name
+      );
+    }
+    i += 1;
+  }
+  ret "";
+}
+
+// Makes a new game called `name` in a directory of that name under
+// `parent`: a scene to play, the fox to play it as, and the code that
+// plays it. Why it couldn't, or "".
+pub fun new_project(str name, str parent) str {
+  str bad = bad_game_name(name);
+  if len(bad) > 0 {
+    ret bad;
+  }
+  str root = engine_root();
+  if len(root) == 0 {
+    ret "can't find the engine's files; set WW_HOME to its checkout";
+  }
+  str dir = path_join(parent, name);
+  if exists(dir) {
+    ret format("{str} already exists", dir);
+  }
+  if make_dir_all(path_join(dir, "src")).is_err() ||
+    make_dir_all(path_join(dir, "scenes")).is_err() {
+    ret format("could not make {str}", dir);
+  }
+  str files_failed = write_template(dir, name, root);
+  if len(files_failed) > 0 {
+    ret files_failed;
+  }
+  let fox = copy_dir(path_join(root, "assets/models/fox"), path_join(dir, "assets/models/fox"));
+  if fox.is_err() {
+    ret format("could not copy the fox: {str}", fox.unwrap_err().message);
+  }
+  ret "";
+}
+
+// Writes the project's own files; why it couldn't, or "".
+fun write_template(str dir, str name, str root) str {
+  str toml = format(
+    `[package]
+    `name = "{str}"
+    `version = "0.1.0"
+    `min_fun_version = "0.118.7"
+    `
+    `[deps]
+    `whirlwind = {str}
+    `
+    `[[exe]]
+    `name = "{str}"
+    `path = "src/main.fn"
+    `
+    `# The same game served to players with no window, for a machine of its own.
+    `[[exe]]
+    `name = "{str}_server"
+    `path = "src/server.fn"
+    ``,
+    name,
+    engine_dependency(root),
+    name,
+    name
+  );
+  defer free(toml);
+  str main_fn = format(
+    `// {str}: a scene played in third person. The engine opens it, builds it,
+    `// and walks the player through it; play.fn says what makes it this game.
+    `// ``ww run`` builds and plays it.
+    `
+    `use deps.whirlwind.game.game;
+    `use play;
+    `
+    `fun main(str[] args) num {
+    `  GameDesc game = game_desc("{str}", "scenes/main.toml");
+    `  Play play = play_new();
+    `  ret game_main(&game, &play, args);
+    `}
+    ``,
+    name,
+    name
+  );
+  defer free(main_fn);
+  str server_fn = format(
+    `// {str}'s dedicated server: the same scene, served to players with no
+    `// window. ``ww serve`` builds and runs it; players join with
+    `// ``ww run -join HOST:4040``.
+    `
+    `use deps.whirlwind.game.game;
+    `
+    `fun main(str[] args) num {
+    `  GameDesc game = game_desc("{str}", "scenes/main.toml");
+    `  ret game_serve_main(&game, args);
+    `}
+    ``,
+    name,
+    name
+  );
+  defer free(server_fn);
+  str readme = format(
+    `# {str}
+    `
+    `A game made with Whirlwind.
+    `
+    `- ``ww run`` cooks the models under assets/, builds the game and plays it.
+    `  Options after it go to the game: ``ww run -frames 600 -shot last.png``
+    `  stops after 600 frames and saves the last.
+    `- ``ww run -host`` plays it and hosts it for others on port 4040;
+    `  ``ww run -join HOST:4040`` joins a host. ``ww serve`` runs the dedicated
+    `  server, the same game with no window, which players join the same way.
+    `  With ``-directory HOST:PORT``, a host or server is listed in a ``ww
+    `  directory`` and players find it there by ``-name``.
+    `- ``ww package`` builds it for release and zips it, with its server and
+    `  all they need to run on a machine with nothing installed, into dist/.
+    `- ``ww cook`` only cooks the models.
+    `- scenes/main.toml is the level and who it's played as. Save it while
+    `  the game runs to see the change.
+    `- src/play.fn is what makes it this game: told when it starts, each step
+    `  before the player moves, and each frame once the world is drawn.
+    ``,
+    name
+  );
+  defer free(readme);
+  Vec<str> paths;
+  paths.init(6);
+  defer paths.free();
+  Vec<str> texts;
+  texts.init(6);
+  defer texts.free();
+  paths.push("fun.toml");
+  texts.push(toml);
+  paths.push("src/main.fn");
+  texts.push(main_fn);
+  paths.push("src/server.fn");
+  texts.push(server_fn);
+  paths.push("src/play.fn");
+  texts.push(PLAY_FN);
+  paths.push("scenes/main.toml");
+  texts.push(MAIN_SCENE);
+  paths.push("README.md");
+  texts.push(readme);
+  paths.push(".gitignore");
+  texts.push("fun-out/\ncooked/\ndist/\n");
+  num i = 0;
+  for i < paths.len() {
+    str to = path_join(dir, paths.get(i));
+    if !write_string(to, texts.get(i)) {
+      ret format("could not write {str}", to);
+    }
+    i += 1;
+  }
+  ret "";
+}
+
+// The new game's gameplay.
+const str PLAY_FN = `// What makes this game: gold coins around the level are taken by walking
+`// into them, and once they're all taken, reaching the goal wins. The
+`// coins and the goal are the scene's markers, of kinds "coin" and "goal",
+`// placed in the editor (``ww edit``). R starts over when playing alone.
+`
+`use deps.whirlwind.game.game;
+`use deps.whirlwind.world.scene;
+`use deps.whirlwind.math.vmath;
+`use std.io;
+`use std.math;
+`use std.string;
+`use std.vec;
+`use std.c.mem;
+`
+`pub compound Play {
+`  // Which markers are taken coins, by their place among the scene's.
+`  Vec<flag> taken;
+`  num coins;
+`  num got;
+`  flag won;
+`}
+`
+`pub fun play_new() Play {
+`  Play p = Play{coins = 0, got = 0, won = false};
+`  p.taken.init(8);
+`  ret p;
+`}
+`
+`impl Play {
+`  // Puts every coin back, counted from the scene as it is now.
+`  restart(Game* g) {
+`    self.taken.clear();
+`    self.coins = 0;
+`    for m : g.scene.markers {
+`      self.taken.push(false);
+`      if equals(m.kind, "coin") {
+`        self.coins += 1;
+`      }
+`    }
+`    self.got = 0;
+`    self.won = false;
+`  }
+`}
+`
+`impl Play as Gameplay {
+`  start(Game* g) {
+`    self.restart(g);
+`  }
+`
+`  step(Game* g, f32 dt) {
+`    _ = dt;
+`    // Saving the scene while the game runs can add coins or take some away.
+`    if self.taken.len() != g.scene.markers.len() {
+`      self.restart(g);
+`    }
+`    // Played together, the server owns where the player is.
+`    if !g.online() && g.key_down(.R) {
+`      g.player.reset(g.physics, g.scene.spawn, vec3_splat(0));
+`      self.restart(g);
+`    }
+`    num i = 0;
+`    for i < g.scene.markers.len() {
+`      SceneMarker m = g.scene.markers.get(i);
+`      if equals(m.kind, "coin") && !self.taken.get(i) && g.near(m.at, m.radius) {
+`        self.taken.set(i, true);
+`        self.got += 1;
+`      }
+`      if equals(m.kind, "goal") && self.got == self.coins && g.near(m.at, m.radius) {
+`        self.won = true;
+`      }
+`      i += 1;
+`    }
+`  }
+`
+`  draw(Game* g) {
+`    f32 now = g.time() as f32;
+`    num i = 0;
+`    for i < g.scene.markers.len() {
+`      SceneMarker m = g.scene.markers.get(i);
+`      if equals(m.kind, "coin") && !self.taken.get(i) {
+`        // Coins spin and bob, each a little out of step with the rest.
+`        f32 bob = sin_f32(now * 3 + (i as f32)) * 0.1;
+`        g.draw_box(m.at + vec3(0, bob, 0), vec3(0.5, 0.5, 0.12), now * 2 + (i as f32), vec3(1, 0.78, 0.2));
+`      }
+`      if equals(m.kind, "goal") {
+`        // A post that turns green once every coin is taken.
+`        Vec3 color = self.got == self.coins ? vec3(0.3, 0.9, 0.4) : vec3(0.45, 0.45, 0.5);
+`        g.draw_box(vec3(m.at.x(), 1, m.at.z()), vec3(0.25, 2, 0.25), 0, color);
+`        g.draw_box(vec3(m.at.x() + 0.4, 1.75, m.at.z()), vec3(0.6, 0.4, 0.06), 0, color);
+`      }
+`      i += 1;
+`    }
+`    if self.won {
+`      g.note("Every coin taken and the goal reached: you win! R plays again");
+`    } else {
+`      str line = format(
+`        "coins {num} of {num}{str}",
+`        self.got,
+`        self.coins,
+`        self.got == self.coins ? ", now reach the goal" : ""
+`      );
+`      defer free(line);
+`      g.note(line);
+`    }
+`    g.note("WASD walks, the arrows turn, space jumps, R starts over");
+`  }
+`}
+``;
+
+// The new game's level: a field with steps up to a ledge, a ramp down its
+// far side, crates to shove, coins to take and a goal past the ramp.
+const str MAIN_SCENE = `# The level: a field with steps up to a ledge, a ramp down its far side,
+`# crates to shove, gold coins to take and a goal to reach. Edit it with
+`# ``ww edit``, or save this file while the game runs to see a change.
+`name = "main"
+`spawn = [0.0, 0.0, 6.0]
+`
+`[[box]]
+`name = "ground"
+`at = [0.0, -0.5, 0.0]
+`size = [60.0, 1.0, 60.0]
+`color = [0.42, 0.5, 0.38]
+`friction = 0.7
+`
+`[[box]]
+`name = "step 1"
+`at = [3.0, 0.2, 0.0]
+`size = [1.0, 0.4, 3.0]
+`color = [0.62, 0.58, 0.52]
+`friction = 0.7
+`
+`[[box]]
+`name = "step 2"
+`at = [4.0, 0.4, 0.0]
+`size = [1.0, 0.8, 3.0]
+`color = [0.65, 0.58, 0.52]
+`friction = 0.7
+`
+`[[box]]
+`name = "step 3"
+`at = [5.0, 0.6, 0.0]
+`size = [1.0, 1.2, 3.0]
+`color = [0.68, 0.58, 0.52]
+`friction = 0.7
+`
+`[[box]]
+`name = "ledge"
+`at = [8.0, 0.6, 0.0]
+`size = [5.0, 1.2, 6.0]
+`color = [0.55, 0.52, 0.6]
+`friction = 0.7
+`
+`[[box]]
+`name = "ramp"
+`at = [13.2, 0.3, 0.0]
+`size = [6.0, 0.3, 3.0]
+`turn = [0.0, 0.0, -11.0]
+`color = [0.5, 0.45, 0.4]
+`friction = 0.7
+`
+`[[box]]
+`name = "crate 1"
+`at = [-4.0, 0.4, -2.0]
+`size = [0.8, 0.8, 0.8]
+`color = [0.8, 0.6, 0.3]
+`moves = true
+`friction = 0.6
+`
+`[[box]]
+`name = "crate 2"
+`at = [-4.0, 1.2, -2.0]
+`size = [0.8, 0.8, 0.8]
+`color = [0.78, 0.58, 0.3]
+`moves = true
+`friction = 0.6
+`
+`[[box]]
+`name = "crate 3"
+`at = [-5.0, 0.4, -2.0]
+`size = [0.8, 0.8, 0.8]
+`color = [0.82, 0.62, 0.32]
+`moves = true
+`friction = 0.6
+`
+`# Gold coins to take, then the goal, past the foot of the ramp.
+`[[marker]]
+`kind = "coin"
+`at = [-2.0, 0.75, 3.0]
+`radius = 0.6
+`
+`[[marker]]
+`kind = "coin"
+`at = [2.0, 0.75, -4.0]
+`radius = 0.6
+`
+`[[marker]]
+`kind = "coin"
+`at = [8.0, 1.95, 1.5]
+`radius = 0.6
+`
+`[[marker]]
+`kind = "coin"
+`at = [8.0, 1.95, -1.5]
+`radius = 0.6
+`
+`[[marker]]
+`kind = "coin"
+`at = [-6.0, 0.75, -4.0]
+`radius = 0.6
+`
+`[[marker]]
+`kind = "goal"
+`at = [18.0, 1.0, 0.0]
+`radius = 1.2
+`
+`# Played as the fox, looking about standing still and walking, then
+`# running, as it speeds up.
+`[player]
+`model = "assets/models/fox/Fox.gltf"
+`height = 0.9
+`idle = "Survey"
+`gaits = ["Walk", "Run"]
+`gait_speeds = [1.5, 4.5]
+`body_height = 1.0
+`radius = 0.3
+``;
+
+// Cooks the glTF model at `from` to `to`, a model as detailed as a scan
+// cut into virtual parts: what it holds, or why it couldn't.
+pub fun cook_model(str from, str to) Result<str, str> {
+  let loaded = gltf_load(from);
+  if loaded.is_err() {
+    ret .Err(format("could not load {str}: {str}", from, loaded.unwrap_err().message));
+  }
+  Model m = loaded.unwrap();
+  defer m.free();
+  num triangles = m.triangle_count();
+  flag virtual = m.virtualize();
+  if make_dir_all(dirname(to)).is_err() {
+    ret .Err(format("could not make {str}", dirname(to)));
+  }
+  let saved = m.save(to);
+  if saved.is_err() {
+    ret .Err(format("could not write {str}: {str}", to, saved.unwrap_err().message));
+  }
+  if virtual {
+    ret .Ok(
+      format(
+        "{num} triangles as {num} virtual parts, {num} materials",
+        triangles,
+        m.virtuals.len(),
+        m.materials.len()
+      )
+    );
+  }
+  ret .Ok(
+    format(
+      "{num} meshes, {num} materials, {num} parts",
+      m.meshes.len(),
+      m.materials.len(),
+      m.parts.len()
+    )
+  );
+}
+
+// The newest time any file in `dir` changed: a glTF model's buffers and
+// textures sit beside it, and a change to any of them changes the model.
+fun newest_in(str dir) num {
+  num newest = 0;
+  let names = list_dir(dir);
+  if names.is_err() {
+    ret 0;
+  }
+  Vec<str> listed = names.unwrap();
+  defer listed.free();
+  for name : listed {
+    newest = max(newest, modified_time(path_join(dir, name)).unwrap_or(0));
+  }
+  ret newest;
+}
+
+// Cooks every glTF model under the project's assets/ that changed since it
+// was last cooked. How many it cooked, or -1 when one failed, said why.
+pub fun cook_project() num {
+  num cooked = 0;
+  Vec<str> files = walk_files("assets");
+  defer files.free();
+  for rel : files {
+    if !ends_with(rel, ".gltf") && !ends_with(rel, ".glb") {
+      continue;
+    }
+    str from = format("assets/{str}", rel);
+    str to = cooked_file(from);
+    // Cooked from older sources, or in a format this build no longer
+    // reads, it's cooked again.
+    if exists(to) && modified_time(to).unwrap_or(0) >= newest_in(dirname(from)) &&
+      model_current(to) {
+      continue;
+    }
+    let made = cook_model(from, to);
+    if made.is_err() {
+      println_fmt("ww: {str}", made.unwrap_err());
+      ret -1;
+    }
+    println_fmt("cooked {str}: {str}", to, made.unwrap());
+    cooked += 1;
+  }
+  ret cooked;
+}
+
+// The project's game: its first program whose name doesn't end
+// `_server`, else its package's name; or, with `server`, its first program
+// whose name does. "" when there's no fun.toml here, or it names none.
+pub fun project_program(flag server) str {
+  if !exists("fun.toml") {
+    ret "";
+  }
+  str text = read_to_string("fun.toml");
+  defer free(text);
+  TomlDoc doc = parse_document(text);
+  defer doc.free();
+  Vec<TomlTable> exes = doc.array("exe");
+  defer exes.free();
+  for t : exes {
+    str name = t.get_str("name");
+    if len(name) > 0 && ends_with(name, "_server") == server {
+      ret name;
+    }
+  }
+  if server {
+    ret "";
+  }
+  let package = doc.table("package");
+  if package.is_some() {
+    ret package.unwrap().get_str("name");
+  }
+  ret "";
+}
+
+// Copies `from` to `to` when `to` is missing or older; why it couldn't,
+// or "".
+fun copy_if_newer(str from, str to) str {
+  if !exists(from) {
+    ret format("there's no {str}", from);
+  }
+  if exists(to) && modified_time(to).unwrap_or(0) >= modified_time(from).unwrap_or(0) {
+    ret "";
+  }
+  if make_dir_all(dirname(to)).is_err() || !copy_file(from, to) {
+    ret format("could not copy {str} to {str}", from, to);
+  }
+  ret "";
+}
+
+// The engine's libraries a game ships, relative to the engine: GLFW, SDL
+// and Jolt, WAMR too for a game with mods, and FSR and OpenAL where the
+// engine has them, which it only does on Windows. Why one is missing, or "".
+pub fun engine_libraries(str root, flag mods, Vec<str>* out) str {
+  out.push(glfw_library());
+  out.push(sdl_library());
+  out.push(jolt_library());
+  if mods {
+    out.push(wamr_library());
+  }
+  for lib : *out {
+    if !exists(path_join(root, lib)) {
+      ret format(
+        "the engine has no {str}; run scripts/fetch-{str}.sh in it",
+        lib,
+        equals(lib, jolt_library()) ? "jolt" : split(lib, '/').get(1)
+      );
+    }
+  }
+  for lib : [fsr_library(), openal_library()] {
+    if exists(path_join(root, lib)) {
+      out.push(lib);
+    }
+  }
+  ret "";
+}
+
+// The licences of the libraries a game ships from the engine at `root`,
+// relative to it.
+pub fun engine_library_licences(str root, flag mods, Vec<str>* out) {
+  out.push("vendor/glfw/LICENSE.glfw");
+  out.push("vendor/sdl/LICENSE.sdl");
+  out.push("vendor/joltc/LICENSE.jolt");
+  out.push("vendor/joltc/LICENSE.joltc");
+  if mods {
+    out.push("vendor/wamr/LICENSE.wamr");
+  }
+  if exists(path_join(root, fsr_library())) {
+    out.push("vendor/fsr/LICENSE.fsr");
+  }
+  if exists(path_join(root, openal_library())) {
+    out.push("vendor/openal/LICENSE.openal");
+    out.push("vendor/openal/LICENSE.pffft");
+  }
+}
+
+// Puts the files every game needs from the engine at `root` beside a
+// program in `bin`: its font with the font's licence, under the same
+// paths, and its libraries, WAMR's only when the game has `mods`. Why it
+// couldn't, or "".
+pub fun stage_engine_files(str root, str bin, flag mods) str {
+  for rel : [FONT, FONT_LICENCE] {
+    str why = copy_if_newer(path_join(root, rel), path_join(bin, rel));
+    if len(why) > 0 {
+      ret why;
+    }
+  }
+  Vec<str> libs;
+  libs.init(3);
+  defer libs.free();
+  str missing = engine_libraries(root, mods, &libs);
+  if len(missing) > 0 {
+    ret missing;
+  }
+  for lib : libs {
+    str why = copy_if_newer(path_join(root, lib), path_join(bin, basename(lib)));
+    if len(why) > 0 {
+      ret why;
+    }
+  }
+  ret "";
+}
+
+// Builds every mod in `dir`, a folder of Fun packages each with a
+// `[[wasm]]` target, with `fun build` in its own folder, and copies the
+// modules they make into `out`, adding each copy's path to `made`. Why
+// one couldn't be built, or "".
+pub fun build_mods(str dir, str out, Vec<str>* made) str {
+  if !is_dir(dir) {
+    ret "";
+  }
+  let listed = list_dir(dir);
+  if listed.is_err() {
+    ret format("can't read {str}", dir);
+  }
+  Vec<str> names = listed.unwrap();
+  defer names.free();
+  names.sort();
+  str here = current_dir();
+  for name : names {
+    str package = path_join(dir, name);
+    if !exists(path_join(package, "fun.toml")) {
+      continue;
+    }
+    if !set_current_dir(package) {
+      ret format("can't go into {str}", package);
+    }
+    Vec<str> build;
+    build.init(2);
+    build.push("fun");
+    build.push("build");
+    num built = run_through(&build);
+    build.free();
+    if !set_current_dir(here) {
+      ret format("can't come back to {str}", here);
+    }
+    if built != 0 {
+      ret format("the mod in {str} didn't build", package);
+    }
+    str lib = path_join(package, "fun-out/lib");
+    let modules = list_dir(lib);
+    if modules.is_err() {
+      ret format("the mod in {str} made no modules; it needs a [[wasm]] target", package);
+    }
+    Vec<str> files = modules.unwrap();
+    defer files.free();
+    for file : files {
+      if ends_with(file, ".wasm") {
+        str to = path_join(out, file);
+        str why = copy_if_newer(path_join(lib, file), to);
+        if len(why) > 0 {
+          ret why;
+        }
+        made.push(to);
+      }
+    }
+  }
+  ret "";
+}
+
+// The project's version, from its fun.toml, or "0.0.0".
+fun project_version() str {
+  str text = read_to_string("fun.toml");
+  defer free(text);
+  TomlDoc doc = parse_document(text);
+  defer doc.free();
+  let package = doc.table("package");
+  if package.is_some() && len(package.unwrap().get_str("version")) > 0 {
+    ret package.unwrap().get_str("version");
+  }
+  ret "0.0.0";
+}
+
+// Whether `name` is a licence or notice that must travel with what it
+// covers.
+fun is_notice(str name) flag {
+  str upper = to_upper(name);
+  ret starts_with(upper, "LICENSE") || starts_with(upper, "LICENCE") ||
+    starts_with(upper, "COPYING") ||
+    starts_with(upper, "NOTICE") || starts_with(upper, "OFL");
+}
+
+// On Windows, the Visual C++ runtime the game and Jolt were built against,
+// from the newest Visual Studio's redistributables, so the game starts on
+// a machine without it installed. Empty elsewhere, or when there's none.
+pub fun windows_runtime_files() Vec<str> {
+  Vec<str> out;
+  out.init(12);
+  if !equals(TARGET_OS, "windows") {
+    ret out;
+  }
+  str vswhere = "C:/Program Files (x86)/Microsoft Visual Studio/Installer/vswhere.exe";
+  if !exists(vswhere) {
+    ret out;
+  }
+  Vec<str> ask;
+  ask.init(6);
+  ask.push(vswhere);
+  ask.push("-latest");
+  ask.push("-products");
+  ask.push("*");
+  ask.push("-property");
+  ask.push("installationPath");
+  str[] argv = argv_from(&ask);
+  let found = run(argv);
+  free_argv(argv);
+  ask.free();
+  if found.is_err() {
+    ret out;
+  }
+  str install = forward_slashes(trim(found.unwrap().stdout_text));
+  str redist = path_join(install, "VC/Redist/MSVC");
+  let versions = list_dir(redist);
+  if versions.is_err() {
+    ret out;
+  }
+  Vec<str> listed = versions.unwrap();
+  defer listed.free();
+  listed.sort();
+  str cpu = equals(TARGET_ARCH, "aarch64") ? "arm64" : "x64";
+  num v = listed.len();
+  for v > 0 {
+    v -= 1;
+    str arch_dir = path_join(path_join(redist, listed.get(v)), cpu);
+    let kinds = list_dir(arch_dir);
+    if kinds.is_err() {
+      continue;
+    }
+    Vec<str> crts = kinds.unwrap();
+    defer crts.free();
+    for kind : crts {
+      if starts_with(kind, "Microsoft.VC") && ends_with(kind, ".CRT") {
+        str crt = path_join(arch_dir, kind);
+        let dlls = list_dir(crt);
+        if dlls.is_ok() {
+          Vec<str> names = dlls.unwrap();
+          for name : names {
+            if ends_with(name, ".dll") {
+              out.push(path_join(crt, name));
+            }
+          }
+          names.free();
+        }
+        ret out;
+      }
+    }
+  }
+  ret out;
+}
+
+// Adds every file under the project's `dir` to `z`, under `prefix`.
+fun add_project_tree(ZipWriter* z, str dir, str prefix) Result<flag, Error> {
+  if !is_dir(dir) {
+    ret .Ok(true);
+  }
+  ret z.add_tree(dir, prefix, 9);
+}
+
+// `ww package`: the game in this directory cooked, built for release and
+// zipped, with everything it needs to run on a machine with nothing
+// installed, into `out_dir`/NAME-VERSION-OS-ARCH.zip. Its one folder holds
+// the game and its dedicated server; Jolt's library, WAMR's for a game
+// with mods, and on Windows the Visual C++ runtime, beside them; the
+// mods, built, under mods/; the engine's font; the scenes and cooked
+// models; the libraries' licences and every licence notice under assets/,
+// under licences/; and a short README. Its exit code.
+pub fun package_project(str out_dir) num {
+  str program = project_program(false);
+  if len(program) == 0 {
+    println(
+      "ww: package zips up the game in this directory, and there's no fun.toml here naming one"
+    );
+    ret 1;
+  }
+  str server = project_program(true);
+  str root = engine_root();
+  if len(root) == 0 {
+    println("ww: can't find the engine's files; set WW_HOME to its checkout");
+    ret 1;
+  }
+  if cook_project() < 0 {
+    ret 1;
+  }
+  Vec<str> build;
+  build.init(2);
+  defer build.free();
+  build.push("fun");
+  build.push("build");
+  if run_through(&build) != 0 {
+    ret 1;
+  }
+  Vec<str> mods;
+  mods.init(4);
+  defer mods.free();
+  str unbuilt = build_mods("mods", "fun-out/bin/mods", &mods);
+  if len(unbuilt) > 0 {
+    println_fmt("ww: {str}", unbuilt);
+    ret 1;
+  }
+  str exe_suffix = equals(TARGET_OS, "windows") ? ".exe" : "";
+  str label = format(
+    "{str}-{str}-{str}-{str}",
+    program,
+    project_version(),
+    TARGET_OS,
+    TARGET_ARCH
+  );
+  if make_dir_all(out_dir).is_err() {
+    println_fmt("ww: could not make {str}", out_dir);
+    ret 1;
+  }
+  str zip_path = path_join(out_dir, format("{str}.zip", label));
+  let opened = zip_create(zip_path);
+  if opened.is_err() {
+    println_fmt("ww: could not write {str}", zip_path);
+    ret 1;
+  }
+  ZipWriter z = opened.unwrap();
+  str why = add_package_files(&z, root, program, server, exe_suffix, &mods);
+  let finished = z.finish();
+  if len(why) > 0 || finished.is_err() {
+    println_fmt("ww: {str}", len(why) > 0 ? why : finished.unwrap_err().message);
+    _ = remove_file(zip_path);
+    ret 1;
+  }
+  println_fmt("packaged {str} ({num} KB)", zip_path, size(zip_path) / 1024);
+  ret 0;
+}
+
+// Why a step of packaging failed, or "".
+pub fun why_not(Result<flag, Error> r) str {
+  ret r.is_err() ? r.unwrap_err().message : "";
+}
+
+// The program at `exe` as it ships: on Windows a copy of it showing the
+// game's icon, or Whirlwind's where the game has none, and opening no
+// console when it has a window of its own; elsewhere as it is.
+pub fun dressed(str exe, flag windowed) Result<str, str> {
+  if !equals(TARGET_OS, "windows") {
+    ret .Ok(exe);
+  }
+  str copy = format("fun-out/package/{str}", basename(exe));
+  if make_dir_all("fun-out/package").is_err() || !copy_file(exe, copy) {
+    ret .Err(format("could not copy {str}", exe));
+  }
+  Vec<Image> images = icon_images(ICON_FILE);
+  defer free_icon_images(&images);
+  str why = stamp_exe_icon(copy, &images);
+  if len(why) == 0 && windowed {
+    why = without_console(copy);
+  }
+  ret len(why) > 0 ? .Err(why) : .Ok(copy);
+}
+
+// Puts what every game ships of the engine at `root` into `z` under `top`:
+// its libraries, WAMR's only with `mods`, their licences under licences/, on
+// Windows the Visual C++ runtime they were built against, and its font.
+// Why it couldn't, or "".
+pub fun add_engine_files(ZipWriter* z, str root, str top, flag mods) str {
+  Vec<str> libs;
+  libs.init(5);
+  defer libs.free();
+  str missing = engine_libraries(root, mods, &libs);
+  if len(missing) > 0 {
+    ret missing;
+  }
+  for lib : libs {
+    str failed = why_not(
+      z.add_file(format("{str}/{str}", top, basename(lib)), path_join(root, lib))
+    );
+    if len(failed) > 0 {
+      ret failed;
+    }
+  }
+  Vec<str> licences;
+  licences.init(4);
+  defer licences.free();
+  engine_library_licences(root, mods, &licences);
+  for licence : licences {
+    str failed = why_not(
+      z.add_file(format("{str}/licences/{str}", top, basename(licence)), path_join(root, licence))
+    );
+    if len(failed) > 0 {
+      ret failed;
+    }
+  }
+  Vec<str> runtime = windows_runtime_files();
+  defer runtime.free();
+  for dll : runtime {
+    str failed = why_not(z.add_file(format("{str}/{str}", top, basename(dll)), dll));
+    if len(failed) > 0 {
+      ret failed;
+    }
+  }
+  for rel : [FONT, FONT_LICENCE] {
+    str failed = why_not(z.add_file(format("{str}/{str}", top, rel), path_join(root, rel)));
+    if len(failed) > 0 {
+      ret failed;
+    }
+  }
+  ret "";
+}
+
+// Puts the package's files into `z` under the program's name, the built
+// `mods` under mods/; what went wrong, or "".
+fun add_package_files(
+  ZipWriter* z,
+  str        root,
+  str        program,
+  str        server,
+  str        exe_suffix,
+  Vec<str>*  mods
+) str {
+  str top = program;
+  for name : [program, server] {
+    if len(name) == 0 {
+      continue;
+    }
+    str exe = format("{str}{str}", name, exe_suffix);
+    // A server says what it does in its console.
+    let ready = dressed(path_join("fun-out/bin", exe), equals(name, program));
+    if ready.is_err() {
+      ret ready.unwrap_err();
+    }
+    let added = z.add_file(format("{str}/{str}", top, exe), ready.unwrap());
+    if added.is_err() {
+      ret format("could not add {str}: {str}", exe, added.unwrap_err().message);
+    }
+  }
+  str engine = add_engine_files(z, root, top, mods.len() > 0);
+  if len(engine) > 0 {
+    ret engine;
+  }
+  for module : *mods {
+    str failed9 = why_not(z.add_file(format("{str}/mods/{str}", top, basename(module)), module));
+    if len(failed9) > 0 {
+      ret failed9;
+    }
+  }
+  str failed4 = why_not(add_project_tree(z, "scenes", format("{str}/scenes", top)));
+  if len(failed4) > 0 {
+    ret failed4;
+  }
+  str failed5 = why_not(add_project_tree(z, "cooked", format("{str}/cooked", top)));
+  if len(failed5) > 0 {
+    ret failed5;
+  }
+  // What its windows show, where it's the game's own.
+  if exists(ICON_FILE) {
+    str failed10 = why_not(z.add_file(format("{str}/{str}", top, ICON_FILE), ICON_FILE));
+    if len(failed10) > 0 {
+      ret failed10;
+    }
+  }
+  Vec<str> sources = walk_files("assets");
+  defer sources.free();
+  for rel : sources {
+    if is_notice(basename(rel)) {
+      str failed6 = why_not(
+        z.add_file(format("{str}/licences/{str}", top, rel), format("assets/{str}", rel))
+      );
+      if len(failed6) > 0 {
+        ret failed6;
+      }
+    }
+  }
+  str readme = format(
+    `{str}
+    `
+    `Run {str}{str} to play. Options: -host to host a game for others on
+    `port 4040 (-port N to change), -join HOST:PORT to join one.
+    `{str}{str}
+    `Made with Whirlwind. The licences of what it ships with are under
+    `licences/ and assets/.
+    ``,
+    program,
+    program,
+    exe_suffix,
+    len(server) > 0 ? format(
+      `
+      `{str}{str} serves the game with no window, for players to join
+      `(-port N, -seats N, -seconds S).
+      ``,
+      server,
+      exe_suffix
+    ) : "",
+    mods.len() > 0 ? `
+    `The mods in mods/ play along. Each is a WebAssembly module that reaches
+    `the game only through what the game offers it.
+    `` : ""
+  );
+  defer free(readme);
+  str failed7 = why_not(z.add_bytes(format("{str}/README.txt", top), readme as u8*, len(readme)));
+  if len(failed7) > 0 {
+    ret failed7;
+  }
+  ret "";
+}
+// Runs `argv`, its output straight through; its exit code, or -1 when it
+// couldn't start.
+fun run_through(Vec<str>* argv) num {
+  str[] raw_argv = argv_from(argv);
+  num code = spawn_inherited(raw_argv);
+  free_argv(raw_argv);
+  ret code;
+}
+
+// `ww run`, or `ww serve` with `server`: cooks the project's models,
+// builds it with `fun build` and its mods under mods/, puts the engine's
+// files and the mods beside it, and runs the game, or its dedicated
+// server, with `args`. Its exit code.
+pub fun run_project(Vec<str>* args, flag server) num {
+  str program = project_program(server);
+  if len(program) == 0 {
+    if server {
+      println(
+        "ww: serve runs the game's server, and this game's fun.toml names no program ending _server"
+      );
+    } else {
+      println("ww: run plays the game in this directory, and there's no fun.toml here naming one");
+    }
+    ret 1;
+  }
+  str root = engine_root();
+  if len(root) == 0 {
+    println("ww: can't find the engine's files; set WW_HOME to its checkout");
+    ret 1;
+  }
+  if cook_project() < 0 {
+    ret 1;
+  }
+  Vec<str> build;
+  build.init(2);
+  defer build.free();
+  build.push("fun");
+  build.push("build");
+  num built = run_through(&build);
+  if built != 0 {
+    if built < 0 {
+      println("ww: could not run fun; is it on PATH?");
+    }
+    ret 1;
+  }
+  Vec<str> mods;
+  mods.init(4);
+  defer mods.free();
+  str unbuilt = build_mods("mods", "fun-out/bin/mods", &mods);
+  if len(unbuilt) > 0 {
+    println_fmt("ww: {str}", unbuilt);
+    ret 1;
+  }
+  str staged = stage_engine_files(root, "fun-out/bin", mods.len() > 0);
+  if len(staged) > 0 {
+    println_fmt("ww: {str}", staged);
+    ret 1;
+  }
+  str exe = path_join(
+    "fun-out/bin",
+    runtime_backend_is_windows() ? format("{str}.exe", program) : program
+  );
+  Vec<str> play;
+  play.init(args.len() + 1);
+  defer play.free();
+  play.push(exe);
+  for a : *args {
+    play.push(a);
+  }
+  ret run_through(&play);
+}
+
+test "a game's name is letters, digits and underscores, starting with a letter" {
+  assert equals(bad_game_name("hop2_go"), ""), "expected a plain name allowed";
+  assert len(bad_game_name("")) > 0 && len(bad_game_name("2fast")) > 0 &&
+    len(bad_game_name("my-game")) > 0, "expected an empty name, a leading digit and a dash refused";
+}
+
+test "a new game is made with the engine's fox, and not over another" {
+  str root = engine_root();
+  if len(root) == 0 {
+    // Only a `ww` built in the checkout knows where the engine is.
+    ret;
+  }
+  str parent = "fun-out/new_project_test";
+  _ = make_dir_all(parent);
+  str name = format("hop{num}", modified_time("fun.toml").unwrap_or(0) % 1000000);
+  str dir = path_join(parent, name);
+  if exists(dir) {
+    // From an earlier run of the same checkout: only a second try is left.
+    assert len(new_project(name, parent)) > 0, "expected a second game of the same name refused";
+    ret;
+  }
+  assert equals(new_project(name, parent), ""), "expected the game made";
+  str toml = read_to_string(path_join(dir, "fun.toml"));
+  assert contains(toml, format("name = \"{str}\"", name)) && contains(toml, root), "expected the package naming the engine";
+  assert exists(path_join(dir, "assets/models/fox/Fox.gltf")) &&
+    exists(path_join(dir, "assets/models/fox/LICENSE.md")), "expected the fox and its licence";
+  assert exists(path_join(dir, "scenes/main.toml")) && exists(path_join(dir, "src/play.fn")), "expected the scene and gameplay";
+  assert len(new_project(name, parent)) > 0, "expected a second game of the same name refused";
+}

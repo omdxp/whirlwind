@@ -1,0 +1,735 @@
+// The menu a game shows when it's paused, by Escape or a gamepad's Options
+// or Menu button: going on, the options, the controls, whatever the game
+// adds, who's to thank, and quitting. It draws itself over the picture and works what it
+// changes; the game only stops while it's open.
+
+use bindings;
+use options;
+use settings;
+use ..core.color;
+use ..core.types;
+use ..platform.controls;
+use ..platform.display;
+use ..platform.input;
+use ..platform.pads;
+use ..render.gfx;
+use ..render.gfx_dry;
+use ..ui.memory_meter;
+use ..ui.menu;
+use ..ui.prompts;
+use std.io;
+use std.math;
+use std.option;
+use std.range;
+use std.string;
+use std.vec;
+
+// The menu's writing and its edge, in window heights, and how much of the
+// width its rows take.
+const f32 WORDS     = 0.024;
+const f32 EDGE      = 0.09;
+const f32 ROWS_WIDE = 0.27;
+const f32 PAGE_WIDE = 0.56;
+// How wide the bars of what memory's used are beside that, in window
+// heights, and how far from the window's edge.
+const f32 BARS_WIDE = 0.5;
+const f32 BARS_EDGE = 0.05;
+// Seconds it takes to come up, and those a new way of showing the window
+// has to be agreed to in before it's put back: the player may see nothing.
+const f32 COMES_UP  = 0.16;
+const f32 AGREE_IN  = 12;
+// Seconds a control being chosen is waited for.
+const f32 CHOOSE_IN = 8;
+// The straight pieces the shade behind it is drawn in, each going on where
+// the one before left off.
+const num SHADES    = 12;
+
+enum PausePage {
+  Main,
+  Options,
+  Controls,
+  Credits,
+}
+
+// What the player asked of the game from the menu.
+pub enum PauseAsk {
+  Nothing,
+  // It was closed: go on.
+  Resume,
+  Quit,
+  // One of the game's own, by its place among those added.
+  Added(num),
+}
+
+compound AddedItem {
+  str label;
+  str help;
+}
+
+compound Credit {
+  str what;
+  str who;
+  str terms;
+}
+
+pub compound PauseMenu {
+  Options*       options;
+  Input*         input;
+  Menu           menu;
+  MenuPilot      pilot;
+  // Whether it's up, and how far, from 0 to 1.
+  flag           open;
+  f32            up;
+  // How loud the world behind it's heard, 1 as it is without it.
+  f32            world;
+  // Whether something shook the gamepad this frame.
+  flag           shaken;
+  PausePage      page;
+  num            tab;
+  Vec<AddedItem> added;
+  Vec<Credit>    credits;
+  // The action a control's being chosen for, by its place among those
+  // told, or -1; whether that's one on a gamepad; whether everything's
+  // been let go since it was asked for; and the seconds left to.
+  num            choosing;
+  flag           on_a_pad;
+  flag           ready;
+  f32            left;
+  // Seconds left to agree to how the window's shown, 0 with nothing to
+  // agree to, and what it was before.
+  f32            unsure;
+  Showing        agreed;
+  MemoryMeter    memory;
+  // Whether the mouse was held when it came up.
+  flag           held_mouse;
+}
+
+pub fun pause_menu(Gfx g, Options* options, Input* input) PauseMenu {
+  PauseMenu p = PauseMenu{
+    options  = options,
+    input    = input,
+    menu     = menu_new(g),
+    pilot    = menu_pilot(),
+    open     = false,
+    up       = 0,
+    world    = 1,
+    shaken   = false,
+    page     = .Main,
+    tab      = 0,
+    choosing = -1,
+    unsure   = 0,
+    agreed   = options.shown,
+    memory   = memory_meter()
+  };
+  p.added.init(2);
+  p.credits.init(0);
+  ret p;
+}
+
+// How dark it is behind the menu `along` the way to where it's not at all,
+// from 1 to 0, starting and ending without an edge.
+fun shade(f32 along) f32 {
+  ret 1 - along * along * (3 - 2 * along);
+}
+
+impl PauseMenu {
+  // Adds something of the game's own to do, over quitting.
+  pub add(str label, str help) {
+    self.added.push(AddedItem{label = label, help = help});
+  }
+
+  // Thanks `who` for `what` on a page of credits, which there is once
+  // anybody's thanked, `terms` along its foot while it's chosen.
+  pub credit(str what, str who, str terms) {
+    self.credits.push(Credit{what = what, who = who, terms = terms});
+  }
+
+  pub show(Gfx g) {
+    self.open = true;
+    self.page = .Main;
+    self.menu.turn_page();
+    self.held_mouse = g.mouse_held();
+    g.hold_mouse(false);
+  }
+
+  // Opens on the page called `name`: "main", "bindings", "credits", or one
+  // of the options' in small letters.
+  pub show_page(Gfx g, str name) {
+    self.show(g);
+    self.up = 1;
+    if equals(name, "bindings") {
+      self.go(.Controls);
+    }
+    if equals(name, "credits") {
+      self.go(.Credits);
+    }
+    for i : 0..PAGES {
+      str page = to_lower(PAGE_NAMES[i]);
+      if equals(page, name) {
+        self.tab = i;
+        self.memory.open(g);
+        self.go(.Options);
+      }
+      free(page);
+    }
+  }
+
+  close(Gfx g) PauseAsk {
+    self.open = false;
+    self.keep();
+    if self.held_mouse {
+      g.hold_mouse(true);
+    }
+    ret .Resume;
+  }
+
+  // Saves what was changed.
+  keep() {
+    save_bindings(self.input, &self.options.settings);
+    _ = self.options.settings.save();
+  }
+
+  // Opens the menu when it's asked for, and when it's open shows it and
+  // does what it's told: call it each frame, after everything's drawn.
+  pub step(Gfx g, f32 dt) PauseAsk {
+    MenuKeys keys = self.pilot.read(g, dt);
+    g.screen();
+    if self.options.settings.on("show_fps") {
+      self.draw_rate(g);
+    }
+    // The world falls silent behind it, but where how loud it is is chosen.
+    self.hear(!self.open || (self.page == .Options && equals(PAGE_NAMES[self.tab], "Sound")), dt);
+    if !self.open {
+      self.up = 0;
+      if keys.pause {
+        self.show(g);
+      }
+      ret .Nothing;
+    }
+    self.up = min(self.up + dt / COMES_UP, 1);
+    self.watch_window(g, dt, &keys);
+    self.draw_behind(g);
+    PauseAsk ask = .Nothing;
+    self.shaken = false;
+    if self.choosing >= 0 {
+      self.choose(g, dt);
+    } else {
+      // Its button closes it from any page.
+      if keys.pause && !keys.back {
+        ret self.close(g);
+      }
+      fit self.page {
+        .Main     -> { ask = self.main_page(g, keys, dt); }
+        .Options  -> { self.options_page(g, keys, dt); }
+        .Controls -> { self.controls_page(g, keys, dt); }
+        .Credits  -> { self.credits_page(g, keys, dt); }
+      }
+    }
+    if self.unsure > 0 {
+      self.draw_unsure(g);
+    }
+    if self.menu.ticked && !self.shaken {
+      self.pilot.input.shakes = self.input.shakes;
+      self.pilot.input.shake(g, 0, 0.18, 0.03);
+    }
+    ret ask;
+  }
+
+  // Instead of `step` while another page of the game's own is up, a map or
+  // a shop: the world goes quiet as it does behind the menu, and what
+  // closes that page isn't asked of the menu too.
+  pub wait(Gfx g, f32 dt) {
+    self.hear(false, dt);
+    self.pilot.input.poll(g);
+  }
+
+  // Lets the world be heard or not, going over to that for `dt` seconds.
+  hear(flag world, f32 dt) {
+    self.world = clamp(self.world + (world ? dt : 0 - dt) / COMES_UP, 0, 1);
+  }
+
+  // The rows' place, `wide` of the window's width.
+  rows_area(Gfx g, f32 wide) Rectangle {
+    f32 h = g.height();
+    f32 top = h * 0.27;
+    ret Rectangle{
+      x      = h * EDGE,
+      y      = top,
+      width  = max(g.width() * wide, h * 0.42),
+      height = h * 0.86 - top
+    };
+  }
+
+  main_page(Gfx g, MenuKeys keys, f32 dt) PauseAsk {
+    self.title(g, "PAUSED", "");
+    PauseAsk ask = .Nothing;
+    Menu* m = &self.menu;
+    m.begin(keys, self.rows_area(g, ROWS_WIDE), g.height() * WORDS * 1.12, dt);
+    if m.item("Resume", "") || keys.back {
+      ask = self.close(g);
+    }
+    if m.item("Options", "Display, graphics, camera, sound and how the controls feel.") {
+      self.memory.open(g);
+      self.go(.Options);
+    }
+    if m.item("Controls", "What every key and button does, and changing them.") {
+      self.go(.Controls);
+    }
+    for i, a :: self.added {
+      if m.item(a.label, a.help) {
+        _ = self.close(g);
+        ask = .Added(i);
+      }
+    }
+    if self.credits.len() > 0 && m.item("Credits", "Whose work this is made with.") {
+      self.go(.Credits);
+    }
+    if m.item("Quit", "") {
+      self.keep();
+      ask = .Quit;
+    }
+    m.end();
+    self.told(g, m.help);
+    self.prompts(g, [["accept", "Select"], ["back", "Resume"], ["", ""]]);
+    ret ask;
+  }
+
+  go(PausePage page) {
+    self.page = page;
+    self.menu.turn_page();
+  }
+
+  back_to_main() {
+    self.keep();
+    self.go(.Main);
+  }
+
+  options_page(Gfx g, MenuKeys keys, f32 dt) {
+    if keys.back {
+      self.back_to_main();
+      ret;
+    }
+    if keys.page != 0 {
+      self.tab = (self.tab + keys.page + PAGES) % PAGES;
+      self.menu.turn_page();
+    }
+    self.title(g, "OPTIONS", "");
+    self.tabs(g, keys);
+    Settings* s = &self.options.settings;
+    str page = PAGE_NAMES[self.tab];
+    if keys.reset {
+      s.as_usual(page);
+    }
+    Menu* m = &self.menu;
+    m.begin(keys, self.rows_area(g, PAGE_WIDE), g.height() * WORDS, dt);
+    for i : 0..s.all.len() {
+      Setting* one = s.all.get_ptr(i);
+      if !equals(one.page, page) {
+        continue;
+      }
+      str written = s.written(i);
+      num by = 0;
+      f32 to = -1;
+      if one.kind == .Slider {
+        f32 share = (one.value - one.least) / (one.most - one.least);
+        by = m.slider(one.label, written, share, one.help, &to);
+        if to >= 0 {
+          f32 steps = round_f32((to * (one.most - one.least)) / one.step);
+          s.put_at(i, one.least + steps * one.step);
+        }
+      } else {
+        by = m.value(one.label, written, one.value as num, s.steps(i), one.help);
+      }
+      if by != 0 {
+        s.move_by(i, by);
+      }
+      // How hard it shakes is felt as it's chosen.
+      if equals(one.id, "vibration") && (by != 0 || to >= 0) {
+        self.pilot.input.shakes = one.value;
+        self.pilot.input.shake(g, 0.7, 0.7, 0.2);
+        self.shaken = true;
+      }
+      free(written);
+    }
+    m.end();
+    // What the picture's given takes memory, so that shows beside it.
+    if equals(page, "Graphics") || equals(page, "Display") {
+      f32 h = g.height();
+      Rectangle rows = self.rows_area(g, PAGE_WIDE);
+      f32 wide = min(h * BARS_WIDE, g.width() - rows.x - rows.width - h * BARS_EDGE * 2);
+      _ = self.memory.draw(
+        g,
+        g.width() - wide - h * BARS_EDGE,
+        rows.y,
+        wide,
+        h * WORDS * 0.85,
+        m.accent,
+        dt
+      );
+    }
+    self.told(g, m.help);
+    self.prompts(g, [["accept", "Change"], ["back", "Back"], ["reset", "Reset page"]]);
+  }
+
+  // The pages' names along the top, and what turns them.
+  tabs(Gfx g, MenuKeys keys) {
+    f32 h = g.height();
+    f32 size = h * WORDS;
+    f32 x = h * EDGE;
+    f32 y = h * 0.2;
+    for i : 0..PAGES {
+      f32 w = g.text_width(PAGE_NAMES[i], size);
+      Rectangle r = Rectangle{
+        x      = x - size * 0.6,
+        y      = y - size * 0.5,
+        width  = w + size * 1.2,
+        height = size * 2
+      };
+      if keys.clicked && keys.x >= r.x && keys.x < r.x + r.width && keys.y >= r.y &&
+        keys.y < r.y + r.height && i != self.tab {
+        self.tab = i;
+        self.menu.turn_page();
+      }
+      flag on = i == self.tab;
+      g.text(PAGE_NAMES[i], x, y, size, rgba(255, 255, 255, on ? 255 : 130));
+      if on {
+        g.rect(
+          Rectangle{x = x, y = y + size * 1.35, width = w, height = max(size * 0.12, 2)},
+          self.menu.accent
+        );
+      }
+      x += w + size * 1.9;
+    }
+    for way : ["last page", "next page"] {
+      x += draw_asked(g, &self.pilot.input, way, x, y, size * 0.85, 150) + size * 0.3;
+    }
+  }
+
+  controls_page(Gfx g, MenuKeys keys, f32 dt) {
+    if keys.back {
+      self.back_to_main();
+      ret;
+    }
+    if keys.reset {
+      self.input.as_usual();
+    }
+    self.title(g, "CONTROLS", "");
+    Rectangle area = self.rows_area(g, PAGE_WIDE);
+    f32 size = g.height() * WORDS;
+    PadKind kind = self.input.pad_kind(g);
+    f32 wide = area.width * 0.27;
+    f32 left = area.x + area.width - wide * 2;
+    for k, name :: ["Keyboard and mouse", "Controller"] {
+      f32 small = size * 0.8;
+      f32 w = g.text_width(name, small);
+      g.text(
+        name,
+        left + (k as f32) * wide + (wide - size * 0.3 - w) / 2,
+        area.y - size * 1.5,
+        small,
+        rgba(255, 255, 255, 150)
+      );
+    }
+    Menu* m = &self.menu;
+    m.begin(keys, area, size, dt);
+    for i, t :: self.input.told {
+      num asked = m.controls(
+        t.label,
+        self.input.bound(t.action, false),
+        self.input.bound(t.action, true),
+        kind,
+        "Choose it, then press what should do it instead."
+      );
+      if asked > 0 {
+        self.choosing = i;
+        self.on_a_pad = asked == 2;
+        self.ready = false;
+        self.left = CHOOSE_IN;
+      }
+    }
+    m.end();
+    self.told(g, m.help);
+    self.prompts(g, [["accept", "Change"], ["back", "Back"], ["reset", "Reset all"]]);
+  }
+
+  credits_page(Gfx g, MenuKeys keys, f32 dt) {
+    if keys.back {
+      self.back_to_main();
+      ret;
+    }
+    self.title(g, "CREDITS", "");
+    Menu* m = &self.menu;
+    m.begin(keys, self.rows_area(g, PAGE_WIDE), g.height() * WORDS, dt);
+    for c : self.credits {
+      m.line(c.what, c.who, c.terms);
+    }
+    m.end();
+    self.told(g, m.help);
+    self.prompts(g, [["back", "Back"], ["", ""], ["", ""]]);
+  }
+
+  // Waits for the control that's to do what was chosen.
+  choose(Gfx g, f32 dt) {
+    ToldAction t = self.input.told.get(self.choosing);
+    self.title(g, "CONTROLS", "");
+    f32 h = g.height();
+    f32 size = h * WORDS;
+    str ask = format("Press a {str} for", self.on_a_pad ? "button" : "key or a mouse button");
+    f32 x = g.width() / 2;
+    centered(g, ask, x, h * 0.4, size, rgba(255, 255, 255, 190));
+    centered(g, t.label, x, h * 0.4 + size * 1.9, size * 1.7, self.menu.accent);
+    centered(
+      g,
+      self.on_a_pad ? "Esc leaves it as it is" : "Esc leaves it as it is     Delete leaves it with none",
+      x,
+      h * 0.4 + size * 5,
+      size * 0.85,
+      rgba(255, 255, 255, 130)
+    );
+    free(ask);
+    self.left -= dt;
+    let touched = self.input.touched(g, self.on_a_pad);
+    if self.left <= 0 || g.key_pressed(.Escape) {
+      self.choosing = -1;
+      ret;
+    }
+    if !self.ready {
+      self.ready = touched.is_none();
+      ret;
+    }
+    if g.key_pressed(.Delete) {
+      self.input.leave_unbound(t.action, self.on_a_pad);
+      self.choosing = -1;
+      ret;
+    }
+    if touched.is_some() {
+      self.input.rebind(t.action, touched.unwrap());
+      self.choosing = -1;
+      self.menu.ticked = true;
+      // What was pressed isn't the menu's.
+      _ = self.pilot.read(g, dt);
+    }
+  }
+
+  // Puts the window back as it was when a way of showing it that takes
+  // the screen over isn't agreed to in time.
+  watch_window(Gfx g, f32 dt, MenuKeys* keys) {
+    Showing now = self.options.shown;
+    flag same = now.mode == self.agreed.mode && now.screen == self.agreed.screen &&
+      same_size(now.size, self.agreed.size);
+    if same || now.mode != .Fullscreen {
+      self.agreed = now;
+      self.unsure = 0;
+      ret;
+    }
+    if self.unsure <= 0 {
+      self.unsure = AGREE_IN;
+      ret;
+    }
+    self.unsure -= dt;
+    if keys.accept {
+      self.agreed = now;
+      self.unsure = 0;
+    } elif keys.back || self.unsure <= 0 {
+      self.options.show_again(self.agreed);
+      self.unsure = 0;
+    } else {
+      ret;
+    }
+    keys.accept = false;
+    keys.back = false;
+    keys.pause = false;
+  }
+
+  draw_unsure(Gfx g) {
+    f32 h = g.height();
+    f32 size = h * WORDS;
+    f32 wide = h * 0.62;
+    Rectangle box = Rectangle{
+      x      = (g.width() - wide) / 2,
+      y      = h * 0.4,
+      width  = wide,
+      height = size * 6.4
+    };
+    g.rect(box, rgba(10, 11, 14, 240));
+    f32 x = g.width() / 2;
+    centered(
+      g,
+      "Keep the window like this?",
+      x,
+      box.y + size * 1.1,
+      size * 1.2,
+      rgba(255, 255, 255, 255)
+    );
+    Prompts p = prompts(g, &self.pilot.input, size);
+    defer p.free();
+    p.add("accept", "keep");
+    str back = format("put it back ({num})", ceil_f32(self.unsure) as num);
+    defer free(back);
+    p.add("back", back);
+    p.draw(x - p.width() / 2, box.y + size * 3.7, 1);
+  }
+
+  // Darkens the picture, most down the side the rows are on.
+  draw_behind(Gfx g) {
+    f32 w = g.width();
+    f32 h = g.height();
+    f32 there = self.up * self.up * (3 - 2 * self.up);
+    g.rect(
+      Rectangle{x = 0, y = 0, width = w, height = h},
+      rgba(6, 7, 10, ((self.page == .Options ? 0 : 110) * there) as u8)
+    );
+    // Darkest at the left, going over to none at all.
+    f32 reach = w * (self.page == .Controls || self.page == .Credits ? 0.95 : 0.75);
+    f32 most = (self.page == .Options ? 205 : 140) * there;
+    for i : 0..SHADES {
+      f32 from = i as f32 / (SHADES as f32);
+      f32 to = (i + 1) as f32 / (SHADES as f32);
+      g.fade(
+        Rectangle{x = reach * from, y = 0, width = reach * (to - from), height = h},
+        rgba(6, 7, 10, (most * shade(from)) as u8),
+        rgba(6, 7, 10, (most * shade(to)) as u8)
+      );
+    }
+  }
+
+  title(Gfx g, str name, str under) {
+    f32 h = g.height();
+    f32 size = h * 0.058;
+    f32 x = h * EDGE - (1 - self.up) * h * 0.03;
+    g.text(name, x, h * 0.09, size, rgba(255, 255, 255, 255));
+    if len(under) > 0 {
+      g.text(under, x, h * 0.09 + size * 1.2, h * WORDS, rgba(255, 255, 255, 150));
+    }
+  }
+
+  // What the chosen row does, along the foot.
+  told(Gfx g, str help) {
+    f32 h = g.height();
+    g.text(help, h * EDGE, h * 0.885, h * WORDS * 0.9, rgba(255, 255, 255, 190));
+  }
+
+  // What can be asked for here, `shown` each an action and what it does.
+  prompts(Gfx g, str[3][2] shown) {
+    f32 h = g.height();
+    Prompts p = prompts(g, &self.pilot.input, h * WORDS * 0.9);
+    defer p.free();
+    for k : 0..3 {
+      if len(shown[k][0]) > 0 {
+        p.add(shown[k][0], shown[k][1]);
+      }
+    }
+    p.draw(h * EDGE, h * 0.935, 1);
+  }
+
+  draw_rate(Gfx g) {
+    f32 size = g.height() * WORDS * 0.9;
+    str line = format("{num} fps", g.fps());
+    f32 x = g.width() - g.text_width(line, size) - size;
+    g.text(line, x + 1, size * 0.6 + 1, size, rgba(0, 0, 0, 170));
+    g.text(line, x, size * 0.6, size, rgba(255, 255, 255, 230));
+    free(line);
+  }
+
+  pub free() {
+    self.pilot.free();
+    self.added.free();
+    self.credits.free();
+  }
+}
+
+fun centered(Gfx g, str text, f32 x, f32 y, f32 size, Color ink) {
+  g.text(text, x - g.text_width(text, size) / 2, y, size, ink);
+}
+
+test "it pauses, goes back on, and says what of the game's own was asked for" {
+  DryGfx dry = dry_gfx(1280, 720);
+  defer dry.free();
+  Gfx g = &dry;
+  Options options = options_new("Whirlwind tests", g, 60);
+  defer options.free();
+  Input input = input_new();
+  defer input.free();
+  PauseMenu menu = pause_menu(g, &options, &input);
+  defer menu.free();
+  menu.add("Map", "");
+  dry.hold(.Escape);
+  _ = menu.step(g, 0.1);
+  assert menu.open, "expected it paused";
+  _ = menu.step(g, 0.1);
+  assert menu.open, "expected it to stay while the key's held";
+  dry.let_go();
+  _ = menu.step(g, 0.1);
+  dry.hold(.Escape);
+  _ = menu.step(g, 0.1);
+  assert !menu.open, "expected it to go on";
+  menu.show(g);
+  dry.let_go();
+  _ = menu.step(g, 0.1);
+  // Past Resume, the options and the controls.
+  for _ : 0..3 {
+    dry.hold(.Down);
+    _ = menu.step(g, 0.1);
+    dry.let_go();
+    _ = menu.step(g, 0.1);
+  }
+  dry.hold(.Enter);
+  flag asked = false;
+  fit menu.step(g, 0.1) {
+    .Added(which) -> { asked = which == 0; }
+    _ -> {}
+  }
+  assert asked && !menu.open, "expected the map asked for";
+}
+
+test "who's thanked has a page of their own" {
+  DryGfx dry = dry_gfx(1280, 720);
+  defer dry.free();
+  Gfx g = &dry;
+  Options options = options_new("Whirlwind tests", g, 60);
+  defer options.free();
+  Input input = input_new();
+  defer input.free();
+  PauseMenu menu = pause_menu(g, &options, &input);
+  defer menu.free();
+  menu.credit("Music", "Somebody", "CC BY 4.0");
+  menu.show(g);
+  _ = menu.step(g, 0.1);
+  // Past Resume, the options and the controls.
+  for _ : 0..3 {
+    dry.hold(.Down);
+    _ = menu.step(g, 0.1);
+    dry.let_go();
+    _ = menu.step(g, 0.1);
+  }
+  dry.hold(.Enter);
+  _ = menu.step(g, 0.1);
+  dry.let_go();
+  _ = menu.step(g, 0.1);
+  assert menu.open && menu.page == .Credits, "expected the credits";
+  assert equals(menu.menu.help, "CC BY 4.0"), "expected the first's terms told";
+  dry.hold(.Escape);
+  _ = menu.step(g, 0.1);
+  assert menu.open && menu.page == .Main, "expected back to go to the menu";
+}
+
+test "what closes another of the game's pages isn't asked of the menu" {
+  DryGfx dry = dry_gfx(1280, 720);
+  defer dry.free();
+  Gfx g = &dry;
+  Options options = options_new("Whirlwind tests", g, 60);
+  defer options.free();
+  Input input = input_new();
+  defer input.free();
+  PauseMenu menu = pause_menu(g, &options, &input);
+  defer menu.free();
+  menu.wait(g, 0.1);
+  dry.hold(.Escape);
+  menu.wait(g, 0.1);
+  _ = menu.step(g, 0.1);
+  assert !menu.open, "expected the game to go on";
+  menu.wait(g, 0.1);
+  menu.show(g);
+  _ = menu.step(g, 0.1);
+  assert menu.open, "expected the menu it came from to stay";
+}

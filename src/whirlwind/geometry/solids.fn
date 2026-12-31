@@ -1,0 +1,494 @@
+// What a small round thing bumps into: the triangles of any meshes, and
+// upright pillars such as trunks and posts, in a grid seen from above so
+// that only those near it are looked at. For what flies or rolls through a
+// detailed place without a physics engine's bodies for all of it.
+
+use mesh;
+use ..assets.model;
+use ..math.vmath;
+use std.math;
+use std.range;
+use std.vec;
+
+// Floats kept for a triangle, its three corners, and for a pillar, its
+// foot, radius and height.
+const num CORNERS    = 9;
+const num PILLAR     = 5;
+// How many times what's pushed out of one thing is looked at again, for
+// having been pushed into another.
+const num SETTLES_IN = 4;
+// Further than anything is, and the least that's divided by.
+const f32 FAR        = 1000000000;
+const f32 TINY       = 0.0000001;
+
+// A box's triangles, each corner's number having a bit for being at the
+// far end along x, y and z.
+const num[12][3] BOX = [
+  [0, 1, 3], [0, 3, 2], [4, 6, 7], [4, 7, 5], [0, 4, 5], [0, 5, 1],
+  [2, 3, 7], [2, 7, 6], [0, 2, 6], [0, 6, 4], [1, 5, 7], [1, 7, 3]
+];
+
+// Cells of the grid, from (`x0`, `z0`) to (`x1`, `z1`), all of them.
+compound Cells {
+  num x0;
+  num z0;
+  num x1;
+  num z1;
+}
+
+pub compound Solids {
+  Vec<f32> corners;
+  Vec<f32> pillars;
+  // The grid: its first corner, its cells' size and how many each way, and
+  // for each where its things start in `held`. A triangle is held by its
+  // number, a pillar by its own after all the triangles.
+  f32      x0;
+  f32      z0;
+  f32      cell;
+  num      nx;
+  num      nz;
+  Vec<u32> starts;
+  Vec<u32> held;
+}
+
+// Nothing solid yet, to be kept in cells `cell` metres across.
+pub fun solids_new(f32 cell) Solids {
+  Solids s = Solids{x0 = 0, z0 = 0, cell = cell, nx = 0, nz = 0};
+  s.corners.init(1024);
+  s.pillars.init(64);
+  s.starts.init(1);
+  s.held.init(0);
+  ret s;
+}
+
+impl Solids {
+  // Adds the triangles of `m`, placed by `world`. Call `ready` after the
+  // last of them.
+  pub add_mesh(MeshData* m, Mat4 world) {
+    for i : 0..m.indices.len() {
+      num v = (m.indices.get(i) as num) * MESH_FLOATS;
+      Vec3 p = world.transform_point(
+        vec3(m.vertices.get(v), m.vertices.get(v + 1), m.vertices.get(v + 2))
+      );
+      self.corners.push(p.x());
+      self.corners.push(p.y());
+      self.corners.push(p.z());
+    }
+  }
+
+  // Adds all of `m`, those of its parts cut into virtual ones in full
+  // detail.
+  pub add_model(Model* m, Mat4 world) {
+    for part : m.parts {
+      self.add_mesh(m.meshes.get_ptr(part.mesh), world * part.world);
+    }
+    for part : m.virtuals {
+      MeshData full = mesh_new();
+      if part.pages.full_detail(&full) {
+        self.add_mesh(&full, world);
+      }
+      full.free();
+    }
+  }
+
+  // Adds the box from `lo` to `hi`, placed by `world`.
+  pub add_box(Vec3 lo, Vec3 hi, Mat4 world) {
+    for t : BOX {
+      for corner : t {
+        Vec3 p = world.transform_point(
+          vec3(
+            corner % 2 == 0 ? lo.x() : hi.x(),
+            corner / 2 % 2 == 0 ? lo.y() : hi.y(),
+            corner / 4 == 0 ? lo.z() : hi.z()
+          )
+        );
+        self.corners.push(p.x());
+        self.corners.push(p.y());
+        self.corners.push(p.z());
+      }
+    }
+  }
+
+  // Adds an upright pillar, flat on top.
+  pub add_pillar(Vec3 foot, f32 radius, f32 height) {
+    self.pillars.push(foot.x());
+    self.pillars.push(foot.y());
+    self.pillars.push(foot.z());
+    self.pillars.push(radius);
+    self.pillars.push(height);
+  }
+
+  pub count() num {
+    ret self.corners.len() / CORNERS + self.pillars.len() / PILLAR;
+  }
+
+  // Thing `i`'s bounds seen from above.
+  over(num i, f32* lo_x, f32* lo_z, f32* hi_x, f32* hi_z) {
+    num triangles = self.corners.len() / CORNERS;
+    if i >= triangles {
+      f32* p = &self.pillars.data[(i - triangles) * PILLAR];
+      *lo_x = p[0] - p[3];
+      *hi_x = p[0] + p[3];
+      *lo_z = p[2] - p[3];
+      *hi_z = p[2] + p[3];
+      ret;
+    }
+    f32* c = &self.corners.data[i * CORNERS];
+    *lo_x = min(c[0], min(c[3], c[6]));
+    *hi_x = max(c[0], max(c[3], c[6]));
+    *lo_z = min(c[2], min(c[5], c[8]));
+    *hi_z = max(c[2], max(c[5], c[8]));
+  }
+
+  // The cells those bounds reach: the first and the last each way.
+  reach(f32 lo_x, f32 lo_z, f32 hi_x, f32 hi_z) Cells {
+    ret Cells{
+      x0 = self.row(lo_x - self.x0, self.nx),
+      z0 = self.row(lo_z - self.z0, self.nz),
+      x1 = self.row(hi_x - self.x0, self.nx),
+      z1 = self.row(hi_z - self.z0, self.nz)
+    };
+  }
+
+  // The cell `at` metres from the grid's edge falls in, of `many`.
+  row(f32 at, num many) num {
+    ret clamp(floor_f32(at / self.cell) as num, 0, many - 1);
+  }
+
+  // Lays the grid over everything added.
+  pub ready() {
+    num things = self.count();
+    self.starts.clear();
+    self.held.clear();
+    self.nx = 0;
+    self.nz = 0;
+    if things == 0 {
+      ret;
+    }
+    f32 lo_x = 0;
+    f32 lo_z = 0;
+    f32 hi_x = 0;
+    f32 hi_z = 0;
+    f32 far_x = 0 - FAR;
+    f32 far_z = 0 - FAR;
+    self.x0 = FAR;
+    self.z0 = FAR;
+    for i : 0..things {
+      self.over(i, &lo_x, &lo_z, &hi_x, &hi_z);
+      self.x0 = min(self.x0, lo_x);
+      self.z0 = min(self.z0, lo_z);
+      far_x = max(far_x, hi_x);
+      far_z = max(far_z, hi_z);
+    }
+    self.nx = (floor_f32((far_x - self.x0) / self.cell) as num) + 1;
+    self.nz = (floor_f32((far_z - self.z0) / self.cell) as num) + 1;
+    num cells = self.nx * self.nz;
+    // How many things each cell has, which gives where each one's end;
+    // then the things, put in from there back.
+    for _ : 0..cells + 1 {
+      self.starts.push(0);
+    }
+    u32* starts = self.starts.data;
+    for i : 0..things {
+      self.over(i, &lo_x, &lo_z, &hi_x, &hi_z);
+      Cells c = self.reach(lo_x, lo_z, hi_x, hi_z);
+      for z : c.z0..c.z1 + 1 {
+        for x : c.x0..c.x1 + 1 {
+          starts[z * self.nx + x] += 1;
+        }
+      }
+    }
+    u32 sum = 0;
+    for at : 0..cells {
+      sum += starts[at];
+      starts[at] = sum;
+    }
+    starts[cells] = sum;
+    for _ : 0..sum as num {
+      self.held.push(0);
+    }
+    for i : 0..things {
+      self.over(i, &lo_x, &lo_z, &hi_x, &hi_z);
+      Cells c = self.reach(lo_x, lo_z, hi_x, hi_z);
+      for z : c.z0..c.z1 + 1 {
+        for x : c.x0..c.x1 + 1 {
+          num at = z * self.nx + x;
+          starts[at] -= 1;
+          self.held.data[starts[at] as num] = i as u32;
+        }
+      }
+    }
+  }
+
+  // How far `at` is from thing `i`, less than 0 inside a pillar, and
+  // `on` it where that's from; `FAR` where it's more than `within` for
+  // sure.
+  nearest_on(num i, Vec3 at, f32 within, Vec3* on) f32 {
+    num triangles = self.corners.len() / CORNERS;
+    if i >= triangles {
+      ret nearest_on_pillar(&self.pillars.data[(i - triangles) * PILLAR], at, on);
+    }
+    f32* c = &self.corners.data[i * CORNERS];
+    f32 y = at.y();
+    if (c[1] > y + within && c[4] > y + within && c[7] > y + within) ||
+      (c[1] < y - within && c[4] < y - within && c[7] < y - within) {
+      ret FAR;
+    }
+    *on = nearest_on_triangle(
+      at,
+      vec3(c[0], c[1], c[2]),
+      vec3(c[3], c[4], c[5]),
+      vec3(c[6], c[7], c[8])
+    );
+    ret (at - *on).length();
+  }
+
+  // Where something round, `radius` across its half, ends up for being at
+  // `at`: moved out of whatever it's in, by the shortest way. `away` is
+  // which way that was, of length 1, or nothing where it touched nothing.
+  // What moves more than its radius at a time is to be moved in steps.
+  pub push_out(Vec3 at, f32 radius, Vec3* away) Vec3 {
+    *away = vec3_splat(0);
+    if self.nx == 0 {
+      ret at;
+    }
+    Vec3 to = at;
+    for _ : 0..SETTLES_IN {
+      if to.x() + radius < self.x0 || to.z() + radius < self.z0 ||
+        to.x() - radius > self.x0 + (self.nx as f32) * self.cell ||
+        to.z() - radius > self.z0 + (self.nz as f32) * self.cell {
+        break;
+      }
+      Cells c = self.reach(to.x() - radius, to.z() - radius, to.x() + radius, to.z() + radius);
+      f32 nearest = radius;
+      Vec3 from = to;
+      for z : c.z0..c.z1 + 1 {
+        for x : c.x0..c.x1 + 1 {
+          num cell = z * self.nx + x;
+          num k = self.starts.data[cell] as num;
+          num end = self.starts.data[cell + 1] as num;
+          for k < end {
+            Vec3 on = to;
+            f32 off = self.nearest_on(self.held.data[k] as num, to, radius, &on);
+            if off < nearest {
+              nearest = off;
+              from = on;
+            }
+            k += 1;
+          }
+        }
+      }
+      if nearest >= radius - 0.0005 {
+        break;
+      }
+      // Dead on a surface there's no way out to tell: up.
+      Vec3 out = abs(nearest) > 0.00001 ? (to - from).scale(1 / nearest) : vec3(0, 1, 0);
+      to = from + out.scale(radius);
+      *away = out;
+    }
+    ret to;
+  }
+
+  // The height of the first thing straight down from `at`, or `floor`
+  // where nothing's over that.
+  pub below(Vec3 at, f32 floor) f32 {
+    f32 top = floor;
+    num x = self.nx > 0 ? floor_f32((at.x() - self.x0) / self.cell) as num : -1;
+    num z = self.nx > 0 ? floor_f32((at.z() - self.z0) / self.cell) as num : -1;
+    if x < 0 || z < 0 || x >= self.nx || z >= self.nz {
+      ret top;
+    }
+    num triangles = self.corners.len() / CORNERS;
+    num cell = z * self.nx + x;
+    for k : (self.starts.get(cell) as num)..(self.starts.get(cell + 1) as num) {
+      num i = self.held.get(k) as num;
+      f32 y = 0;
+      flag over = i < triangles
+      ? over_triangle(&self.corners.data[i * CORNERS], at, &y)
+      : over_pillar(&self.pillars.data[(i - triangles) * PILLAR], at, &y);
+      if over && y <= at.y() {
+        top = max(top, y);
+      }
+    }
+    ret top;
+  }
+
+  pub free() {
+    self.corners.free();
+    self.pillars.free();
+    self.starts.free();
+    self.held.free();
+  }
+}
+
+// Whether `at` is in the triangle whose corners are at `c` as seen from
+// above, and how high the triangle is there.
+fun over_triangle(f32* c, Vec3 at, f32* y) flag {
+  f32 ax = c[3] - c[0];
+  f32 az = c[5] - c[2];
+  f32 bx = c[6] - c[0];
+  f32 bz = c[8] - c[2];
+  f32 wide = ax * bz - az * bx;
+  if abs(wide) < TINY {
+    ret false;
+  }
+  f32 px = at.x() - c[0];
+  f32 pz = at.z() - c[2];
+  f32 u = (px * bz - pz * bx) / wide;
+  f32 v = (ax * pz - az * px) / wide;
+  *y = c[1] + (c[4] - c[1]) * u + (c[7] - c[1]) * v;
+  ret u >= 0 && v >= 0 && u + v <= 1;
+}
+
+// The same for the pillar at `p`, by its top.
+fun over_pillar(f32* p, Vec3 at, f32* y) flag {
+  f32 x = at.x() - p[0];
+  f32 z = at.z() - p[2];
+  *y = p[1] + p[4];
+  ret x * x + z * z <= p[3] * p[3];
+}
+
+// How far `at` is from the pillar `p`, less than 0 inside it, whose way out
+// is by its side, and where `on` it that's from.
+fun nearest_on_pillar(f32* p, Vec3 at, Vec3* on) f32 {
+  f32 dx = at.x() - p[0];
+  f32 dz = at.z() - p[2];
+  f32 off = sqrt_f32(dx * dx + dz * dz);
+  f32 y = clamp(at.y(), p[1], p[1] + p[4]);
+  if off < p[3] && y == at.y() {
+    if off < 0.0001 {
+      *on = vec3(p[0] - p[3], y, p[2]);
+      ret 0 - p[3];
+    }
+    *on = vec3(p[0] + dx * p[3] / off, y, p[2] + dz * p[3] / off);
+    ret off - p[3];
+  }
+  f32 share = off > p[3] ? p[3] / off : 1;
+  *on = vec3(p[0] + dx * share, y, p[2] + dz * share);
+  ret (at - *on).length();
+}
+
+// Where on the triangle `a`, `b`, `c` is nearest to `p`, by which of its
+// corners, edges or face `p` is over, after Ericson, "Real-Time Collision
+// Detection" (2005).
+pub fun nearest_on_triangle(Vec3 p, Vec3 a, Vec3 b, Vec3 c) Vec3 {
+  Vec3 ab = b - a;
+  Vec3 ac = c - a;
+  Vec3 ap = p - a;
+  f32 d1 = ab.dot(ap);
+  f32 d2 = ac.dot(ap);
+  if d1 <= 0 && d2 <= 0 {
+    ret a;
+  }
+  Vec3 bp = p - b;
+  f32 d3 = ab.dot(bp);
+  f32 d4 = ac.dot(bp);
+  if d3 >= 0 && d4 <= d3 {
+    ret b;
+  }
+  f32 vc = d1 * d4 - d3 * d2;
+  if vc <= 0 && d1 >= 0 && d3 <= 0 {
+    ret a + ab.scale(d1 / max(d1 - d3, TINY));
+  }
+  Vec3 cp = p - c;
+  f32 d5 = ab.dot(cp);
+  f32 d6 = ac.dot(cp);
+  if d6 >= 0 && d5 <= d6 {
+    ret c;
+  }
+  f32 vb = d5 * d2 - d1 * d6;
+  if vb <= 0 && d2 >= 0 && d6 <= 0 {
+    ret a + ac.scale(d2 / max(d2 - d6, TINY));
+  }
+  f32 va = d3 * d6 - d5 * d4;
+  if va <= 0 && d4 - d3 >= 0 && d5 - d6 >= 0 {
+    ret b + (c - b).scale((d4 - d3) / max(d4 - d3 + (d5 - d6), TINY));
+  }
+  f32 whole = max(va + vb + vc, TINY);
+  ret a + ab.scale(vb / whole) + ac.scale(vc / whole);
+}
+
+// A wall 4 m wide and 3 high standing across z = 0, for tests.
+fun wall_only() Solids {
+  Solids s = solids_new(1);
+  MeshData m = mesh_new();
+  defer m.free();
+  for p : [[-2, 0], [2, 0], [2, 3], [-2, 3]] {
+    for v : [p[0] as f32, p[1] as f32, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0] {
+      m.vertices.push(v);
+    }
+  }
+  for i : [0, 1, 2, 0, 2, 3] {
+    m.indices.push(i as u32);
+  }
+  s.add_mesh(&m, mat4_identity());
+  s.ready();
+  ret s;
+}
+
+test "a ball in a wall is put against it on the side it came from" {
+  Solids s = wall_only();
+  defer s.free();
+  Vec3 away = vec3_splat(0);
+  Vec3 to = s.push_out(vec3(0.3, 1.5, 0.1), 0.35, &away);
+  assert (to - vec3(0.3, 1.5, 0.35)).length() < 0.001, "expected it against the near side";
+  assert away.z() > 0.99, "expected it pushed back the way it came";
+  to = s.push_out(vec3(0.3, 1.5, -0.1), 0.35, &away);
+  assert abs(to.z() + 0.35) < 0.001, "expected the far side to hold too";
+  to = s.push_out(vec3(0.3, 1.5, 0.5), 0.35, &away);
+  assert to.z() == 0.5 && away.length() == 0, "expected nothing where it touches nothing";
+}
+
+test "a ball over a wall's top or past its end isn't stopped" {
+  Solids s = wall_only();
+  defer s.free();
+  Vec3 away = vec3_splat(0);
+  _ = s.push_out(vec3(0, 3.4, 0), 0.35, &away);
+  assert away.length() == 0, "expected it clear of the top";
+  _ = s.push_out(vec3(2.4, 1, 0), 0.35, &away);
+  assert away.length() == 0, "expected it clear of the end";
+  _ = s.push_out(vec3(40, 1, 90), 0.35, &away);
+  assert away.length() == 0, "expected nothing far off";
+}
+
+test "a box is solid on every side of it" {
+  Solids s = solids_new(1);
+  defer s.free();
+  s.add_box(vec3(-1, 0, -1), vec3(1, 2, 1), mat4_translation(vec3(10, 0, 0)));
+  s.ready();
+  Vec3 away = vec3_splat(0);
+  for way : [vec3(1, 0, 0), vec3(-1, 0, 0), vec3(0, 1, 0), vec3(0, -1, 0), vec3(0, 0, 1), vec3(
+    0,
+    0,
+    -1
+  )] {
+    Vec3 to = s.push_out(vec3(10, 1, 0) + way.scale(1.2), 0.4, &away);
+    assert (away - way).length() < 0.001, "expected it pushed straight off that side";
+    assert abs((to - vec3(10, 1, 0)).length() - 1.4) < 0.001, "expected it against that side";
+  }
+}
+
+test "a ball is put out of a pillar by its side, and stands on its top" {
+  Solids s = solids_new(2);
+  defer s.free();
+  s.add_pillar(vec3(5, 0, 5), 0.4, 6);
+  s.ready();
+  Vec3 away = vec3_splat(0);
+  Vec3 to = s.push_out(vec3(5.3, 2, 5), 0.35, &away);
+  assert abs(to.x() - 5.75) < 0.001 && abs(to.y() - 2) < 0.001, "expected it beside the trunk";
+  to = s.push_out(vec3(5.1, 6.2, 5), 0.35, &away);
+  assert abs(to.y() - 6.35) < 0.001, "expected it on top";
+}
+
+test "what's straight down is the first thing under, or the floor" {
+  Solids s = solids_new(2);
+  defer s.free();
+  s.add_box(vec3(-1, 0, -1), vec3(1, 2, 1), mat4_translation(vec3(10, 0, 0)));
+  s.add_pillar(vec3(5, 0, 5), 0.4, 6);
+  s.ready();
+  assert abs(s.below(vec3(10.3, 9, 0.2), -3) - 2) < 0.001, "expected the box's top";
+  assert abs(s.below(vec3(10.3, 1, 0.2), -3)) < 0.001, "expected its bottom from inside it";
+  assert abs(s.below(vec3(5.1, 9, 5), -3) - 6) < 0.001, "expected the pillar's top";
+  assert s.below(vec3(5.1, 5, 5), -3) == -3, "expected nothing over it counted";
+  assert s.below(vec3(8, 9, 5), -3) == -3 && s.below(vec3(-90, 9, 5), -3) == -3, "expected the floor where there's nothing";
+}

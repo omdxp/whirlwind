@@ -1,0 +1,29 @@
+// A box over everything else with something the player has to know when
+// there's no window of the game's to say it in, as why it couldn't start.
+
+use pads_sdl;
+use ..core.files;
+use std.dynlib;
+use std.result;
+use std.option;
+
+// SDL's number for a box about something gone wrong.
+const u32 SDL_MESSAGEBOX_ERROR = 0x00000010;
+
+// Shows `text` in a box titled `title` until it's dismissed; false where
+// the system has nowhere to show one.
+pub fun alert(str title, str text) flag {
+  let opened = library_open_shipped(sdl_library());
+  if opened.is_err() {
+    ret false;
+  }
+  Library sdl = opened.unwrap();
+  let found = sdl.symbol("SDL_ShowSimpleMessageBox");
+  flag shown = false;
+  if found.is_some() {
+    let show = found.unwrap() as fun(u32, str, str, raw*) flag;
+    shown = show(SDL_MESSAGEBOX_ERROR, title, text, nil);
+  }
+  sdl.close();
+  ret shown;
+}

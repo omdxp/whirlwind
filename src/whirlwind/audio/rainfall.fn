@@ -1,0 +1,150 @@
+// Rain heard by what it falls on: open water seethes, paving patters,
+// leaves hush and canvas drums, each as loud as the listener is near it,
+// over a soft wash of all of it from far off. A scene says where each lies
+// (`RainHeard.falls_on`), gives each a loop held by its audio, and calls
+// `step` every frame.
+
+use audio;
+use ..math.vmath;
+use std.vec;
+use std.math;
+
+// What rain falls on.
+pub enum RainOn {
+  Water,
+  Paving,
+  Leaves,
+  Canvas
+}
+
+const num        KINDS        = 4;
+// How loud each is under the rain at its hardest.
+const f32[KINDS] LOUD         = [0.95, 0.8, 0.55, 0.5];
+// How many metres off each is heard half as loud: a street or a river is
+// wide and carries, a tree or an awning doesn't.
+const f32[KINDS] CARRIES      = [5, 4.5, 3, 2.5];
+// The far wash, and how many metres up it's half as loud.
+const f32        WASH         = 0.34;
+const f32        WASH_CARRIES = 90;
+// Frames between looks at what's near, and seconds a change takes.
+const num        LOOKS_APART  = 6;
+const f32        SETTLES      = 0.35;
+
+// Somewhere rain falls: a disc lying level round `at`.
+compound RainPlace {
+  Vec3 at;
+  f32  radius;
+}
+
+pub compound RainHeard {
+  Vec<RainPlace>[KINDS] places;
+  // Each kind's held voice, or -1, and the far wash's.
+  num[KINDS]            voices;
+  num                   wash;
+  // How near each is, 0 to 1: as last looked, and as heard.
+  f32[KINDS]            near;
+  f32[KINDS]            heard;
+  num                   frame;
+}
+
+pub fun rain_heard() RainHeard {
+  RainHeard r = RainHeard{wash = -1};
+  num k = 0;
+  for k < KINDS {
+    r.places[k].init(16);
+    r.voices[k] = -1;
+    k += 1;
+  }
+  ret r;
+}
+
+// How loud rain falling on a disc `radius` wide round `at` is from `ear`,
+// 1 upon it, half that `carries` metres off.
+pub fun rain_nearness(Vec3 ear, Vec3 at, f32 radius, f32 carries) f32 {
+  Vec3 d = ear - at;
+  f32 out = max(sqrt_f32(d.x() * d.x() + d.z() * d.z()) - radius, 0);
+  ret carries / (carries + sqrt_f32(out * out + d.y() * d.y()));
+}
+
+impl RainHeard {
+  pub free() {
+    num k = 0;
+    for k < KINDS {
+      self.places[k].free();
+      k += 1;
+    }
+  }
+
+  // Rain falls on `what` over a disc `radius` metres wide round `at`.
+  pub falls_on(RainOn what, Vec3 at, f32 radius) {
+    self.places[what as num].push(RainPlace{at = at, radius = radius});
+  }
+
+  // Hears rain on `what` as `s`, a loop.
+  pub sounds(Audio* au, RainOn what, Sound s) {
+    self.voices[what as num] = au.hold(s, 0, 0, 0, 0, 0);
+  }
+
+  // Hears all of it from far off as `s`, a loop.
+  pub sounds_far(Audio* au, Sound s) {
+    self.wash = au.hold(s, 0, 0, 0, 0, 0);
+  }
+
+  // How near `ear` is to rain falling on `what`, from 0 to 1.
+  pub nearness(RainOn what, Vec3 ear) f32 {
+    num k = what as num;
+    f32 most = 0;
+    for p : self.places[k] {
+      most = max(most, rain_nearness(ear, p.at, p.radius, CARRIES[k]));
+    }
+    ret most;
+  }
+
+  // Moves what's heard on `dt` seconds, rain falling as hard as `rain`
+  // from 0 to 1, heard at `ear`, `sunk` from 0 to 1 under water: only what
+  // falls on the water is heard there.
+  pub step(Audio* au, f32 dt, f32 rain, Vec3 ear, f32 sunk) {
+    if self.frame % LOOKS_APART == 0 && rain > 0 {
+      num k = 0;
+      for k < KINDS {
+        self.near[k] = self.nearness(k as RainOn, ear);
+        k += 1;
+      }
+    }
+    // A cut to somewhere else is heard at once, a move there by degrees.
+    f32 on = self.frame == 0 ? 1 : 1 - exp_f32(-dt / SETTLES);
+    self.frame += 1;
+    f32 hard = clamp(rain, 0, 1);
+    f32 closest = 0;
+    num k = 0;
+    for k < KINDS {
+      self.heard[k] += (self.near[k] - self.heard[k]) * on;
+      closest = max(closest, self.heard[k]);
+      f32 dry = k == RainOn.Water as num ? 1 : 1 - sunk;
+      au.move(self.voices[k], 0, 0, 0, 0, 0, 0, hard * LOUD[k] * self.heard[k] * dry, 1);
+      k += 1;
+    }
+    f32 up = WASH_CARRIES / (WASH_CARRIES + CARRIES[0] * (1 / max(closest, 0.01) - 1));
+    au.move(self.wash, 0, 0, 0, 0, 0, 0, hard * WASH * up * (1 - sunk), 1);
+  }
+}
+
+test "rain on something is loudest upon it and fades with how far off or up it is" {
+  Vec3 at = vec3(10, 2, 0);
+  assert rain_nearness(vec3(10, 2, 0), at, 3, 5) == 1, "expected it loudest on it";
+  assert rain_nearness(vec3(12.5, 2, 0), at, 3, 5) == 1, "expected as loud anywhere on it";
+  assert abs(rain_nearness(vec3(18, 2, 0), at, 3, 5) - 0.5) < 0.001, "expected half as loud as far off as it carries";
+  assert abs(rain_nearness(vec3(10, 7, 0), at, 3, 5) - 0.5) < 0.001, "expected the same from over it";
+}
+
+test "over a river its rain is heard and by a tree the leaves'" {
+  RainHeard r = rain_heard();
+  defer r.free();
+  r.falls_on(.Water, vec3(0, -4, 0), 15);
+  r.falls_on(.Leaves, vec3(40, 4, 0), 3);
+  Vec3 river = vec3(2, -3, 0);
+  Vec3 tree = vec3(41, 2, 0);
+  assert r.nearness(.Water, river) > 0.8 && r.nearness(.Leaves, river) < 0.1, "expected the water by the river";
+  assert r.nearness(.Leaves, tree) > 0.5 && r.nearness(.Water, tree) < 0.2, "expected the leaves by the tree";
+  assert r.nearness(.Canvas, tree) == 0, "expected nothing of what isn't there";
+}

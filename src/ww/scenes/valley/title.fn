@@ -1,0 +1,281 @@
+// The end of the trailer: its title standing in the meadow below the town,
+// the engine's emblem over it, and what's laid over the picture.
+
+use flight;
+use ....lorenz;
+use deps.whirlwind.core.color;
+use deps.whirlwind.core.files;
+use deps.whirlwind.core.types;
+use deps.whirlwind.geometry.mesh;
+use deps.whirlwind.math.vmath;
+use deps.whirlwind.render.gfx;
+use deps.whirlwind.render.scene3d;
+use deps.whirlwind.render.scene3d_host;
+use deps.whirlwind.text.lettering;
+use deps.whirlwind.text.ttf;
+use std.math;
+use std.range;
+use std.result;
+use std.string;
+use std.vec;
+
+// The line under the title.
+const str LINE = "AN ENGINE WRITTEN IN FUN";
+// How wide the picture is for its height, black over and under it.
+const f32 WIDE = 2.39;
+
+// The trailer's title, standing in the meadow below the town: where the
+// middle of its foot is, how big its letters are and how far apart, in
+// metres and in letters, and how bright they are.
+const str  TITLE       = "WHIRLWIND";
+const Vec3 TITLE_AT    = vec3(38, 3.9, -179);
+const f32  TITLE_SIZE  = 11.5;
+const f32  TITLE_APART = 0.35;
+const Vec3 TITLE_LIGHT = vec3(0.5, 0.455, 0.39);
+
+// A letter standing in the valley.
+compound StandingLetter {
+  MeshId form;
+  Mat4   at;
+}
+
+// `s` in the engine's font as letters `size` metres to an em, `apart` of
+// that further from each other than they'd be, as titles are set, standing
+// with the middle of their foot at `middle` and facing -z.
+fun stand_text(SceneRenderer* r, str s, Vec3 middle, f32 size, f32 apart) Vec<StandingLetter> {
+  Vec<StandingLetter> out;
+  out.init(len(s));
+  let lettering = ttf_load(shipped_file("assets/fonts/whirlwind/Whirlwind-Regular.ttf"));
+  if lettering.is_err() {
+    ret out;
+  }
+  TtfFont font = lettering.unwrap();
+  defer font.free();
+  f32 em = size / (font.units_per_em as f32);
+  f32 wide = size * apart * ((len(s) - 1) as f32);
+  for i : 0..len(s) {
+    wide += (font.advance(font.glyph_index(s[i] as num)) as f32) * em;
+  }
+  f32 along = 0 - wide / 2;
+  for i : 0..len(s) {
+    num code = s[i] as num;
+    MeshData form = mesh_letter(&font, code);
+    if form.vertex_count() > 0 {
+      out.push(
+        StandingLetter{
+          form = r.upload_mesh(&form).unwrap(),
+          at = mat4_trs(
+            middle + vec3(0 - along, 0, 0),
+            quat_axis_angle(vec3(0, 1, 0), PI as f32),
+            vec3_splat(size)
+          )
+        }
+      );
+    }
+    form.free();
+    along += (font.advance(font.glyph_index(code)) as f32) * em + size * apart;
+  }
+  ret out;
+}
+
+// The engine's emblem over the title, a butterfly drawn as one line: where
+// its foot is and how tall it stands, in metres, how thick its line is at
+// its nearest, in shares of that, and how bright.
+const Vec3    EMBLEM_AT     = vec3(35.9, 15.2, -179);
+const f32     EMBLEM_TALL   = 26;
+const f32     EMBLEM_THICK  = 0.0112;
+// How far it's turned from facing -z, to face where the camera comes to rest.
+const f32     EMBLEM_TURNED = 0.123;
+// How much of its depth it keeps.
+const f32     EMBLEM_DEPTH  = 0.15;
+const Vec3    EMBLEM_NEAR   = vec3(0.68, 0.225, 0.02);
+const Vec3    EMBLEM_FAR    = vec3(0.36, 0.062, 0.004);
+// Points of the line drawn as one, and when it starts being drawn and is
+// whole.
+const num     EMBLEM_PIECE  = 24;
+const f32     EMBLEM_STARTS = 117.4;
+const f32     EMBLEM_WHOLE  = 123.4;
+// How long a beat of its wings is, how far they fold, in radians, and how
+// many times harder the wind it stirs blows, dying away over how long.
+const f32     BEAT_LONG     = 1.5;
+const f32     BEAT_FOLDS    = 0.95;
+pub const f32 BEAT_STIRS    = 3.2;
+const f32     STIRRED_FOR   = 2.6;
+
+// A stretch of the emblem's line, on its right wing or its left.
+compound EmblemPiece {
+  MeshId form;
+  Vec3   light;
+  flag   right;
+}
+
+fun emblem_pieces(SceneRenderer* r) Vec<EmblemPiece> {
+  Vec<Vec3> line = butterfly();
+  defer line.free();
+  Vec<EmblemPiece> out;
+  out.init(line.len() / EMBLEM_PIECE + 1);
+  num from = 0;
+  for from < line.len() - 1 {
+    MeshData form = ribbon(&line, from, from + EMBLEM_PIECE, EMBLEM_THICK);
+    // The line's wings lie one before the other: nearly level here, so they
+    // beat alike.
+    for v : 0..form.vertex_count() {
+      form.vertices.set(
+        v * MESH_FLOATS + 2,
+        form.vertices.get(v * MESH_FLOATS + 2) * EMBLEM_DEPTH
+      );
+    }
+    Vec3 middle = line.get(min(from + EMBLEM_PIECE / 2, line.len() - 1));
+    out.push(
+      EmblemPiece{
+        form  = r.upload_mesh(&form).unwrap(),
+        light = EMBLEM_FAR + (EMBLEM_NEAR - EMBLEM_FAR).scale(nearness(middle)),
+        right = middle.x() > 0
+      }
+    );
+    form.free();
+    from += EMBLEM_PIECE;
+  }
+  ret out;
+}
+
+// One beat `t` seconds in: 0 before and after it, 1 with the wings as far
+// folded as they go, quicker down than up.
+fun beat(f32 t) f32 {
+  f32 u = clamp(t / BEAT_LONG, 0, 1);
+  f32 s = sin_f32(pow_f32(u, 0.7) * PI as f32);
+  ret s * s;
+}
+
+// How far the emblem's wings are folded `into` seconds into the trailer:
+// they beat once as the band stops, and stir a little after.
+fun wings_folded(f32 into) f32 {
+  f32 since = into - STILL_AT + BEAT_LONG * 0.5;
+  ret BEAT_FOLDS * (beat(since) + 0.3 * beat(since - BEAT_LONG * 1.15));
+}
+
+// How hard the wind the beat stirred blows, from 1 at its height to 0.
+pub fun stirred(f32 into) f32 {
+  f32 since = into - STILL_AT;
+  if since <= 0 {
+    ret 0;
+  }
+  ret smooth_step(min(since / 0.5, 1)) * exp_f32(0 - max(since - 0.5, 0) / STIRRED_FOR);
+}
+
+pub compound Title {
+  Vec<StandingLetter> letters;
+  Vec<EmblemPiece>    emblem;
+}
+
+pub fun title(SceneRenderer* r) Title {
+  ret Title{
+    letters = stand_text(r, TITLE, TITLE_AT, TITLE_SIZE, TITLE_APART),
+    emblem  = emblem_pieces(r)
+  };
+}
+
+impl Title {
+  // Draws the title where it stands, and the emblem as it draws itself
+  // over it, brightest where it's being drawn, `into` seconds in.
+  pub draw(SceneRenderer* r, f32 into) {
+    if into <= PLUNGE_AT {
+      ret;
+    }
+    for letter : self.letters {
+      r.draw_glow(letter.form, letter.at, TITLE_LIGHT);
+    }
+    f32 share = smooth_step(clamp((into - EMBLEM_STARTS) / (EMBLEM_WHOLE - EMBLEM_STARTS), 0, 1));
+    f32 till = share * self.emblem.len() as f32;
+    f32 folded = wings_folded(into);
+    f32 ends = smooth_step(clamp((1 - share) * 8, 0, 1));
+    num i = 0;
+    for i < self.emblem.len() && (i as f32) < till {
+      EmblemPiece w = self.emblem.get(i);
+      f32 fresh = exp_f32((i as f32 - till) * 0.09) * ends;
+      // Seen from behind it, as the letters are, each wing swung forward
+      // about the body.
+      f32 turned = PI as f32 + EMBLEM_TURNED + (w.right ? 0 - folded : folded);
+      r.draw_glow(
+        w.form,
+        mat4_trs(EMBLEM_AT, quat_axis_angle(vec3(0, 1, 0), turned), vec3_splat(EMBLEM_TALL)),
+        w.light.scale(1 + 5 * fresh)
+      );
+      i += 1;
+    }
+  }
+
+  pub free(SceneRenderer* r) {
+    for letter : self.letters {
+      r.unload_mesh(letter.form);
+    }
+    self.letters.free();
+    for piece : self.emblem {
+      r.unload_mesh(piece.form);
+    }
+    self.emblem.free();
+  }
+}
+
+// Lays over the trailer's picture, `into` seconds in, what isn't in the
+// valley: black over and under it and at its two ends, and under the title
+// a line of what it is, over a little shade of its own.
+pub fun draw_over(Gfx gfx, f32 into) {
+  f32 w = gfx.width();
+  f32 h = gfx.height();
+  f32 bar = max((h - w / WIDE) / 2, 0);
+  Color black = rgba(0, 0, 0, 255);
+  gfx.rect(Rectangle{x = 0, y = 0, width = w, height = bar}, black);
+  gfx.rect(Rectangle{x = 0, y = h - bar, width = w, height = bar}, black);
+  if into > STILL_AT - 1.5 {
+    f32 shown = smooth_step(clamp((into - STILL_AT + 1.5) / 1.8, 0, 1));
+    f32 size = h * 0.026;
+    Color shade = rgba(40, 24, 8, (shown * 170) as u8);
+    spread_text(gfx, LINE, w / 2, h * 0.8 + size * 0.07, size, 0.4, shade);
+    spread_text(
+      gfx,
+      LINE,
+      w / 2,
+      h * 0.8,
+      size,
+      0.4,
+      rgba(255, 250, 240, (shown * 255) as u8)
+    );
+  }
+  f32 fade = max(
+    1 - clamp(into / 2, 0, 1),
+    smooth_step(clamp((into - FLIGHT_LONG + 3.2) / 2.4, 0, 1))
+  );
+  if fade > 0 {
+    gfx.rect(Rectangle{x = 0, y = 0, width = w, height = h}, rgba(0, 0, 0, (fade * 255) as u8));
+  }
+}
+
+// Draws `s` centred on `x`, its letters `apart` of their size further from
+// each other than they'd be, as titles are set.
+fun spread_text(Gfx gfx, str s, f32 x, f32 y, f32 size, f32 apart, Color color) {
+  f32 gap = size * apart;
+  f32 wide = 0 - gap;
+  num i = 0;
+  for i < len(s) {
+    str letter = substr(s, i, 1);
+    wide += gfx.text_width(letter, size) + gap;
+    free(letter);
+    i += 1;
+  }
+  f32 at = x - wide / 2;
+  i = 0;
+  for i < len(s) {
+    str letter = substr(s, i, 1);
+    gfx.text(letter, at, y, size, color);
+    at += gfx.text_width(letter, size) + gap;
+    free(letter);
+    i += 1;
+  }
+}
+
+test "the emblem's wings beat as the band stops, and the wind rises after" {
+  assert wings_folded(STILL_AT - 2) == 0 && stirred(STILL_AT) == 0, "expected all still before";
+  assert wings_folded(STILL_AT - 0.1) > BEAT_FOLDS * 0.7, "expected the wings folded as it stops";
+  assert stirred(STILL_AT + 0.5) > 0.95 && stirred(FLIGHT_LONG) < 0.1, "expected a gust that dies away";
+}

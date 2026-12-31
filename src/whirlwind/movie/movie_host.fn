@@ -1,0 +1,76 @@
+// The writer a recording goes through, by its file's name: numbered PNG
+// files or an animated GIF by Whirlwind itself, an MP4 by the encoders that
+// come with Windows, and any other movie, or an MP4 elsewhere, by ffmpeg.
+
+use movie;
+use movie_ffmpeg;
+use movie_frames;
+use movie_gif;
+use movie_windows;
+use std.c.mem;
+use std.io;
+use std.path;
+use std.string;
+
+pub enum MovieOpened {
+  Writer(MovieWriter),
+  // Why it couldn't be made.
+  Failed(str),
+}
+
+// Whether a recording to `path` is a GIF, which is kept to fewer pictures
+// a second than video.
+pub fun is_gif(str path) flag {
+  str end = extname(path);
+  defer free(end);
+  ret equals(end, ".gif");
+}
+
+// Starts a movie at `path`.
+pub fun movie_open(str path, MovieSpec spec) MovieOpened {
+  str end = extname(path);
+  defer free(end);
+  if equals(end, ".png") || len(end) == 0 {
+    FrameFiles* f = malloc(sizeof(FrameFiles));
+    str why = frame_files_open(path, spec, f);
+    if len(why) > 0 {
+      free(f);
+      ret .Failed(why);
+    }
+    MovieWriter w = f;
+    ret .Writer(w);
+  }
+  if equals(end, ".gif") {
+    GifFile* g = malloc(sizeof(GifFile));
+    str why = gif_open(path, spec, g);
+    if len(why) > 0 {
+      free(g);
+      ret .Failed(why);
+    }
+    MovieWriter w = g;
+    ret .Writer(w);
+  }
+  str refused = "";
+  if equals(end, ".mp4") {
+    WindowsMovie* m = malloc(sizeof(WindowsMovie));
+    refused = windows_movie_open(path, spec, m);
+    if len(refused) == 0 {
+      MovieWriter w = m;
+      ret .Writer(w);
+    }
+    free(m);
+  }
+  FfmpegFile* f = malloc(sizeof(FfmpegFile));
+  str why = ffmpeg_open(path, spec, f);
+  if len(why) == 0 {
+    MovieWriter w = f;
+    ret .Writer(w);
+  }
+  free(f);
+  if len(refused) > 0 {
+    ret .Failed(format("{str}, and {str}", refused, why));
+  }
+  ret .Failed(
+    format("{str}, which writes {str} files; .gif and .png need nothing else", why, end)
+  );
+}

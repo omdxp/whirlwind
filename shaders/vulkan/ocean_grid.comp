@@ -9,6 +9,7 @@
 layout(local_size_x = 8, local_size_y = 8) in;
 
 #include "ocean.glsl"
+#include "whirl.glsl"
 
 layout(set = 0, binding = 3) uniform sampler2D waves;
 layout(set = 0, binding = 4) uniform sampler2D wave_slopes;
@@ -22,10 +23,22 @@ layout(push_constant) uniform Push {
   // The camera's x and z and the sea's height, in metres, and how far the
   // grid reaches each way.
   vec4 grid;
+  // The whirlpool, as `whirl.glsl` has it, how far round it's turned in
+  // `p.extra.z`. The grid's middle is its, not the camera's, with it by.
+  vec4 whirl;
 } pc;
+
+// Metres a grid about a whirlpool would reach, were its cells all as wide
+// as its middle one.
+const float WHIRL_EVEN = 95.0;
 
 // From -1 to 1 across the grid to metres from its middle.
 float spread(float u) {
+  // Near even for a way out, so whirlpool and camera both have fine cells.
+  if (pc.p.extra.w > 0.0) {
+    float a = abs(u);
+    return sign(u) * (WHIRL_EVEN * a + (pc.grid.w - WHIRL_EVEN) * a * a * a * a * a);
+  }
   return sign(u) * u * u * pc.grid.w;
 }
 
@@ -45,6 +58,8 @@ void main() {
   vec4 moved = textureLod(waves, uv, lod);
   vec4 slope = textureLod(wave_slopes, uv, lod);
   vec3 p = vec3(at.x + moved.x, pc.grid.z + moved.y, at.y + moved.z);
+  p.y += whirl_height(p.xz, pc.whirl, pc.p.extra.z);
+  slope.xy += whirl_slope(p.xz, pc.whirl, pc.p.extra.z) * (1.0 + slope.zw);
   vec3 n = normalize(vec3(-slope.x / (1.0 + slope.z), 1.0, -slope.y / (1.0 + slope.w)));
   uint v = (g.y * OCEAN_GRID + g.x) * 8u;
   vertices[v] = p.x;

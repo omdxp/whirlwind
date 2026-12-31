@@ -1,0 +1,191 @@
+// A game kept as it's played, for the next time to go on from: numbers by
+// name in a file of the player's own, written every so often and whenever
+// the game says. What was kept before stays whole until the new is.
+
+use ..core.files;
+use std.fs;
+use std.io;
+use std.map;
+use std.math;
+use std.option;
+use std.path;
+use std.result;
+use std.string;
+use std.toml;
+use std.vec;
+
+// How far apart two numbers are before one's worth keeping over the other.
+const f32 SAME = 0.0005;
+
+compound KeptNumber {
+  str id;
+  f32 value;
+}
+
+pub compound Autosave {
+  str             path;
+  Vec<KeptNumber> all;
+  // How often it's due, in seconds, and how long since it last was.
+  f32             every;
+  f32             since;
+  // Whether anything differs from what's in the file.
+  flag            changed;
+}
+
+// What `game` keeps in its player's folder, due every `every` seconds.
+pub fun autosave(str game, f32 every = 30) Autosave {
+  str dir = player_dir(game);
+  defer free(dir);
+  ret autosave_at(path_join(dir, "autosave.toml"), every);
+}
+
+// The same in the file `path`, which it frees.
+fun autosave_at(str path, f32 every) Autosave {
+  Autosave a = Autosave{path = path, every = every, since = 0, changed = false};
+  a.all.init(16);
+  ret a;
+}
+
+impl Autosave {
+  place(str id) num {
+    for i, k :: self.all {
+      if equals(k.id, id) {
+        ret i;
+      }
+    }
+    ret -1;
+  }
+
+  // Whether `id` was kept.
+  pub has(str id) flag {
+    ret self.place(id) >= 0;
+  }
+
+  // What was kept as `id`, or `usual`.
+  pub number(str id, f32 usual) f32 {
+    num at = self.place(id);
+    ret at < 0 ? usual : self.all.get(at).value;
+  }
+
+  // Has `id` be `value` from the next `save` on.
+  pub put(str id, f32 value) {
+    num at = self.place(id);
+    if at < 0 {
+      self.all.push(KeptNumber{id = format("{str}", id), value = value});
+      self.changed = true;
+      ret;
+    }
+    KeptNumber* kept = self.all.get_ptr(at);
+    if abs(kept.value - value) > SAME {
+      kept.value = value;
+      self.changed = true;
+    }
+  }
+
+  // Forgets `id`.
+  pub drop(str id) {
+    num at = self.place(id);
+    if at >= 0 {
+      free(self.all.get(at).id);
+      _ = self.all.remove_at(at);
+      self.changed = true;
+    }
+  }
+
+  // Counts `dt` seconds more played; whether it's time to `put` how things
+  // are and `save` them.
+  pub due(f32 dt) flag {
+    self.since += dt;
+    ret self.since >= self.every;
+  }
+
+  // Reads what was kept. Whether anything was.
+  pub load() flag {
+    if !exists(self.path) {
+      ret false;
+    }
+    str text = read_to_string(self.path);
+    defer free(text);
+    let read = try_parse_document(text);
+    if read.is_err() {
+      ret false;
+    }
+    TomlDoc doc = read.unwrap();
+    defer doc.free();
+    for id : doc.order {
+      let n = doc.get(id).unwrap().as_num();
+      if n.is_some() {
+        self.put(id, n.unwrap() as f32);
+      }
+    }
+    self.changed = false;
+    ret self.all.len() > 0;
+  }
+
+  // Keeps it all, if any of it changed. Why it couldn't, or "".
+  pub save() str {
+    self.since = 0;
+    if !self.changed {
+      ret "";
+    }
+    TomlDoc doc = toml_doc_init();
+    defer doc.free();
+    for k : self.all {
+      doc.set(format("{str}", k.id), .Float(k.value as dec));
+    }
+    str text = doc.stringify();
+    defer free(text);
+    str dir = dirname(self.path);
+    defer free(dir);
+    str fresh = format("{str}.new", self.path);
+    defer free(fresh);
+    if make_dir_all(dir).is_err() || !write_string(fresh, text) ||
+      rename_file(fresh, self.path).is_err() {
+      ret format("could not write {str}", self.path);
+    }
+    self.changed = false;
+    ret "";
+  }
+
+  pub free() {
+    for k : self.all {
+      free(k.id);
+    }
+    self.all.free();
+    free(self.path);
+  }
+}
+
+test "what's kept is there the next time, and nothing's written twice" {
+  str path = "fun-out/autosave-test/autosave.toml";
+  _ = remove_file(path);
+  Autosave a = autosave_at(format("{str}", path), 10);
+  assert !a.load(), "expected nothing yet";
+  a.put("height", 12.5);
+  a.put("season", 3);
+  a.put("mark", 1);
+  a.drop("mark");
+  assert !a.due(6) && a.due(6), "expected it due after ten seconds";
+  str why = a.save();
+  assert len(why) == 0, why;
+  assert !a.changed && !a.due(6), "expected it to wait again";
+  a.put("height", 12.5);
+  assert !a.changed, "expected nothing new to keep";
+  a.free();
+  Autosave b = autosave_at(format("{str}", path), 10);
+  defer b.free();
+  assert b.load() && !b.changed, "expected it read back";
+  assert b.number("height", 0) == 12.5 && b.number("season", 0) == 3, "expected it as it was";
+  assert !b.has("mark") && b.number("mark", -1) == -1, "expected what was dropped gone";
+  _ = remove_file(path);
+}
+
+test "a file that can't be read is as good as none" {
+  str path = "fun-out/autosave-broken/autosave.toml";
+  _ = make_dir_all("fun-out/autosave-broken");
+  assert write_string(path, "height = = 3\n[[["), "expected it written";
+  Autosave a = autosave_at(format("{str}", path), 10);
+  defer a.free();
+  assert !a.load() && a.number("height", 7) == 7, "expected the usual";
+  _ = remove_file(path);
+}

@@ -1,0 +1,189 @@
+// What's solid and on the move: cars, people, boats, each a box with its
+// edges rounded off, at any turn, put in afresh as they go. For what
+// `Solids` can't hold, as that's laid out once and stays.
+
+use ..math.vmath;
+use std.math;
+use std.range;
+use std.vec;
+
+// How many times what's pushed out of one thing is looked at again, for
+// having been pushed into another.
+const num SETTLES_IN = 4;
+
+// A box reaching `half` each way from `at`, turned by `turned` and grown by
+// `round`: with no `half` but its height it's a pill, as a person is.
+pub compound MovingBox {
+  Vec3 at;
+  Quat turned;
+  Vec3 half;
+  f32  round;
+  // Metres a second.
+  Vec3 velocity;
+}
+
+// Someone standing at `foot`, `height` tall and `radius` round.
+pub fun upright(Vec3 foot, f32 radius, f32 height, Vec3 velocity) MovingBox {
+  ret MovingBox{
+    at       = foot + vec3(0, height / 2, 0),
+    turned   = quat_identity(),
+    half     = vec3(0, max(height / 2 - radius, 0), 0),
+    round    = radius,
+    velocity = velocity
+  };
+}
+
+// The box from `lo` to `hi` of something standing at `at` and turned by
+// `turned`, its edges rounded by `round`.
+pub fun boxed(Vec3 lo, Vec3 hi, f32 round, Vec3 at, Quat turned, Vec3 velocity) MovingBox {
+  Vec3 half = (hi - lo).scale(0.5);
+  ret MovingBox{
+    at       = at + turned.rotate((lo + hi).scale(0.5)),
+    turned   = turned,
+    half     = vec3(max(half.x() - round, 0), max(half.y() - round, 0), max(half.z() - round, 0)),
+    round    = round,
+    velocity = velocity
+  };
+}
+
+impl MovingBox {
+  // How far `p` is from its surface, less than 0 inside, and the way `out`
+  // of it from there.
+  pub off(Vec3 p, Vec3* out) f32 {
+    Vec3 q = self.turned.conjugate().rotate(p - self.at);
+    Vec3 h = self.half;
+    Vec3 past = q -
+      vec3(
+      clamp(q.x(), 0 - h.x(), h.x()),
+      clamp(q.y(), 0 - h.y(), h.y()),
+      clamp(q.z(), 0 - h.z(), h.z())
+    );
+    f32 far = past.length();
+    if far > 0.00001 {
+      *out = self.turned.rotate(past.scale(1 / far));
+      ret far - self.round;
+    }
+    // Inside: out by the nearest side.
+    f32 x = h.x() - abs(q.x());
+    f32 y = h.y() - abs(q.y());
+    f32 z = h.z() - abs(q.z());
+    Vec3 way = vec3(q.x() < 0 ? -1 : 1, 0, 0);
+    f32 deep = x;
+    if y < deep {
+      deep = y;
+      way = vec3(0, q.y() < 0 ? -1 : 1, 0);
+    }
+    if z < deep {
+      deep = z;
+      way = vec3(0, 0, q.z() < 0 ? -1 : 1);
+    }
+    *out = self.turned.rotate(way);
+    ret 0 - deep - self.round;
+  }
+
+  // As far as any of it is from its middle.
+  reach() f32 {
+    ret self.half.length() + self.round;
+  }
+}
+
+pub compound Movers {
+  Vec<MovingBox> all;
+}
+
+pub fun movers_new() Movers {
+  Movers m;
+  m.all.init(64);
+  ret m;
+}
+
+impl Movers {
+  // Forgets them all, for where they are next to be put in.
+  pub clear() {
+    self.all.clear();
+  }
+
+  pub add(MovingBox m) {
+    self.all.push(m);
+  }
+
+  // Where something round, `radius` across its half, ends up for being at
+  // `at`: moved out of whatever it's in. `away` is which way that was, of
+  // length 1, or nothing where it touched nothing, and `carried` how fast
+  // what it touched is going.
+  pub push_out(Vec3 at, f32 radius, Vec3* away, Vec3* carried) Vec3 {
+    *away = vec3_splat(0);
+    *carried = vec3_splat(0);
+    Vec3 to = at;
+    for _ : 0..SETTLES_IN {
+      f32 nearest = radius;
+      Vec3 out = vec3_splat(0);
+      for i : 0..self.all.len() {
+        MovingBox* m = self.all.get_ptr(i);
+        f32 near = m.reach() + radius;
+        Vec3 between = to - m.at;
+        if between.dot(between) > near * near {
+          continue;
+        }
+        Vec3 way = vec3_splat(0);
+        f32 off = m.off(to, &way);
+        if off < nearest {
+          nearest = off;
+          out = way;
+          *carried = m.velocity;
+        }
+      }
+      if nearest >= radius - 0.0005 {
+        break;
+      }
+      to = to + out.scale(radius - nearest);
+      *away = out;
+    }
+    ret to;
+  }
+
+  pub free() {
+    self.all.free();
+  }
+}
+
+test "a ball is put out of a turned box by its nearest side, and told how fast that's going" {
+  Movers m = movers_new();
+  defer m.free();
+  // A car's length along x once it's turned.
+  Quat turned = quat_axis_angle(vec3(0, 1, 0), PI as f32 / 2);
+  m.add(
+    boxed(
+      vec3(-1, 0, -2),
+      vec3(1, 1.4, 2),
+      0.1,
+      vec3(10, 0, 0),
+      turned,
+      vec3(8, 0, 0)
+    )
+  );
+  Vec3 away = vec3_splat(0);
+  Vec3 carried = vec3_splat(0);
+  Vec3 to = m.push_out(vec3(12.1, 0.7, 0), 0.3, &away, &carried);
+  assert abs(to.x() - 12.3) < 0.001 && away.x() > 0.99, "expected it off the front";
+  assert carried.x() == 8, "expected it told how fast the car's going";
+  to = m.push_out(vec3(10, 1.3, 0.1), 0.3, &away, &carried);
+  assert abs(to.y() - 1.7) < 0.001 && away.y() > 0.99, "expected it up out of the roof";
+  to = m.push_out(vec3(10, 0.7, 1.5), 0.3, &away, &carried);
+  assert to.z() == 1.5 && away.length() == 0, "expected it clear beside it";
+}
+
+test "a ball is put out of someone by their side, and over their head it's clear" {
+  Movers m = movers_new();
+  defer m.free();
+  m.add(upright(vec3(0, 2, 0), 0.25, 1.8, vec3_splat(0)));
+  Vec3 away = vec3_splat(0);
+  Vec3 carried = vec3_splat(0);
+  Vec3 to = m.push_out(vec3(0.2, 3, 0), 0.3, &away, &carried);
+  assert abs(to.x() - 0.55) < 0.001 && abs(to.y() - 3) < 0.001, "expected it beside them";
+  _ = m.push_out(vec3(0, 4.15, 0), 0.3, &away, &carried);
+  assert away.length() == 0, "expected it clear over their head";
+  m.clear();
+  _ = m.push_out(vec3(0.2, 3, 0), 0.3, &away, &carried);
+  assert away.length() == 0, "expected nothing once they're gone";
+}

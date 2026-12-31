@@ -1,0 +1,216 @@
+// `ww walk`: a fox walking a level in third person, the level read from a
+// scene file (assets/scenes/walk.toml: stairs up to a platform, a ramp
+// down, crates to shove). It looks about standing still, and walks or runs
+// by how fast it goes. WASD walks, the arrows turn the camera, space jumps.
+// Left alone, it walks itself round the level. It plays on the engine's
+// game runtime, so saving the scene file while it runs rebuilds the level
+// in place. How it moves comes from walkplay.fn; with `-hot` that is
+// loaded from the library fun.toml builds from it, and `fun build` swaps it
+// in while the walk runs.
+
+use deps.whirlwind.math.vmath;
+use deps.whirlwind.game.game;
+use deps.whirlwind.core.hotlib;
+use deps.whirlwind.core.app;
+use walk_rules;
+use walkplay;
+use std.math;
+use std.io;
+use std.string;
+use std.c.mem;
+
+pub compound WalkStats {
+  num  frames;
+  f64  seconds;
+  // How many of the tour's stops the walker reached on its own, how far
+  // it drove, and how many things broke.
+  num  reached;
+  f32  driven;
+  num  broken;
+  Vec3 at;
+  str  error;
+}
+
+// The walk's gameplay: the rules it moves by, and, until someone takes the
+// keys, the tour it walks itself round.
+compound Walk {
+  flag       hot;
+  HotLibrary gameplay;
+  WalkRules  rules;
+  // Why the loaded gameplay couldn't be read, or "".
+  str        play_note;
+  num        stop;
+  num        reached;
+  flag       steered;
+  // Seconds it has wanted to move but barely has: it jumps once stuck.
+  f32        stuck;
+  // The scene reload last seen, to start the tour again after one.
+  num        reloads;
+  // Whether it drives instead of walking: it gets into the nearest car,
+  // drives `DRIVE_FOR` metres down the road and stops there.
+  flag       drive;
+  flag       got_in;
+}
+
+const f32 DRIVE_FOR = 25;
+
+// Reads the rules from the loaded gameplay library; why it couldn't, or "".
+fun hot_rules(HotLibrary* gameplay, WalkRules* rules) str {
+  let size = gameplay.symbol("walk_rules_size");
+  let fill = gameplay.symbol("walk_rules_fill");
+  if size.is_none() || fill.is_none() {
+    ret "the walkplay library exports no walk_rules_size and walk_rules_fill";
+  }
+  let size_of = size.unwrap() as fun() num;
+  if size_of() != sizeof(WalkRules) {
+    ret "the walkplay library was built from another WalkRules; rebuild it";
+  }
+  let filler = fill.unwrap() as fun(WalkRules*) void;
+  filler(rules);
+  ret "";
+}
+
+impl Walk as Gameplay {
+  start(Game* g) {
+    // Looking along the level's first stretch.
+    g.yaw = 0.5;
+  }
+
+  step(Game* g, f32 dt) {
+    if self.hot && self.gameplay.reload_if_changed(g.time()) {
+      self.play_note = hot_rules(&self.gameplay, &self.rules);
+    }
+    g.scene.player.walk_speed = self.rules.walk_speed;
+    g.scene.player.jump_speed = self.rules.jump_speed;
+    g.scene.player.grip = self.rules.grip;
+    g.scene.player.turn_speed = self.rules.turn_speed;
+    g.scene.player.camera_distance = self.rules.camera_distance;
+    g.scene.player.camera_height = self.rules.camera_height;
+    if g.reloads != self.reloads {
+      self.reloads = g.reloads;
+      self.stop = 0;
+    }
+    PlayerControl c = g.control;
+    if c.wish.length() > 0 || c.jump || c.turn != 0 {
+      self.steered = true;
+    }
+    if self.drive && !self.steered {
+      if !self.got_in {
+        g.control.get_in = true;
+        self.got_in = true;
+        ret;
+      }
+      // Then the hand brake, so it stops rather than backs away.
+      flag there = g.distance_driven() >= DRIVE_FOR;
+      g.control.throttle = there ? 0 : 0.6;
+      g.control.steer = 0;
+      g.control.hand_brake = there;
+      ret;
+    }
+    if self.steered || g.scene.tour.len() == 0 {
+      ret;
+    }
+    Vec3 at = g.player_position();
+    Vec3 to = g.scene.tour.get(self.stop % g.scene.tour.len()) - at;
+    Vec3 flat = vec3(to.x(), 0, to.z());
+    if flat.length() < 0.6 {
+      self.stop = (self.stop + 1) % g.scene.tour.len();
+      self.reached += 1;
+    }
+    g.control.wish = flat.length() > 0.01 ? flat.normalize() : vec3_splat(0);
+    f32 moving = vec3(g.player.velocity.x(), 0, g.player.velocity.z()).length();
+    self.stuck = moving < 0.5 ? self.stuck + dt : 0;
+    if self.stuck > 0.5 {
+      g.control.jump = true;
+      self.stuck = 0;
+    }
+    // The camera swings round behind the way it walks.
+    if flat.length() > 0.5 && dt > 0 {
+      f32 heading = atan2_f32(flat.x(), 0 - flat.z());
+      f32 turn = heading - g.yaw;
+      for turn > 3.14159 {
+        turn -= 6.28318;
+      }
+      for turn < -3.14159 {
+        turn += 6.28318;
+      }
+      g.control.turn = turn * min(1, 2 * dt) / dt;
+    }
+  }
+
+  draw(Game* g) {
+    str state = format(
+      "{str}, {str}, {str}, {num} stops reached",
+      g.at_the_wheel() ? "at the wheel" : (g.moves != nil ? g.moves.state_name() : "boxed"),
+      g.at_the_wheel() || g.player.grounded(g.physics) ? "on the ground" : "in the air",
+      self.steered ? "you steer" : (g.at_the_wheel() ? "driving itself" : "walking itself"),
+      self.reached
+    );
+    defer free(state);
+    g.note(state);
+    if len(self.gameplay.error) > 0 {
+      g.note(self.gameplay.error);
+    } elif len(self.play_note) > 0 {
+      g.note(self.play_note);
+    } elif self.hot {
+      str build = format(
+        "WASD walks, arrows turn, space jumps; gameplay build {num}",
+        self.gameplay.generation
+      );
+      defer free(build);
+      g.note(build);
+    } else {
+      g.note("WASD walks, arrows turn, space jumps, E gets in a car and out, F3 profiles");
+    }
+  }
+}
+
+// Runs the scene as `run` says, `hot` playing it by the gameplay library,
+// reloaded when it's rebuilt.
+pub fun run_walk(RunOptions run, str scene_path, flag hot, flag drive) WalkStats {
+  WalkStats stats = WalkStats{
+    frames  = 0,
+    seconds = 0,
+    reached = 0,
+    driven  = 0,
+    broken  = 0,
+    at      = vec3_splat(0),
+    error   = ""
+  };
+  Walk* walk = malloc(sizeof(Walk));
+  defer free(walk);
+  walk.hot = hot;
+  walk.gameplay = hot_library("walkplay");
+  defer walk.gameplay.free();
+  walk.play_note = "";
+  walk.stop = 0;
+  walk.reached = 0;
+  walk.steered = false;
+  walk.stuck = 0;
+  walk.reloads = 0;
+  walk.drive = drive;
+  walk.got_in = false;
+  walk_rules_fill(&walk.rules);
+  if hot {
+    str loaded_play = walk.gameplay.load();
+    if len(loaded_play) == 0 {
+      loaded_play = hot_rules(&walk.gameplay, &walk.rules);
+    }
+    if len(loaded_play) > 0 {
+      stats.frames = NO_WINDOW;
+      // Copied: the library's own message goes with it on return.
+      stats.error = substr(loaded_play, 0, len(loaded_play));
+      ret stats;
+    }
+  }
+  GameDesc d = game_desc("Whirlwind walk", scene_path);
+  GameStats ran = game_run(&d, walk, run);
+  stats.frames = ran.frames;
+  stats.seconds = ran.seconds;
+  stats.at = ran.at;
+  stats.error = ran.error;
+  stats.reached = walk.reached;
+  stats.driven = ran.driven;
+  stats.broken = ran.broken;
+  ret stats;
+}

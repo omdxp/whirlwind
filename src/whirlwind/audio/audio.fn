@@ -1,0 +1,637 @@
+// Sound effects on OpenAL, loaded while the program runs rather than
+// linked, so a machine without OpenAL still runs every scene, silently.
+// Sounds can be built in code from a tone, which needs no asset files.
+//
+// OpenAL comes with macOS. On Linux it's the libopenal1 package, and on
+// Windows OpenAL Soft, which scripts/fetch-openal.sh puts in vendor/openal
+// and packaged games keep beside them.
+
+use std.dynlib;
+use std.c.mem;
+use std.math;
+use std.option;
+use std.range;
+use std.result;
+use std.vec;
+use ..core.files;
+use ..movie.recorder;
+
+// The shape of a generated tone.
+pub enum Waveform {
+  Sine,
+  Square,
+  Noise,
+}
+
+// Samples per second for generated sounds.
+pub const num TONE_RATE = 44100;
+
+// How many sounds can play at once: the first `SHOTS` for sounds played
+// once, the rest held by sounds that loop until they're let go.
+const num VOICES = 112;
+const num SHOTS  = 32;
+
+const i32 AL_BUFFER             = 0x1009;
+const i32 AL_GAIN               = 0x100A;
+const i32 AL_PITCH              = 0x1003;
+const i32 AL_SOURCE_STATE       = 0x1010;
+const i32 AL_PLAYING            = 0x1012;
+const i32 AL_FORMAT_MONO16      = 0x1101;
+const i32 AL_FORMAT_STEREO16    = 0x1103;
+const i32 AL_POSITION           = 0x1004;
+const i32 AL_SEC_OFFSET         = 0x1024;
+const i32 AL_VELOCITY           = 0x1006;
+const i32 AL_LOOPING            = 0x1007;
+const i32 AL_ORIENTATION        = 0x100F;
+const i32 AL_SOURCE_RELATIVE    = 0x202;
+const i32 AL_REFERENCE_DISTANCE = 0x1020;
+const i32 AL_ROLLOFF_FACTOR     = 0x1021;
+const i32 AL_MAX_DISTANCE       = 0x1023;
+const i32 AL_INVERSE_DISTANCE_CLAMPED = 0xD002;
+const i32 AL_DIRECT_FILTER      = 0x20005;
+const i32 AL_FILTER_TYPE        = 0x8001;
+const i32 AL_FILTER_LOWPASS     = 1;
+const i32 AL_LOWPASS_GAIN       = 1;
+const i32 AL_LOWPASS_GAINHF     = 2;
+const i32 ALC_FREQUENCY         = 0x1007;
+const i32 ALC_FORMAT_CHANNELS_SOFT = 0x1990;
+const i32 ALC_FORMAT_TYPE_SOFT  = 0x1991;
+const i32 ALC_STEREO_SOFT       = 0x1501;
+const i32 ALC_SHORT_SOFT        = 0x1402;
+
+// What's left of a sound heard from inside water that was made outside it:
+// of all of it, and of its highs, which hardly cross the surface.
+const f32 DROWNED       = 0.42;
+const f32 DROWNED_HIGHS = 0.0012;
+
+// A loaded sound, ready to play. A buffer of 0 plays as silence.
+pub compound Sound {
+  u32 buffer;
+}
+
+// The audio device and the OpenAL functions Whirlwind calls.
+pub compound Audio {
+  Library                      lib;
+  raw*                         device;
+  raw*                         context;
+  // Sources sounds play through, reused once they finish; and which of
+  // the looping ones are held.
+  u32[VOICES]                  voices;
+  flag[VOICES]                 held;
+  // The voices heard clear however muffled the rest are.
+  flag[VOICES]                 clear;
+  // The voices that are music, how loud each voice was asked to be, and
+  // the share of that music and the rest are given.
+  flag[VOICES]                 musical;
+  f32[VOICES]                  asked;
+  f32                          of_music;
+  f32                          of_world;
+  // The filter that muffles, 0 where OpenAL has none, and how muffled
+  // everything is now, from 0 to 1.
+  u32                          filter;
+  // The filter a voice muffled alone is given, set again for each.
+  u32                          own_filter;
+  f32                          muffled;
+  // False when no OpenAL or no audio device was found.
+  flag                         ready;
+  fun(str) raw*                alcOpenDevice;
+  fun(raw*, raw*) raw*         alcCreateContext;
+  fun(raw*) u8                 alcMakeContextCurrent;
+  fun(raw*) void               alcDestroyContext;
+  fun(raw*) u8                 alcCloseDevice;
+  fun(i32, u32*) void          alGenBuffers;
+  fun(i32, u32*) void          alDeleteBuffers;
+  fun(u32, i32, raw*, i32, i32) void alBufferData;
+  fun(i32, u32*) void          alGenSources;
+  fun(i32, u32*) void          alDeleteSources;
+  fun(u32, i32, i32) void      alSourcei;
+  fun(u32, i32, f32) void      alSourcef;
+  fun(u32, i32, i32*) void     alGetSourcei;
+  fun(u32) void                alSourcePlay;
+  fun(u32) void                alSourceStop;
+  fun(u32, i32, f32, f32, f32) void alSource3f;
+  fun(i32, f32, f32, f32) void alListener3f;
+  fun(i32, f32*) void          alListenerfv;
+  fun(i32) void                alDistanceModel;
+  fun(f32) void                alDopplerFactor;
+  fun(i32, u32*) void          alGenFilters;
+  fun(i32, u32*) void          alDeleteFilters;
+  fun(u32, i32, i32) void      alFilteri;
+  fun(u32, i32, f32) void      alFilterf;
+}
+
+// Where OpenAL Soft is on Windows, from the engine's own directory.
+pub fun openal_library() str {
+  ret library_file("openal", "soft_oal", "libopenal", "libopenal");
+}
+
+// Where OpenAL lives on macOS, Linux and Windows.
+fun openal_paths() Vec<str> {
+  Vec<str> v = library_places(openal_library());
+  v.push("/System/Library/Frameworks/OpenAL.framework/OpenAL");
+  v.push("libopenal.so.1");
+  // OpenAL Soft by its own name first: a system's OpenAL32.dll may be
+  // the old router over DirectSound, which can crash under many voices.
+  v.push("OpenAL32.dll");
+  ret v;
+}
+
+// The address of OpenAL function `name`, counting it in `missing` when
+// absent.
+fun al_proc(Library* lib, str name, num* missing) raw* {
+  let p = lib.symbol(name);
+  if p.is_none() {
+    *missing += 1;
+    ret nil;
+  }
+  ret p.unwrap();
+}
+
+// Opens a device that plays nothing aloud and mixes for the recorder as
+// it asks, which OpenAL Soft has. The context on it, or nil without.
+fun open_recorded(Audio* a) raw* {
+  num missing = 0;
+  let open = al_proc(&a.lib, "alcLoopbackOpenDeviceSOFT", &missing) as fun(str) raw*;
+  let mix = al_proc(&a.lib, "alcRenderSamplesSOFT", &missing) as fun(raw*, raw*, i32) void;
+  if missing > 0 {
+    ret nil;
+  }
+  raw* device = open(nil);
+  if device == nil {
+    ret nil;
+  }
+  i32[7] form = [
+    ALC_FORMAT_CHANNELS_SOFT,
+    ALC_STEREO_SOFT,
+    ALC_FORMAT_TYPE_SOFT,
+    ALC_SHORT_SOFT,
+    ALC_FREQUENCY,
+    RECORD_RATE as i32,
+    0,
+  ];
+  raw* context = a.alcCreateContext(device, &form[0] as raw*);
+  if context == nil {
+    _ = a.alcCloseDevice(device);
+    ret nil;
+  }
+  a.device = device;
+  recorder().hear(device, mix);
+  ret context;
+}
+
+// Opens the default audio device, or while recording one that's only heard
+// in the recording. Without OpenAL or a device, `ready` is
+// false and every sound plays as silence.
+pub fun audio_open(Audio* a) {
+  a.ready = false;
+  a.context = nil;
+  Vec<str> paths = openal_paths();
+  defer paths.free();
+  Option<Library> found = .None;
+  for p : paths {
+    let lib = library_open(p);
+    if lib.is_ok() {
+      found = .Some(lib.unwrap());
+      break;
+    }
+  }
+  if found.is_none() {
+    ret;
+  }
+  a.lib = found.unwrap();
+  Library* lib = &a.lib;
+  num m = 0;
+  a.alcOpenDevice = al_proc(lib, "alcOpenDevice", &m) as fun(str) raw*;
+  a.alcCreateContext = al_proc(lib, "alcCreateContext", &m) as fun(raw*, raw*) raw*;
+  a.alcMakeContextCurrent = al_proc(lib, "alcMakeContextCurrent", &m) as fun(raw*) u8;
+  a.alcDestroyContext = al_proc(lib, "alcDestroyContext", &m) as fun(raw*) void;
+  a.alcCloseDevice = al_proc(lib, "alcCloseDevice", &m) as fun(raw*) u8;
+  a.alGenBuffers = al_proc(lib, "alGenBuffers", &m) as fun(i32, u32*) void;
+  a.alDeleteBuffers = al_proc(lib, "alDeleteBuffers", &m) as fun(i32, u32*) void;
+  a.alBufferData = al_proc(lib, "alBufferData", &m) as fun(u32, i32, raw*, i32, i32) void;
+  a.alGenSources = al_proc(lib, "alGenSources", &m) as fun(i32, u32*) void;
+  a.alDeleteSources = al_proc(lib, "alDeleteSources", &m) as fun(i32, u32*) void;
+  a.alSourcei = al_proc(lib, "alSourcei", &m) as fun(u32, i32, i32) void;
+  a.alSourcef = al_proc(lib, "alSourcef", &m) as fun(u32, i32, f32) void;
+  a.alGetSourcei = al_proc(lib, "alGetSourcei", &m) as fun(u32, i32, i32*) void;
+  a.alSourcePlay = al_proc(lib, "alSourcePlay", &m) as fun(u32) void;
+  a.alSourceStop = al_proc(lib, "alSourceStop", &m) as fun(u32) void;
+  a.alSource3f = al_proc(lib, "alSource3f", &m) as fun(u32, i32, f32, f32, f32) void;
+  a.alListener3f = al_proc(lib, "alListener3f", &m) as fun(i32, f32, f32, f32) void;
+  a.alListenerfv = al_proc(lib, "alListenerfv", &m) as fun(i32, f32*) void;
+  a.alDistanceModel = al_proc(lib, "alDistanceModel", &m) as fun(i32) void;
+  a.alDopplerFactor = al_proc(lib, "alDopplerFactor", &m) as fun(f32) void;
+  if m > 0 {
+    a.lib.close();
+    ret;
+  }
+  if recorder().on {
+    a.context = open_recorded(a);
+  }
+  if a.context == nil {
+    a.device = a.alcOpenDevice(nil);
+    if a.device == nil {
+      a.lib.close();
+      ret;
+    }
+    a.context = a.alcCreateContext(a.device, nil);
+  }
+  if a.context == nil {
+    _ = a.alcCloseDevice(a.device);
+    a.lib.close();
+    ret;
+  }
+  _ = a.alcMakeContextCurrent(a.context);
+  a.alGenSources(VOICES as i32, &a.voices[0]);
+  num v = 0;
+  for v < VOICES {
+    a.held[v] = false;
+    a.clear[v] = false;
+    a.musical[v] = false;
+    a.asked[v] = 0;
+    v += 1;
+  }
+  a.of_music = 1;
+  a.of_world = 1;
+  // Muffling takes filters, which OpenAL Soft has and others may not.
+  num no_filters = 0;
+  a.filter = 0;
+  a.own_filter = 0;
+  a.muffled = 0;
+  a.alGenFilters = al_proc(lib, "alGenFilters", &no_filters) as fun(i32, u32*) void;
+  a.alDeleteFilters = al_proc(lib, "alDeleteFilters", &no_filters) as fun(i32, u32*) void;
+  a.alFilteri = al_proc(lib, "alFilteri", &no_filters) as fun(u32, i32, i32) void;
+  a.alFilterf = al_proc(lib, "alFilterf", &no_filters) as fun(u32, i32, f32) void;
+  if no_filters == 0 {
+    a.alGenFilters(1, &a.filter);
+    a.alFilteri(a.filter, AL_FILTER_TYPE, AL_FILTER_LOWPASS);
+    a.alGenFilters(1, &a.own_filter);
+    a.alFilteri(a.own_filter, AL_FILTER_TYPE, AL_FILTER_LOWPASS);
+  }
+  // Sounds fall off with distance as they do in the open, and pitch with
+  // how fast their source and the listener close.
+  a.alDistanceModel(AL_INVERSE_DISTANCE_CLAMPED);
+  a.alDopplerFactor(1);
+  a.ready = true;
+}
+
+impl Audio {
+  // A sound from `count` mono 16-bit samples at `rate` per second.
+  pub load_samples(i16* samples, num count, num rate) Sound {
+    if !self.ready {
+      ret Sound{buffer = 0};
+    }
+    u32 buf = 0;
+    self.alGenBuffers(1, &buf);
+    self.alBufferData(buf, AL_FORMAT_MONO16, samples, (count * 2) as i32, rate as i32);
+    ret Sound{buffer = buf};
+  }
+
+  // A sound from `count` pairs of 16-bit samples, left then right, at
+  // `rate` pairs a second. It has a width of its own, so it's heard the
+  // same wherever the listener is, as music is.
+  pub load_stereo(i16* samples, num count, num rate) Sound {
+    if !self.ready {
+      ret Sound{buffer = 0};
+    }
+    u32 buf = 0;
+    self.alGenBuffers(1, &buf);
+    self.alBufferData(buf, AL_FORMAT_STEREO16, samples, (count * 4) as i32, rate as i32);
+    ret Sound{buffer = buf};
+  }
+
+  // A sound `seconds` long of `form` at `hz`, fading out to silence.
+  pub tone(Waveform form, f32 hz, f32 seconds) Sound {
+    num frames = (seconds * (TONE_RATE as f32)) as num;
+    if frames < 1 {
+      frames = 1;
+    }
+    i16* data = malloc(frames * 2);
+    defer free(data);
+    u32 noise = 22222;
+    num i = 0;
+    for i < frames {
+      data[i] = tone_sample(form, hz, i, frames, &noise) as i16;
+      i += 1;
+    }
+    ret self.load_samples(data, frames, TONE_RATE);
+  }
+
+  // Plays `s` at `volume`, from 0 to 1, on a voice that isn't busy, as
+  // heard wherever the listener is. With every voice busy, the sound is
+  // skipped.
+  pub play(Sound s, f32 volume) {
+    num v = self.free_shot();
+    if v < 0 || s.buffer == 0 {
+      ret;
+    }
+    u32 src = self.voices[v];
+    self.alSourcei(src, AL_SOURCE_RELATIVE, 1);
+    self.alSource3f(src, AL_POSITION, 0, 0, 0);
+    self.start(v, s, volume, 1, false);
+  }
+
+  // Plays `s` once from the point (`x`, `y`, `z`), at `volume` where it's
+  // `near` metres off, quieter further, and at `pitch` times its speed.
+  pub play_at(Sound s, f32 volume, f32 pitch, f32 x, f32 y, f32 z, f32 near) {
+    num v = self.free_shot();
+    if v < 0 || s.buffer == 0 {
+      ret;
+    }
+    u32 src = self.voices[v];
+    self.place(src, x, y, z, near);
+    self.alSource3f(src, AL_VELOCITY, 0, 0, 0);
+    self.start(v, s, volume, pitch, false);
+  }
+
+  // Starts `s` looping from the point (`x`, `y`, `z`), heard at `volume`
+  // `near` metres off; returns the voice it holds, for `move` and
+  // `release`, or -1 when none is free. A loop `near` 0 is heard the same
+  // wherever the listener is, as wind is.
+  pub hold(Sound s, f32 volume, f32 x, f32 y, f32 z, f32 near) num {
+    if !self.ready || s.buffer == 0 {
+      ret -1;
+    }
+    num v = SHOTS;
+    for v < VOICES && self.held[v] {
+      v += 1;
+    }
+    if v >= VOICES {
+      ret -1;
+    }
+    self.held[v] = true;
+    u32 src = self.voices[v];
+    if near <= 0 {
+      self.alSourcei(src, AL_SOURCE_RELATIVE, 1);
+      self.alSource3f(src, AL_POSITION, 0, 0, 0);
+    } else {
+      self.place(src, x, y, z, near);
+    }
+    self.start(v, s, volume, 1, true);
+    ret v;
+  }
+
+  // Moves held voice `v` to (`x`, `y`, `z`), moving at (`vx`, `vy`,
+  // `vz`) metres a second, and sets its volume and pitch.
+  pub move(num v, f32 x, f32 y, f32 z, f32 vx, f32 vy, f32 vz, f32 volume, f32 pitch) {
+    if !self.ready || v < SHOTS || v >= VOICES || !self.held[v] {
+      ret;
+    }
+    u32 src = self.voices[v];
+    self.alSource3f(src, AL_POSITION, x, y, z);
+    self.alSource3f(src, AL_VELOCITY, vx, vy, vz);
+    self.set_gain(v, volume);
+    self.alSourcef(src, AL_PITCH, max(pitch, 0.05));
+  }
+
+  // How steeply held voice `v` fades with distance: 1 as sound in the
+  // open does, more for one that should only be heard close, as water
+  // past its banks.
+  pub falloff(num v, f32 rolloff) {
+    if !self.ready || v < SHOTS || v >= VOICES || !self.held[v] {
+      ret;
+    }
+    self.alSourcef(self.voices[v], AL_ROLLOFF_FACTOR, rolloff);
+  }
+
+  // Takes held voice `v` to `seconds` into its sound, so two of one sound
+  // needn't be heard in step.
+  pub seek(num v, f32 seconds) {
+    if !self.ready || v < SHOTS || v >= VOICES || !self.held[v] {
+      ret;
+    }
+    self.alSourcef(self.voices[v], AL_SEC_OFFSET, seconds);
+  }
+
+  // Hears everything as from inside water, by `amount` from 0, in the
+  // open, to 1, well under: quieter and its highs lost. The voices given
+  // to `keep_clear` stay as they were. Without filters in the machine's
+  // OpenAL nothing changes.
+  pub muffle(f32 amount) {
+    if !self.ready || self.filter == 0 || abs(amount - self.muffled) < 0.004 {
+      ret;
+    }
+    self.muffled = amount;
+    self.alFilterf(self.filter, AL_LOWPASS_GAIN, pow_f32(DROWNED, amount));
+    self.alFilterf(self.filter, AL_LOWPASS_GAINHF, pow_f32(DROWNED_HIGHS, amount));
+    // A source keeps the filter as it was when it was given it.
+    num v = 0;
+    for v < VOICES {
+      if !self.clear[v] {
+        self.alSourcei(self.voices[v], AL_DIRECT_FILTER, self.filter as i32);
+      }
+      v += 1;
+    }
+  }
+
+  // Hears held voice `v` alone as from inside water by `amount`, as
+  // `muffle` does everything; it's then out of what that does.
+  pub muffle_voice(num v, f32 amount) {
+    if !self.ready || self.own_filter == 0 || v < SHOTS || v >= VOICES || !self.held[v] {
+      ret;
+    }
+    self.clear[v] = true;
+    self.alFilterf(self.own_filter, AL_LOWPASS_GAIN, pow_f32(DROWNED, amount));
+    self.alFilterf(self.own_filter, AL_LOWPASS_GAINHF, pow_f32(DROWNED_HIGHS, amount));
+    self.alSourcei(self.voices[v], AL_DIRECT_FILTER, self.own_filter as i32);
+  }
+
+  // Keeps held voice `v` out of what `muffle` does, for what's heard
+  // inside the water or isn't in the world at all.
+  pub keep_clear(num v) {
+    if !self.ready || v < SHOTS || v >= VOICES || !self.held[v] {
+      ret;
+    }
+    self.clear[v] = true;
+    self.alSourcei(self.voices[v], AL_DIRECT_FILTER, 0);
+  }
+
+  // Stops held voice `v` and frees it.
+  pub release(num v) {
+    if !self.ready || v < SHOTS || v >= VOICES || !self.held[v] {
+      ret;
+    }
+    self.alSourceStop(self.voices[v]);
+    self.held[v] = false;
+    self.musical[v] = false;
+    if self.clear[v] {
+      self.clear[v] = false;
+      self.alSourcei(self.voices[v], AL_DIRECT_FILTER, self.filter as i32);
+    }
+  }
+
+  // Hears from (`x`, `y`, `z`), moving at (`vx`, `vy`, `vz`), facing
+  // (`fx`, `fy`, `fz`) with y up.
+  pub listen(f32 x, f32 y, f32 z, f32 vx, f32 vy, f32 vz, f32 fx, f32 fy, f32 fz) {
+    if !self.ready {
+      ret;
+    }
+    self.alListener3f(AL_POSITION, x, y, z);
+    self.alListener3f(AL_VELOCITY, vx, vy, vz);
+    f32[6] facing = [fx, fy, fz, 0, 1, 0];
+    self.alListenerfv(AL_ORIENTATION, &facing[0]);
+  }
+
+  // Has held voice `v` be music to `mix`, rather than part of the world.
+  pub is_music(num v) {
+    if !self.ready || v < SHOTS || v >= VOICES || !self.held[v] {
+      ret;
+    }
+    self.musical[v] = true;
+    self.set_gain(v, self.asked[v]);
+  }
+
+  // How loud the world and the music are heard beside each other, each
+  // from 0, not at all, to 1, as a player has them.
+  pub mix(f32 world, f32 music) {
+    if !self.ready || (world == self.of_world && music == self.of_music) {
+      ret;
+    }
+    self.of_world = world;
+    self.of_music = music;
+    for v : 0..VOICES {
+      self.set_gain(v, self.asked[v]);
+    }
+  }
+
+  set_gain(num v, f32 volume) {
+    self.asked[v] = volume;
+    f32 share = self.musical[v] ? self.of_music : self.of_world;
+    self.alSourcef(self.voices[v], AL_GAIN, volume * share);
+  }
+
+  // How loud everything is heard, 1 as it was recorded.
+  pub loudness(f32 gain) {
+    if self.ready {
+      self.alListenerfv(AL_GAIN, &gain);
+    }
+  }
+
+  // A voice for a sound played once that isn't busy, or -1.
+  free_shot() num {
+    if !self.ready {
+      ret -1;
+    }
+    num v = 0;
+    for v < SHOTS {
+      i32 state = 0;
+      self.alGetSourcei(self.voices[v], AL_SOURCE_STATE, &state);
+      if state != AL_PLAYING {
+        ret v;
+      }
+      v += 1;
+    }
+    ret -1;
+  }
+
+  place(u32 src, f32 x, f32 y, f32 z, f32 near) {
+    self.alSourcei(src, AL_SOURCE_RELATIVE, 0);
+    self.alSource3f(src, AL_POSITION, x, y, z);
+    self.alSourcef(src, AL_REFERENCE_DISTANCE, max(near, 0.1));
+    self.alSourcef(src, AL_ROLLOFF_FACTOR, 1);
+    self.alSourcef(src, AL_MAX_DISTANCE, 2000);
+  }
+
+  start(num v, Sound s, f32 volume, f32 pitch, flag looping) {
+    u32 src = self.voices[v];
+    self.alSourceStop(src);
+    self.alSourcei(src, AL_BUFFER, s.buffer as i32);
+    self.alSourcei(src, AL_LOOPING, looping ? 1 : 0);
+    self.set_gain(v, volume);
+    self.alSourcef(src, AL_PITCH, pitch);
+    self.alSourcePlay(src);
+  }
+
+  pub unload(Sound* s) {
+    if self.ready && s.buffer != 0 {
+      self.alDeleteBuffers(1, &s.buffer);
+    }
+    s.buffer = 0;
+  }
+
+  // Stops every sound and closes the device.
+  pub close() {
+    if !self.ready {
+      ret;
+    }
+    num v = 0;
+    for v < VOICES {
+      self.alSourceStop(self.voices[v]);
+      v += 1;
+    }
+    self.alDeleteSources(VOICES as i32, &self.voices[0]);
+    if self.filter != 0 {
+      self.alDeleteFilters(1, &self.filter);
+      self.alDeleteFilters(1, &self.own_filter);
+    }
+    recorder().stop_hearing();
+    _ = self.alcMakeContextCurrent(nil);
+    self.alcDestroyContext(self.context);
+    _ = self.alcCloseDevice(self.device);
+    self.lib.close();
+    self.ready = false;
+  }
+}
+
+// The 16-bit sample at frame `i` of a tone at `hz`, fading out over
+// `frames` frames.
+pub fun tone_sample(Waveform form, f32 hz, num i, num frames, u32* noise) i32 {
+  f32 t = (i as f32) / (TONE_RATE as f32);
+  f32 v = 0;
+  fit form {
+    .Sine -> { v = sin_f32(t * hz * 6.2831855); }
+    .Square -> {
+      if sin_f32(t * hz * 6.2831855) >= 0 {
+        v = 1;
+      } else {
+        v = -1;
+      }
+    }
+    .Noise -> {
+      *noise = *noise * 1664525 + 1013904223;
+      v = ((*noise >> 8) as f32) / 8388608.0 - 1;
+    }
+  }
+  f32 fade = 1 - (i as f32) / (frames as f32);
+  ret (v * fade * 0.4 * 32767) as i32;
+}
+
+test "generated tones start loud and fade to silence" {
+  u32 noise = 1;
+  i32 first = tone_sample(.Square, 440, 0, 100, &noise);
+  i32 last = tone_sample(.Square, 440, 99, 100, &noise);
+  assert first > 13000 && last < 200 && last > -200, "expected a full start and a near-silent end";
+  i32 n = tone_sample(.Noise, 0, 10, 100, &noise);
+  assert n < 13200 && n > -13200, "expected noise inside the volume";
+  assert tone_sample(.Sine, 440, 0, 100, &noise) == 0, "expected a sine to start at zero";
+}
+
+test "with no audio device every sound is silent and nothing fails" {
+  Audio a;
+  a.ready = false;
+  Sound s = a.tone(.Sine, 440, 0.01);
+  assert s.buffer == 0, "expected a silent sound with no device";
+  a.play(s, 1);
+  a.unload(&s);
+  a.close();
+}
+
+test "the audio device opens when OpenAL is installed, and closes again" {
+  Audio a;
+  audio_open(&a);
+  // A machine without OpenAL or a sound card is fine too: it plays silence.
+  if a.ready {
+    Sound s = a.tone(.Square, 880, 0.02);
+    assert s.buffer != 0, "expected a buffer from a ready device";
+    a.play(s, 0);
+    num v = a.hold(s, 0.5, 0, 0, 0, 0);
+    a.is_music(v);
+    a.mix(1, 0);
+    assert a.asked[v] == 0.5 && a.of_music == 0, "expected it to know how loud it was asked to be";
+    a.release(v);
+    assert !a.musical[v], "expected its voice free for any sound";
+    a.unload(&s);
+  }
+  a.close();
+  assert !a.ready, "expected the device closed";
+}

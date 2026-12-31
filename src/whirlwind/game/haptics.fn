@@ -1,0 +1,182 @@
+// What's felt through a gamepad: thuds that die away, a hum under them for
+// as long as something works, and triggers that push back. Everything asked
+// for in a frame is felt together, and only while a gamepad's being played
+// with.
+
+use ..platform.controls;
+use ..platform.input;
+use ..platform.pads;
+use ..render.gfx;
+use std.math;
+use std.option;
+
+// How often the gamepad's told, seconds, and how long each lasts should
+// the next be late.
+const f32 TOLD_EVERY = 0.035;
+const f32 LASTS      = 0.12;
+// Less than this isn't felt, only heard.
+const f32 FELT_FROM  = 0.02;
+// Steps a trigger's push goes in, so it isn't told of every little change.
+const f32 PUSH_STEPS = 10;
+
+pub compound Haptics {
+  // What's left of the last thud, 0 to 1, how fast it goes, a second, and
+  // how sharp it is: all heavy at 0, all buzz at 1.
+  f32  thud;
+  f32  dies;
+  f32  sharp;
+  // The hum asked for this frame, the heavy motor's and the light one's.
+  f32  low;
+  f32  high;
+  // How hard the triggers were asked to push back this frame, and do.
+  f32  left;
+  f32  right;
+  f32  left_is;
+  f32  right_is;
+  // Which gamepad was told last, -1 for none, whether it's shaking, and
+  // the seconds until it's told again.
+  num  pad;
+  flag shaking;
+  f32  next;
+}
+
+pub fun haptics() Haptics {
+  ret Haptics{
+    thud     = 0,
+    dies     = 1,
+    sharp    = 0,
+    low      = 0,
+    high     = 0,
+    left     = 0,
+    right    = 0,
+    left_is  = 0,
+    right_is = 0,
+    pad      = -1,
+    shaking  = false,
+    next     = 0
+  };
+}
+
+impl Haptics {
+  // Something struck `hard`, from 0 to 1, gone in `seconds`: `sharp` from
+  // 0, a thud, to 1, a click. A lighter one leaves a harder one be.
+  pub strike(f32 hard, f32 seconds, f32 sharp) {
+    if hard <= self.thud {
+      ret;
+    }
+    self.thud = min(hard, 1);
+    self.dies = self.thud / max(seconds, 0.02);
+    self.sharp = clamp(sharp, 0, 1);
+  }
+
+  // Hums for this frame, `low` deep and `high` a buzz, with whatever else
+  // hums.
+  pub hum(f32 low, f32 high) {
+    self.low = min(self.low + low, 1);
+    self.high = min(self.high + high, 1);
+  }
+
+  // Has the trigger that works `action` push back this frame, from 0,
+  // loose, to 1, stiff; nothing where it's worked by anything else.
+  pub push_back(Input* in, str action, f32 hard) {
+    let source = in.bound(action, true);
+    if source.is_none() {
+      ret;
+    }
+    if same_source(source.unwrap(), .Push(.LeftTrigger)) {
+      self.left = max(self.left, clamp(hard, 0, 1));
+    } elif same_source(source.unwrap(), .Push(.RightTrigger)) {
+      self.right = max(self.right, clamp(hard, 0, 1));
+    }
+  }
+
+  // How hard the heavy motor and the light one go now.
+  felt(f32* low, f32* high) {
+    f32 t = self.thud * self.thud;
+    *low = clamp(self.low + t * (1 - self.sharp), 0, 1);
+    *high = clamp(self.high + t * self.sharp, 0, 1);
+  }
+
+  // Has `g`'s gamepad do what was asked for this frame of `dt` seconds;
+  // call it once a frame, after everything's asked.
+  pub step(Gfx g, Input* in, f32 dt) {
+    f32 low = 0;
+    f32 high = 0;
+    self.felt(&low, &high);
+    self.thud = max(self.thud - self.dies * dt, 0);
+    self.next -= dt;
+    if !in.by_pad {
+      self.rest(g);
+    } elif self.next <= 0 {
+      self.next = TOLD_EVERY;
+      self.tell(g, in, low, high);
+    }
+    self.low = 0;
+    self.high = 0;
+    self.left = 0;
+    self.right = 0;
+  }
+
+  tell(Gfx g, Input* in, f32 low, f32 high) {
+    if self.pad != in.pad {
+      self.rest(g);
+      self.pad = in.pad;
+    }
+    flag shakes = in.shakes > 0 && max(low, high) > FELT_FROM;
+    if shakes || self.shaking {
+      in.shake(g, shakes ? low : 0, shakes ? high : 0, LASTS);
+      self.shaking = shakes;
+    }
+    f32 left = round_f32(self.left * PUSH_STEPS) / PUSH_STEPS;
+    f32 right = round_f32(self.right * PUSH_STEPS) / PUSH_STEPS;
+    if left != self.left_is || right != self.right_is {
+      g.pads().resist(self.pad, left, right);
+      self.left_is = left;
+      self.right_is = right;
+    }
+  }
+
+  // Leaves the gamepad still and its triggers loose, as when the game's
+  // paused.
+  pub rest(Gfx g) {
+    self.thud = 0;
+    if self.pad < 0 {
+      ret;
+    }
+    if self.shaking {
+      g.pads().rumble(self.pad, 0, 0, 0);
+    }
+    if self.left_is > 0 || self.right_is > 0 {
+      g.pads().resist(self.pad, 0, 0);
+    }
+    self.shaking = false;
+    self.left_is = 0;
+    self.right_is = 0;
+    self.pad = -1;
+  }
+}
+
+test "a thud dies away, and a lighter one doesn't cut it short" {
+  Haptics h = haptics();
+  h.strike(0.8, 0.4, 0);
+  h.strike(0.2, 0.1, 1);
+  f32 low = 0;
+  f32 high = 0;
+  h.felt(&low, &high);
+  assert low > 0.6 && high == 0, "expected the hard one, all of it heavy";
+  h.thud = max(h.thud - h.dies * 0.4, 0);
+  h.hum(0.1, 0.3);
+  h.felt(&low, &high);
+  assert abs(low - 0.1) < 0.001 && abs(high - 0.3) < 0.001, "expected only the hum left";
+}
+
+test "only the trigger that works an action pushes back" {
+  Input in = input_new();
+  defer in.free();
+  in.bind("up", .Push(.RightTrigger));
+  in.bind("down", .Pad(.B));
+  Haptics h = haptics();
+  h.push_back(&in, "up", 0.5);
+  h.push_back(&in, "down", 0.9);
+  assert h.right == 0.5 && h.left == 0, "expected the right one alone";
+}

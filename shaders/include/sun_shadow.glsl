@@ -13,7 +13,7 @@
 layout(set = 0, binding = 8) uniform accelerationStructureEXT scene;
 
 // Whether a ray from `origin` along `toward` reaches the sky, 0 or 1. Every
-// instance is opaque, so the first hit settles it.
+// instance counts as opaque, so the first hit settles it.
 float sky_visible(vec3 origin, vec3 toward, float tmin) {
   rayQueryEXT q;
   rayQueryInitializeEXT(
@@ -42,6 +42,18 @@ float sun_reaches(vec3 world) {
   return sky_visible(world, toward_sun(), 0.0) * cloud_shadow(world);
 }
 
+// How far what's drawn here may be from the full detail rays meet, metres,
+// where that's known: more than a pixel's width where a virtual mesh's
+// finer clusters aren't loaded.
+float drawn_off = 0.0;
+
+// How far off a surface at `world` rays leave it: clear of the full detail
+// traced, which may lie either side of what's drawn.
+float clear_of_detail(vec3 world) {
+  float pixel_size = length(world - frame.eye.xyz) * 2.0 * frame.inv_proj[1][1] / frame.screen.y;
+  return max(pixel_size * 2.0, drawn_off * 1.5);
+}
+
 // `p` moved off a surface with normal `n` by a few units in the last place
 // of its own coordinates, so a ray leaving it can't meet the surface it
 // leaves however far from the origin it is, with a fixed step near the
@@ -66,13 +78,66 @@ vec3 off_surface(vec3 p, vec3 n) {
 
 #ifdef SUN_SHADOW_SURFACES
 
-// Interleaved gradient noise at `pixel`, moved on every frame, 0 to 1; its
-// neighbours differ as much as they can, which anti-aliasing's blend of
-// frames evens out fastest. From Jimenez, "Next Generation Post Processing
-// in Call of Duty: Advanced Warfare".
-float pixel_noise(vec2 pixel, float frame_index) {
-  pixel += 5.588238 * mod(frame_index, 64.0);
-  return fract(52.9829189 * fract(dot(pixel, vec2(0.06711056, 0.00583715))));
+#include "traced_bindings.glsl"
+#include "weather.glsl"
+#include "season.glsl"
+
+// Whether the triangle a ray query is weighing, of a copy whose material
+// alpha cuts, is there where the ray meets it: its base colour texture's
+// alpha there at least the material's cutoff, which its surface holds in
+// `glow.w`, 2 more for a copy that moved.
+bool traced_alpha_holds(rayQueryEXT q) {
+  TracedSurface hit = traced_surfaces[rayQueryGetIntersectionInstanceIdEXT(q, false)];
+  uint prim = rayQueryGetIntersectionPrimitiveIndexEXT(q, false);
+  ReflectIndices indices = ReflectIndices(hit.geometry.zw);
+  ReflectFloats vertices = ReflectFloats(hit.geometry.xy);
+  vec2 ta = reflect_uv(vertices, indices.i[prim * 3u]);
+  vec2 tb = reflect_uv(vertices, indices.i[prim * 3u + 1u]);
+  vec2 tc = reflect_uv(vertices, indices.i[prim * 3u + 2u]);
+  vec2 bary = rayQueryGetIntersectionBarycentricsEXT(q, false);
+  vec2 uv = ta * (1.0 - bary.x - bary.y) + tb * bary.x + tc * bary.y;
+  uint slot = min(uint(hit.material.x), TRACED_TEXTURES - 1u);
+  // A leaf that's down leaves its twig.
+  if (abs(hit.material.w - 10.0) < 0.5 && leaf_fallen(hit.look, uv)) {
+    return twig_there(uv, 0.0) > 0.5;
+  }
+  return textureLod(ray_textures[nonuniformEXT(slot)], uv, 0.0).a >= mod(hit.glow.w, 2.0);
+}
+
+// `sky_visible` for a surface's shadow: what alpha cuts away from a
+// copy, as hair cut from cards, lets the ray through. It goes no further
+// than `reach`.
+float sky_visible_cut(vec3 origin, vec3 toward, float tmin, float reach) {
+  rayQueryEXT q;
+  rayQueryInitializeEXT(q, scene, gl_RayFlagsTerminateOnFirstHitEXT, 0xFF, origin, tmin, toward, reach);
+  while (rayQueryProceedEXT(q)) {
+    if (rayQueryGetIntersectionTypeEXT(q, false) == gl_RayQueryCandidateIntersectionTriangleEXT &&
+        traced_alpha_holds(q)) {
+      rayQueryConfirmIntersectionEXT(q);
+    }
+  }
+  return rayQueryGetIntersectionTypeEXT(q, true) == gl_RayQueryCommittedIntersectionNoneEXT ? 1.0 : 0.0;
+}
+
+// Two numbers from 0 to 1 at `pixel` this frame, a point to draw a ray's
+// way from. Each pixel starts anywhere, by a hash of where it is (Jarzynski
+// and Olano, "Hash Functions for GPU Rendering", 2020), so what's left
+// unsettled is fine even grain with no pattern to it, and its points fill
+// the square evenly from frame to frame, by Roberts' sequence, so
+// anti-aliasing's blend of frames settles fast. `bounce` 1 draws a ray's
+// second leg, by the same sequence's next two numbers, so it goes no
+// particular way for how the first went.
+vec2 pixel_noise(vec2 pixel, float frame_index, int bounce) {
+  uvec3 v = uvec3(uvec2(pixel), uint(bounce)) * 1664525u + 1013904223u;
+  v.x += v.y * v.z;
+  v.y += v.z * v.x;
+  v.z += v.x * v.y;
+  v ^= v >> 16u;
+  v.x += v.y * v.z;
+  v.y += v.z * v.x;
+  vec2 still = vec2(v.xy >> 8u) / 16777216.0;
+  vec2 stride = bounce == 1 ? vec2(0.6287067, 0.5385973) : vec2(0.8566749, 0.7338919);
+  return fract(still + stride * mod(frame_index, 1024.0));
 }
 
 // How much of the sun reaches `world`, with geometric normal `n` and facing
@@ -82,22 +147,28 @@ float pixel_noise(vec2 pixel, float frame_index) {
 // off the surface by about a pixel's width there, as far as a virtual
 // mesh's detail drawn may be from the full detail traced.
 float sunlight(vec3 world, vec3 n, float nl) {
+  if (frame.quality.x <= 0.0) {
+    return cloud_shadow(world);
+  }
   vec3 sun = toward_sun();
   vec2 pixel = gl_FragCoord.xy;
-  float u = pixel_noise(pixel, frame.trace.y);
-  float v = pixel_noise(pixel + vec2(47.0, 17.0), frame.trace.y);
+  vec2 u = pixel_noise(pixel, frame.trace.y, 0);
   // A point uniformly on the sun's disc, its angular radius in trace.x.
-  float r = frame.trace.x * sqrt(u);
-  float a = 6.28318531 * v;
+  float r = frame.trace.x * sqrt(u.x);
+  float a = 6.28318531 * u.y;
   vec3 side = normalize(abs(sun.y) < 0.99 ? cross(sun, vec3(0.0, 1.0, 0.0)) : cross(sun, vec3(1.0, 0.0, 0.0)));
   vec3 up = cross(side, sun);
   vec3 toward = normalize(sun + side * (r * cos(a)) + up * (r * sin(a)));
-  // A pixel's width at this distance: the projection's vertical scale
-  // over the frame's height in pixels.
-  float pixel_size = length(world - frame.eye.xyz) * 2.0 * frame.inv_proj[1][1] / frame.screen.y;
   vec3 facing = dot(n, toward) >= 0.0 ? n : -n;
-  vec3 origin = off_surface(world + facing * pixel_size, facing);
-  return sky_visible(origin, toward, pixel_size) * cloud_shadow(world);
+  // The detail drawn may lie that far either side of what's traced; a ray
+  // leaving at a grazing angle, as the low sun's does, runs that close to
+  // the surface for a long way, so what it meets near its start is the
+  // surface's own detail, not something in the way.
+  float error = clear_of_detail(world);
+  vec3 origin = off_surface(world + facing * error, facing);
+  float grazing = max(dot(facing, toward), 0.08);
+  float from = error / grazing;
+  return sky_visible_cut(origin, toward, from, from + frame.quality.x) * cloud_shadow(world);
 }
 
 #endif

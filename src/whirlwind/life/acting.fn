@@ -1,0 +1,747 @@
+// What people do when they aren't walking: takes of motion capture played
+// over how they stand, or whole when they sit. Each take is one thing
+// done, talking, listening, handing something over, and people in company
+// are given theirs by who has the floor: one talks while the others
+// listen and look at them, then another; at a stall the seller fetches
+// what's asked for and the buyer pays.
+
+use ..math.vmath;
+use ..assets.model;
+use ..animation.animation;
+use ..animation.bvh;
+use ..animation.retarget;
+use walkers;
+use std.vec;
+use std.math;
+use std.rand;
+use std.string;
+use std.toml;
+use std.c.mem;
+
+// The takes' frames a second as they're kept, how long one fades into the
+// next, in seconds, and what a unit of the CMU library's files is in
+// metres.
+const f32 RATE        = 30;
+const f32 FADE        = 0.9;
+const f32 CMU_UNIT    = 0.056444;
+// How fast a hand goes in the quickest part of a gesture, in metres a
+// second: performers in a studio act briskly, so a take whose hands go
+// faster is played slower, but no slower than this share of its speed.
+const f32 CALM        = 0.75;
+const f32 SLOWED_MOST = 0.45;
+// What share of a take its hands go slower than its quickest part for.
+const f32 QUICKEST    = 0.9;
+// The fastest any joint turns, in radians a second: a capture snaps here
+// and there where the studio lost sight of the performer.
+const f32 TURNS_MOST  = 2.6;
+
+pub enum Doing {
+  Nothing,
+  Talk,
+  Listen,
+  Laugh,
+  Sell,
+  Buy,
+  Work,
+  Wait,
+  Phone,
+  Drink,
+  Sit,
+  SitTalk,
+}
+
+// The takes' names for what's done, in the enum's order.
+const str[12] DOINGS = [
+  "nothing", "talk", "listen", "laugh", "sell", "buy", "work", "wait", "phone", "drink", "sit", "sit talk",
+];
+
+// What `name` names, as a take's list or a layout does.
+pub fun doing_of(str name) Doing {
+  num i = 0;
+  for n : DOINGS {
+    if equals(n, name) {
+      ret i as Doing;
+    }
+    i += 1;
+  }
+  ret .Nothing;
+}
+
+// The joints of a MakeHuman body a take moves, from its waist up and then
+// below it, each with the CMU library's name for it.
+const str[44] MAKEHUMAN_FROM_CMU = [
+  "spine_01", "LowerBack", "spine_02", "Spine", "spine_03", "Spine1", "neck_01", "Neck", "head", "Head",
+  "clavicle_l", "LeftShoulder", "upperarm_l", "LeftArm", "lowerarm_l", "LeftForeArm", "hand_l", "LeftHand",
+  "clavicle_r", "RightShoulder", "upperarm_r", "RightArm", "lowerarm_r", "RightForeArm", "hand_r", "RightHand",
+  "pelvis", "Hips", "thigh_l", "LeftUpLeg", "calf_l", "LeftLeg", "foot_l", "LeftFoot", "ball_l", "LeftToeBase",
+  "thigh_r", "RightUpLeg", "calf_r", "RightLeg", "foot_r", "RightFoot", "ball_r", "RightToeBase",
+];
+const num JOINTS = 22;
+// Joints of the list above the waist, and the pelvis among them.
+const num UPPER  = 13;
+const num PELVIS = 13;
+// And how many of its first are the back's, neck's and head's.
+const num BACK   = 5;
+
+// One thing done: how it's turned every joint from rest, frame after
+// frame, and for one done sitting how high the hips are over the feet.
+compound Take {
+  Doing     doing;
+  flag      seated;
+  // How much of its gestures shows, less than all for one overdone.
+  f32       share;
+  // How fast it's played, 1 for as it was performed.
+  f32       pace;
+  num       frames;
+  Vec<Quat> turns;
+  Vec<Vec3> hips;
+}
+
+pub compound Takes {
+  Vec<Take> all;
+}
+
+// How joint `name` of `m` hangs off its parent at rest, as it was bound.
+fun hangs(Model* m, num j) Quat {
+  Skeleton* s = &m.skeleton;
+  Quat own = turn_of(s.inverse_bind.get(j).inverse());
+  num p = s.parents.get(j);
+  Quat above = p < 0 ? turn_of(s.base) : turn_of(s.inverse_bind.get(p).inverse());
+  ret (above.conjugate() * own).normalize();
+}
+
+// The takes listed in `dir`/takes.toml, read from the captures beside it
+// and carried onto `body`, a MakeHuman body: any other takes them from
+// there, turned from its own rest.
+pub fun takes_load(str dir, Model* body) Result<Takes, str> {
+  str list = format("{str}/takes.toml", dir);
+  defer free(list);
+  if !exists(list) {
+    ret .Err(format("no takes listed at {str}", list));
+  }
+  Takes out;
+  out.all.init(32);
+  str text = read_to_string(list);
+  defer free(text);
+  TomlDoc doc = parse_document(text);
+  defer doc.free();
+  Vec<TomlTable> tables = doc.array("take");
+  defer tables.free();
+  // Takes of one capture are listed together, so it's read once.
+  str held = "";
+  Capture capture;
+  Retarget carry;
+  flag open = false;
+  for t : tables {
+    str file = t.get_str("capture");
+    if !open || !equals(file, held) {
+      if open {
+        carry.free();
+        capture.free();
+        open = false;
+      }
+      let read = bvh_load(format("{str}/{str}.bvh", dir, file), CMU_UNIT);
+      if read.is_err() {
+        out.free();
+        ret .Err(format("{str}; run scripts/fetch-assets.sh", read.unwrap_err()));
+      }
+      capture = read.unwrap();
+      // The library's captures open with the performer held in a T.
+      Pose stance = pose_rest(&capture.skeleton);
+      clip_sample(&capture.clip, &capture.skeleton, 0, &stance);
+      Vec<str> pairs;
+      pairs.init(len(MAKEHUMAN_FROM_CMU));
+      for n : MAKEHUMAN_FROM_CMU {
+        pairs.push(n);
+      }
+      carry = makehuman_retarget_from(&capture, &stance, body, &pairs, "Hips", "LeftFoot");
+      pairs.free();
+      stance.free();
+      held = file;
+      open = true;
+    }
+    out.all.push(
+      take_of(
+        &capture,
+        &carry,
+        body,
+        doing_of(t.get_str("does")),
+        t.get("share").is_some() ? number_of(t, "share") : 1,
+        number_of(t, "from"),
+        number_of(t, "to")
+      )
+    );
+  }
+  if open {
+    carry.free();
+    capture.free();
+  }
+  ret .Ok(out);
+}
+
+fun number_of(TomlTable t, str key) f32 {
+  let v = t.get(key);
+  ret v.is_some() ? v.unwrap().as_num().unwrap_or(0) as f32 : 0;
+}
+
+fun take_of(
+  Capture*  capture,
+  Retarget* carry,
+  Model*    body,
+  Doing     doing,
+  f32       share,
+  f32       from,
+  f32       to
+) Take {
+  Take out;
+  out.doing = doing;
+  out.share = share;
+  out.seated = doing == .Sit || doing == .SitTalk;
+  out.frames = max(((to - from) * RATE) as num, 2);
+  out.turns.init(out.frames * JOINTS);
+  out.hips.init(out.frames);
+  Pose there = pose_rest(&capture.skeleton);
+  defer there.free();
+  Pose here = pose_rest(&body.skeleton);
+  defer here.free();
+  num[JOINTS] joints;
+  Quat[JOINTS] rests;
+  num k = 0;
+  for k < JOINTS {
+    joints[k] = body.find_joint(MAKEHUMAN_FROM_CMU[k * 2]);
+    rests[k] = joints[k] >= 0 ? hangs(body, joints[k]) : quat_identity();
+    k += 1;
+  }
+  // The way the performer faces through it, on the whole, is taken as
+  // straight ahead.
+  Vec3 facing = vec3(0, 0, 0);
+  num pelvis = joints[PELVIS];
+  Quat above = pelvis >= 0 &&
+    body.skeleton.parents.get(pelvis) >= 0 ? turn_of(
+    body.skeleton.inverse_bind.get(body.skeleton.parents.get(pelvis)).inverse()
+  ) : turn_of(body.skeleton.base);
+  Quat pelvis_rest = (above * rests[PELVIS]).normalize();
+  num[2] hands = [body.find_joint("hand_l"), body.find_joint("hand_r")];
+  Vec3[2] were = [vec3(0, 0, 0), vec3(0, 0, 0)];
+  Vec<f32> speeds;
+  speeds.init(out.frames * 2);
+  defer speeds.free();
+  num pass = 0;
+  Quat straight = quat_identity();
+  for pass < 2 {
+    num f = 0;
+    for f < out.frames {
+      clip_sample(&capture.clip, &capture.skeleton, from + (f as f32) / RATE, &there);
+      carry.apply(&there, &here);
+      Quat hips = (above * here.joints.get(pelvis).r).normalize();
+      if pass == 0 {
+        num h = 0;
+        for h < 2 {
+          if hands[h] >= 0 {
+            Vec3 at = joint_world(&body.skeleton, &here, hands[h])
+              .transform_point(vec3(0, 0, 0)) -
+              here.joints.get(pelvis)
+              .t;
+            if f > 0 {
+              speeds.push((at - were[h]).length() * RATE);
+            }
+            were[h] = at;
+          }
+          h += 1;
+        }
+        facing = facing + (hips * pelvis_rest.conjugate()).rotate(vec3(0, 0, 1));
+      } else {
+        k = 0;
+        for k < JOINTS {
+          Quat local = joints[k] >= 0 ? here.joints.get(joints[k]).r : quat_identity();
+          if k == PELVIS {
+            local = (above.conjugate() * straight * hips).normalize();
+          }
+          out.turns.push((rests[k].conjugate() * local).normalize());
+          k += 1;
+        }
+        out.hips.push((straight * above).rotate(here.joints.get(pelvis).t));
+      }
+      f += 1;
+    }
+    straight = quat_axis_angle(vec3(0, 1, 0), 0 - atan2_f32(facing.x(), facing.z()));
+    pass += 1;
+  }
+  out.pace = calmed(&speeds, share);
+  centre(&out.hips);
+  num h = 0;
+  for h < out.hips.len() {
+    out.hips.set(h, above.conjugate().rotate(out.hips.get(h)));
+    h += 1;
+  }
+  ret out;
+}
+
+// How fast a take is played whose hands went at `speeds`, `share` of its
+// gestures showing: as it was performed, unless that's brisker than people
+// going about their day are.
+fun calmed(Vec<f32>* speeds, f32 share) f32 {
+  if speeds.len() == 0 {
+    ret 1;
+  }
+  speeds.sort();
+  f32 quickest = speeds.get((speeds.len() as f32 * QUICKEST) as num) * share;
+  ret clamp(CALM / max(quickest, 0.001), SLOWED_MOST, 1);
+}
+
+test "a take performed briskly is played slower, and a quiet one as it was" {
+  Vec<f32> speeds;
+  speeds.init(20);
+  defer speeds.free();
+  num i = 0;
+  for i < 20 {
+    speeds.push(i as f32 * 0.075);
+    i += 1;
+  }
+  assert abs(calmed(&speeds, 1) - CALM / 1.35) < 0.001, "expected its quickest brought down to calm";
+  assert calmed(&speeds, 0.5) == 1, "expected one half shown left as it was";
+}
+
+// Moves `hips` over the origin, on the whole, at their own heights: where
+// a performer sat in the studio is no matter of the seat's, only how they
+// shifted there.
+fun centre(Vec<Vec3>* hips) {
+  Vec3 middle = vec3(0, 0, 0);
+  for h : *hips {
+    middle = middle + h.scale(1 / hips.len() as f32);
+  }
+  num i = 0;
+  for i < hips.len() {
+    hips.set(i, hips.get(i) - vec3(middle.x(), 0, middle.z()));
+    i += 1;
+  }
+}
+
+test "someone sits over their seat wherever the performer's stood in the studio" {
+  Vec<Vec3> hips;
+  hips.init(2);
+  defer hips.free();
+  hips.push(vec3(0.4, 0.5, 2));
+  hips.push(vec3(0.6, 0.52, 2.2));
+  centre(&hips);
+  Vec3 first = hips.get(0) - vec3(-0.1, 0.5, -0.1);
+  Vec3 last = hips.get(1) - vec3(0.1, 0.52, 0.1);
+  assert first.length() < 0.0001 && last.length() < 0.0001, "expected the hips about the seat, shifting as they did";
+}
+
+impl Takes {
+  // Which take of `doing` the `pick`th is, counting round them, or -1 for
+  // none.
+  pub pick(Doing doing, num pick) num {
+    num many = 0;
+    for t : self.all {
+      many += t.doing == doing ? 1 : 0;
+    }
+    if many == 0 {
+      ret -1;
+    }
+    num left = pick % many;
+    num i = 0;
+    for i < self.all.len() {
+      if self.all.get_ptr(i).doing == doing {
+        if left == 0 {
+          ret i;
+        }
+        left -= 1;
+      }
+      i += 1;
+    }
+    ret -1;
+  }
+
+  pub free() {
+    for t : self.all {
+      Take copy = t;
+      copy.turns.free();
+      copy.hips.free();
+    }
+    self.all.free();
+  }
+}
+
+// One person playing takes over their own body.
+pub compound Actor {
+  Takes*       takes;
+  Doing        doing;
+  num          take;
+  f32          at;
+  // How far what's played now has faded in over how the body was when it
+  // started, and that.
+  f32          faded;
+  Quat[JOINTS] before;
+  // How the body was as last posed, and whether it has been: until then
+  // there's nothing to fade in from.
+  Quat[JOINTS] now;
+  flag         posed;
+  // Where the hips last sat, once they have.
+  flag         sat;
+  Vec3         sat_at;
+  Vec3         sat_from;
+  // Where each joint is in the body's skeleton, and its rest.
+  num[JOINTS]  joints;
+  Quat[JOINTS] rests;
+  // How much of it all shows: less than all over someone walking.
+  f32          share;
+  Rand         rng;
+}
+
+pub fun actor_new(Takes* takes, Model* body, num seed) Actor {
+  Actor a = Actor{
+    takes = takes,
+    doing = .Nothing,
+    take  = -1,
+    at    = 0,
+    faded = 1,
+    posed = false,
+    share = 1,
+    sat   = false
+  };
+  a.rng = rand_init(seed);
+  num k = 0;
+  for k < JOINTS {
+    a.joints[k] = body.find_joint(MAKEHUMAN_FROM_CMU[k * 2]);
+    a.rests[k] = a.joints[k] >= 0 ? hangs(body, a.joints[k]) : quat_identity();
+    a.before[k] = quat_identity();
+    a.now[k] = quat_identity();
+    k += 1;
+  }
+  ret a;
+}
+
+impl Actor {
+  // Sets it doing `doing`, from the start of one of its takes, or from
+  // anywhere in one when `anywhere`; how it stood when it stops finding
+  // any is left as it was.
+  pub play(Doing doing, flag anywhere) {
+    self.doing = doing;
+    self.take = self.takes.pick(doing, (self.rng.next_dec() * 1000) as num);
+    self.at = 0;
+    if anywhere && self.take >= 0 {
+      f32 lasts = self.takes.all.get_ptr(self.take).frames as f32 / RATE;
+      self.at = (self.rng.next_dec() as f32) * lasts * 0.7;
+    }
+    // From however it stands this moment, in the middle of fading or not.
+    num k = 0;
+    for k < JOINTS {
+      self.before[k] = self.now[k];
+      k += 1;
+    }
+    self.sat_from = self.sat_at;
+    self.faded = self.posed ? 0 : 1;
+  }
+
+  // Seconds left of the take playing, at the pace it's played.
+  pub left() f32 {
+    if self.take < 0 {
+      ret 0;
+    }
+    Take* t = self.takes.all.get_ptr(self.take);
+    ret (t.frames as f32 / RATE - self.at) / t.pace;
+  }
+
+  // Whether it's playing something done sitting down.
+  pub seated() flag {
+    ret self.take >= 0 && self.takes.all.get_ptr(self.take).seated;
+  }
+
+  // Moves it `dt` seconds on and lays it over `body`, posed as it stands.
+  pub step(f32 dt, Pose* body) {
+    self.at += dt * (self.take >= 0 ? self.takes.all.get_ptr(self.take).pace : 1);
+    if self.take >= 0 && self.left() <= FADE * 0.5 {
+      self.play(self.doing, false);
+    }
+    self.faded = min(self.faded + dt / FADE, 1);
+    f32 in = self.faded * self.faded * (3 - 2 * self.faded);
+    Take* t = self.take >= 0 ? self.takes.all.get_ptr(self.take) : nil;
+    flag seated = t != nil && t.seated;
+    num f = 0;
+    f32 toward = 0;
+    if t != nil {
+      f32 key = clamp(self.at * RATE, 0, (t.frames - 1) as f32);
+      f = min(key as num, t.frames - 2);
+      toward = key - f as f32;
+    }
+    num k = 0;
+    for k < JOINTS {
+      num j = self.joints[k];
+      if j < 0 {
+        k += 1;
+        continue;
+      }
+      JointPose local = body.joints.get(j);
+      Quat stands = (self.rests[k].conjugate() * local.r).normalize();
+      Quat want = stands;
+      if t != nil && (seated || k < UPPER) {
+        want = t.turns.get(f * JOINTS + k).slerp(t.turns.get((f + 1) * JOINTS + k), toward);
+        // Standing, the back and head lean half as far as the performer's: the
+        // hips under it stand as they stand here, not as theirs did.
+        f32 share = seated ? 1 : self.share * t.share * (k < BACK ? 0.5 : 1);
+        if share < 1 {
+          want = stands.slerp(want, share);
+        }
+      }
+      Quat turn = in < 1 ? self.before[k].slerp(want, in).normalize() : want.normalize();
+      if self.posed {
+        f32 apart = 2 * acos_f32(clamp(abs(self.now[k].dot(turn)), 0, 1));
+        if apart > TURNS_MOST * dt {
+          turn = self.now[k].slerp(turn, TURNS_MOST * dt / apart).normalize();
+        }
+      }
+      self.now[k] = turn;
+      local.r = (self.rests[k] * turn).normalize();
+      if k == PELVIS && seated {
+        // Over the seat, as low as its own legs fold.
+        Vec3 hips = t.hips.get(f);
+        hips = hips + (t.hips.get(f + 1) - hips).scale(toward);
+        if in < 1 && self.sat {
+          hips = self.sat_from + (hips - self.sat_from).scale(in);
+        }
+        self.sat = true;
+        self.sat_at = hips;
+        local.t = hips;
+      }
+      body.joints.set(j, local);
+      k += 1;
+    }
+    self.posed = true;
+  }
+}
+
+// People who are together: the walkers they are, who has the floor and
+// for how long yet, and at a stall what's going on.
+pub compound Company {
+  Vec<num> who;
+  flag     trading;
+  num      speaker;
+  num      beat;
+  f32      left;
+  num      looks_at;
+  f32      look_left;
+  Rand     rng;
+}
+
+pub fun company_new(flag trading, num seed) Company {
+  Company c = Company{
+    trading   = trading,
+    speaker   = seed % 3,
+    beat      = seed % 5,
+    left      = 0,
+    looks_at  = 0,
+    look_left = 0
+  };
+  c.rng = rand_init(seed);
+  c.who.init(3);
+  ret c;
+}
+
+impl Company {
+  // Moves it `dt` seconds on: gives whoever's turn it is something to do,
+  // the rest something to do about it, and everyone someone to look at.
+  pub step(f32 dt, RouteWalker* walkers) {
+    num n = self.who.len();
+    if n == 0 {
+      ret;
+    }
+    self.left -= dt;
+    if self.left <= 0 {
+      if self.trading {
+        self.trade(walkers);
+      } else {
+        self.talk(walkers);
+      }
+    }
+    self.look_left -= dt;
+    if self.look_left <= 0 {
+      self.looks_at = (self.speaker + 1 + (self.rng.next_dec() * 8) as num) % n;
+      self.look_left = 2.2 + (self.rng.next_dec() as f32) * 4;
+    }
+    num k = 0;
+    for k < n {
+      RouteWalker* w = &walkers[self.who.get(k)];
+      num to = k == self.speaker % n ? self.looks_at : self.speaker % n;
+      w.looking = to != k;
+      if w.looking {
+        w.look_to = walkers[self.who.get(to)].at;
+      }
+      k += 1;
+    }
+  }
+
+  // Sets the `k`th of them doing `doing`, sitting if they are.
+  gives(RouteWalker* walkers, num k, Doing doing, flag anywhere) {
+    RouteWalker* w = &walkers[self.who.get(k % self.who.len())];
+    if w.actor == nil {
+      ret;
+    }
+    Doing d = doing;
+    if w.sits {
+      d = doing == .Talk ? .SitTalk : .Sit;
+    }
+    // Someone listening on goes on as they were.
+    if w.actor.doing == d && !(doing == .Talk || doing == .Laugh) {
+      ret;
+    }
+    w.actor.play(d, anywhere);
+  }
+
+  talk(RouteWalker* walkers) {
+    num n = self.who.len();
+    f32 roll = self.rng.next_dec() as f32;
+    if n > 1 && roll < 0.22 {
+      // Something funny was said.
+      num k = 0;
+      for k < n {
+        self.gives(walkers, k, k == self.speaker % n && roll > 0.1 ? .Talk : .Laugh, true);
+        k += 1;
+      }
+      self.left = 4 + (self.rng.next_dec() as f32) * 2.5;
+      ret;
+    }
+    self.speaker = n > 1 ? (self.speaker + 1 + (self.rng.next_dec() * (n - 1)) as num) % n : 0;
+    num k = 0;
+    for k < n {
+      self.gives(walkers, k, k == self.speaker ? .Talk : .Listen, true);
+      k += 1;
+    }
+    self.left = 6 + (self.rng.next_dec() as f32) * 7;
+  }
+
+  // The seller comes first in a trading company, those buying after.
+  trade(RouteWalker* walkers) {
+    num n = self.who.len();
+    if n == 1 {
+      // Nobody at the stall: its goods are seen to, or there's a wait.
+      self.beat += 1;
+      self.speaker = 0;
+      self.gives(walkers, 0, self.beat % 3 == 0 ? .Wait : .Work, false);
+      self.left = 12 + (self.rng.next_dec() as f32) * 8;
+      ret;
+    }
+    self.beat = (self.beat + 1) % 5;
+    self.left = 5.5 + (self.rng.next_dec() as f32) * 4;
+    self.speaker = self.beat == 0 || self.beat == 2 ? 0 : 1;
+    if self.beat == 0 {
+      // Asked what they'd like.
+      self.gives(walkers, 0, .Talk, true);
+      self.gives(walkers, 1, .Listen, true);
+    } elif self.beat == 1 {
+      self.gives(walkers, 0, .Listen, true);
+      self.gives(walkers, 1, .Talk, true);
+    } elif self.beat == 2 {
+      self.gives(walkers, 0, .Sell, false);
+      self.gives(walkers, 1, .Listen, true);
+      self.left = walkers[self.who.get(0)].actor != nil ? walkers[self.who.get(0)].actor.left() -
+        FADE : self.left;
+    } elif self.beat == 3 {
+      self.gives(walkers, 0, .Listen, true);
+      self.gives(walkers, 1, .Buy, false);
+      self.left = walkers[self.who.get(1)].actor != nil ? walkers[self.who.get(1)].actor.left() -
+        FADE : self.left;
+    } else {
+      self.gives(walkers, 0, .Laugh, true);
+      self.gives(walkers, 1, .Talk, true);
+    }
+    // Anyone behind waits their turn.
+    num k = 2;
+    for k < n {
+      self.gives(walkers, k, .Wait, true);
+      k += 1;
+    }
+  }
+
+  pub free() {
+    self.who.free();
+  }
+}
+
+// A body of the joints takes move, straight up and its arms held out, as
+// the capture holds its own.
+fun upright() Model {
+  Model m = model_new();
+  num k = 0;
+  for k < JOINTS {
+    m.skeleton.parents.push(k == PELVIS ? -1 : 0);
+    m.skeleton.rest.push(joint_pose_identity());
+    m.skeleton.inverse_bind.push(mat4_identity());
+    str name = MAKEHUMAN_FROM_CMU[k * 2];
+    m.joint_names.push(substr(name, 0, len(name)));
+    k += 1;
+  }
+  m.skeleton.base = mat4_identity();
+  ret m;
+}
+
+// A take of `doing`, `frames` long, turning every joint `by` radians.
+fun turned(Doing doing, num frames, f32 by) Take {
+  Take t;
+  t.doing = doing;
+  t.seated = doing == .Sit || doing == .SitTalk;
+  t.share = 1;
+  t.pace = 1;
+  t.frames = frames;
+  t.turns.init(frames * JOINTS);
+  t.hips.init(frames);
+  num i = 0;
+  for i < frames * JOINTS {
+    t.turns.push(quat_axis_angle(vec3(1, 0, 0), by));
+    i += 1;
+  }
+  for i > frames * (JOINTS - 1) {
+    t.hips.push(vec3(0, 0.5, 0));
+    i -= 1;
+  }
+  ret t;
+}
+
+test "someone talking moves from the waist up, someone sitting whole, and either fades in from how they stood" {
+  Model m = upright();
+  defer m.free();
+  Takes takes;
+  takes.all.init(2);
+  takes.all.push(turned(.Talk, 120, 1));
+  takes.all.push(turned(.Sit, 120, 1));
+  defer takes.free();
+  Actor a = actor_new(&takes, &m, 3);
+  Pose body = pose_rest(&m.skeleton);
+  defer body.free();
+  num arm = m.find_joint("upperarm_l");
+  num leg = m.find_joint("thigh_l");
+  // At once where the take has it, never first held out as it was bound.
+  a.play(.Talk, false);
+  a.step(1.0 / 60, &body);
+  assert abs(body.joints.get(arm).r.v[3] - cos_f32(0.5)) < 0.001, "expected the arm where the take has it from the first";
+  // Told to do another thing before it's done fading into one, it goes on
+  // from where it had got to.
+  a.play(.Nothing, false);
+  body.joints.set(arm, joint_pose_identity());
+  a.step(FADE / 2, &body);
+  f32 half = body.joints.get(arm).r.v[3];
+  a.play(.Talk, false);
+  body.joints.set(arm, joint_pose_identity());
+  a.step(0.001, &body);
+  assert abs(body.joints.get(arm).r.v[3] - half) < 0.001, "expected it to go on from halfway";
+  num i = 0;
+  for i < 90 {
+    body.joints.set(arm, joint_pose_identity());
+    body.joints.set(leg, joint_pose_identity());
+    a.step(1.0 / 60, &body);
+    i += 1;
+  }
+  assert abs(body.joints.get(arm).r.v[3] - cos_f32(0.5)) < 0.001, "expected the arm where the take has it";
+  assert body.joints.get(leg).r.v[3] > 0.9999, "expected the legs left as they stood";
+  a.play(.Sit, false);
+  i = 0;
+  for i < 90 {
+    a.step(1.0 / 60, &body);
+    i += 1;
+  }
+  assert a.seated() && abs(body.joints.get(leg).r.v[3] - cos_f32(0.5)) < 0.001, "expected the legs folded";
+  assert abs(body.joints.get(m.find_joint("pelvis")).t.y() - 0.5) < 0.001, "expected the hips over the seat";
+  // Out of anything to play, it goes back to how it stands.
+  assert takes.pick(.Phone, 0) == -1 && takes.pick(.Talk, 7) == 0, "expected takes found by what's done in them";
+}

@@ -1,0 +1,2187 @@
+// The scene editor: a scene file opened in a window, its boxes, where the
+// player starts and the stops of its tour picked with the mouse and moved,
+// turned and sized by a gizmo or typed into an inspector; boxes added,
+// copied and deleted; the player's look chosen from the models under
+// `assets/`; a city's lots made buildings, parks or empty and its
+// buildings raised or rebuilt; every change undoable; the file saved, and
+// the game played from it. A game running from the same file rebuilds its level each time
+// it's saved, so the two can sit side by side.
+
+use ..core.types;
+use ..render.gfx;
+use ..render.gfx_host;
+use ..core.app;
+use ..core.color;
+use ..platform.keys;
+use ..math.vmath;
+use ..world.scene;
+use ..render.scene3d;
+use ..render.scene3d_host;
+use ..game.avatar;
+use ..world.props;
+use ..animation.animation;
+use ..geometry.mesh;
+use ..ui.ui;
+use ..ui.gizmo;
+use ..city.citygen;
+use ..city.city_scene;
+use std.vec;
+use std.string;
+use std.math;
+use std.io;
+use std.fs;
+use std.path;
+use std.process;
+use std.c.mem;
+
+// What can be picked: nothing, where the player starts, a box, a placed
+// model, a stop on the tour, a marker, or a lot of the city (its index in
+// the city's plan).
+pub enum PickKind {
+  None,
+  Spawn,
+  Box,
+  Prop,
+  Stop,
+  Marker,
+  Lot,
+}
+
+pub compound Pick {
+  PickKind kind;
+  num      index;
+}
+
+pub fun pick_none() Pick {
+  ret Pick{kind = .None, index = -1};
+}
+
+// The most changes kept to undo.
+const num UNDO_DEPTH = 200;
+
+// The scene being edited and its history. Each change pushes the scene as
+// it last settled, as TOML, so undo puts that back; the scene settles
+// once nothing is being dragged or typed.
+pub compound EditDoc {
+  Scene    scene;
+  str      path;
+  str      settled;
+  str      saved;
+  Vec<str> undo;
+  Vec<str> redo;
+  flag     changing;
+}
+
+// Opens the scene at `path` for editing.
+pub fun edit_doc_open(str path) Result<EditDoc, str> {
+  let loaded = scene_load(path);
+  if loaded.is_err() {
+    ret .Err(loaded.unwrap_err());
+  }
+  EditDoc d;
+  d.scene = loaded.unwrap();
+  d.path = path;
+  d.settled = d.scene.to_toml();
+  d.saved = substr(d.settled, 0, len(d.settled));
+  d.undo.init(16);
+  d.redo.init(16);
+  d.changing = false;
+  ret .Ok(d);
+}
+
+impl EditDoc {
+  // Marks the start of a change, so undo can go back to before it. A
+  // change already under way is the same change.
+  pub change() {
+    if self.changing {
+      ret;
+    }
+    self.changing = true;
+    self.undo.push(substr(self.settled, 0, len(self.settled)));
+    if self.undo.len() > UNDO_DEPTH {
+      free(self.undo.get(0));
+      _ = self.undo.remove_at(0);
+    }
+    for r : self.redo {
+      free(r);
+    }
+    self.redo.clear();
+  }
+
+  // Ends the change under way, if any: what the scene is now is what undo
+  // comes back to.
+  pub settle() {
+    if !self.changing {
+      ret;
+    }
+    self.changing = false;
+    free(self.settled);
+    self.settled = self.scene.to_toml();
+  }
+
+  // Whether the scene differs from the file.
+  pub dirty() flag {
+    if self.changing {
+      ret true;
+    }
+    ret !equals(self.settled, self.saved);
+  }
+
+  // Puts the scene back as `text` has it.
+  restore(str text) {
+    let parsed = scene_parse(text, self.path);
+    if parsed.is_err() {
+      ret;
+    }
+    self.scene.free();
+    self.scene = parsed.unwrap();
+  }
+
+  // Goes back one change; false when there's none.
+  pub undo_step() flag {
+    self.settle();
+    if self.undo.len() == 0 {
+      ret false;
+    }
+    str back = self.undo.pop();
+    self.redo.push(self.settled);
+    self.settled = back;
+    self.restore(back);
+    ret true;
+  }
+
+  // Goes forward one change undone; false when there's none.
+  pub redo_step() flag {
+    self.settle();
+    if self.redo.len() == 0 {
+      ret false;
+    }
+    str ahead = self.redo.pop();
+    self.undo.push(self.settled);
+    self.settled = ahead;
+    self.restore(ahead);
+    ret true;
+  }
+
+  // Writes the scene to its file; why it couldn't, or "".
+  pub save() str {
+    self.settle();
+    str why = self.scene.save(self.path);
+    if len(why) == 0 {
+      free(self.saved);
+      self.saved = substr(self.settled, 0, len(self.settled));
+    }
+    ret why;
+  }
+
+  // A name for a new box no other box has: `base`, or `base` and a number.
+  pub fresh_name(str base) str {
+    if !self.has_name(base) {
+      ret substr(base, 0, len(base));
+    }
+    num n = 2;
+    for true {
+      str candidate = format("{str} {num}", base, n);
+      if !self.has_name(candidate) {
+        ret candidate;
+      }
+      free(candidate);
+      n += 1;
+    }
+    ret "";
+  }
+
+  has_name(str name) flag {
+    for b : self.scene.boxes {
+      if equals(b.name, name) {
+        ret true;
+      }
+    }
+    for pr : self.scene.props {
+      if equals(pr.name, name) {
+        ret true;
+      }
+    }
+    ret false;
+  }
+
+  // Adds a plain box standing on the ground at `at`; its index.
+  pub add_box(Vec3 at) num {
+    self.change();
+    SceneBox b = scene_box(
+      self.fresh_name("box"),
+      vec3(at.x(), 0.5, at.z()),
+      vec3_splat(1),
+      vec3(0.7, 0.68, 0.64)
+    );
+    self.scene.boxes.push(b);
+    self.settle();
+    ret self.scene.boxes.len() - 1;
+  }
+
+  // Copies box `i` a little to one side; the copy's index.
+  pub duplicate(num i) num {
+    self.change();
+    SceneBox b = self.scene.boxes.get(i);
+    str base = base_name(b.name);
+    defer free(base);
+    b.name = self.fresh_name(base);
+    b.at = b.at + vec3(1, 0, 1);
+    self.scene.boxes.push(b);
+    self.settle();
+    ret self.scene.boxes.len() - 1;
+  }
+
+  pub delete_box(num i) {
+    self.change();
+    _ = self.scene.boxes.remove_at(i);
+    self.settle();
+  }
+
+  // Adds a stop to the tour at `at`, after the last; its index.
+  pub add_stop(Vec3 at) num {
+    self.change();
+    self.scene.tour.push(at);
+    self.settle();
+    ret self.scene.tour.len() - 1;
+  }
+
+  pub delete_stop(num i) {
+    self.change();
+    _ = self.scene.tour.remove_at(i);
+    self.settle();
+  }
+
+  // Places the model at `model` on the ground at `at`, named after its
+  // file; its index.
+  pub add_prop(str model, Vec3 at) num {
+    self.change();
+    str file = basename(model);
+    defer free(file);
+    str stem = strip_ext(file);
+    defer free(stem);
+    str base = to_lower(stem);
+    defer free(base);
+    self.scene.props.push(
+      scene_prop(self.fresh_name(base), substr(model, 0, len(model)), vec3(at.x(), 0, at.z()))
+    );
+    self.settle();
+    ret self.scene.props.len() - 1;
+  }
+
+  // Copies prop `i` a little to one side; the copy's index.
+  pub duplicate_prop(num i) num {
+    self.change();
+    SceneProp pr = self.scene.props.get(i);
+    str base = base_name(pr.name);
+    defer free(base);
+    pr.name = self.fresh_name(base);
+    pr.at = pr.at + vec3(1, 0, 1);
+    self.scene.props.push(pr);
+    self.settle();
+    ret self.scene.props.len() - 1;
+  }
+
+  pub delete_prop(num i) {
+    self.change();
+    _ = self.scene.props.remove_at(i);
+    self.settle();
+  }
+
+  // Adds a marker of `kind` at `at`, a little above the ground; its index.
+  pub add_marker(str kind, Vec3 at) num {
+    self.change();
+    self.scene.markers.push(
+      SceneMarker{
+        kind   = substr(kind, 0, len(kind)),
+        at     = vec3(at.x(), 0.75, at.z()),
+        radius = 0.75
+      }
+    );
+    self.settle();
+    ret self.scene.markers.len() - 1;
+  }
+
+  // Copies marker `i` a little to one side; the copy's index.
+  pub duplicate_marker(num i) num {
+    self.change();
+    SceneMarker m = self.scene.markers.get(i);
+    m.at = m.at + vec3(1, 0, 0);
+    self.scene.markers.push(m);
+    self.settle();
+    ret self.scene.markers.len() - 1;
+  }
+
+  pub delete_marker(num i) {
+    self.change();
+    _ = self.scene.markers.remove_at(i);
+    self.settle();
+  }
+
+  // The hand edit to lot `lot` of `plan`, this scene's city's plan, or -1
+  // when it's as the city grew it.
+  pub lot_edit(CityPlan* plan, num lot) num {
+    num i = 0;
+    for i < self.scene.lots.len() {
+      SceneLot e = self.scene.lots.get(i);
+      if plan.lot_at(e.x, e.z) == lot {
+        ret i;
+      }
+      i += 1;
+    }
+    ret -1;
+  }
+
+  // Makes lot `lot` of `plan` hold `holds`, a building there `storeys`
+  // high with walls of `wall`, as a hand edit at its middle.
+  pub edit_lot(CityPlan* plan, num lot, LotUse holds, num storeys, CityMaterial wall) {
+    self.change();
+    Lot l = plan.lots.get(lot);
+    SceneLot e = SceneLot{
+      x       = (l.x0 + l.x1) / 2,
+      z       = (l.z0 + l.z1) / 2,
+      holds   = lot_holds_name(holds),
+      storeys = storeys,
+      wall    = lot_wall_name(wall)
+    };
+    num at = self.lot_edit(plan, lot);
+    if at >= 0 {
+      self.scene.lots.set(at, e);
+    } else {
+      self.scene.lots.push(e);
+    }
+  }
+
+  // Puts lot `lot` of `plan` back as the city grew it.
+  pub regrow_lot(CityPlan* plan, num lot) {
+    num at = self.lot_edit(plan, lot);
+    if at >= 0 {
+      self.change();
+      _ = self.scene.lots.remove_at(at);
+    }
+  }
+
+  pub free() {
+    self.scene.free();
+    free(self.settled);
+    free(self.saved);
+    for u : self.undo {
+      free(u);
+    }
+    self.undo.free();
+    for r : self.redo {
+      free(r);
+    }
+    self.redo.free();
+  }
+}
+
+// What of `s` its city is drawn from, its city and its lots, as text to
+// compare.
+fun city_key(Scene* s) str {
+  if !s.has_city {
+    ret substr("none", 0, 4);
+  }
+  StringBuilder b = string_builder_init(64);
+  str head = format("{num} {dec}", s.city.seed, s.city.size as f64);
+  b.append(head);
+  free(head);
+  for l : s.lots {
+    str one = format(
+      ";{dec} {dec} {str} {num} {str}",
+      l.x as f64,
+      l.z as f64,
+      l.holds,
+      l.storeys,
+      l.wall
+    );
+    b.append(one);
+    free(one);
+  }
+  ret b.build();
+}
+
+// `name` without a number on its end: "crate 3" is "crate".
+fun base_name(str name) str {
+  num end = len(name);
+  for end > 0 && name[end - 1] >= '0' && name[end - 1] <= '9' {
+    end -= 1;
+  }
+  if end < len(name) && end > 0 && name[end - 1] == ' ' {
+    ret substr(name, 0, end - 1);
+  }
+  ret substr(name, 0, len(name));
+}
+
+// How the editor opens: the scene file, the command that plays it, a box
+// or model to select to begin with (by name, or "") or a city's lot (as
+// "lot:X,Z", the lot holding that point), and for a run that stops by
+// itself, how many frames and where the last is saved.
+pub compound EditOptions {
+  str      scene;
+  Vec<str> play;
+  str      select;
+  num      frames;
+  str      shot;
+}
+
+pub fun edit_options(str scene) EditOptions {
+  EditOptions o = EditOptions{scene = scene, select = "", frames = 0, shot = ""};
+  o.play.init(4);
+  ret o;
+}
+
+// The camera: it circles `pivot`, `yaw` round and `pitch` up, `distance`
+// away.
+compound Orbit {
+  Vec3 pivot;
+  f32  yaw;
+  f32  pitch;
+  f32  distance;
+}
+
+impl Orbit {
+  eye() Vec3 {
+    f32 c = cos_f32(self.pitch);
+    ret self.pivot +
+      vec3(sin_f32(self.yaw) * c, sin_f32(self.pitch), cos_f32(self.yaw) * c).scale(self.distance);
+  }
+}
+
+const f32 FOV   = 0.95;
+const f32 LEFT  = 250;
+const f32 RIGHT = 320;
+const f32 TOP   = 40;
+
+// The editor in a window.
+compound Editor {
+  EditDoc        doc;
+  EditOptions    options;
+  Gfx            g;
+  SceneRenderer* renderer;
+  MeshId         cube;
+  PropModels     props;
+  Avatar         avatar;
+  Mover*         idle;
+  Mat4*          skin;
+  Ui             ui;
+  Lines          lines;
+  Gizmo          gizmo;
+  Orbit          orbit;
+  View           view;
+  Pick           selected;
+  Pick           hovered;
+  flag           snap;
+  // The scene's city drawn, and its city and lots as they were when it
+  // was last drawn, to see when they change.
+  CityScene      city;
+  str            city_seen;
+  // The mouse's place when the left button went down in the world, to
+  // tell a click from a drag.
+  f32            press_x;
+  f32            press_y;
+  flag           pressing;
+  // Models under `assets/` the player can be drawn as.
+  Vec<str>       models;
+  num            outliner_scroll;
+  str            message;
+  f64            message_at;
+  num            played;
+}
+
+// Opens the editor on `o.scene` and runs it until its window closes; the
+// exit code: 0, or 3 when no window could open, with why in `why`.
+pub fun edit_run(EditOptions o, str* why) num {
+  let opened = edit_doc_open(o.scene);
+  if opened.is_err() {
+    *why = opened.unwrap_err();
+    ret 1;
+  }
+  Editor* e = malloc(sizeof(Editor));
+  defer free(e);
+  e.doc = opened.unwrap();
+  defer e.doc.free();
+  e.options = o;
+  GfxHost* host = malloc(sizeof(GfxHost));
+  defer free(host);
+  str opened_window = gfx_open(host, "vulkan", 1600, 900, "Whirlwind editor", true);
+  if len(opened_window) > 0 {
+    *why = opened_window;
+    ret 3;
+  }
+  defer host.close();
+  str failed = "";
+  e.renderer = scene3d_open(host, &failed);
+  if e.renderer == nil {
+    *why = failed;
+    ret 3;
+  }
+  e.g = host.gfx();
+  MeshData cube = mesh_cube(1);
+  let up = e.renderer.upload_mesh(&cube);
+  cube.free();
+  if up.is_err() {
+    *why = "could not upload the boxes";
+    ret 3;
+  }
+  e.cube = up.unwrap();
+  defer e.renderer.unload_mesh(e.cube);
+  e.props = prop_models(e.renderer);
+  defer e.props.free();
+  e.idle = nil;
+  e.skin = nil;
+  str look = e.load_look();
+  if len(look) > 0 {
+    e.doc.scene.player.model = "";
+    _ = e.load_look();
+    e.say(look);
+  }
+  defer e.free_look();
+  e.ui = ui_new(e.g);
+  defer e.ui.free();
+  e.lines = lines_new(e.g);
+  e.gizmo = gizmo_new();
+  e.selected = pick_none();
+  e.hovered = pick_none();
+  e.snap = true;
+  e.pressing = false;
+  e.outliner_scroll = 0;
+  e.message = "";
+  e.message_at = -100;
+  e.played = 0;
+  e.models = find_models();
+  defer free_names(&e.models);
+  str missing = e.props.load(&e.doc.scene);
+  if len(missing) > 0 {
+    e.say(missing);
+  }
+  e.city = city_scene(e.renderer, false);
+  defer e.city.free();
+  e.city_seen = city_key(&e.doc.scene);
+  defer free(e.city_seen);
+  str no_city = e.city.sync(&e.doc.scene);
+  if len(no_city) > 0 {
+    e.say(no_city);
+  }
+  e.frame_scene();
+  e.city.follow(e.orbit.pivot, true);
+  if len(o.select) > 0 {
+    num i = 0;
+    for i < e.doc.scene.boxes.len() {
+      if equals(e.doc.scene.boxes.get(i).name, o.select) {
+        e.selected = Pick{kind = .Box, index = i};
+        e.focus();
+      }
+      i += 1;
+    }
+    i = 0;
+    for i < e.doc.scene.props.len() {
+      if equals(e.doc.scene.props.get(i).name, o.select) {
+        e.selected = Pick{kind = .Prop, index = i};
+        e.focus();
+      }
+      i += 1;
+    }
+    if e.city.on() && starts_with(o.select, "lot:") {
+      Vec<str> xz = split(substr(o.select, 4, len(o.select) - 4), ',');
+      if xz.len() == 2 {
+        num lot = e.city.plan.lot_at(parse_dec(xz.get(0)) as f32, parse_dec(xz.get(1)) as f32);
+        if lot >= 0 {
+          e.selected = Pick{kind = .Lot, index = lot};
+          e.focus();
+          e.city.follow(e.orbit.pivot, true);
+        }
+      }
+      xz.free();
+    }
+  }
+  let on_step = fun(f32 dt) {
+    _ = dt;
+  };
+  let on_draw = fun(f32 alpha) {
+    _ = alpha;
+    e.frame();
+  };
+  _ = loop_gfx(e.g, rgba(150, 185, 220, 255), o.frames, o.shot, 60, on_step, on_draw);
+  on_step.free();
+  on_draw.free();
+  ret 0;
+}
+
+impl Editor {
+  // Shows `text` in the status line for a few seconds.
+  say(str text) {
+    self.message = text;
+    self.message_at = self.g.time();
+  }
+
+  // Loads how the player looks; why it couldn't, or "".
+  load_look() str {
+    str why = avatar_load(self.renderer, &self.doc.scene.player, &self.avatar);
+    if len(why) > 0 {
+      ret why;
+    }
+    self.idle = self.avatar.mover(&self.doc.scene.player);
+    self.skin = self.avatar.skin_buffer();
+    ret "";
+  }
+
+  free_look() {
+    if self.idle != nil {
+      self.idle.free();
+      free(self.idle);
+      self.idle = nil;
+    }
+    free(self.skin);
+    self.skin = nil;
+    self.avatar.free(self.renderer);
+  }
+
+  // Puts the camera where it sees the whole scene.
+  frame_scene() {
+    Scene* sc = &self.doc.scene;
+    Vec3 lo = sc.spawn;
+    Vec3 hi = sc.spawn;
+    // Ground-sized boxes are left out, or the level would be a speck in
+    // the middle of its floor.
+    for b : sc.boxes {
+      if max(b.size.x(), b.size.z()) <= 30 {
+        Vec3 h = b.size.scale(0.5);
+        grow(&lo, &hi, b.at - h);
+        grow(&lo, &hi, b.at + h);
+      }
+    }
+    for pr : sc.props {
+      grow(&lo, &hi, pr.at);
+    }
+    for m : sc.markers {
+      grow(&lo, &hi, m.at);
+    }
+    for stop : sc.tour {
+      grow(&lo, &hi, stop);
+    }
+    // The panels cover the window's sides, so the camera stands back as
+    // far again as they narrow the view.
+    f32 shown = max(self.g.width() - LEFT - RIGHT, 200);
+    self.orbit = Orbit{
+      pivot    = (lo + hi).scale(0.5),
+      yaw      = 0.7,
+      pitch    = 0.6,
+      distance = max((hi - lo).length() * 0.9 * self.g.width() / shown, 8)
+    };
+  }
+
+  // Turns the camera to what's selected.
+  focus() {
+    Held h = self.held();
+    if self.selected.kind == .None {
+      self.frame_scene();
+      ret;
+    }
+    self.orbit.pivot = h.at;
+    self.orbit.distance = max(h.size.length() * 2.5, 4);
+  }
+
+  // What's selected, as the gizmo holds it.
+  held() Held {
+    Scene* s = &self.doc.scene;
+    fit self.selected.kind {
+      .Box -> {
+        SceneBox b = s.boxes.get(self.selected.index);
+        ret Held{at = b.at, size = b.size, turn = b.turn, turns = true, sizes = true};
+      }
+      .Spawn -> {
+        ret Held{
+          at    = s.spawn,
+          size  = vec3(0.6, s.player.body_height, 0.6),
+          turn  = vec3_splat(0),
+          turns = false,
+          sizes = false
+        };
+      }
+      .Stop -> {
+        ret Held{
+          at    = s.tour.get(self.selected.index),
+          size  = vec3_splat(0.4),
+          turn  = vec3_splat(0),
+          turns = false,
+          sizes = false
+        };
+      }
+      .Marker -> {
+        SceneMarker m = s.markers.get(self.selected.index);
+        ret Held{
+          at    = m.at,
+          size  = vec3_splat(m.radius * 2),
+          turn  = vec3_splat(0),
+          turns = false,
+          sizes = false
+        };
+      }
+      .Lot -> {
+        Vec3 middle = vec3_splat(0);
+        Vec3 size = vec3_splat(1);
+        self.lot_shape(self.selected.index, &middle, &size);
+        ret Held{at = middle, size = size, turn = vec3_splat(0), turns = false, sizes = false};
+      }
+      .Prop -> {
+        SceneProp pr = s.props.get(self.selected.index);
+        ret Held{
+          at    = pr.at,
+          size  = self.prop_native(&pr).scale(pr.scale),
+          turn  = pr.turn,
+          turns = true,
+          sizes = true
+        };
+      }
+      _ -> {
+        ret Held{
+          at    = vec3_splat(0),
+          size  = vec3_splat(1),
+          turn  = vec3_splat(0),
+          turns = false,
+          sizes = false
+        };
+      }
+    }
+  }
+
+  // Puts what the gizmo holds back into what's selected.
+  put_held(Held h) {
+    Scene* s = &self.doc.scene;
+    fit self.selected.kind {
+      .Box -> {
+        SceneBox* b = s.boxes.get_ptr(self.selected.index);
+        b.at = h.at;
+        b.size = h.size;
+        b.turn = h.turn;
+      }
+      .Spawn  -> { s.spawn = h.at; }
+      .Stop   -> { s.tour.set(self.selected.index, h.at); }
+      .Marker -> { s.markers.get_ptr(self.selected.index).at = h.at; }
+      .Prop -> {
+        SceneProp* pr = s.props.get_ptr(self.selected.index);
+        pr.at = h.at;
+        pr.turn = h.turn;
+        // A prop sizes evenly: whichever axis was dragged furthest from
+        // its old scale sets the new one.
+        Vec3 native = self.prop_native(pr);
+        f32 best = pr.scale;
+        num i = 0;
+        for i < 3 {
+          f32 n = component(native, i);
+          if n > 0.0001 {
+            f32 scale = component(h.size, i) / n;
+            if abs(scale - pr.scale) > abs(best - pr.scale) {
+              best = scale;
+            }
+          }
+          i += 1;
+        }
+        pr.scale = max(best, 0.01);
+      }
+      _ -> {}
+    }
+  }
+
+  // A prop's model's own size, or a metre each way while it won't load.
+  prop_native(SceneProp* pr) Vec3 {
+    Vec3 lo = vec3_splat(0);
+    Vec3 hi = vec3_splat(0);
+    if self.props.bounds(pr.model, &lo, &hi) {
+      ret hi - lo;
+    }
+    ret vec3_splat(1);
+  }
+
+  // The box a prop fills in the world, for picking and outlining.
+  prop_shape(SceneProp* pr, Vec3* middle, Vec3* size) {
+    Vec3 lo = vec3_splat(-0.5);
+    Vec3 hi = vec3_splat(0.5);
+    _ = self.props.bounds(pr.model, &lo, &hi);
+    prop_box(pr, lo, hi, middle, size);
+  }
+
+  // The box lot `lot` of the city fills, for picking and outlining: its
+  // building, or a thin slab over its ground for a park or an empty lot.
+  lot_shape(num lot, Vec3* middle, Vec3* size) {
+    Lot l = self.city.plan.lots.get(lot);
+    f32 tall = l.holds == .Building ? (l.storeys as f32) * 3.2 + 0.5 : 0.4;
+    *middle = vec3((l.x0 + l.x1) / 2, tall / 2, (l.z0 + l.z1) / 2);
+    *size = vec3(l.x1 - l.x0, tall, l.z1 - l.z0);
+  }
+
+  // Keeps the city drawn in step with the scene: built again where its
+  // city or lots changed, by an edit, undo or redo.
+  sync_city() {
+    str key = city_key(&self.doc.scene);
+    if equals(key, self.city_seen) {
+      free(key);
+      ret;
+    }
+    free(self.city_seen);
+    self.city_seen = key;
+    str why = self.city.sync(&self.doc.scene);
+    if len(why) > 0 {
+      self.say(why);
+    }
+    if self.selected.kind == .Lot &&
+      (!self.city.on() || self.selected.index >= self.city.plan.lots.len()) {
+      self.selected = pick_none();
+    }
+  }
+
+  // What's under the mouse in the world, nearest first.
+  pick_at(f32 mx, f32 my) Pick {
+    Vec3 o = vec3_splat(0);
+    Vec3 d = vec3_splat(0);
+    self.view.ray(mx, my, &o, &d);
+    Pick best = pick_none();
+    f32 nearest = 1000000;
+    Scene* s = &self.doc.scene;
+    f32 t = ray_box(
+      o,
+      d,
+      s.spawn + vec3(0, s.player.body_height / 2, 0),
+      quat_identity(),
+      vec3(0.7, s.player.body_height, 0.7)
+    );
+    if t >= 0 && t < nearest {
+      nearest = t;
+      best = Pick{kind = .Spawn, index = -1};
+    }
+    num i = 0;
+    for i < s.markers.len() {
+      t = ray_sphere(o, d, s.markers.get(i).at, 0.35);
+      if t >= 0 && t < nearest {
+        nearest = t;
+        best = Pick{kind = .Marker, index = i};
+      }
+      i += 1;
+    }
+    i = 0;
+    for i < s.tour.len() {
+      t = ray_sphere(o, d, s.tour.get(i) + vec3(0, 0.2, 0), 0.35);
+      if t >= 0 && t < nearest {
+        nearest = t;
+        best = Pick{kind = .Stop, index = i};
+      }
+      i += 1;
+    }
+    i = 0;
+    for i < s.props.len() {
+      SceneProp pr = s.props.get(i);
+      Vec3 middle = vec3_splat(0);
+      Vec3 size = vec3_splat(0);
+      self.prop_shape(&pr, &middle, &size);
+      t = ray_box(o, d, middle, pr.rotation(), size);
+      if t >= 0 && t < nearest {
+        nearest = t;
+        best = Pick{kind = .Prop, index = i};
+      }
+      i += 1;
+    }
+    i = 0;
+    for i < s.boxes.len() {
+      SceneBox b = s.boxes.get(i);
+      t = ray_box(o, d, b.at, b.rotation(), b.size);
+      if t >= 0 && t < nearest {
+        nearest = t;
+        best = Pick{kind = .Box, index = i};
+      }
+      i += 1;
+    }
+    i = 0;
+    for self.city.on() && i < self.city.plan.lots.len() {
+      Vec3 middle = vec3_splat(0);
+      Vec3 size = vec3_splat(0);
+      self.lot_shape(i, &middle, &size);
+      t = ray_box(o, d, middle, quat_identity(), size);
+      if t >= 0 && t < nearest {
+        nearest = t;
+        best = Pick{kind = .Lot, index = i};
+      }
+      i += 1;
+    }
+    ret best;
+  }
+
+  // Where a new thing goes: the ground under the middle of the view.
+  drop_point() Vec3 {
+    Vec3 o = vec3_splat(0);
+    Vec3 d = vec3_splat(0);
+    self.view.ray(LEFT + (self.g.width() - LEFT - RIGHT) / 2, self.g.height() / 2, &o, &d);
+    Vec3 hit = vec3_splat(0);
+    if ray_ground(o, d, 0, &hit) && (hit - o).length() < 200 {
+      ret vec3(snapped(hit.x(), 0.25), 0, snapped(hit.z(), 0.25));
+    }
+    ret vec3(self.orbit.pivot.x(), 0, self.orbit.pivot.z());
+  }
+
+  // One frame: input, the world, the gizmo and the panels.
+  frame() {
+    self.ui.begin();
+    self.view = view_new(
+      self.orbit.eye(),
+      self.orbit.pivot,
+      FOV,
+      self.g.width(),
+      self.g.height(),
+      0.1,
+      500
+    );
+    self.camera_input();
+    self.world_input();
+    if !self.ui.wants_keys() {
+      self.shortcuts();
+    }
+    self.sync_city();
+    self.draw_world();
+    self.draw_marks();
+    self.panels();
+    self.ui.end();
+    if self.ui.active == 0 && self.ui.focus == 0 && self.gizmo.held == 0 {
+      self.doc.settle();
+    }
+  }
+
+  // Right drag circles, middle or shift-right drag slides, the wheel
+  // comes closer, and WASD with the right button held flies.
+  camera_input() {
+    flag right = self.g.mouse_down(.Right);
+    flag middle = self.g.mouse_down(.Middle);
+    flag shift = self.g.key_down(.LeftShift) || self.g.key_down(.RightShift);
+    f32 dx = self.ui.mouse_dx();
+    f32 dy = self.ui.mouse_dy();
+    Vec3 eye = self.orbit.eye();
+    Vec3 forward = (self.orbit.pivot - eye).normalize();
+    Vec3 side = forward.cross(vec3(0, 1, 0)).normalize();
+    Vec3 up = side.cross(forward);
+    if middle || (right && shift) {
+      f32 per = self.orbit.distance * 0.0015;
+      self.orbit.pivot = self.orbit.pivot - side.scale(dx * per) + up.scale(dy * per);
+    } elif right {
+      self.orbit.yaw -= dx * 0.006;
+      self.orbit.pitch = clamp(self.orbit.pitch + dy * 0.006, -1.45, 1.45);
+    }
+    if !self.ui.wants_mouse() && self.g.wheel() != 0 {
+      self.orbit.distance = clamp(
+        self.orbit.distance * pow_f32(0.88, self.g.wheel()),
+        0.5,
+        400
+      );
+    }
+    if right && !self.ui.wants_keys() {
+      f32 speed = self.orbit.distance * 1.2 * self.g.frame_time();
+      Vec3 flat = vec3(forward.x(), 0, forward.z()).normalize();
+      Vec3 move = vec3_splat(0);
+      if self.g.key_down(.W) {
+        move = move + flat;
+      }
+      if self.g.key_down(.S) {
+        move = move - flat;
+      }
+      if self.g.key_down(.D) {
+        move = move + side;
+      }
+      if self.g.key_down(.A) {
+        move = move - side;
+      }
+      if self.g.key_down(.E) {
+        move = move + vec3(0, 1, 0);
+      }
+      if self.g.key_down(.Q) {
+        move = move - vec3(0, 1, 0);
+      }
+      self.orbit.pivot = self.orbit.pivot + move.scale(speed);
+    }
+  }
+
+  // The left button in the world: the gizmo's handles first, then
+  // picking with a click.
+  world_input() {
+    flag over_panels = self.ui.wants_mouse();
+    flag snap = self.snap != (self.g.key_down(.LeftControl) || self.g.key_down(.RightControl));
+    // A lot stays where the city grew it, so it has no handles.
+    if self.selected.kind != .None && self.selected.kind != .Lot {
+      Held h = self.held();
+      flag pressed = self.ui.pressed && !over_panels;
+      flag down = self.ui.down && (self.gizmo.held != 0 || !over_panels);
+      if self.gizmo.update(&self.view, &h, self.ui.mx, self.ui.my, pressed, down, snap) {
+        self.doc.change();
+        self.put_held(h);
+      }
+      if self.gizmo.held != 0 || self.gizmo.hot != 0 && !over_panels {
+        self.hovered = pick_none();
+        ret;
+      }
+    }
+    if over_panels {
+      self.hovered = pick_none();
+      self.pressing = false;
+      ret;
+    }
+    self.hovered = self.pick_at(self.ui.mx, self.ui.my);
+    if self.ui.pressed {
+      self.pressing = true;
+      self.press_x = self.ui.mx;
+      self.press_y = self.ui.my;
+    }
+    if self.ui.released && self.pressing {
+      self.pressing = false;
+      if abs(self.ui.mx - self.press_x) + abs(self.ui.my - self.press_y) < 4 {
+        self.selected = self.hovered;
+      }
+    }
+  }
+
+  ctrl() flag {
+    ret self.g.key_down(.LeftControl) || self.g.key_down(.RightControl) ||
+      self.g.key_down(.LeftSuper) || self.g.key_down(.RightSuper);
+  }
+
+  shortcuts() {
+    flag ctrl = self.ctrl();
+    flag shift = self.g.key_down(.LeftShift) || self.g.key_down(.RightShift);
+    flag flying = self.g.mouse_down(.Right);
+    if ctrl && self.g.key_pressed(.Z) {
+      if shift {
+        self.redo();
+      } else {
+        self.undo();
+      }
+      ret;
+    }
+    if ctrl && self.g.key_pressed(.Y) {
+      self.redo();
+      ret;
+    }
+    if ctrl && self.g.key_pressed(.S) {
+      self.save();
+      ret;
+    }
+    if ctrl && self.g.key_pressed(.D) {
+      self.duplicate();
+      ret;
+    }
+    if ctrl || flying {
+      ret;
+    }
+    if self.g.key_pressed(.W) {
+      self.gizmo.mode = .Move;
+    }
+    if self.g.key_pressed(.E) {
+      self.gizmo.mode = .Turn;
+    }
+    if self.g.key_pressed(.R) {
+      self.gizmo.mode = .Scale;
+    }
+    if self.g.key_pressed(.G) {
+      self.snap = !self.snap;
+    }
+    if self.g.key_pressed(.F) {
+      self.focus();
+    }
+    if self.g.key_pressed(.N) {
+      self.add_box();
+    }
+    if self.g.key_pressed(.Delete) || self.g.key_pressed(.Backspace) {
+      self.delete();
+    }
+    if self.g.key_pressed(.Escape) {
+      self.selected = pick_none();
+    }
+    if self.g.key_pressed(.F5) {
+      self.play();
+    }
+  }
+
+  undo() {
+    if self.doc.undo_step() {
+      self.after_history();
+      self.say("Undone");
+    }
+  }
+
+  redo() {
+    if self.doc.redo_step() {
+      self.after_history();
+      self.say("Redone");
+    }
+  }
+
+  // After undo or redo: a selection the scene no longer has is dropped,
+  // and the player's look follows the scene.
+  after_history() {
+    if self.selected.kind == .Box && self.selected.index >= self.doc.scene.boxes.len() ||
+      self.selected.kind == .Prop && self.selected.index >= self.doc.scene.props.len() ||
+      self.selected.kind == .Stop && self.selected.index >= self.doc.scene.tour.len() ||
+      self.selected.kind == .Marker && self.selected.index >= self.doc.scene.markers.len() {
+      self.selected = pick_none();
+    }
+    self.sync_city();
+    self.reload_look();
+    str missing = self.props.load(&self.doc.scene);
+    if len(missing) > 0 {
+      self.say(missing);
+    }
+  }
+
+  reload_look() {
+    self.free_look();
+    str why = self.load_look();
+    if len(why) > 0 {
+      self.say(why);
+      self.doc.scene.player.model = "";
+      _ = self.load_look();
+    }
+  }
+
+  save() {
+    str why = self.doc.save();
+    if len(why) > 0 {
+      self.say(why);
+    } else {
+      self.say(format("Saved {str}", self.doc.path));
+    }
+  }
+
+  add_box() {
+    self.selected = Pick{kind = .Box, index = self.doc.add_box(self.drop_point())};
+  }
+
+  duplicate() {
+    if self.selected.kind == .Box {
+      self.selected = Pick{kind = .Box, index = self.doc.duplicate(self.selected.index)};
+    } elif self.selected.kind == .Prop {
+      self.selected = Pick{kind = .Prop, index = self.doc.duplicate_prop(self.selected.index)};
+    } elif self.selected.kind == .Stop {
+      Vec3 at = self.doc.scene.tour.get(self.selected.index) + vec3(1, 0, 0);
+      self.selected = Pick{kind = .Stop, index = self.doc.add_stop(at)};
+    } elif self.selected.kind == .Marker {
+      self.selected = Pick{kind = .Marker, index = self.doc.duplicate_marker(self.selected.index)};
+    }
+  }
+
+  delete() {
+    if self.selected.kind == .Box {
+      self.doc.delete_box(self.selected.index);
+      self.selected = pick_none();
+    } elif self.selected.kind == .Prop {
+      self.doc.delete_prop(self.selected.index);
+      self.selected = pick_none();
+    } elif self.selected.kind == .Stop {
+      self.doc.delete_stop(self.selected.index);
+      self.selected = pick_none();
+    } elif self.selected.kind == .Marker {
+      self.doc.delete_marker(self.selected.index);
+      self.selected = pick_none();
+    } elif self.selected.kind == .Lot {
+      // Deleting a lot's building leaves it empty.
+      Lot l = self.city.plan.lots.get(self.selected.index);
+      self.doc.edit_lot(self.city.plan, self.selected.index, .Empty, l.storeys, l.wall);
+    }
+  }
+
+  // Saves, then starts the game playing the scene, beside the editor.
+  play() {
+    if self.options.play.len() == 0 {
+      self.say("Nothing to play this scene with");
+      ret;
+    }
+    self.save();
+    str[] argv = argv_from(&self.options.play);
+    let started = spawn_background(argv);
+    free_argv(argv);
+    if started.is_err() {
+      self.say("Could not start the game");
+      ret;
+    }
+    self.played += 1;
+    self.say("Playing: the game rebuilds the level each time the scene is saved");
+  }
+
+  // The scene drawn as the game draws it.
+  draw_world() {
+    Scene* s = &self.doc.scene;
+    self.renderer.look(
+      self.view.view,
+      FOV,
+      self.g.width() / self.g.height(),
+      0.1,
+      500,
+      self.view.eye
+    );
+    for b : s.boxes {
+      self.renderer.draw_surface(
+        self.cube,
+        mat4_trs(b.at, b.rotation(), b.size),
+        b.color,
+        b.metallic,
+        b.roughness
+      );
+    }
+    self.props.draw(s);
+    self.city.follow(self.orbit.pivot, false);
+    self.city.draw(self.view.eye);
+    for m : s.markers {
+      self.renderer.draw(
+        self.cube,
+        mat4_trs(m.at, quat_identity(), vec3_splat(0.25)),
+        kind_color(m.kind)
+      );
+    }
+    for stop : s.tour {
+      self.renderer.draw(
+        self.cube,
+        mat4_trs(stop + vec3(0, 0.2, 0), quat_identity(), vec3_splat(0.3)),
+        vec3(0.95, 0.8, 0.2)
+      );
+    }
+    if self.idle != nil {
+      self.idle.update(self.g.frame_time());
+    }
+    self.avatar.draw(
+      self.renderer,
+      self.idle,
+      self.skin,
+      s.spawn,
+      3.14159,
+      vec3(0.85, 0.45, 0.2)
+    );
+  }
+
+  // The marks over the world: the ground grid, the tour's path, what's
+  // under the mouse and what's selected, and the gizmo.
+  draw_marks() {
+    Scene* s = &self.doc.scene;
+    Lines* l = &self.lines;
+    l.grid(&self.view, self.orbit.pivot, 0, 40, 1);
+    num i = 0;
+    for i + 1 < s.tour.len() {
+      l.world(
+        &self.view,
+        s.tour.get(i) + vec3(0, 0.2, 0),
+        s.tour.get(i + 1) + vec3(0, 0.2, 0),
+        2,
+        rgba(245, 205, 60, 200)
+      );
+      i += 1;
+    }
+    i = 0;
+    for i < s.tour.len() {
+      f32 x = 0;
+      f32 y = 0;
+      if self.view.to_screen(s.tour.get(i) + vec3(0, 0.6, 0), &x, &y) {
+        str n = format("{num}", i + 1);
+        self.g.text(n, x - 4, y - 8, 14, rgba(255, 240, 160, 255));
+        free(n);
+      }
+      i += 1;
+    }
+    for m : s.markers {
+      Vec3 c = kind_color(m.kind);
+      Color ink = rgba((c.x() * 255) as u8, (c.y() * 255) as u8, (c.z() * 255) as u8, 220);
+      l.ring(&self.view, m.at, vec3(0, 1, 0), m.radius, 1.5, ink);
+      f32 x = 0;
+      f32 y = 0;
+      if self.view.to_screen(m.at + vec3(0, 0.45, 0), &x, &y) {
+        self.g.text(m.kind, x - self.g.text_width(m.kind, 14) / 2, y - 10, 14, ink);
+      }
+    }
+    if self.hovered.kind != .None &&
+      !(self.hovered.kind == self.selected.kind && self.hovered.index == self.selected.index) {
+      self.outline(self.hovered, 1.5, rgba(255, 255, 255, 170));
+    }
+    if self.selected.kind != .None {
+      self.outline(self.selected, 2.5, rgba(255, 170, 40, 255));
+      if self.selected.kind != .Lot {
+        Held h = self.held();
+        self.gizmo.draw(l, &self.view, &h);
+      }
+    }
+  }
+
+  outline(Pick p, f32 width, Color c) {
+    Scene* s = &self.doc.scene;
+    fit p.kind {
+      .Box -> {
+        SceneBox b = s.boxes.get(p.index);
+        self.lines.box(&self.view, b.at, b.rotation(), b.size, width, c);
+      }
+      .Spawn -> {
+        f32 tall = s.player.body_height;
+        self.lines.box(
+          &self.view,
+          s.spawn + vec3(0, tall / 2, 0),
+          quat_identity(),
+          vec3(0.7, tall, 0.7),
+          width,
+          c
+        );
+      }
+      .Prop -> {
+        SceneProp pr = s.props.get(p.index);
+        Vec3 middle = vec3_splat(0);
+        Vec3 size = vec3_splat(0);
+        self.prop_shape(&pr, &middle, &size);
+        self.lines.box(&self.view, middle, pr.rotation(), size, width, c);
+      }
+      .Marker -> {
+        self.lines.box(
+          &self.view,
+          s.markers.get(p.index).at,
+          quat_identity(),
+          vec3_splat(0.4),
+          width,
+          c
+        );
+      }
+      .Stop -> {
+        self.lines.box(
+          &self.view,
+          s.tour.get(p.index) + vec3(0, 0.2, 0),
+          quat_identity(),
+          vec3_splat(0.5),
+          width,
+          c
+        );
+      }
+      .Lot -> {
+        Vec3 middle = vec3_splat(0);
+        Vec3 size = vec3_splat(0);
+        self.lot_shape(p.index, &middle, &size);
+        self.lines.box(&self.view, middle, quat_identity(), size, width, c);
+      }
+      _ -> {}
+    }
+  }
+
+  // The toolbar, the outliner and assets on the left, the inspector on
+  // the right, and the status line.
+  panels() {
+    self.toolbar();
+    self.outliner();
+    self.inspector();
+    str status = "";
+    if self.g.time() - self.message_at < 4 {
+      status = format("{str}", self.message);
+    } else {
+      status = format(
+        "{str}{str}   Right-drag turns, middle-drag slides, wheel zooms; W E R move, turn, size; G snaps ({str}); N adds a box; Ctrl+D copies; Del deletes; Ctrl+Z undoes; Ctrl+S saves; F5 plays",
+        self.doc.path,
+        self.doc.dirty() ? " (unsaved)" : "",
+        self.snap ? "on" : "off"
+      );
+    }
+    self.ui.status(status);
+    free(status);
+  }
+
+  toolbar() {
+    Rectangle bar = Rectangle{x = 0, y = 0, width = self.g.width(), height = TOP};
+    self.g.rect(bar, rgba(20, 22, 27, 240));
+    self.ui.claim(bar);
+    f32 x = 8;
+    if self.ui.button_at(
+      Rectangle{x = x, y = 6, width = 70, height = 28},
+      "Move",
+      self.gizmo.mode == .Move
+    ) {
+      self.gizmo.mode = .Move;
+    }
+    x += 74;
+    if self.ui.button_at(
+      Rectangle{x = x, y = 6, width = 70, height = 28},
+      "Turn",
+      self.gizmo.mode == .Turn
+    ) {
+      self.gizmo.mode = .Turn;
+    }
+    x += 74;
+    if self.ui.button_at(
+      Rectangle{x = x, y = 6, width = 70, height = 28},
+      "Size",
+      self.gizmo.mode == .Scale
+    ) {
+      self.gizmo.mode = .Scale;
+    }
+    x += 84;
+    if self.ui.button_at(Rectangle{x = x, y = 6, width = 70, height = 28}, "Snap", self.snap) {
+      self.snap = !self.snap;
+    }
+    x += 84;
+    if self.ui.button_at(Rectangle{x = x, y = 6, width = 70, height = 28}, "Undo", false) {
+      self.undo();
+    }
+    x += 74;
+    if self.ui.button_at(Rectangle{x = x, y = 6, width = 70, height = 28}, "Redo", false) {
+      self.redo();
+    }
+    x += 84;
+    if self.ui.button_at(Rectangle{x = x, y = 6, width = 70, height = 28}, "Save", false) {
+      self.save();
+    }
+    x += 74;
+    if self.ui.button_at(Rectangle{x = x, y = 6, width = 70, height = 28}, "Play", false) {
+      self.play();
+    }
+    str title = format("{str}{str}", self.doc.scene.name, self.doc.dirty() ? " *" : "");
+    self.g.text(
+      title,
+      self.g.width() - self.g.text_width(title, 16) - 14,
+      11,
+      16,
+      rgba(235, 238, 242, 255)
+    );
+    free(title);
+  }
+
+  outliner() {
+    f32 bottom = self.g.height() - 24;
+    self.ui.panel(Rectangle{x = 0, y = TOP, width = LEFT, height = bottom - TOP});
+    self.ui.heading("Scene");
+    if self.ui.choice("Player start", self.selected.kind == .Spawn) {
+      self.selected = Pick{kind = .Spawn, index = -1};
+    }
+    Scene* s = &self.doc.scene;
+    // Markers, stops, models, then boxes, in one list that scrolls under
+    // the wheel.
+    num marks = s.markers.len();
+    num total = marks + s.tour.len() + s.props.len() + s.boxes.len();
+    f32 list_bottom = bottom - 4 * 24 - 16;
+    num fits = max(((list_bottom - self.ui.next_row()) / 24) as num, 1);
+    Rectangle list = Rectangle{
+      x      = 0,
+      y      = self.ui.next_row(),
+      width  = LEFT,
+      height = list_bottom - self.ui.next_row()
+    };
+    if rect_has(list, self.ui.mx, self.ui.my) && self.g.wheel() != 0 {
+      self.outliner_scroll -= (self.g.wheel() * 3) as num;
+    }
+    self.outliner_scroll = clamp(self.outliner_scroll, 0, max(total - fits, 0));
+    num row = self.outliner_scroll;
+    num shown = 0;
+    for row < total && shown < fits {
+      num past = row - marks;
+      if row < marks {
+        str text = format("{str} {num}", s.markers.get(row).kind, row + 1);
+        if self.ui.choice(text, self.selected.kind == .Marker && self.selected.index == row) {
+          self.selected = Pick{kind = .Marker, index = row};
+        }
+        free(text);
+      } elif past < s.tour.len() {
+        str text = format("Stop {num}", past + 1);
+        if self.ui.choice(text, self.selected.kind == .Stop && self.selected.index == past) {
+          self.selected = Pick{kind = .Stop, index = past};
+        }
+        free(text);
+      } elif past < s.tour.len() + s.props.len() {
+        num j = past - s.tour.len();
+        if self.ui.choice(
+          s.props.get(j).name,
+          self.selected.kind == .Prop && self.selected.index == j
+        ) {
+          self.selected = Pick{kind = .Prop, index = j};
+        }
+      } else {
+        num i = past - s.tour.len() - s.props.len();
+        if self.ui.choice(
+          s.boxes.get(i).name,
+          self.selected.kind == .Box && self.selected.index == i
+        ) {
+          self.selected = Pick{kind = .Box, index = i};
+        }
+      }
+      row += 1;
+      shown += 1;
+    }
+    self.ui.space(list_bottom - self.ui.next_row() + 8);
+    if self.ui.button("Add box (N)") {
+      self.add_box();
+    }
+    if self.ui.button("Add tour stop") {
+      self.selected = Pick{kind = .Stop, index = self.doc.add_stop(self.drop_point())};
+    }
+    if self.ui.button("Add marker") {
+      self.selected = Pick{
+        kind  = .Marker,
+        index = self.doc.add_marker("marker", self.drop_point())
+      };
+    }
+    if self.ui.button("Frame all") {
+      self.selected = pick_none();
+      self.frame_scene();
+    }
+  }
+
+  inspector() {
+    f32 left = self.g.width() - RIGHT;
+    self.ui.panel(Rectangle{x = left, y = TOP, width = RIGHT, height = self.g.height() - 24 - TOP});
+    fit self.selected.kind {
+      .Box    -> { self.box_inspector(); }
+      .Prop   -> { self.prop_inspector(); }
+      .Spawn  -> { self.player_inspector(); }
+      .Stop   -> { self.stop_inspector(); }
+      .Marker -> { self.marker_inspector(); }
+      .Lot    -> { self.lot_inspector(); }
+      _       -> { self.scene_inspector(); }
+    }
+  }
+
+  // Marks a field's change as part of the change under way.
+  changed(flag yes) {
+    if yes {
+      self.doc.change();
+    }
+  }
+
+  box_inspector() {
+    num i = self.selected.index;
+    SceneBox* b = self.doc.scene.boxes.get_ptr(i);
+    self.ui.heading("Box");
+    str name = b.name;
+    if self.ui.text_field("box.name", "Name", &name) {
+      self.doc.change();
+      b.name = name;
+    }
+    f32 x = b.at.x();
+    f32 y = b.at.y();
+    f32 z = b.at.z();
+    if self.ui.vec_field("box.at", "Position", &x, &y, &z, 0.02) {
+      self.doc.change();
+      b.at = vec3(x, y, z);
+    }
+    x = b.size.x();
+    y = b.size.y();
+    z = b.size.z();
+    if self.ui.vec_field("box.size", "Size", &x, &y, &z, 0.02) {
+      self.doc.change();
+      b.size = vec3(max(x, 0.01), max(y, 0.01), max(z, 0.01));
+    }
+    x = b.turn.x();
+    y = b.turn.y();
+    z = b.turn.z();
+    if self.ui.vec_field("box.turn", "Turn", &x, &y, &z, 0.5) {
+      self.doc.change();
+      b.turn = vec3(x, y, z);
+    }
+    x = b.color.x();
+    y = b.color.y();
+    z = b.color.z();
+    if self.ui.vec_field("box.color", "Colour", &x, &y, &z, 0.004) {
+      self.doc.change();
+      b.color = vec3(clamp(x, 0, 1), clamp(y, 0, 1), clamp(z, 0, 1));
+    }
+    f32 top = self.ui.next_row();
+    self.g.rect(
+      Rectangle{x = self.ui.x, y = top, width = self.ui.width, height = 10},
+      rgba(
+        (clamp(b.color.x(), 0, 1) * 255) as u8,
+        (clamp(b.color.y(), 0, 1) * 255) as u8,
+        (clamp(b.color.z(), 0, 1) * 255) as u8,
+        255
+      )
+    );
+    self.ui.space(16);
+    self.number("box.metal", "Metal", &b.metallic, 0.004, 0);
+    b.metallic = min(b.metallic, 1);
+    self.number("box.rough", "Roughness", &b.roughness, 0.004, 0.04);
+    b.roughness = min(b.roughness, 1);
+    flag moves = b.moves;
+    if self.ui.checkbox("Moves, pushed about", &moves) {
+      self.doc.change();
+      b.moves = moves;
+    }
+    if b.moves {
+      f32 mass = b.mass;
+      if self.ui.number_field("box.mass", "Mass (kg, 0 as water)", &mass, 0.1) {
+        self.doc.change();
+        b.mass = max(mass, 0);
+      }
+    }
+    f32 friction = b.friction;
+    if self.ui.number_field("box.friction", "Friction", &friction, 0.005) {
+      self.doc.change();
+      b.friction = clamp(friction, 0, 2);
+    }
+    self.ui.space(8);
+    if self.ui.button("Copy (Ctrl+D)") {
+      self.duplicate();
+      ret;
+    }
+    if self.ui.button("Delete (Del)") {
+      self.delete();
+    }
+  }
+
+  player_inspector() {
+    Scene* s = &self.doc.scene;
+    ScenePlayer* p = &s.player;
+    self.ui.heading("Player start");
+    f32 x = s.spawn.x();
+    f32 y = s.spawn.y();
+    f32 z = s.spawn.z();
+    if self.ui.vec_field("spawn.at", "Position", &x, &y, &z, 0.02) {
+      self.doc.change();
+      s.spawn = vec3(x, y, z);
+    }
+    self.ui.space(6);
+    self.ui.heading("Played as");
+    str model = p.model;
+    if self.ui.text_field("player.model", "Model", &model) {
+      self.set_model(model);
+    }
+    f32 height = p.height;
+    if self.ui.number_field("player.height", "Height (m)", &height, 0.01) {
+      self.doc.change();
+      p.height = max(height, 0.1);
+      self.reload_look();
+    }
+    str idle = p.idle;
+    if self.ui.text_field("player.idle", "Standing clip", &idle) {
+      self.doc.change();
+      p.idle = idle;
+      self.reload_look();
+    }
+    str gaits = gaits_text(p);
+    if self.ui.text_field("player.gaits", "Gaits", &gaits) {
+      self.doc.change();
+      set_gaits(p, gaits);
+      self.reload_look();
+    } else {
+      free(gaits);
+    }
+    self.number("player.body_height", "Body height", &p.body_height, 0.01, 0.2);
+    self.number("player.radius", "Body radius", &p.radius, 0.005, 0.05);
+    self.number("player.walk", "Walk speed", &p.walk_speed, 0.02, 0);
+    self.number("player.jump", "Jump speed", &p.jump_speed, 0.02, 0);
+    self.number("player.grip", "Grip", &p.grip, 0.05, 0);
+    self.number("player.turn", "Camera turn speed", &p.turn_speed, 0.01, 0);
+    self.number(
+      "player.camera_distance",
+      "Camera distance",
+      &p.camera_distance,
+      0.02,
+      0.5
+    );
+    self.number("player.camera_height", "Camera height", &p.camera_height, 0.02, 0);
+    self.ui.space(6);
+    self.ui.heading("Models in assets");
+    if self.models.len() == 0 {
+      self.ui.label("None found under assets/");
+    }
+    if self.ui.choice("A plain box", len(p.model) == 0) {
+      self.set_model("");
+    }
+    for m : self.models {
+      if self.ui.choice(m, equals(m, p.model)) {
+        self.set_model(substr(m, 0, len(m)));
+      }
+    }
+  }
+
+  // A number field kept at `least` or more.
+  number(str id, str text, f32* value, f32 step, f32 least) {
+    f32 v = *value;
+    if self.ui.number_field(id, text, &v, step) {
+      self.doc.change();
+      *value = max(v, least);
+    }
+  }
+
+  // Draws the player as `model`, keeping the look it had when that won't
+  // load.
+  set_model(str model) {
+    ScenePlayer* p = &self.doc.scene.player;
+    if equals(model, p.model) {
+      ret;
+    }
+    str before = p.model;
+    self.doc.change();
+    p.model = model;
+    self.free_look();
+    str why = self.load_look();
+    if len(why) > 0 {
+      self.say(why);
+      p.model = before;
+      _ = self.load_look();
+    }
+  }
+
+  marker_inspector() {
+    num i = self.selected.index;
+    SceneMarker* m = self.doc.scene.markers.get_ptr(i);
+    self.ui.heading("Marker");
+    str kind = m.kind;
+    if self.ui.text_field("marker.kind", "Kind", &kind) {
+      self.doc.change();
+      m.kind = kind;
+    }
+    f32 x = m.at.x();
+    f32 y = m.at.y();
+    f32 z = m.at.z();
+    if self.ui.vec_field("marker.at", "Position", &x, &y, &z, 0.02) {
+      self.doc.change();
+      m.at = vec3(x, y, z);
+    }
+    self.number("marker.radius", "Reach (m)", &m.radius, 0.01, 0.05);
+    self.ui.label("Gameplay finds markers by kind,");
+    self.ui.label("as `coin` or `goal`, and asks");
+    self.ui.label("`g.near(at, radius)`.");
+    if self.ui.button("Copy (Ctrl+D)") {
+      self.duplicate();
+      ret;
+    }
+    if self.ui.button("Delete (Del)") {
+      self.delete();
+    }
+  }
+
+  stop_inspector() {
+    num i = self.selected.index;
+    str title = format("Tour stop {num} of {num}", i + 1, self.doc.scene.tour.len());
+    self.ui.heading(title);
+    free(title);
+    Vec3 at = self.doc.scene.tour.get(i);
+    f32 x = at.x();
+    f32 y = at.y();
+    f32 z = at.z();
+    if self.ui.vec_field("stop.at", "Position", &x, &y, &z, 0.02) {
+      self.doc.change();
+      self.doc.scene.tour.set(i, vec3(x, y, z));
+    }
+    self.ui.label("The player walks the stops in order");
+    self.ui.label("when left alone.");
+    if self.ui.button("Copy (Ctrl+D)") {
+      self.duplicate();
+      ret;
+    }
+    if self.ui.button("Delete (Del)") {
+      self.delete();
+    }
+  }
+
+  scene_inspector() {
+    Scene* s = &self.doc.scene;
+    self.ui.heading("Scene");
+    str name = s.name;
+    if self.ui.text_field("scene.name", "Name", &name) {
+      self.doc.change();
+      s.name = name;
+    }
+    str counts = format(
+      "{num} boxes, {num} models, {num} markers",
+      s.boxes.len(),
+      s.props.len(),
+      s.markers.len()
+    );
+    self.ui.label(counts);
+    free(counts);
+    if s.has_terrain {
+      self.ui.label("Its rolling ground shows in the game.");
+    }
+    self.ui.space(6);
+    self.ui.heading("City");
+    if s.has_city {
+      f32 seed = s.city.seed as f32;
+      if self.ui.number_field("city.seed", "Seed", &seed, 0.05) {
+        self.doc.change();
+        s.city.seed = max(seed as num, 0);
+      }
+      self.number("city.size", "Size (m)", &s.city.size, 1, 100);
+      str edits = format("{num} lots edited by hand", s.lots.len());
+      self.ui.label(edits);
+      free(edits);
+      self.ui.label("Click a building, park or lot");
+      self.ui.label("to change what it holds.");
+      if self.ui.button("Remove the city") {
+        self.doc.change();
+        s.has_city = false;
+      }
+    } else {
+      self.ui.label("Streets, buildings, parks and trees");
+      self.ui.label("grown from a seed.");
+      if self.ui.button("Grow a city") {
+        self.doc.change();
+        s.has_city = true;
+      }
+    }
+    self.ui.space(8);
+    self.ui.label("Click a thing to select it;");
+    self.ui.label("drag its handles to move it,");
+    self.ui.label("or type into its fields.");
+    self.ui.space(6);
+    self.ui.heading("Place a model");
+    if self.models.len() == 0 {
+      self.ui.label("None found under assets/");
+    }
+    for m : self.models {
+      if self.ui.choice(m, false) {
+        self.place(m);
+      }
+    }
+  }
+
+  lot_inspector() {
+    num i = self.selected.index;
+    Lot l = self.city.plan.lots.get(i);
+    self.ui.heading("Lot");
+    str size = format("{num} by {num} m", (l.x1 - l.x0) as num, (l.z1 - l.z0) as num);
+    self.ui.label(size);
+    free(size);
+    flag edited = self.doc.lot_edit(self.city.plan, i) >= 0;
+    self.ui.label(edited ? "Edited by hand" : "As the city grew it");
+    self.ui.space(4);
+    self.ui.heading("Holds");
+    LotUse holds = l.holds;
+    if self.ui.choice("A building", holds == .Building) {
+      holds = .Building;
+    }
+    if self.ui.choice("A park", holds == .Park) {
+      holds = .Park;
+    }
+    if self.ui.choice("Nothing", holds == .Empty) {
+      holds = .Empty;
+    }
+    f32 storeys = l.storeys as f32;
+    CityMaterial wall = l.wall;
+    if holds == .Building {
+      self.ui.space(4);
+      self.ui.heading("Building");
+      _ = self.ui.number_field("lot.storeys", "Storeys", &storeys, 0.05);
+      storeys = clamp(storeys, 1, 60);
+      if self.ui.choice("Brick", wall == .Bricks) {
+        wall = .Bricks;
+      }
+      if self.ui.choice("Plaster", wall == .Plaster) {
+        wall = .Plaster;
+      }
+      if self.ui.choice("Concrete", wall == .Concrete) {
+        wall = .Concrete;
+      }
+    }
+    if holds != l.holds || storeys as num != l.storeys || wall != l.wall {
+      self.doc.edit_lot(self.city.plan, i, holds, storeys as num, wall);
+    }
+    if edited && self.ui.button("As the city grew it") {
+      self.doc.regrow_lot(self.city.plan, i);
+    }
+  }
+
+  // Places the model at `path` in the middle of the view, selected.
+  place(str path) {
+    str why = "";
+    if self.props.find(path, &why) < 0 {
+      self.say(why);
+      ret;
+    }
+    self.selected = Pick{kind = .Prop, index = self.doc.add_prop(path, self.drop_point())};
+  }
+
+  prop_inspector() {
+    num i = self.selected.index;
+    SceneProp* pr = self.doc.scene.props.get_ptr(i);
+    self.ui.heading("Model");
+    str name = pr.name;
+    if self.ui.text_field("prop.name", "Name", &name) {
+      self.doc.change();
+      pr.name = name;
+    }
+    str model = pr.model;
+    if self.ui.text_field("prop.model", "Model", &model) {
+      self.set_prop_model(i, model);
+      pr = self.doc.scene.props.get_ptr(i);
+    }
+    f32 x = pr.at.x();
+    f32 y = pr.at.y();
+    f32 z = pr.at.z();
+    if self.ui.vec_field("prop.at", "Position", &x, &y, &z, 0.02) {
+      self.doc.change();
+      pr.at = vec3(x, y, z);
+    }
+    x = pr.turn.x();
+    y = pr.turn.y();
+    z = pr.turn.z();
+    if self.ui.vec_field("prop.turn", "Turn", &x, &y, &z, 0.5) {
+      self.doc.change();
+      pr.turn = vec3(x, y, z);
+    }
+    self.number("prop.scale", "Scale", &pr.scale, 0.005, 0.01);
+    flag solid = pr.solid;
+    if self.ui.checkbox("Solid, a box around it", &solid) {
+      self.doc.change();
+      pr.solid = solid;
+    }
+    self.ui.space(8);
+    if self.ui.button("Copy (Ctrl+D)") {
+      self.duplicate();
+      ret;
+    }
+    if self.ui.button("Delete (Del)") {
+      self.delete();
+      ret;
+    }
+    self.ui.space(6);
+    self.ui.heading("Show another model");
+    for m : self.models {
+      if self.ui.choice(m, equals(m, pr.model)) {
+        self.set_prop_model(i, substr(m, 0, len(m)));
+        ret;
+      }
+    }
+  }
+
+  // Shows prop `i` as `model`, keeping what it showed when that won't
+  // load.
+  set_prop_model(num i, str model) {
+    if equals(model, self.doc.scene.props.get(i).model) {
+      ret;
+    }
+    str why = "";
+    if self.props.find(model, &why) < 0 {
+      self.say(why);
+      ret;
+    }
+    self.doc.change();
+    self.doc.scene.props.get_ptr(i).model = model;
+  }
+}
+
+// Widens the box `lo` to `hi` to take in `p`.
+fun grow(Vec3* lo, Vec3* hi, Vec3 p) {
+  *lo = vec3(min(lo.x(), p.x()), min(lo.y(), p.y()), min(lo.z(), p.z()));
+  *hi = vec3(max(hi.x(), p.x()), max(hi.y(), p.y()), max(hi.z(), p.z()));
+}
+
+// A colour for markers of `kind`, the same each time it's asked: a hue
+// from its name.
+fun kind_color(str kind) Vec3 {
+  num h = ui_id(kind) % 360;
+  f32 hue = (h as f32) / 60;
+  f32 x = 1 - abs((hue - floor_f32(hue / 2) * 2) - 1);
+  Vec3 c = hue < 1 ? vec3(1, x, 0) : (
+    hue < 2 ? vec3(x, 1, 0) : (
+      hue < 3 ? vec3(0, 1, x) : (hue < 4 ? vec3(0, x, 1) : (hue < 5 ? vec3(x, 0, 1) : vec3(
+        1,
+        0,
+        x
+      )))
+    )
+  );
+  ret c.scale(0.75) + vec3_splat(0.25);
+}
+
+// The player's gaits as text: "Walk 1.4, Run 4".
+fun gaits_text(ScenePlayer* p) str {
+  StringBuilder b = string_builder_init(32);
+  num i = 0;
+  for i < p.gaits.len() {
+    if i > 0 {
+      b.append(", ");
+    }
+    b.append(p.gaits.get(i));
+    b.append(" ");
+    str speed = number_text(p.gait_speeds.get(i));
+    b.append(speed);
+    free(speed);
+    i += 1;
+  }
+  ret b.build();
+}
+
+// Reads gaits from text as `gaits_text` writes them; a gait with no speed
+// moves at walking pace.
+fun set_gaits(ScenePlayer* p, str text) {
+  p.gaits.clear();
+  p.gait_speeds.clear();
+  Vec<str> parts = split(text, ',');
+  defer parts.free();
+  for part : parts {
+    str t = trim(part);
+    if len(t) == 0 {
+      continue;
+    }
+    num space = last_index_of_char(t, ' ');
+    if space > 0 {
+      str speed = trim(substr(t, space + 1, len(t) - space - 1));
+      p.gaits.push(trim(substr(t, 0, space)));
+      p.gait_speeds.push(parse_dec(speed) as f32);
+    } else {
+      p.gaits.push(t);
+      p.gait_speeds.push(p.walk_speed);
+    }
+  }
+}
+
+// The glTF and glb models under `assets/`, as paths from where the
+// editor runs.
+fun find_models() Vec<str> {
+  Vec<str> out;
+  out.init(8);
+  if !is_dir("assets") {
+    ret out;
+  }
+  Vec<str> all = walk_files("assets");
+  defer all.free();
+  for f : all {
+    str lower = to_lower(f);
+    if ends_with(lower, ".gltf") || ends_with(lower, ".glb") {
+      // Found below `assets/`, and named from where the editor runs.
+      str full = path_join("assets", f);
+      out.push(replace_char(full, '\\', '/'));
+      free(full);
+    }
+    free(lower);
+  }
+  ret out;
+}
+
+fun free_names(Vec<str>* names) {
+  for n : *names {
+    free(n);
+  }
+  names.free();
+}
+
+test "changes undo and redo in order, and the scene settles between them" {
+  Scene s = scene_new("undo test");
+  str text = s.to_toml();
+  defer free(text);
+  str path = "fun-out/editor-undo-test.toml";
+  assert write_string(path, text), "expected the scene written";
+  defer remove_file(path);
+  let opened = edit_doc_open(path);
+  assert opened.is_ok(), "expected the scene opened";
+  EditDoc d = opened.unwrap();
+  defer d.free();
+  assert !d.dirty(), "expected a scene just opened to match its file";
+  num a = d.add_box(vec3(2, 0, 3));
+  assert d.scene.boxes.len() == 1 && equals(d.scene.boxes.get(a).name, "box"), "expected a box added";
+  // A drag is many small changes; it undoes as one.
+  d.change();
+  d.scene.boxes.get_ptr(a).at = vec3(5, 0.5, 3);
+  d.change();
+  d.scene.boxes.get_ptr(a).at = vec3(6, 0.5, 3);
+  d.settle();
+  num b = d.duplicate(a);
+  assert d.scene.boxes.len() == 2 && equals(d.scene.boxes.get(b).name, "box 2"), "expected the copy named apart";
+  assert d.dirty(), "expected unsaved changes";
+  assert d.undo_step() && d.scene.boxes.len() == 1, "expected the copy undone";
+  assert d.undo_step() && d.scene.boxes.get(0).at.x() == 2, "expected the drag undone in one step";
+  assert d.redo_step() && d.scene.boxes.get(0).at.x() == 6, "expected the drag redone";
+  assert equals(d.save(), ""), "expected the scene saved";
+  assert !d.dirty(), "expected nothing unsaved after saving";
+  assert d.undo_step() && d.dirty(), "expected an undo after saving to differ from the file";
+  d.delete_box(0);
+  assert !d.redo_step(), "expected a new change to drop what could be redone";
+}
+
+test "gaits read back as they are written" {
+  ScenePlayer p = scene_player();
+  set_gaits(&p, "Walk 1.4, Run 4,Sneak");
+  assert p.gaits.len() == 3 && equals(p.gaits.get(1), "Run") && p.gait_speeds.get(1) == 4, "expected three gaits";
+  assert p.gait_speeds.get(2) == p.walk_speed, "expected a gait with no speed at walking pace";
+  str text = gaits_text(&p);
+  defer free(text);
+  assert equals(text, "Walk 1.4, Run 4, Sneak 4.5"), "expected the gaits written back";
+}
+
+test "copies of copies are named after the original" {
+  str a = base_name("crate 3");
+  defer free(a);
+  str b = base_name("box");
+  defer free(b);
+  str c = base_name("2");
+  defer free(c);
+  assert equals(a, "crate") && equals(b, "box") && equals(c, "2"), "expected numbers cut from the end";
+}
+
+test "models placed are named after their file, copied apart, and undone" {
+  Scene s = scene_new("props test");
+  str text = s.to_toml();
+  defer free(text);
+  s.free();
+  str path = "fun-out/editor-props-test.toml";
+  assert write_string(path, text), "expected the scene written";
+  defer remove_file(path);
+  let opened = edit_doc_open(path);
+  assert opened.is_ok(), "expected the scene opened";
+  EditDoc d = opened.unwrap();
+  defer d.free();
+  num a = d.add_prop("assets/models/lantern/Lantern.gltf", vec3(2, 5, 3));
+  SceneProp placed = d.scene.props.get(a);
+  assert equals(placed.name, "lantern") && placed.at.y() == 0 && placed.solid, "expected the model on the ground, named for its file";
+  num b = d.duplicate_prop(a);
+  assert equals(d.scene.props.get(b).name, "lantern 2"), "expected the copy named apart";
+  num c = d.add_box(vec3(0, 0, 0));
+  _ = c;
+  assert equals(d.fresh_name("lantern"), "lantern 3"), "expected names unique across boxes and models";
+  d.delete_prop(0);
+  assert d.scene.props.len() == 1 && equals(d.scene.props.get(0).name, "lantern 2"), "expected the first deleted";
+  assert d.undo_step() && d.scene.props.len() == 2, "expected the delete undone";
+}
+
+test "markers are added a little above the ground, copied beside, and undone" {
+  Scene s = scene_new("markers test");
+  str text = s.to_toml();
+  defer free(text);
+  s.free();
+  str path = "fun-out/editor-markers-test.toml";
+  assert write_string(path, text), "expected the scene written";
+  defer remove_file(path);
+  let opened = edit_doc_open(path);
+  assert opened.is_ok(), "expected the scene opened";
+  EditDoc d = opened.unwrap();
+  defer d.free();
+  num a = d.add_marker("coin", vec3(3, 9, 4));
+  SceneMarker m = d.scene.markers.get(a);
+  assert equals(m.kind, "coin") && m.at.y() == 0.75 && m.at.x() == 3 && m.radius > 0, "expected a coin a little above the ground";
+  num b = d.duplicate_marker(a);
+  assert d.scene.markers.get(b).at.x() == 4 && equals(d.scene.markers.get(b).kind, "coin"), "expected the copy beside it";
+  d.delete_marker(a);
+  assert d.scene.markers.len() == 1 && d.undo_step() && d.scene.markers.len() == 2, "expected the delete undone";
+}
+
+test "a city's lot is edited by hand, put back as it grew, and undone" {
+  Scene s = scene_new("city test");
+  s.has_city = true;
+  s.city = SceneCity{seed = 3, size = 300, cars = 0, people = 0};
+  str text = s.to_toml();
+  defer free(text);
+  s.free();
+  str path = "fun-out/editor-city-test.toml";
+  assert write_string(path, text), "expected the scene written";
+  defer remove_file(path);
+  let opened = edit_doc_open(path);
+  assert opened.is_ok(), "expected the scene opened";
+  EditDoc d = opened.unwrap();
+  defer d.free();
+  CityPlan plan = scene_city_plan(&d.scene);
+  defer plan.free();
+  num lot = 0;
+  for plan.lots.get(lot).holds != .Building {
+    lot += 1;
+  }
+  assert d.lot_edit(&plan, lot) == -1, "expected the lot as it grew";
+  d.edit_lot(&plan, lot, .Building, 30, .Concrete);
+  d.settle();
+  assert d.scene.lots.len() == 1 && d.lot_edit(&plan, lot) == 0, "expected one edit for the lot";
+  d.edit_lot(&plan, lot, .Park, 30, .Concrete);
+  d.settle();
+  assert d.scene.lots.len() == 1, "expected a second edit to the same lot to replace the first";
+  CityPlan edited = scene_city_plan(&d.scene);
+  defer edited.free();
+  assert edited.lots.get(lot).holds == .Park, "expected the lot a park";
+  d.regrow_lot(&plan, lot);
+  d.settle();
+  assert d.scene.lots.len() == 0, "expected the lot back as it grew";
+  assert d.undo_step() && d.scene.lots.len() == 1, "expected putting it back undone";
+  assert equals(d.scene.lots.get(0).holds, "park"), "expected the park back";
+  assert d.undo_step() && equals(d.scene.lots.get(0).holds, "building") &&
+    d.scene.lots.get(0).storeys == 30, "expected the building before it";
+  str key = city_key(&d.scene);
+  defer free(key);
+  assert len(key) > 0, "expected the city's key";
+}

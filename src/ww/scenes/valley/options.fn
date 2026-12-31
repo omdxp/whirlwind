@@ -1,0 +1,275 @@
+// How `ww valley` is asked to run, and what it reports back.
+
+use deps.whirlwind.game.drone;
+use deps.whirlwind.math.vmath;
+use deps.whirlwind.render.scene3d;
+use std.cli;
+use std.math;
+use std.string;
+use std.vec;
+
+// The haze over the valley: the share of light it stops each metre at the
+// river's height.
+const f32 HAZE = 0.0006;
+
+// One of several places a single run is seen from in turn: `eye` looking at
+// `at` when `framed`, else the trailer `moment` seconds in.
+pub compound ValleyStop {
+  flag framed;
+  Vec3 eye;
+  Vec3 at;
+  f32  hour;
+  f32  moment;
+}
+
+// How the scene runs: for `frames` frames, or until the window closes
+// when 0; `shot` saves the last frame; `uncapped` turns vsync off;
+// `profile` prints each render pass's time on the GPU; the sun where it
+// stands at `hour` on midsummer's day; and, when `framed`, the camera at
+// `eye` looking at `at` rather than flying the valley.
+pub compound ValleyOptions {
+  num             frames;
+  str             shot;
+  // The page of the pause menu it opens with, none when "".
+  str             menu;
+  flag            uncapped;
+  flag            profile;
+  f32             hour;
+  flag            framed;
+  Vec3            eye;
+  Vec3            at;
+  // The walker the camera keeps beside, or -1.
+  num             follow;
+  // How much of the sky is cloud, 0 to 1.
+  f32             clouds;
+  // How hard it rains, 0 to 1, and how wet it's left everything.
+  f32             rain;
+  f32             wet;
+  // How thick the haze is at the river, the share of light it stops each
+  // metre.
+  f32             haze;
+  // Seconds into the trailer to start.
+  f32             moment;
+  // Which of the trailer's scores plays, by what's after `score_` in its
+  // file's name; the band's when "".
+  str             score;
+  // The season where the camera's held or flown by hand.
+  Season          season;
+  // Whether it begins in the drone's hands rather than as the trailer, and
+  // what's held on its controls with nobody at them.
+  flag            flown;
+  DroneInput      steered;
+  // Which of the season, the hour and the rain were asked for, for a flight
+  // to begin in rather than the trailer's.
+  flag            season_asked;
+  flag            hour_asked;
+  flag            rain_asked;
+  // Whether it was asked to begin somewhere, rather than where the player
+  // left it, and to go on from there even with nobody to play it.
+  flag            placed;
+  flag            resumes;
+  // Settings from the options menu to begin with, by their names, as
+  // `upscaling=3,shadows=1`.
+  str             settings;
+  // The folder to pack the valley into instead of showing it, "" for none.
+  str             pack;
+  // The places to see it from, each for `frames` frames, the last of them
+  // saved beside `shot` under the stop's number; none for one run as the
+  // rest says.
+  Vec<ValleyStop> stops;
+}
+
+// The season called `name`, at its height; summer for any other.
+pub fun season_named(str name) Season {
+  Season s = season_summer();
+  if equals(name, "autumn") {
+    s.snow_line = 1000;
+    s.turned = 1;
+    s.bare = 0.25;
+    s.litter = 0.8;
+    s.shedding = 0.8;
+  } elif equals(name, "winter") {
+    s.snow_line = 0 - 700;
+    s.bare = 1;
+    s.snowing = 0.9;
+  } elif equals(name, "spring") {
+    s.snow_line = 520;
+    s.bloom = 1;
+    s.petals = 0.8;
+  }
+  ret s;
+}
+
+// The stops `moments`, or `eyes` and `ats` with `hours`, give: each a list
+// parted by semicolons, moments by commas, the last hour standing for any
+// missing.
+pub fun valley_stops(str moments, str eyes, str ats, str hours) Vec<ValleyStop> {
+  Vec<ValleyStop> stops;
+  stops.init(4);
+  Vec<str> hour = split(hours, ';');
+  defer hour.free();
+  if len(eyes) > 0 {
+    Vec<str> eye = split(eyes, ';');
+    defer eye.free();
+    Vec<str> at = split(ats, ';');
+    defer at.free();
+    num i = 0;
+    for i < min(eye.len(), at.len()) {
+      stops.push(
+        ValleyStop{
+          framed = true,
+          eye    = parse_vec3(eye.get(i)),
+          at     = parse_vec3(at.get(i)),
+          hour   = parse_dec(hour.get(min(i, hour.len() - 1))) as f32,
+          moment = 0
+        }
+      );
+      i += 1;
+    }
+    ret stops;
+  }
+  Vec<str> moment = split(moments, ',');
+  defer moment.free();
+  for m : moment {
+    stops.push(
+      ValleyStop{
+        framed = false,
+        eye    = vec3(0, 1.6, 4),
+        at     = vec3(0, 1.2, 0),
+        hour   = parse_dec(hour.get(0)) as f32,
+        moment = parse_dec(m) as f32
+      }
+    );
+  }
+  ret stops;
+}
+
+pub fun valley_options() ValleyOptions {
+  Vec<ValleyStop> none;
+  none.init(0);
+  ret ValleyOptions{
+    stops    = none,
+    frames   = 0,
+    shot     = "",
+    menu     = "",
+    uncapped = false,
+    profile  = false,
+    hour     = 19.5,
+    framed   = false,
+    eye      = vec3(0, 1.6, 4),
+    at       = vec3(0, 1.2, 0),
+    follow   = -1,
+    clouds   = 0.25,
+    rain     = 0,
+    haze     = HAZE,
+    wet      = 0,
+    moment   = 0,
+    score    = "",
+    settings = "",
+    pack     = "",
+    season   = season_summer(),
+    flown    = false,
+    steered  = DroneInput{}
+  };
+}
+
+// What `run_valley` reports back: frames drawn, or `NO_WINDOW` and why.
+pub compound ValleyStats {
+  num frames;
+  f64 seconds;
+  str error;
+}
+
+// A point written "x,y,z", missing parts 0.
+pub fun parse_vec3(str text) Vec3 {
+  Vec<str> parts = split(text, ',');
+  defer parts.free();
+  f32[3] v = [0, 0, 0];
+  num i = 0;
+  for i < 3 && i < parts.len() {
+    v[i] = parse_dec(parts.get(i)) as f32;
+    i += 1;
+  }
+  ret vec3(v[0], v[1], v[2]);
+}
+
+// What's held on a drone's controls, written "FORWARD,RIGHT,UP,TURN,TILT",
+// missing parts 0; the last two in radians a second.
+pub fun steered(str text) DroneInput {
+  Vec<str> parts = split(text, ',');
+  defer parts.free();
+  f32[5] v = [0, 0, 0, 0, 0];
+  num i = 0;
+  for i < 5 && i < parts.len() {
+    v[i] = parse_dec(parts.get(i)) as f32;
+    i += 1;
+  }
+  ret DroneInput{
+    forward = clamp(v[0], -1, 1),
+    right   = clamp(v[1], -1, 1),
+    up      = clamp(v[2], -1, 1),
+    turn    = v[3],
+    tilt    = v[4],
+    fast    = abs(v[0]) > 1
+  };
+}
+
+// Adds to `out` the flags of the valley's that take a value.
+pub fun valley_flags(Vec<str>* out) {
+  out.push("menu");
+  out.push("follow");
+  out.push("clouds");
+  out.push("rain");
+  out.push("haze");
+  out.push("wet");
+  out.push("score");
+  out.push("steer");
+  out.push("season");
+  out.push("moment");
+  out.push("eye");
+  out.push("at");
+  out.push("time");
+  out.push("set");
+  out.push("pack");
+  out.push("frames");
+  out.push("shot");
+}
+
+// How the valley's asked to run by the command line `cli`.
+pub fun valley_asked(CliArgs* cli) ValleyOptions {
+  ValleyOptions o = valley_options();
+  o.frames = parse_int(cli.get_or("frames", "0"));
+  o.shot = cli.get_or("shot", "");
+  o.menu = cli.get_or("menu", "");
+  o.uncapped = cli.has("uncapped");
+  o.profile = cli.has("profile");
+  o.follow = parse_int(cli.get_or("follow", "-1"));
+  o.clouds = parse_dec(cli.get_or("clouds", "0.25")) as f32;
+  o.rain = parse_dec(cli.get_or("rain", "0")) as f32;
+  o.haze = cli.has("haze") ? parse_dec(cli.get("haze")) as f32 : o.haze;
+  o.wet = parse_dec(cli.get_or("wet", "0")) as f32;
+  o.score = cli.get_or("score", "");
+  o.flown = cli.has("fly") || cli.has("steer");
+  o.steered = steered(cli.get_or("steer", ""));
+  o.season = season_named(cli.get_or("season", "summer"));
+  o.stops = valley_stops(
+    cli.get_or("moment", "0"),
+    cli.get_or("eye", ""),
+    cli.get_or("at", "0,1.2,0"),
+    cli.get_or("time", "19.5")
+  );
+  o.season_asked = cli.has("season");
+  o.hour_asked = cli.has("time");
+  o.rain_asked = cli.has("rain");
+  o.placed = cli.has("moment") || cli.has("eye") || cli.has("follow");
+  o.resumes = cli.has("resume");
+  o.settings = cli.get_or("set", "");
+  o.pack = cli.get_or("pack", "");
+  ValleyStop first = o.stops.get(0);
+  o.hour = first.hour;
+  o.moment = first.moment;
+  o.framed = first.framed;
+  o.eye = first.eye;
+  o.at = first.at;
+  ret o;
+}

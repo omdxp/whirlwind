@@ -1,0 +1,151 @@
+// Gamepads, whatever reads them: `pads_sdl` where SDL is there, which
+// knows every maker's and can shake, stiffen and light them, else
+// `pads_glfw`, which only reads. Pads are numbered from 0 in the order
+// they were plugged in, only real gamepads counted.
+
+use ..core.types;
+use std.math;
+
+// The most read at once.
+pub const num MOST_PADS = 8;
+
+// A gamepad's buttons by where they are on an Xbox one: `A` is the lowest
+// of the four on the right, a cross on a PlayStation's.
+pub enum PadButton {
+  A           = 0,
+  B           = 1,
+  X           = 2,
+  Y           = 3,
+  LeftBumper  = 4,
+  RightBumper = 5,
+  Back        = 6,
+  Start       = 7,
+  Guide       = 8,
+  LeftThumb   = 9,
+  RightThumb  = 10,
+  DpadUp      = 11,
+  DpadRight   = 12,
+  DpadDown    = 13,
+  DpadLeft    = 14,
+  // The touchpad pressed down, where there is one.
+  Touchpad    = 15,
+}
+
+pub const num PAD_BUTTONS = 16;
+
+// A gamepad's axes: sticks from -1 to 1, right and down, and triggers
+// from 0 to 1.
+pub enum PadAxis {
+  LeftX        = 0,
+  LeftY        = 1,
+  RightX       = 2,
+  RightY       = 3,
+  LeftTrigger  = 4,
+  RightTrigger = 5,
+}
+
+pub const num PAD_AXES = 6;
+
+// Whose a gamepad is, for what's written on its buttons.
+pub enum PadKind {
+  Xbox,
+  PlayStation,
+  Nintendo,
+  Other,
+}
+
+pub shape Pads {
+  // Takes in what's pressed, plugged in and pulled out, once a frame.
+  refresh();
+  // Whether there's a gamepad `pad`.
+  present(num pad) flag;
+  kind(num pad) PadKind;
+  // What it calls itself.
+  name(num pad) str;
+  down(num pad, PadButton button) flag;
+  axis(num pad, PadAxis axis) f32;
+  // Shakes it for `seconds`: `low` its heavy motor, felt as a thud, and
+  // `high` its light one, a buzz, each from 0 to 1. The next takes over
+  // from the last.
+  rumble(num pad, f32 low, f32 high, f32 seconds);
+  // Shakes its triggers themselves, where they can.
+  rumble_triggers(num pad, f32 left, f32 right, f32 seconds);
+  // Has its triggers push back, from 0, loose, to 1, stiff, where they
+  // can, until told otherwise.
+  resist(num pad, f32 left, f32 right);
+  // Lights it `color`, where it has a light.
+  glow(num pad, Color color);
+  close();
+}
+
+// What `button` is called on a gamepad of `kind`.
+pub fun pad_button_name(PadKind kind, PadButton button) str {
+  fit kind {
+    .PlayStation -> {
+      fit button {
+        .A           -> { ret "Cross"; }
+        .B           -> { ret "Circle"; }
+        .X           -> { ret "Square"; }
+        .Y           -> { ret "Triangle"; }
+        .LeftBumper  -> { ret "L1"; }
+        .RightBumper -> { ret "R1"; }
+        .Back        -> { ret "Create"; }
+        .Start       -> { ret "Options"; }
+        .Guide       -> { ret "PS"; }
+        .LeftThumb   -> { ret "L3"; }
+        .RightThumb  -> { ret "R3"; }
+        _            -> {}
+      }
+    }
+    .Nintendo -> {
+      fit button {
+        .A           -> { ret "B"; }
+        .B           -> { ret "A"; }
+        .X           -> { ret "Y"; }
+        .Y           -> { ret "X"; }
+        .LeftBumper  -> { ret "L"; }
+        .RightBumper -> { ret "R"; }
+        .Back        -> { ret "Minus"; }
+        .Start       -> { ret "Plus"; }
+        .Guide       -> { ret "Home"; }
+        _            -> {}
+      }
+    }
+    _ -> {}
+  }
+  fit button {
+    .A           -> { ret "A"; }
+    .B           -> { ret "B"; }
+    .X           -> { ret "X"; }
+    .Y           -> { ret "Y"; }
+    .LeftBumper  -> { ret "LB"; }
+    .RightBumper -> { ret "RB"; }
+    .Back        -> { ret "View"; }
+    .Start       -> { ret "Menu"; }
+    .Guide       -> { ret "Guide"; }
+    .LeftThumb   -> { ret "LS"; }
+    .RightThumb  -> { ret "RS"; }
+    .DpadUp      -> { ret "D-pad up"; }
+    .DpadRight   -> { ret "D-pad right"; }
+    .DpadDown    -> { ret "D-pad down"; }
+    .DpadLeft    -> { ret "D-pad left"; }
+    .Touchpad    -> { ret "Touchpad"; }
+  }
+}
+
+// A trigger as hardware gives it, from -1 at rest to 1, as `PadAxis` has
+// it.
+pub fun trigger_from(f32 raw_axis) f32 {
+  ret clamp((raw_axis + 1) / 2, 0, 1);
+}
+
+test "the lowest button is a cross on a PlayStation's, and B on a Switch's" {
+  assert pad_button_name(.PlayStation, .A) == "Cross", "PlayStation";
+  assert pad_button_name(.Nintendo, .A) == "B", "Nintendo";
+  assert pad_button_name(.Xbox, .A) == "A", "Xbox";
+  assert pad_button_name(.PlayStation, .DpadUp) == "D-pad up", "the rest are shared";
+}
+
+test "a trigger at rest reads nothing" {
+  assert trigger_from(-1) == 0 && trigger_from(1) == 1, "expected 0 to 1";
+}

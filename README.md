@@ -1,7 +1,19 @@
-# Whirlwind
+<div align="center">
+  <img src="docs/whirlwind.png" alt="Whirlwind" width="220" />
+  <h1>Whirlwind</h1>
+  <p>A 2D and 3D game engine written in <a href="https://github.com/omdxp/fun">Fun</a>.</p>
+  <p>
+    <a href="docs/tutorial.md"><strong>Tutorial</strong></a>
+    ·
+    <a href="docs/README.md"><strong>Guides</strong></a>
+    ·
+    <a href="docs/tour.md"><strong>Tour</strong></a>
+    ·
+    <a href="docs/api/index.md"><strong>API</strong></a>
+  </p>
+</div>
 
-A 2D and 3D game engine written in [Fun](https://github.com/omdxp/fun),
-aiming at photoreal open worlds played together: GPU-driven rendering,
+It aims at photoreal open worlds played together: GPU-driven rendering,
 virtualized geometry that streams in only the triangles a frame can show,
 ray-traced light where the GPU has it, physics, animation, networking,
 cities grown from a seed, and an editor. Games are written in Fun too, on
@@ -11,8 +23,11 @@ the engine's game runtime, and packaged for macOS, Linux and Windows.
 
 ```sh
 bash scripts/fetch-glfw.sh
+bash scripts/fetch-sdl.sh
 bash scripts/fetch-jolt.sh
 bash scripts/fetch-wamr.sh
+bash scripts/fetch-fsr.sh
+bash scripts/fetch-openal.sh
 bash scripts/fetch-assets.sh
 fun build
 ./fun-out/bin/ww world
@@ -44,3 +59,9 @@ MIT, see [LICENSE](LICENSE). The models, typeface and other works by
 others in the repository, and the libraries the build downloads, keep
 their own licenses, listed with their credits in
 [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md).
+
+## The emblem
+
+Lorenz's attractor, seen from the side its wings make a W: a butterfly
+drawn as one line, whose wingbeat stirs up all that follows. The engine
+[draws it itself](src/ww/lorenz.fn).

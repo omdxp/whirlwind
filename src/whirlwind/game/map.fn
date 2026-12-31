@@ -1,0 +1,789 @@
+// A game's map, a model of its world in relief: small in a corner of the
+// screen, turning with whoever's playing, and a page of its own to look
+// round, where places are named and one can be marked to head for.
+
+use play_area;
+use ..core.color;
+use ..core.types;
+use ..math.vmath;
+use ..platform.input;
+use ..platform.pads;
+use ..render.gfx;
+use ..render.gfx_dry;
+use ..render.relief;
+use ..ui.prompts;
+use ..world.relief;
+use std.math;
+use std.option;
+use std.range;
+use std.string;
+use std.vec;
+
+const Color GOLD = Color{r = 255, g = 196, b = 92, a = 255};
+const Color PAPER = Color{r = 9, g = 11, b = 15, a = 255};
+// How the small one's seen: tipped down so far, as wide as this, and from
+// this many metres off, more the higher whoever's playing is.
+const f32   SMALL_TILT = 0.92;
+const f32   SMALL_FOV  = 0.62;
+// How many pixels across the small one's sharp enough with one ray each.
+const f32   SMALL_FINE = 400;
+const f32   SMALL_AWAY = 250;
+const f32   PER_METRE  = 1.6;
+// How quickly it turns and moves off to where it's going, a second.
+const f32   FOLLOWS    = 7;
+// How the page is seen: how near and how far, how tipped, and as wide.
+const f32   PAGE_FOV   = 0.62;
+const f32   NEAREST    = 130;
+const f32   TILT_LEAST = 0.35;
+const f32   TILT_MOST  = 1.45;
+// How fast it's turned by a stick, in radians a second, moved, in shares of
+// how far off it's seen, and gone nearer.
+const f32   TURNS      = 1.9;
+const f32   MOVES      = 0.75;
+const f32   NEARS      = 1.5;
+// Seconds it takes to come up.
+const f32   COMES_UP   = 0.2;
+// How far the mouse goes, in window heights, before a press is a drag.
+const f32   DRAGS_FROM = 0.008;
+// Metres between the dots along where it may be played, and how near a mark
+// has to be put to take it off again, in window heights.
+const f32   DOTS_APART = 16;
+const f32   TAKES_OFF  = 0.025;
+// Pixels across the pictures of what's marked on it.
+const num   MARK_SIZE  = 96;
+
+// The light and season it's seen in.
+pub compound MapSky {
+  // The way to the sun, or the moon.
+  Vec3 sun;
+  f32  night;
+  f32  snow_line;
+  f32  turned;
+  f32  seconds;
+}
+
+// Whoever's playing: where they are, and which way they face, in radians
+// right of north.
+pub compound MapFocus {
+  Vec3 at;
+  f32  yaw;
+}
+
+compound MapPlace {
+  str  name;
+  Vec3 at;
+}
+
+pub compound GameMap {
+  Relief        land;
+  // The picture it's drawn from, its heights read back for what's put on it.
+  Vec<u8>       pixels;
+  Vec<MapPlace> places;
+  PlayArea      area;
+  MapSky        sky;
+  // The page: whether it's up and how far, from 0 to 1, and what it sees.
+  flag          open;
+  f32           up;
+  Vec3          middle;
+  f32           away;
+  f32           yaw;
+  f32           tilt;
+  Input         input;
+  // Where the mouse was pressed, how far it's been since, and where it was.
+  f32           dragged;
+  f32           x;
+  f32           y;
+  flag          held_mouse;
+  // Where the player's heading, if they've marked it.
+  Option<Vec3>  mark;
+  // How the small one's turned, and how far off it's seen from.
+  f32           small_yaw;
+  f32           small_away;
+  flag          settled;
+  Tex2D         arrow;
+  Tex2D         dot;
+  Tex2D         ring;
+}
+
+// How much of a pixel `past` pixels over an edge is inside it.
+fun covers(f32 past) f32 {
+  ret clamp(0.5 - past, 0, 1);
+}
+
+// A white picture `n` pixels square, as clear in each as `there` says of
+// where it is, both from -1 to 1.
+fun drawn_by(Gfx g, num n, closure(f32, f32) f32 there) Tex2D {
+  Vec<u8> px;
+  px.init(n * n * 4);
+  defer px.free();
+  for y : 0..n {
+    for x : 0..n {
+      f32 fx = (x as f32 + 0.5) / (n as f32) * 2 - 1;
+      f32 fy = (y as f32 + 0.5) / (n as f32) * 2 - 1;
+      for _ : 0..3 {
+        px.push(255);
+      }
+      px.push((clamp(there(fx, fy), 0, 1) * 255) as u8);
+    }
+  }
+  ret g.upload(px.data, n as i32, n as i32);
+}
+
+// A map of what `m` lays out, from its picture `pixels`, which it keeps;
+// `area` is where it's played, whose edge is marked on it.
+pub fun game_map(Gfx g, ReliefMap* m, Vec<u8> pixels, PlayArea area) GameMap {
+  GameMap map = GameMap{
+    land = Relief{
+      picture = g.upload(pixels.data, relief_across(m.nx) as i32, relief_down(m.nz) as i32),
+      x0      = m.x0,
+      z0      = m.z0,
+      cell    = m.cell,
+      nx      = m.nx,
+      nz      = m.nz,
+      lowest  = m.lowest,
+      span    = RELIEF_SPAN
+    },
+    pixels = pixels,
+    area   = area,
+    sky = MapSky{
+      sun       = vec3(0.4, 0.7, 0.3),
+      night     = 0,
+      snow_line = 100000,
+      turned    = 0,
+      seconds   = 0
+    },
+    open       = false,
+    up         = 0,
+    middle     = area.middle,
+    away       = 600,
+    yaw        = 0,
+    tilt       = 0.9,
+    input      = input_new(),
+    dragged    = 0,
+    x          = 0,
+    y          = 0,
+    held_mouse = false,
+    mark       = .None,
+    small_yaw  = 0,
+    small_away = SMALL_AWAY,
+    settled    = false
+  };
+  map.places.init(8);
+  f32 pixel = 2.0 / (MARK_SIZE as f32);
+  // An arrowhead, up, notched at its foot.
+  map.arrow = drawn_by(g, MARK_SIZE, fun(f32 x, f32 y) f32 {
+    f32 side = (abs(x) * 1.7 - (y + 0.9) * 0.75) / 1.86;
+    f32 foot = y - 0.75 + abs(x) * -0.55 + 0.25;
+    ret covers(max(side, foot) / pixel);
+  });
+  map.dot = drawn_by(g, MARK_SIZE, fun(f32 x, f32 y) f32 {
+    ret covers((sqrt_f32(x * x + y * y) - 0.92) / pixel);
+  });
+  map.ring = drawn_by(g, RING_SIZE, fun(f32 x, f32 y) f32 {
+    f32 px = 2.0 / (RING_SIZE as f32);
+    ret covers((abs(sqrt_f32(x * x + y * y) - 0.985) - 0.009) / px);
+  });
+  bind_page(&map.input);
+  ret map;
+}
+
+const num RING_SIZE = 640;
+
+fun bind_page(Input* in) {
+  in.bind_axis("across", .A, .D, .LeftX);
+  in.bind_axis("down", .W, .S, .LeftY);
+  in.bind_axis("turn", .Q, .E, .RightX);
+  in.bind_axis("tip", .PageDown, .PageUp, .RightY);
+  in.bind_key("nearer", .Equal);
+  in.bind("nearer", .Push(.RightTrigger));
+  in.bind_key("further", .Minus);
+  in.bind("further", .Push(.LeftTrigger));
+  in.bind("grab", .Mouse(.Left));
+  in.bind("swing", .Mouse(.Right));
+  in.bind_key("mark", .Space);
+  in.bind_key("mark", .Enter);
+  in.bind("mark", .Pad(.A));
+  in.bind_key("find", .F);
+  in.bind("find", .Pad(.Y));
+  in.bind_key("close", .Escape);
+  in.bind_key("close", .M);
+  in.bind("close", .Pad(.B));
+  in.bind("close", .Pad(.Back));
+  in.bind("close", .Pad(.Touchpad));
+}
+
+impl GameMap {
+  // Names the place at `at`.
+  pub add_place(str name, Vec3 at) {
+    self.places.push(
+      MapPlace{name = name, at = vec3(at.x(), self.height_at(at.x(), at.z()), at.z())}
+    );
+  }
+
+  height_of(num gx, num gz) f32 {
+    num at = (gz * relief_across(self.land.nx) + self.land.nx + gx) * 4;
+    u8* p = &self.pixels.data[at];
+    f32 both = ((p[0] as num + p[2] as num) * 256 + p[1] as num + p[3] as num) as f32;
+    ret self.land.lowest + both / 65535 * self.land.span;
+  }
+
+  // How high the top of what's at (`x`, `z`) is, by the nearest cell.
+  pub height_at(f32 x, f32 z) f32 {
+    num gx = clamp(floor_f32((x - self.land.x0) / self.land.cell) as num, 0, self.land.nx - 1);
+    num gz = clamp(floor_f32((z - self.land.z0) / self.land.cell) as num, 0, self.land.nz - 1);
+    ret self.height_of(gx, gz);
+  }
+
+  view(Rectangle at, f32 fov, flag round, f32 share, num rays) ReliefView {
+    ret ReliefView{
+      at        = at,
+      eye       = vec3_splat(0),
+      yaw       = 0,
+      tilt      = 0,
+      fov       = fov,
+      round     = round,
+      sun       = self.sky.sun,
+      night     = self.sky.night,
+      snow_line = self.sky.snow_line,
+      turned    = self.sky.turned,
+      seconds   = self.sky.seconds,
+      share     = share,
+      rays      = rays
+    };
+  }
+
+  // The small one, a disc across `at`'s height, round `who`, whose way is
+  // up, `dt` seconds after the last.
+  pub draw_small(Gfx g, Rectangle at, MapFocus who, f32 dt) {
+    Vec3 ground = vec3(who.at.x(), self.height_at(who.at.x(), who.at.z()), who.at.z());
+    f32 up = max(who.at.y() - ground.y(), 0);
+    f32 soon = self.settled ? 1 - exp_f32(0 - dt * FOLLOWS) : 1;
+    self.settled = true;
+    self.small_yaw += turned_by(self.small_yaw, who.yaw) * soon;
+    self.small_away += (SMALL_AWAY + up * PER_METRE - self.small_away) * soon * 0.4;
+    ReliefView v = self.view(at, SMALL_FOV, true, 0.96, at.height < SMALL_FINE ? 2 : 1);
+    v.yaw = self.small_yaw;
+    v.tilt = SMALL_TILT;
+    // A little ahead of them, where they're going.
+    v.look_at(
+      ground + vec3(sin_f32(v.yaw), 0, 0 - cos_f32(v.yaw)).scale(self.small_away * 0.07),
+      self.small_away
+    );
+    f32 mid_x = at.x + at.width / 2;
+    f32 mid_y = at.y + at.height / 2;
+    self.stamp(
+      g,
+      self.dot,
+      mid_x,
+      mid_y,
+      at.height * 1.09,
+      0,
+      rgba(PAPER.r, PAPER.g, PAPER.b, 150)
+    );
+    g.relief(&self.land, &v);
+    self.stamp(g, self.ring, mid_x, mid_y, at.height * 1.02, 0, rgba(255, 255, 255, 120));
+    f32 size = at.height * 0.085;
+    if self.mark.is_some() {
+      Vec3 to = self.mark.unwrap();
+      OnMap m = v.place(to);
+      f32 x = m.x - mid_x;
+      f32 y = m.y - mid_y;
+      if m.away < 0 {
+        x = 0 - x;
+        y = at.height;
+      }
+      f32 out = sqrt_f32(x * x + y * y);
+      f32 most = at.height * 0.46;
+      f32 keep = out > most ? most / out : 1;
+      self.stamp(g, self.dot, mid_x + x * keep, mid_y + y * keep, size * 0.95, 0, PAPER);
+      self.stamp(g, self.dot, mid_x + x * keep, mid_y + y * keep, size * 0.68, 0, GOLD);
+    }
+    // North, on its edge.
+    f32 nx = mid_x - sin_f32(v.yaw) * at.height * 0.5;
+    f32 ny = mid_y - cos_f32(v.yaw) * at.height * 0.5;
+    self.stamp(g, self.dot, nx, ny, size * 1.25, 0, PAPER);
+    f32 letter = size * 0.8;
+    g.text("N", nx - g.text_width("N", letter) / 2, ny - letter * 0.56, letter, GOLD);
+    self.draw_who(g, &v, who, size);
+  }
+
+  // Where `who` is, an arrow over a line down to the ground under it.
+  draw_who(Gfx g, ReliefView* v, MapFocus who, f32 size) {
+    Vec3 ground = vec3(who.at.x(), self.height_at(who.at.x(), who.at.z()), who.at.z());
+    OnMap at = v.place(who.at);
+    OnMap foot = v.place(ground);
+    if at.away <= 0 {
+      ret;
+    }
+    f32 thin = max(size * 0.07, 1);
+    if foot.y - at.y > size * 0.5 {
+      g.rect(
+        Rectangle{x = foot.x - thin / 2, y = at.y, width = thin, height = foot.y - at.y},
+        rgba(255, 255, 255, 150)
+      );
+      self.stamp(g, self.dot, foot.x, foot.y, size * 0.3, 0, rgba(255, 255, 255, 200));
+    }
+    // The way it faces, as that's seen from here.
+    OnMap ahead = v.place(who.at + vec3(sin_f32(who.yaw), 0, 0 - cos_f32(who.yaw)));
+    f32 degrees = atan2_f32(ahead.x - at.x, at.y - ahead.y) * 57.29578;
+    self.stamp(
+      g,
+      self.arrow,
+      at.x,
+      at.y + size * 0.04,
+      size * 1.42,
+      degrees,
+      rgba(PAPER.r, PAPER.g, PAPER.b, 210)
+    );
+    self.stamp(g, self.arrow, at.x, at.y, size, degrees, GOLD);
+  }
+
+  stamp(Gfx g, Tex2D picture, f32 x, f32 y, f32 size, f32 degrees, Color tint) {
+    f32 n = picture.width as f32;
+    g.sprite(
+      picture,
+      Rectangle{x = 0, y = 0, width = n, height = n},
+      x,
+      y,
+      size,
+      size,
+      degrees,
+      tint
+    );
+  }
+
+  // Opens the page round `who`.
+  pub show(Gfx g, MapFocus who) {
+    self.open = true;
+    self.up = 0;
+    self.middle = self.kept(who.at);
+    self.away = 560;
+    self.yaw = who.yaw;
+    self.tilt = 0.85;
+    self.dragged = -1;
+    self.held_mouse = g.mouse_held();
+    g.hold_mouse(false);
+    // What opened it isn't asked of it again.
+    self.input.poll(g);
+  }
+
+  close(Gfx g) {
+    self.open = false;
+    if self.held_mouse {
+      g.hold_mouse(true);
+    }
+  }
+
+  // The nearest to `p` that's looked at, on the ground.
+  kept(Vec3 p) Vec3 {
+    f32 x = clamp(p.x(), self.land.x0, self.land.x0 + self.land.nx as f32 * self.land.cell);
+    f32 z = clamp(p.z(), self.land.z0, self.land.z0 + self.land.nz as f32 * self.land.cell);
+    ret vec3(x, self.area.middle.y(), z);
+  }
+
+  page_view(Gfx g) ReliefView {
+    ReliefView v = self.view(
+      Rectangle{x = 0, y = 0, width = g.width(), height = g.height()},
+      PAGE_FOV,
+      false,
+      1,
+      1
+    );
+    f32 rises = 1 - (1 - self.up) * (1 - self.up);
+    v.yaw = self.yaw;
+    v.tilt = self.tilt;
+    v.share = rises;
+    v.look_at(self.middle, self.away * (1.25 - 0.25 * rises));
+    ret v;
+  }
+
+  // Where the ray through `x`, `y` of the window first comes to the map.
+  met_at(ReliefView* v, f32 x, f32 y) Option<Vec3> {
+    Vec3 from = v.under(x, y, self.land.lowest + self.land.span);
+    Vec3 to = v.under(x, y, self.land.lowest);
+    if v.eye.y() < self.land.lowest + self.land.span {
+      from = v.eye;
+    }
+    Vec3 way = to - from;
+    if way.y() >= 0 {
+      ret .None;
+    }
+    num steps = ceil_f32(way.length() / self.land.cell) as num;
+    for i : 0..steps + 1 {
+      Vec3 p = from + way.scale(i as f32 / steps as f32);
+      flag over = p.x() > self.land.x0 && p.z() > self.land.z0 &&
+        p.x() < self.land.x0 + self.land.nx as f32 * self.land.cell &&
+        p.z() < self.land.z0 + self.land.nz as f32 * self.land.cell;
+      if over && p.y() <= self.height_at(p.x(), p.z()) + 0.01 {
+        ret .Some(p);
+      }
+    }
+    ret .None;
+  }
+
+  // Moves what the page sees by what's asked of it for `dt` seconds.
+  steer(Gfx g, f32 dt) {
+    Input* in = &self.input;
+    self.yaw += in.axis("turn") * TURNS * dt;
+    self.tilt += in.axis("tip") * TURNS * 0.6 * dt;
+    f32 nears = in.between("further", "nearer") * NEARS * dt + g.wheel() * 0.14;
+    self.away *= exp_f32(0 - nears);
+    f32 across = in.axis("across") * MOVES * dt * self.away;
+    f32 down = in.axis("down") * MOVES * dt * self.away;
+    f32 x = g.mouse_x();
+    f32 y = g.mouse_y();
+    f32 moved_x = x - self.x;
+    f32 moved_y = y - self.y;
+    self.x = x;
+    self.y = y;
+    if in.pressed("grab") {
+      self.dragged = 0;
+    } elif in.down("grab") && self.dragged >= 0 {
+      self.dragged += abs(moved_x) + abs(moved_y);
+      if self.dragged > DRAGS_FROM * g.height() {
+        // What's held stays under the mouse.
+        f32 metres = 2 * self.away * tan(PAGE_FOV * 0.5) / g.height();
+        across -= moved_x * metres;
+        down -= moved_y * metres / max(sin_f32(self.tilt), 0.3);
+      }
+    }
+    if in.down("swing") {
+      self.yaw -= moved_x / g.height() * 3;
+      self.tilt += moved_y / g.height() * 2;
+    }
+    self.tilt = clamp(self.tilt, TILT_LEAST, TILT_MOST);
+    self.away = clamp(self.away, NEAREST, self.furthest());
+    f32 s = sin_f32(self.yaw);
+    f32 c = cos_f32(self.yaw);
+    self.middle = self.kept(self.middle + vec3(across * c - down * s, 0, across * s + down * c));
+  }
+
+  furthest() f32 {
+    ret max(self.land.nx, self.land.nz) as f32 * self.land.cell * 1.55;
+  }
+
+  // Marks where `x`, `y` of the window is, or takes the mark there off.
+  put_mark(Gfx g, ReliefView* v, f32 x, f32 y) {
+    if self.mark.is_some() {
+      OnMap was = v.place(self.mark.unwrap());
+      if abs(was.x - x) + abs(was.y - y) < TAKES_OFF * g.height() {
+        self.mark = .None;
+        ret;
+      }
+    }
+    let met = self.met_at(v, x, y);
+    if met.is_some() {
+      self.mark = met;
+    }
+  }
+
+  // The page, `dt` seconds after the last, `who` playing: call it each
+  // frame while it's `open`, after everything's drawn. Returns whether it's
+  // just been closed.
+  pub step(Gfx g, MapFocus who, f32 dt) flag {
+    Input* in = &self.input;
+    in.poll(g);
+    self.up = min(self.up + dt / COMES_UP, 1);
+    if in.pressed("close") {
+      self.close(g);
+      ret true;
+    }
+    self.steer(g, min(dt, 0.1));
+    if in.pressed("find") {
+      self.middle = self.kept(who.at);
+    }
+    f32 w = g.width();
+    f32 h = g.height();
+    g.screen();
+    g.rect(
+      Rectangle{x = 0, y = 0, width = w, height = h},
+      rgba(PAPER.r, PAPER.g, PAPER.b, (255 * self.up) as u8)
+    );
+    ReliefView v = self.page_view(g);
+    if in.by_pad {
+      if in.pressed("mark") {
+        self.put_mark(g, &v, w / 2, h / 2);
+      }
+    } elif in.pressed("mark") ||
+      (in.released("grab") && self.dragged >= 0 && self.dragged <= DRAGS_FROM * h) {
+      self.put_mark(g, &v, self.x, self.y);
+    }
+    g.relief(&self.land, &v);
+    self.draw_edge(g, &v);
+    self.draw_places(g, &v);
+    f32 size = h * 0.032;
+    if self.mark.is_some() {
+      OnMap m = v.place(self.mark.unwrap());
+      if m.away > 0 {
+        self.pin(g, m, size);
+      }
+    }
+    self.draw_who(g, &v, who, size);
+    self.draw_told(g, who);
+    if in.by_pad {
+      // Where a mark would go.
+      f32 arm = h * 0.011;
+      f32 thin = max(h * 0.0016, 1);
+      for side : [-1, 1] {
+        f32 off = side as f32 * arm * 1.5;
+        g.rect(
+          Rectangle{x = w / 2 + off - arm / 2, y = h / 2 - thin / 2, width = arm, height = thin},
+          rgba(255, 255, 255, 200)
+        );
+        g.rect(
+          Rectangle{x = w / 2 - thin / 2, y = h / 2 + off - arm / 2, width = thin, height = arm},
+          rgba(255, 255, 255, 200)
+        );
+      }
+    }
+    ret false;
+  }
+
+  // A pin stood at `m`.
+  pub pin(Gfx g, OnMap m, f32 size) {
+    f32 thin = max(size * 0.09, 1);
+    g.rect(
+      Rectangle{
+        x      = m.x - thin / 2,
+        y      = m.y - size * 1.1,
+        width  = thin,
+        height = size * 1.1
+      },
+      GOLD
+    );
+    self.stamp(g, self.dot, m.x, m.y - size * 1.2, size * 0.72, 0, PAPER);
+    self.stamp(g, self.dot, m.x, m.y - size * 1.2, size * 0.54, 0, GOLD);
+  }
+
+  // Dots along where it may be played.
+  draw_edge(Gfx g, ReliefView* v) {
+    f32 round = self.area.corner;
+    f32 wide = self.area.half_x - round;
+    f32 deep = self.area.half_z - round;
+    f32 quarter = PI as f32 / 2 * round;
+    f32 whole = 4 * (wide + deep + quarter);
+    num dots = (whole / DOTS_APART) as num;
+    f32 size = g.height() * 0.0042;
+    for i : 0..dots {
+      Vec3 p = self.area.middle + round_edge(i as f32 / dots as f32 * whole, wide, deep, round);
+      OnMap m = v.place(vec3(p.x(), self.height_at(p.x(), p.z()) + 2, p.z()));
+      if m.away > 0 {
+        self.stamp(g, self.dot, m.x, m.y, size, 0, rgba(255, 255, 255, 105));
+      }
+    }
+  }
+
+  // The places' names, those added first where there isn't room for all.
+  draw_places(Gfx g, ReliefView* v) {
+    f32 size = g.height() * 0.0175;
+    Vec<Rectangle> cards;
+    cards.init(8);
+    defer cards.free();
+    for p : self.places {
+      OnMap m = v.place(p.at);
+      if m.away <= 0 {
+        continue;
+      }
+      f32 lift = size * 2.4;
+      f32 w = g.text_width(p.name, size);
+      Rectangle card = Rectangle{
+        x      = m.x - w / 2 - size * 0.55,
+        y      = m.y - lift - size * 1.55,
+        width  = w + size * 1.1,
+        height = size * 1.7
+      };
+      flag hidden = false;
+      for other : cards {
+        hidden = hidden || card.overlaps(other);
+      }
+      if hidden {
+        continue;
+      }
+      cards.push(card);
+      f32 thin = max(size * 0.07, 1);
+      g.rect(
+        Rectangle{x = m.x - thin / 2, y = m.y - lift, width = thin, height = lift},
+        rgba(255, 255, 255, 130)
+      );
+      g.rect(card, rgba(PAPER.r, PAPER.g, PAPER.b, 185));
+      g.text(p.name, m.x - w / 2, card.y + size * 0.32, size, rgba(255, 255, 255, 235));
+    }
+  }
+
+  // The page's name, how far off the mark is, and what the controls do.
+  draw_told(Gfx g, MapFocus who) {
+    f32 h = g.height();
+    f32 edge = h * 0.09;
+    f32 tall = h * 0.058;
+    g.text(
+      "MAP",
+      edge + tall * 0.03,
+      h * 0.09 + tall * 0.05,
+      tall,
+      rgba(0, 0, 0, 150)
+    );
+    g.text("MAP", edge, h * 0.09, tall, rgba(255, 255, 255, 255));
+    f32 size = h * 0.022;
+    if self.mark.is_some() {
+      str far = far_off(self.mark.unwrap(), who.at);
+      g.text(far, edge, h * 0.165, size, GOLD);
+      free(far);
+    }
+    Rectangle foot = Rectangle{x = 0, y = h * 0.915, width = g.width(), height = h * 0.085};
+    g.rect(foot, rgba(PAPER.r, PAPER.g, PAPER.b, 170));
+    Prompts told = prompts(g, &self.input, size);
+    defer told.free();
+    if self.input.by_pad {
+      told.add_stick(true, "move");
+      told.add_stick(false, "turn");
+      str[2] nears = ["further", "nearer"];
+      told.add_all(&nears[0], 2, "nearer");
+    } else {
+      told.add("grab", "move");
+      told.add("swing", "turn");
+      told.add_wheel("nearer");
+    }
+    told.add("mark", self.mark.is_some() ? "move the mark" : "mark");
+    told.add("find", "find yourself");
+    told.add("close", "close");
+    told.draw(edge, h * 0.945, 1);
+  }
+
+  pub free(Gfx g) {
+    g.unload(self.land.picture);
+    g.unload(self.arrow);
+    g.unload(self.dot);
+    g.unload(self.ring);
+    self.pixels.free();
+    self.places.free();
+    self.input.free();
+  }
+}
+
+// How far `to` is from `at` over the ground, as it's written; the caller's
+// to free.
+pub fun far_off(Vec3 to, Vec3 at) str {
+  f32 m = vec3(to.x() - at.x(), 0, to.z() - at.z()).length();
+  ret m < 1000 ? format("{num} m", round_f32(m) as num) : format(
+    "{num}.{num} km",
+    (m / 1000) as num,
+    (m / 100) as num % 10
+  );
+}
+
+// How far, right or left, it is from facing `from` to facing `to`, the
+// shorter way round.
+fun turned_by(f32 from, f32 to) f32 {
+  f32 whole = 2 * PI as f32;
+  f32 by = (to - from) / whole;
+  ret (by - round_f32(by)) * whole;
+}
+
+// The point `along` metres round a rectangle `wide` and `deep` either side
+// of its middle before its corners' `round` metres are added all round.
+fun round_edge(f32 along, f32 wide, f32 deep, f32 round) Vec3 {
+  f32 quarter = PI as f32 / 2 * round;
+  f32 left = along;
+  // Each side in turn, and the corner after it, turned a quarter each time.
+  for side : 0..4 {
+    f32 half = side % 2 == 0 ? wide : deep;
+    f32 other = side % 2 == 0 ? deep : wide;
+    f32 x = 0;
+    f32 z = 0;
+    if left < 2 * half {
+      x = left - half;
+      z = 0 - other - round;
+    } elif left < 2 * half + quarter || side == 3 {
+      f32 a = round > 0 ? (left - 2 * half) / round : 0;
+      x = half + sin_f32(a) * round;
+      z = 0 - other - cos_f32(a) * round;
+    } else {
+      left -= 2 * half + quarter;
+      continue;
+    }
+    for _ : 0..side {
+      f32 was = x;
+      x = 0 - z;
+      z = was;
+    }
+    ret vec3(x, 0, z);
+  }
+  ret vec3_splat(0);
+}
+
+test "a play area's edge is gone all the way round, right on it" {
+  PlayArea area = PlayArea{
+    middle  = vec3(0, 0, 0),
+    half_x  = 430,
+    half_z  = 300,
+    corner  = 100,
+    ceiling = 100,
+    near    = 10,
+    grace   = 5
+  };
+  f32 whole = 4 * (330 + 200 + PI as f32 / 2 * 100);
+  Vec3 last = round_edge(whole * 0.999, 330, 200, 100);
+  for i : 0..200 {
+    Vec3 p = round_edge(i as f32 / 200 * whole, 330, 200, 100);
+    assert abs(area.past(p)) < 0.05, "expected it on the edge";
+    assert (p - last).length() < whole / 200 + 1, "expected no gap";
+    last = p;
+  }
+}
+
+test "a turn is the shorter way round" {
+  assert abs(turned_by(3.1, -3.1) - 0.0832) < 0.001, "expected over the back";
+  assert abs(turned_by(0.2, 1.2) - 1) < 0.001, "expected straight there";
+}
+
+test "how far off a mark is is written in metres, then kilometres" {
+  str near = far_off(vec3(30, 90, 40), vec3(0, 0, 0));
+  defer free(near);
+  assert equals(near, "50 m"), near;
+  str far = far_off(vec3(1250, 0, 0), vec3(0, 0, 0));
+  defer free(far);
+  assert equals(far, "1.2 km"), far;
+}
+
+test "its page opens, takes a mark and gives it up, and closes" {
+  DryGfx dry = dry_gfx(1280, 720);
+  defer dry.free();
+  Gfx g = &dry;
+  ReliefMap laid = relief_map(-100, -100, 1, 200, 200, -10);
+  defer laid.free();
+  PlayArea area = PlayArea{
+    middle  = vec3(0, -10, 0),
+    half_x  = 80,
+    half_z  = 80,
+    corner  = 20,
+    ceiling = 100,
+    near    = 10,
+    grace   = 5
+  };
+  GameMap map = game_map(g, &laid, laid.pixels(), area);
+  defer map.free(g);
+  map.add_place("The square", vec3(10, 0, 10));
+  MapFocus who = MapFocus{at = vec3(5, 20, 5), yaw = 0.5};
+  map.draw_small(g, Rectangle{x = 0, y = 0, width = 200, height = 200}, who, 0.1);
+  assert dry.drawn > 0, "expected the small one drawn";
+  dry.hold(.M);
+  map.show(g, who);
+  assert !map.step(g, who, 1) && map.open, "expected what opened it not to close it";
+  dry.let_go();
+  _ = map.step(g, who, 0.1);
+  for marked : [true, false] {
+    dry.x = 640;
+    dry.y = 360;
+    dry.hold(.Space);
+    _ = map.step(g, who, 0.1);
+    dry.let_go();
+    _ = map.step(g, who, 0.1);
+    assert map.mark.is_some() == marked, "expected a mark put, then taken off";
+    if marked {
+      Vec3 at = map.mark.unwrap();
+      assert abs(at.x() - 5) < 3 && abs(at.z() - 5) < 3, "expected it where it was looked at";
+    }
+  }
+  dry.hold_button(.Touchpad);
+  assert map.step(g, who, 0.1) && !map.open, "expected it closed";
+}

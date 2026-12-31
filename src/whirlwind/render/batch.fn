@@ -1,0 +1,544 @@
+// A 2D sprite batcher. Quads collect in one vertex buffer and go to the GPU
+// in a single draw call each time the texture changes or the buffer fills,
+// so thousands of sprites from one atlas cost a handful of draw calls.
+// What draws them is a `QuadSink`: `batch_gl` for OpenGL, `batch_vk` for
+// Vulkan.
+
+use ..core.types;
+use texture;
+use ..math.vmath;
+use ..text.font8x8;
+use ..text.ttf;
+use ..text.font;
+use std.c.mem;
+use std.math;
+use std.range;
+use std.string;
+use std.vec;
+
+// Where a batch's quads are drawn.
+pub shape QuadSink {
+  // Draws everything that follows through `projection`.
+  set_projection(Mat4 projection);
+  // Draws `quads` quads, four vertices each, from `verts` with `texture`.
+  draw_quads(f32* verts, num quads, u32 texture);
+  // Draws a map in relief from its picture `texture`, as the 32 floats at
+  // `view` say.
+  draw_relief(u32 texture, f32* view);
+  // Uploads `w` by `h` RGBA pixels, top row first, as a texture.
+  upload_texture(u8* rgba, i32 w, i32 h) GpuTexture;
+  // Frees a texture `upload_texture` made.
+  unload_texture(GpuTexture tex);
+  // Frees what the sink holds on the GPU.
+  release();
+}
+
+// A font baked at one pixel size, and its atlas on the GPU.
+compound FaceSize {
+  num        px;
+  BakedFont  baked;
+  GpuTexture tex;
+  // The frame it was last written with.
+  num        used;
+}
+
+// Sizes a face keeps baked from frame to frame, more where one frame has
+// more; the least recently written with goes first.
+const num FACE_SIZES = 8;
+
+// Floats per vertex: position, texture coordinate, color.
+pub const num FLOATS_PER_VERTEX = 8;
+pub const num BYTES_PER_VERTEX  = 32;
+
+pub compound SpriteBatch {
+  QuadSink      sink;
+  // The sink's own memory, freed with the batch.
+  raw*          sink_memory;
+  f32*          verts;
+  // Quads waiting in `verts`, and how many fit.
+  num           count;
+  num           capacity;
+  u32           texture;
+  // A single white texel, so plain rectangles share the sprite path.
+  GpuTexture    white;
+  // The font's glyph atlas, 16 by 8 glyphs of 8 by 8 pixels.
+  GpuTexture    font;
+  // Draw calls and quads since `begin`.
+  num           draw_calls;
+  num           quads;
+  // Frames begun.
+  num           frame;
+  // The TrueType face text is drawn in, or nil for the built-in 8 by 8
+  // glyphs, and the sizes it has been baked at so far.
+  TtfFont*      face;
+  // The face the pictures of controls come from while `face` has none, or
+  // nil.
+  TtfFont*      icons;
+  Vec<FaceSize> sizes;
+  // Physical pixels to a screen unit: 2 on most high-density displays.
+  // Faces bake at their size times this, so text stays sharp.
+  f32           pixel_scale;
+}
+
+// The font atlas's pixels, 128 by 64, from the built-in 8 by 8 glyphs:
+// white where a glyph has ink, transparent elsewhere. The caller frees them.
+pub fun font_atlas_pixels() u8* {
+  num w = 128;
+  num h = 64;
+  u8* px = malloc(w * h * 4);
+  memset(px, 0, w * h * 4);
+  num c = 0;
+  for c < 128 {
+    num gx = (c % 16) * 8;
+    num gy = (c / 16) * 8;
+    num row = 0;
+    for row < 8 {
+      u8 bits = font8x8[c * 8 + row];
+      num col = 0;
+      for col < 8 {
+        if ((bits >>(col as u8)) & 1) != 0 {
+          num at = ((gy + row) * w + gx + col) * 4;
+          px[at] = 255;
+          px[at + 1] = 255;
+          px[at + 2] = 255;
+          px[at + 3] = 255;
+        }
+        col += 1;
+      }
+      row += 1;
+    }
+    c += 1;
+  }
+  ret px;
+}
+
+// Indices drawing `capacity` quads as two triangles each over their four
+// corners. The caller frees them.
+pub fun quad_indices(num capacity) u32* {
+  u32* idx = malloc(capacity * 6 * 4);
+  num q = 0;
+  for q < capacity {
+    u32 base = (q * 4) as u32;
+    idx[q * 6] = base;
+    idx[q * 6 + 1] = base + 1;
+    idx[q * 6 + 2] = base + 2;
+    idx[q * 6 + 3] = base;
+    idx[q * 6 + 4] = base + 2;
+    idx[q * 6 + 5] = base + 3;
+    q += 1;
+  }
+  ret idx;
+}
+
+// A batch of up to `capacity` quads per draw call into `sink`, with
+// `white` and `font` already uploaded by the backend. `sink_memory`, when
+// not nil, is freed with the batch.
+pub fun sprite_batch_new(
+  QuadSink   sink,
+  raw*       sink_memory,
+  num        capacity,
+  GpuTexture white,
+  GpuTexture font
+) SpriteBatch {
+  SpriteBatch b = SpriteBatch{
+    sink        = sink,
+    sink_memory = sink_memory,
+    capacity    = capacity,
+    white       = white,
+    font        = font,
+  };
+  b.verts = malloc(capacity * 4 * BYTES_PER_VERTEX);
+  b.face = nil;
+  b.icons = nil;
+  b.sizes.init(FACE_SIZES);
+  b.pixel_scale = 1;
+  ret b;
+}
+
+fun has_icons(TtfFont* face) flag {
+  ret face != nil && face.glyph_index(FIRST_ICON) != 0;
+}
+
+fun drop_face(TtfFont* face) {
+  if face != nil {
+    face.free();
+    free(face);
+  }
+}
+
+impl SpriteBatch {
+  // Starts a frame drawn through `projection`.
+  pub begin(Mat4 projection) {
+    self.sink.set_projection(projection);
+    self.draw_calls = 0;
+    self.quads = 0;
+    self.frame += 1;
+    self.count = 0;
+    self.texture = 0;
+  }
+
+  // Draws what's waiting, then draws everything after through
+  // `projection`, as when switching from the world camera to the screen.
+  pub set_projection(Mat4 projection) {
+    self.flush();
+    self.sink.set_projection(projection);
+  }
+
+  // Sends every waiting quad to the GPU.
+  pub flush() {
+    if self.count == 0 {
+      ret;
+    }
+    self.sink.draw_quads(self.verts, self.count, self.texture);
+    self.draw_calls += 1;
+    self.count = 0;
+  }
+
+  // Ends the frame.
+  pub end() {
+    self.flush();
+  }
+
+  vertex(num at, f32 x, f32 y, f32 u, f32 v, Color c) {
+    f32* p = &self.verts[at * FLOATS_PER_VERTEX];
+    p[0] = x;
+    p[1] = y;
+    p[2] = u;
+    p[3] = v;
+    p[4] = (c.r as f32) / 255;
+    p[5] = (c.g as f32) / 255;
+    p[6] = (c.b as f32) / 255;
+    p[7] = (c.a as f32) / 255;
+  }
+
+  // Draws the `sw` by `sh` pixel region of `tex` at `sx, sy` as a `w` by
+  // `h` quad centered on `x, y`, turned by `degrees`.
+  pub sprite(
+    GpuTexture tex,
+    f32        sx,
+    f32        sy,
+    f32        sw,
+    f32        sh,
+    f32        x,
+    f32        y,
+    f32        w,
+    f32        h,
+    f32        degrees,
+    Color      tint
+  ) {
+    if self.texture != tex.id || self.count == self.capacity {
+      self.flush();
+      self.texture = tex.id;
+    }
+    f32 u0 = sx / (tex.width as f32);
+    f32 v0 = sy / (tex.height as f32);
+    f32 u1 = (sx + sw) / (tex.width as f32);
+    f32 v1 = (sy + sh) / (tex.height as f32);
+    f32 hw = w * 0.5;
+    f32 hh = h * 0.5;
+    num at = self.count * 4;
+    if degrees == 0 {
+      self.vertex(at, x - hw, y - hh, u0, v0, tint);
+      self.vertex(at + 1, x + hw, y - hh, u1, v0, tint);
+      self.vertex(at + 2, x + hw, y + hh, u1, v1, tint);
+      self.vertex(at + 3, x - hw, y + hh, u0, v1, tint);
+    } else {
+      f32 r = degrees * 0.017453292;
+      f32 c = cos_f32(r);
+      f32 s = sin_f32(r);
+      self.vertex(at, x - hw * c + hh * s, y - hw * s - hh * c, u0, v0, tint);
+      self.vertex(at + 1, x + hw * c + hh * s, y + hw * s - hh * c, u1, v0, tint);
+      self.vertex(at + 2, x + hw * c - hh * s, y + hw * s + hh * c, u1, v1, tint);
+      self.vertex(at + 3, x - hw * c - hh * s, y - hw * s + hh * c, u0, v1, tint);
+    }
+    self.count += 1;
+    self.quads += 1;
+  }
+
+  // A map in relief from its picture `texture`, as the 32 floats at `view`
+  // say, over what's drawn before it and under what's drawn after.
+  pub relief(u32 texture, f32* view) {
+    self.flush();
+    self.sink.draw_relief(texture, view);
+    self.draw_calls += 1;
+  }
+
+  // A rectangle with its top-left corner at `x, y`, going evenly over from
+  // `from` at its left to `to` at its right.
+  pub fade(f32 x, f32 y, f32 w, f32 h, Color from, Color to) {
+    self.rect(x, y, w, h, from);
+    for k : [1, 2] {
+      f32* p = &self.verts[((self.count - 1) * 4 + k) * FLOATS_PER_VERTEX];
+      p[4] = (to.r as f32) / 255;
+      p[5] = (to.g as f32) / 255;
+      p[6] = (to.b as f32) / 255;
+      p[7] = (to.a as f32) / 255;
+    }
+  }
+
+  // A filled rectangle with its top-left corner at `x, y`.
+  pub rect(f32 x, f32 y, f32 w, f32 h, Color color) {
+    self.sprite(
+      self.white,
+      0,
+      0,
+      1,
+      1,
+      x + w * 0.5,
+      y + h * 0.5,
+      w,
+      h,
+      0,
+      color
+    );
+  }
+
+  // Draws text in `face` from now on, baking it at each size the first
+  // time that size is drawn; nil goes back to the built-in glyphs. The
+  // batch keeps `face` and frees it with the next one, or itself.
+  pub set_face(TtfFont* face) {
+    self.flush();
+    self.drop_sizes();
+    TtfFont* was = self.face;
+    self.face = face;
+    // One that has pictures of controls stays for one that hasn't.
+    if has_icons(was) && !has_icons(face) {
+      drop_face(self.icons);
+      self.icons = was;
+    } else {
+      drop_face(was);
+    }
+  }
+
+  drop_sizes() {
+    for fs : self.sizes {
+      FaceSize copy = fs;
+      self.sink.unload_texture(copy.tex);
+      copy.baked.free();
+    }
+    self.sizes.clear();
+  }
+
+  // How many physical pixels a screen unit covers, as the window says.
+  pub set_pixel_scale(f32 scale) {
+    self.pixel_scale = scale > 0 ? scale : 1;
+  }
+
+  // Drops the sizes longest not written with until there's room for
+  // another, but none this frame has: what's drawn with it isn't yet shown.
+  make_room() {
+    for self.sizes.len() >= FACE_SIZES {
+      num oldest = 0;
+      for i : 1..self.sizes.len() {
+        if self.sizes.get(i).used < self.sizes.get(oldest).used {
+          oldest = i;
+        }
+      }
+      FaceSize old = self.sizes.get(oldest);
+      if old.used >= self.frame {
+        ret;
+      }
+      self.sink.unload_texture(old.tex);
+      old.baked.free();
+      _ = self.sizes.remove_at(oldest);
+    }
+  }
+
+  // The face baked for `size` screen units, in physical pixels, baking
+  // and uploading it the first time.
+  face_at(f32 size) FaceSize* {
+    num px = max((size * self.pixel_scale + 0.5) as num, 4);
+    num i = 0;
+    for i < self.sizes.len() {
+      if self.sizes.get(i).px == px {
+        self.sizes.get_ptr(i).used = self.frame;
+        ret self.sizes.get_ptr(i);
+      }
+      i += 1;
+    }
+    self.make_room();
+    BakedFont baked = font_bake(self.face, px as f32, self.icons);
+    GpuTexture tex = self.sink.upload_texture(
+      baked.rgba,
+      baked.atlas_width as i32,
+      baked.atlas_height as i32
+    );
+    self.sizes.push(FaceSize{px = px, baked = baked, tex = tex, used = self.frame});
+    ret self.sizes.get_ptr(self.sizes.len() - 1);
+  }
+
+  // How wide `text` draws `s` at `size`.
+  pub text_width(str s, f32 size) f32 {
+    if self.face == nil {
+      ret text_width_px(s, size);
+    }
+    FaceSize* fs = self.face_at(size);
+    ret fs.baked.width(s, fs.baked.size) / self.pixel_scale;
+  }
+
+  // Draws `s` with its top-left corner at `x, y`: in the face set with
+  // `set_face` at an em size of `size`, else in the built-in 8 by 8
+  // glyphs, `size` pixels square.
+  pub text(str s, f32 x, f32 y, f32 size, Color color) {
+    if self.face != nil {
+      self.face_text(s, x, y, size, color);
+      ret;
+    }
+    f32 pen = x;
+    num i = 0;
+    for i < len(s) {
+      num c = s[i] as num;
+      if c > 32 && c < 128 {
+        f32 gx = ((c % 16) * 8) as f32;
+        f32 gy = ((c / 16) * 8) as f32;
+        self.sprite(
+          self.font,
+          gx,
+          gy,
+          8,
+          8,
+          pen + size * 0.5,
+          y + size * 0.5,
+          size,
+          size,
+          0,
+          color
+        );
+      }
+      pen += size;
+      i += 1;
+    }
+  }
+
+  face_text(str s, f32 x, f32 y, f32 size, Color color) {
+    FaceSize* fs = self.face_at(size);
+    BakedFont* f = &fs.baked;
+    GpuTexture tex = fs.tex;
+    // Laid out in physical pixels, drawn in screen units.
+    f32 ps = self.pixel_scale;
+    f32 pen = x * ps;
+    f32 top_px = y * ps;
+    num prev = -1;
+    num i = 0;
+    for i < len(s) {
+      num c = utf8_decode(s, i, &i);
+      BakedGlyph* g = f.glyph(c);
+      if g == nil {
+        g = f.glyph('?' as num);
+        c = '?' as num;
+      }
+      if g == nil {
+        continue;
+      }
+      if prev >= 0 {
+        pen += f.kern(prev, c);
+      }
+      if g.w > 0 {
+        // Whole physical pixels, so baked glyphs land texel for texel.
+        f32 left = floor_f32(pen + g.ox + 0.5) / ps;
+        f32 top = floor_f32(top_px + g.oy + 0.5) / ps;
+        f32 w = (g.w as f32) / ps;
+        f32 h = (g.h as f32) / ps;
+        self.sprite(
+          tex,
+          g.ax as f32,
+          g.ay as f32,
+          g.w as f32,
+          g.h as f32,
+          left + w * 0.5,
+          top + h * 0.5,
+          w,
+          h,
+          0,
+          color
+        );
+      }
+      pen += g.advance;
+      prev = c;
+    }
+  }
+
+  // Frees the batch and its sink, the sink's textures with it.
+  pub free() {
+    self.drop_sizes();
+    self.sizes.free();
+    drop_face(self.icons);
+    drop_face(self.face);
+    self.sink.release();
+    if self.sink_memory != nil {
+      free(self.sink_memory);
+    }
+    free(self.verts);
+  }
+}
+
+fun floor_f32(f32 v) f32 {
+  ret floor(v as f64) as f32;
+}
+
+// The width `s` draws at in `text` with glyphs `size` pixels square.
+pub fun text_width_px(str s, f32 size) f32 {
+  ret (len(s) as f32) * size;
+}
+
+test "text width is one glyph per character" {
+  assert text_width_px("fps", 8) == 24 && text_width_px("", 8) == 0, "expected 8 pixels a glyph";
+}
+
+// Holds nothing but how many textures it was asked for and to free.
+compound CountingSink {
+  num made;
+  num freed;
+}
+
+impl CountingSink as QuadSink {
+  set_projection(Mat4 _projection) {
+  }
+
+  draw_quads(f32* _verts, num _quads, u32 _texture) {
+  }
+
+  draw_relief(u32 _texture, f32* _view) {
+  }
+
+  upload_texture(u8* _rgba, i32 w, i32 h) GpuTexture {
+    self.made += 1;
+    ret GpuTexture{id = self.made as u32, width = w, height = h};
+  }
+
+  unload_texture(GpuTexture _tex) {
+    self.freed += 1;
+  }
+
+  release() {
+  }
+}
+
+test "no size a frame's written with is dropped in it, and those unused go first" {
+  CountingSink counts = CountingSink{made = 0, freed = 0};
+  QuadSink sink = &counts;
+  GpuTexture none = GpuTexture{id = 0, width = 1, height = 1};
+  SpriteBatch b = sprite_batch_new(sink, nil, 64, none, none);
+  defer b.free();
+  TtfFont* face = malloc(sizeof(TtfFont));
+  *face = ttf_load("assets/fonts/atkinson/AtkinsonHyperlegible-Regular.ttf").unwrap();
+  b.set_face(face);
+  Color ink = Color{r = 255, g = 255, b = 255, a = 255};
+  num many = FACE_SIZES + 3;
+  for _ : 0..3 {
+    b.begin(mat4_identity());
+    for i : 0..many {
+      b.text("a", 0, 0, (8 + i) as f32, ink);
+    }
+    b.flush();
+  }
+  assert counts.made == many && counts.freed == 0, "expected each size baked once and kept";
+  // Then only the first of them and one more.
+  b.begin(mat4_identity());
+  b.text("a", 0, 0, 8, ink);
+  b.text("a", 0, 0, 40, ink);
+  b.text("a", 0, 0, 8, ink);
+  b.flush();
+  assert counts.made == many + 1, "expected the one still used kept";
+  assert b.sizes.len() == FACE_SIZES, "expected no more kept than are used";
+}

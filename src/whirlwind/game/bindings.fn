@@ -1,0 +1,88 @@
+// Keeps the controls a player chose with their settings, and gives them
+// back to the game's input the next time.
+
+use settings;
+use ..platform.controls;
+use ..platform.input;
+use std.io;
+use std.string;
+
+// What an action with nothing bound to it is saved as.
+const str NOTHING = "none";
+
+// What `action`'s control is saved as, a gamepad's or any other; the
+// caller's to free.
+fun saved_as(str action, flag pads) str {
+  str joined = replace_char(action, ' ', '_');
+  defer free(joined);
+  ret format("{str}_{str}", joined, pads ? "pad" : "keys");
+}
+
+// Puts what's bound to every action `in` tells the player of into `s`.
+pub fun save_bindings(Input* in, Settings* s) {
+  for t : in.told {
+    for pads : [false, true] {
+      str id = saved_as(t.action, pads);
+      // What's as usual is left to whatever's usual when it's next played.
+      if in.is_as_usual(t.action, pads) {
+        s.put_text(id, "");
+        free(id);
+        continue;
+      }
+      let bound = in.bound(t.action, pads);
+      str code = bound.is_some() ? source_code(bound.unwrap()) : format("{str}", NOTHING);
+      s.put_text(id, code);
+      free(code);
+      free(id);
+    }
+  }
+}
+
+// Binds what `s` has kept.
+pub fun load_bindings(Input* in, Settings* s) {
+  for t : in.told {
+    for pads : [false, true] {
+      str id = saved_as(t.action, pads);
+      str code = s.text(id);
+      free(id);
+      let bound = in.bound(t.action, pads);
+      if equals(code, NOTHING) {
+        in.leave_unbound(t.action, pads);
+        continue;
+      }
+      let source = source_of(code);
+      if source.is_some() && on_pad(source.unwrap()) == pads &&
+        !(bound.is_some() && same_source(bound.unwrap(), source.unwrap())) {
+        in.rebind(t.action, source.unwrap());
+      }
+    }
+  }
+}
+
+test "what a player bound is bound again next time, and what they left alone is as it was" {
+  Settings s = settings_new("");
+  defer s.free();
+  Input in = input_new();
+  defer in.free();
+  in.bind_key("fly up", .Space);
+  in.bind_key("fly up", .E);
+  in.bind("fly up", .Push(.RightTrigger));
+  in.bind_key("rain", .R);
+  in.tell("fly up", "Fly up");
+  in.tell("rain", "Rain");
+  in.keep_as_usual();
+  in.rebind("rain", .Key(.U));
+  in.leave_unbound("fly up", true);
+  save_bindings(&in, &s);
+  assert equals(s.text(saved_as("fly up", false)), ""), "expected what's as usual not to be kept";
+  in.as_usual();
+  assert same_source(in.bound("rain", false).unwrap(), .Key(.R)), "expected it put back";
+  load_bindings(&in, &s);
+  assert same_source(in.bound("rain", false).unwrap(), .Key(.U)), "expected U";
+  assert in.bound("fly up", true).is_none(), "expected no trigger";
+  num keys = 0;
+  for b : in.buttons {
+    keys += b.action == in.action_id("fly up") ? 1 : 0;
+  }
+  assert keys == 2, "expected both its keys kept";
+}

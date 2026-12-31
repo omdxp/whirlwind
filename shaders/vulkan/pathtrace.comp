@@ -32,9 +32,14 @@ layout(local_size_x = 8, local_size_y = 8) in;
 layout(set = 0, binding = 11) uniform sampler3D cloud_shape;
 layout(set = 0, binding = 12) uniform sampler3D cloud_detail;
 
+// Paths see the clouds as from afar, the wisps near the eye left to the
+// raster's view of them, which keeps the shader small enough for a
+// software device's stack.
+#define CLOUDS_FAR_ONLY
 #include "clouds.glsl"
 #include "ocean_surface.glsl"
 #include "weather.glsl"
+#include "season.glsl"
 #include "water_flow.glsl"
 
 #include "traced.glsl"
@@ -265,6 +270,15 @@ bool trace(vec3 origin, vec3 dir, out float dist, out Hit h) {
   vec2 ta = vertex_uv(vertices, ia);
   vec2 tb = vertex_uv(vertices, ib);
   vec2 tc = vertex_uv(vertices, ic);
+  // Ground is laid over the world by where it lies, repeating every
+  // three metres; so is what's worn where its metalness, below 0, says
+  // it's laid.
+  if (look_is(s.material.w, LOOK_GROUND) || (look_is(s.material.w, LOOK_WORN) && (int(0.5 - s.color.a) & 4) != 0)) {
+    mat4x3 placed = rayQueryGetIntersectionObjectToWorldEXT(q, true);
+    ta = (placed * vec4(pa, 1.0)).xz / 3.0;
+    tb = (placed * vec4(pb, 1.0)).xz / 3.0;
+    tc = (placed * vec4(pc, 1.0)).xz / 3.0;
+  }
   vec2 uv = ta * w.x + tb * w.y + tc * w.z;
   // The directions the texture coordinates run across the triangle in
   // the world, for normal maps, hair strands and eyes.
@@ -340,7 +354,8 @@ bool trace(vec3 origin, vec3 dir, out float dist, out Hit h) {
     h.n = dot(flow_n, geometric) > 0.0 ? flow_n : -flow_n;
   }
   if (!look_is(h.kind, LOOK_SEA) && !look_is(h.kind, LOOK_WATER)) {
-    wet_surface(h.p, geometric, h.n, h.base, h.rough, h.metallic);
+    h.base = season_met(h.base, h.p, geometric, h.kind, h.look, uv);
+    wet_surface(h.p, geometric, h.n, h.base, h.rough, h.metallic, rain_film(h.kind));
   }
   if (look_is(h.kind, LOOK_SEA)) {
     // The sea: its slopes and foam where it was met, in its first two

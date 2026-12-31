@@ -1,0 +1,310 @@
+// Gamepads through SDL, loaded while the program runs and used for nothing
+// else: it knows every maker's, wired or not, and works what's in them.
+// scripts/fetch-sdl.sh puts the library in vendor/sdl.
+
+use pads;
+use ..core.files;
+use ..core.types;
+use std.dynlib;
+use std.math;
+use std.option;
+use std.range;
+use std.result;
+use std.string;
+
+// SDL's part for gamepads, and its two names for it to read them whoever's
+// window is in front, as this one isn't SDL's.
+const u32 SDL_INIT_GAMEPAD  = 0x00002000;
+const str SDL_IN_BACKGROUND = "SDL_JOYSTICK_ALLOW_BACKGROUND_EVENTS";
+// Refreshes between looks for gamepads plugged in.
+const num LOOK_EVERY        = 30;
+
+// SDL's kinds of gamepad, from its `SDL_GamepadType`.
+enum SdlKind {
+  Unknown     = 0,
+  Standard    = 1,
+  Xbox360     = 2,
+  XboxOne     = 3,
+  Ps3         = 4,
+  Ps4         = 5,
+  Ps5         = 6,
+  SwitchPro   = 7,
+  JoyConLeft  = 8,
+  JoyConRight = 9,
+  JoyConPair  = 10,
+  GameCube    = 11,
+}
+
+// SDL's number for each `PadButton`, in its order.
+const i32[PAD_BUTTONS] SDL_BUTTONS = [0, 1, 2, 3, 9, 10, 4, 6, 5, 7, 8, 11, 14, 12, 13, 20];
+
+// What a DualSense is told to do with its parts, up to its triggers: which
+// are being told, then each trigger's effect, the right one's first.
+const num DUALSENSE_EFFECTS     = 47;
+const num DUALSENSE_RIGHT       = 10;
+const num DUALSENSE_LEFT        = 21;
+const u8  DUALSENSE_BOTH        = 0x0C;
+const u8  DUALSENSE_LOOSE       = 0x05;
+const u8  DUALSENSE_PUSHES      = 0x01;
+// How far a trigger goes before it pushes back, of 255.
+const u8  DUALSENSE_PUSHES_FROM = 20;
+
+compound Sdl {
+  Library                       library;
+  fun() void                    SetMainReady;
+  fun(str, str) flag            SetHint;
+  fun(u32) flag                 InitSubSystem;
+  fun(u32) void                 QuitSubSystem;
+  fun() void                    UpdateGamepads;
+  fun(i32*) u32*                GetGamepads;
+  fun(raw*) void                Free;
+  fun(u32) raw*                 OpenGamepad;
+  fun(raw*) void                CloseGamepad;
+  fun(raw*) flag                GamepadConnected;
+  fun(raw*) u32                 GetGamepadID;
+  fun(raw*) i32                 GetGamepadType;
+  fun(raw*) str                 GetGamepadName;
+  fun(raw*, i32) flag           GetGamepadButton;
+  fun(raw*, i32) i16            GetGamepadAxis;
+  fun(raw*, u16, u16, u32) flag RumbleGamepad;
+  fun(raw*, u16, u16, u32) flag RumbleGamepadTriggers;
+  fun(raw*, u8, u8, u8) flag    SetGamepadLED;
+  fun(raw*, u8*, i32) flag      SendGamepadEffect;
+}
+
+pub compound SdlPads {
+  Sdl             sdl;
+  raw*[MOST_PADS] open;
+  num             count;
+  num             refreshes;
+}
+
+// Where SDL is, from the engine's own directory.
+pub fun sdl_library() str {
+  ret library_file("sdl", "SDL3", "libSDL3.0", "libSDL3");
+}
+
+impl Sdl {
+  proc(str name, str* missing) raw* {
+    let found = self.library.symbol(name);
+    if found.is_none() {
+      *missing = name;
+      ret nil;
+    }
+    ret found.unwrap();
+  }
+
+  load() str {
+    let opened = library_open_shipped(sdl_library());
+    if opened.is_err() {
+      ret format("SDL not found (run scripts/fetch-sdl.sh): {str}", opened.unwrap_err());
+    }
+    self.library = opened.unwrap();
+    str missing = "";
+    self.SetMainReady = self.proc("SDL_SetMainReady", &missing) as fun() void;
+    self.SetHint = self.proc("SDL_SetHint", &missing) as fun(str, str) flag;
+    self.InitSubSystem = self.proc("SDL_InitSubSystem", &missing) as fun(u32) flag;
+    self.QuitSubSystem = self.proc("SDL_QuitSubSystem", &missing) as fun(u32) void;
+    self.UpdateGamepads = self.proc("SDL_UpdateGamepads", &missing) as fun() void;
+    self.GetGamepads = self.proc("SDL_GetGamepads", &missing) as fun(i32*) u32*;
+    self.Free = self.proc("SDL_free", &missing) as fun(raw*) void;
+    self.OpenGamepad = self.proc("SDL_OpenGamepad", &missing) as fun(u32) raw*;
+    self.CloseGamepad = self.proc("SDL_CloseGamepad", &missing) as fun(raw*) void;
+    self.GamepadConnected = self.proc("SDL_GamepadConnected", &missing) as fun(raw*) flag;
+    self.GetGamepadID = self.proc("SDL_GetGamepadID", &missing) as fun(raw*) u32;
+    self.GetGamepadType = self.proc("SDL_GetGamepadType", &missing) as fun(raw*) i32;
+    self.GetGamepadName = self.proc("SDL_GetGamepadName", &missing) as fun(raw*) str;
+    self.GetGamepadButton = self.proc("SDL_GetGamepadButton", &missing) as fun(raw*, i32) flag;
+    self.GetGamepadAxis = self.proc("SDL_GetGamepadAxis", &missing) as fun(raw*, i32) i16;
+    self.RumbleGamepad = self.proc("SDL_RumbleGamepad", &missing) as fun(raw*, u16, u16, u32) flag;
+    self.RumbleGamepadTriggers = self.proc("SDL_RumbleGamepadTriggers", &missing) as fun(raw*, u16, u16, u32) flag;
+    self.SetGamepadLED = self.proc("SDL_SetGamepadLED", &missing) as fun(raw*, u8, u8, u8) flag;
+    self.SendGamepadEffect = self.proc("SDL_SendGamepadEffect", &missing) as fun(raw*, u8*, i32) flag;
+    if len(missing) > 0 {
+      self.library.close();
+      ret format("this SDL has no {str}", missing);
+    }
+    ret "";
+  }
+}
+
+// Opens SDL for gamepads into `out`; why it couldn't, or "".
+pub fun sdl_pads_open(SdlPads* out) str {
+  memset(out, 0, sizeof(SdlPads));
+  str why = out.sdl.load();
+  if len(why) > 0 {
+    ret why;
+  }
+  out.sdl.SetMainReady();
+  _ = out.sdl.SetHint(SDL_IN_BACKGROUND, "1");
+  if !out.sdl.InitSubSystem(SDL_INIT_GAMEPAD) {
+    out.sdl.library.close();
+    ret "SDL can't read gamepads here";
+  }
+  ret "";
+}
+
+// `amount` from 0 to 1 as SDL has a motor's strength.
+fun motor(f32 amount) u16 {
+  ret (clamp(amount, 0, 1) * 65535) as u16;
+}
+
+// A DualSense trigger's effect, pushing back by `stiff` from 0 to 1, into
+// the three bytes at `at` that say it.
+fun trigger_pushes(u8* at, f32 stiff) {
+  at[0] = stiff > 0 ? DUALSENSE_PUSHES : DUALSENSE_LOOSE;
+  at[1] = stiff > 0 ? DUALSENSE_PUSHES_FROM : 0;
+  at[2] = (clamp(stiff, 0, 1) * 255) as u8;
+}
+
+impl SdlPads {
+  // Opens any gamepad plugged in that isn't already.
+  look() {
+    i32 found = 0;
+    u32* ids = self.sdl.GetGamepads(&found);
+    if ids == nil {
+      ret;
+    }
+    for i : 0..(found as num) {
+      flag known = false;
+      for k : 0..self.count {
+        known = known || self.sdl.GetGamepadID(self.open[k]) == ids[i];
+      }
+      if !known && self.count < MOST_PADS {
+        raw* pad = self.sdl.OpenGamepad(ids[i]);
+        if pad != nil {
+          self.open[self.count] = pad;
+          self.count += 1;
+        }
+      }
+    }
+    self.sdl.Free(ids);
+  }
+
+  sdl_kind(num pad) num {
+    ret self.present(pad) ? self.sdl.GetGamepadType(self.open[pad]) as num : 0;
+  }
+}
+
+impl SdlPads as Pads {
+  pub refresh() {
+    self.sdl.UpdateGamepads();
+    num kept = 0;
+    for k : 0..self.count {
+      if self.sdl.GamepadConnected(self.open[k]) {
+        self.open[kept] = self.open[k];
+        kept += 1;
+      } else {
+        self.sdl.CloseGamepad(self.open[k]);
+      }
+    }
+    self.count = kept;
+    if self.refreshes % LOOK_EVERY == 0 {
+      self.look();
+    }
+    self.refreshes += 1;
+  }
+
+  pub present(num pad) flag {
+    ret pad >= 0 && pad < self.count;
+  }
+
+  pub kind(num pad) PadKind {
+    num k = self.sdl_kind(pad);
+    if k >= SdlKind.Ps3 as num && k <= SdlKind.Ps5 as num {
+      ret .PlayStation;
+    }
+    if k >= SdlKind.SwitchPro as num && k <= SdlKind.GameCube as num {
+      ret .Nintendo;
+    }
+    ret k == SdlKind.Xbox360 as num || k == SdlKind.XboxOne as num ? .Xbox : .Other;
+  }
+
+  pub name(num pad) str {
+    if !self.present(pad) {
+      ret "";
+    }
+    str called = self.sdl.GetGamepadName(self.open[pad]);
+    ret called == nil ? "" : called;
+  }
+
+  pub down(num pad, PadButton button) flag {
+    ret self.present(pad) &&
+      self.sdl.GetGamepadButton(self.open[pad], SDL_BUTTONS[button as num]);
+  }
+
+  pub axis(num pad, PadAxis axis) f32 {
+    if !self.present(pad) {
+      ret 0;
+    }
+    // SDL's triggers are already from 0.
+    ret clamp(self.sdl.GetGamepadAxis(self.open[pad], axis as i32) as f32 / 32767, -1, 1);
+  }
+
+  pub rumble(num pad, f32 low, f32 high, f32 seconds) {
+    if self.present(pad) {
+      _ = self.sdl.RumbleGamepad(self.open[pad], motor(low), motor(high), (seconds * 1000) as u32);
+    }
+  }
+
+  pub rumble_triggers(num pad, f32 left, f32 right, f32 seconds) {
+    if self.present(pad) {
+      _ = self.sdl.RumbleGamepadTriggers(
+        self.open[pad],
+        motor(left),
+        motor(right),
+        (seconds * 1000) as u32
+      );
+    }
+  }
+
+  pub resist(num pad, f32 left, f32 right) {
+    if self.sdl_kind(pad) != SdlKind.Ps5 as num {
+      ret;
+    }
+    u8[DUALSENSE_EFFECTS] told;
+    memset(&told[0], 0, DUALSENSE_EFFECTS);
+    told[0] = DUALSENSE_BOTH;
+    trigger_pushes(&told[DUALSENSE_RIGHT], right);
+    trigger_pushes(&told[DUALSENSE_LEFT], left);
+    _ = self.sdl.SendGamepadEffect(self.open[pad], &told[0], DUALSENSE_EFFECTS as i32);
+  }
+
+  pub glow(num pad, Color color) {
+    if self.present(pad) {
+      _ = self.sdl.SetGamepadLED(self.open[pad], color.r, color.g, color.b);
+    }
+  }
+
+  // Lets every gamepad go as it was found: still, and its triggers loose.
+  pub close() {
+    for k : 0..self.count {
+      self.rumble(k, 0, 0, 0);
+      self.resist(k, 0, 0);
+      self.sdl.CloseGamepad(self.open[k]);
+    }
+    self.count = 0;
+    self.sdl.QuitSubSystem(SDL_INIT_GAMEPAD);
+  }
+}
+
+test "SDL opens for gamepads and reads whatever is plugged in" {
+  SdlPads p;
+  str why = sdl_pads_open(&p);
+  assert len(why) == 0, why;
+  p.refresh();
+  for k : 0..p.count {
+    assert len(p.name(k)) > 0, "expected its name";
+    assert p.axis(k, .LeftTrigger) >= 0, "expected a trigger from 0";
+  }
+  assert !p.present(MOST_PADS), "expected none past the last";
+  p.close();
+}
+
+test "a trigger told to push says how hard, and one let go says so" {
+  u8[3] at = [0, 0, 0];
+  trigger_pushes(&at[0], 1);
+  assert at[0] == DUALSENSE_PUSHES && at[2] == 255, "stiff";
+  trigger_pushes(&at[0], 0);
+  assert at[0] == DUALSENSE_LOOSE && at[2] == 0, "loose";
+}

@@ -40,14 +40,16 @@ layout(set = 0, binding = 0) uniform Frame {
   // frame's number, which moves where on the sun each pixel's ray goes.
   vec4 trace;
   // The sky drawn from the atmosphere rather than the colours above: the
-  // sun's light above the air in rgb, and 1 in w when it's on.
+  // sun's light above the air in rgb, and 1 in w when it's on, 2 with the
+  // stars out.
   vec4 atmosphere;
   // Clouds in that sky: how much of it they cover, from 0 to 1; where the
   // camera is across the world under them, x and z in kilometres, the
   // wind's drift added; and 1 in w when they're on.
   vec4 clouds;
   // Rain: how hard it falls, 0 to 1, how wet what it falls on is, 0 to 1,
-  // and the seconds it has fallen, for drops and ripples.
+  // the seconds it has fallen, for drops and ripples, and the level of the
+  // river nothing under gathers puddles.
   vec4 weather;
   // Flowing water: the seconds it has flowed.
   vec4 water;
@@ -56,4 +58,29 @@ layout(set = 0, binding = 0) uniform Frame {
   vec4 reflect_lo[4];
   vec4 reflect_hi[4];
   vec4 reflect_at[4];
+  // The wind over the ground, metres a second along x and z over ten, and
+  // the seconds it has blown and those since last frame.
+  vec4 wind;
+  // The season: the height, in metres, snow lies down to, far over all
+  // there is where there's none; how far broad leaves have turned, how
+  // many are down, and how far spring is out, 0 to 1 each.
+  vec4 season;
+  // What's coming down but rain, 0 to 1 each: snow, leaves and petals; and
+  // how many fallen leaves lie about.
+  vec4 falls;
+  // How far the camera has come since last frame, and the share of the time
+  // between them the shutter's open.
+  vec4 passing;
+  // How far, in metres along x and z, the wind has carried what drifts in
+  // it: what it blows is moved by this, for how hard it blows changes.
+  vec4 blown;
+  // A whirlpool in the sea: its middle along x and z, its radius and how
+  // strong it is, 0 for none; and in `whirling` how far round it's turned.
+  vec4 whirl;
+  vec4 whirling;
+  // How much the picture is given: how far shadows are looked for, in
+  // metres; the roughest surface tracing what it reflects; 1 for what that
+  // meets to be lit by a ray of its own; and how much light bouncing close
+  // by is traced, 0 for none to 3.
+  vec4 quality;
 } frame;

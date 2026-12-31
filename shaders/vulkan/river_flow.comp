@@ -1,0 +1,265 @@
+#version 450
+#extension GL_GOOGLE_include_directive : require
+// A river's flow: the shallow-water equations over its bed, after
+// Chentanez and Muller, "Real-time Simulation of Large Bodies of Water with
+// Small Scale Details" (2010). Each cell keeps how deep the water stands
+// and how fast it crosses the cell's far sides, east and south; what stands
+// in the water is bed higher than it, so the current heaps up before it,
+// parts round it and eddies behind.
+//
+// A frame carries the velocities along with the flow, then steps the depth
+// and the velocities by each other a few times, then works out the foam and
+// what drawing needs. `mode` says which.
+layout(local_size_x = 8, local_size_y = 8) in;
+
+#define RIVER_SET 0
+#include "river.glsl"
+
+// The bed's height, the way the river runs there, x and z, and how freely
+// it runs, 1 where nothing slows it.
+layout(std430, set = 0, binding = 1) readonly buffer Bed {
+  vec4 bed[];
+};
+// Depth, velocity through the east side and the south side, and foam.
+layout(set = 0, binding = 2, rgba32f) uniform image2D state_a;
+layout(set = 0, binding = 3, rgba32f) uniform image2D state_b;
+// For drawing: the surface's slope and the velocity; then its height, the
+// depth, the foam and how near water is, 1 in it.
+layout(set = 0, binding = 4, rgba16f) writeonly uniform image2D show_a;
+layout(set = 0, binding = 5, rgba16f) writeonly uniform image2D show_b;
+
+layout(push_constant) uniform Push {
+  uint mode;
+  float dt;
+} pc;
+
+const uint INIT = 0u;
+const uint CARRY = 1u;
+const uint DEPTH = 2u;
+const uint SPEED = 3u;
+const uint SHOW = 4u;
+const float DRY = 0.004;
+
+ivec2 size = ivec2(river.grid.xy);
+float cell = river.region.z;
+
+ivec2 inside(ivec2 p) {
+  return clamp(p, ivec2(0), size - 1);
+}
+
+vec4 ground(ivec2 p) {
+  p = inside(p);
+  return bed[p.y * size.x + p.x];
+}
+
+vec4 a_at(ivec2 p) {
+  return imageLoad(state_a, inside(p));
+}
+
+vec4 b_at(ivec2 p) {
+  return imageLoad(state_b, inside(p));
+}
+
+// Catmull and Rom's weights, keeping eddies a plain blend would smear out.
+vec4 cubic(float t) {
+  float t2 = t * t;
+  float t3 = t2 * t;
+  return vec4(-0.5 * t3 + t2 - 0.5 * t, 1.5 * t3 - 2.5 * t2 + 1.0, -1.5 * t3 + 2.0 * t2 + 0.5 * t, 0.5 * t3 - 0.5 * t2);
+}
+
+// The state's channel `which` at `p`, in cells from the first cell's
+// middle, held within the four cells round it so nothing overshoots.
+float carried(vec2 p, int which) {
+  ivec2 i = ivec2(floor(p));
+  vec2 f = p - vec2(i);
+  vec4 wx = cubic(f.x);
+  vec4 wy = cubic(f.y);
+  float sum = 0.0;
+  float lo = 1e9;
+  float hi = -1e9;
+  for (int y = 0; y < 4; y++) {
+    for (int x = 0; x < 4; x++) {
+      float v = a_at(i + ivec2(x - 1, y - 1))[which];
+      sum += v * wx[x] * wy[y];
+      if ((x == 1 || x == 2) && (y == 1 || y == 2)) {
+        lo = min(lo, v);
+        hi = max(hi, v);
+      }
+    }
+  }
+  return clamp(sum, lo, hi);
+}
+
+// How strongly the ends of the grid, up and down the river, are held to
+// the river's own level and speed: 1 at the edge, 0 a few metres in.
+float held(ivec2 p) {
+  float edge = float(min(p.y, size.y - 1 - p.y)) * cell;
+  float t = clamp(1.0 - edge / 10.0, 0.0, 1.0);
+  return t * t;
+}
+
+// Whether water can cross between cell `p`, holding `h`, and the next,
+// `q`, holding `k`.
+bool crosses(ivec2 p, float h, ivec2 q, float k) {
+  float bp = ground(p).x;
+  float bq = ground(q).x;
+  if (any(notEqual(q, inside(q)))) {
+    return false;
+  }
+  return (h > DRY || bp < bq + k) && (k > DRY || bq < bp + h) && !(h <= DRY && k <= DRY);
+}
+
+void init(ivec2 p) {
+  vec4 g = ground(p);
+  float h = max(river.region.w - g.x, 0.0);
+  vec2 v = h > DRY ? g.yz * river.time.z * g.w : vec2(0.0);
+  imageStore(state_a, p, vec4(h, v, 0.0));
+}
+
+void carry(ivec2 p) {
+  vec4 s = a_at(p);
+  float back = pc.dt / cell;
+  // The velocity at the middle of the east side, and of the south side.
+  vec2 at_e = vec2(s.y, 0.25 * (s.z + a_at(p + ivec2(1, 0)).z + a_at(p + ivec2(0, -1)).z + a_at(p + ivec2(1, -1)).z));
+  vec2 at_s = vec2(0.25 * (s.y + a_at(p + ivec2(0, 1)).y + a_at(p + ivec2(-1, 0)).y + a_at(p + ivec2(-1, 1)).y), s.z);
+  vec2 mid = 0.5 * vec2(s.y + a_at(p + ivec2(-1, 0)).y, s.z + a_at(p + ivec2(0, -1)).z);
+  float u = carried(vec2(p) - at_e * back, 1);
+  float w = carried(vec2(p) - at_s * back, 2);
+  float foam = carried(vec2(p) - mid * back, 3);
+  imageStore(state_b, p, vec4(s.x, u, w, foam));
+}
+
+void step_depth(ivec2 p) {
+  vec4 s = b_at(p);
+  float uw = b_at(p + ivec2(-1, 0)).y;
+  float wn = b_at(p + ivec2(0, -1)).z;
+  if (p.x == 0) {
+    uw = 0.0;
+  }
+  // Water taken across a side comes from the side it flows from.
+  float he = s.y > 0.0 ? s.x : b_at(p + ivec2(1, 0)).x;
+  float hw = uw > 0.0 ? b_at(p + ivec2(-1, 0)).x : s.x;
+  float hs = s.z > 0.0 ? s.x : b_at(p + ivec2(0, 1)).x;
+  float hn = wn > 0.0 ? b_at(p + ivec2(0, -1)).x : s.x;
+  float h = s.x - pc.dt / cell * (s.y * he - uw * hw + s.z * hs - wn * hn);
+  // Splashes push the water down in the middle and up round it.
+  vec2 at = river.region.xy + (vec2(p) + 0.5) * cell;
+  for (uint i = 0u; i < river.grid.w; i++) {
+    vec4 q = river.splashes[i];
+    float r2 = dot(at - q.xy, at - q.xy) / (q.z * q.z);
+    if (r2 < 6.0 && h > DRY) {
+      h -= q.w * (1.0 - r2) * exp(-r2) * pc.dt * 60.0;
+    }
+  }
+  float level = max(river.region.w - ground(p).x, 0.0);
+  h = mix(h, level, held(p) * 0.2);
+  imageStore(state_a, p, vec4(max(h, 0.0), s.yzw));
+}
+
+void step_speed(ivec2 p) {
+  vec4 s = a_at(p);
+  vec4 g = ground(p);
+  vec4 e = a_at(p + ivec2(1, 0));
+  vec4 so = a_at(p + ivec2(0, 1));
+  float here = g.x + s.x;
+  float u = 0.0;
+  float w = 0.0;
+  // The river's own fall drives it as hard as the bed's drag holds it
+  // back at its own speed and usual depth.
+  const float DRAG = 0.012;
+  vec2 drive = g.yz * DRAG * river.time.z * river.time.z * g.w * g.w;
+  float speed = length(s.yz);
+  float drag = 1.0 + pc.dt * DRAG * speed / max(s.x, 0.12);
+  float most = 0.25 * cell / pc.dt;
+  if (crosses(p, s.x, p + ivec2(1, 0), e.x)) {
+    u = s.y - RIVER_G * pc.dt / cell * (ground(p + ivec2(1, 0)).x + e.x - here) + pc.dt * drive.x;
+    u = clamp(u / drag, -most, most);
+  }
+  if (crosses(p, s.x, p + ivec2(0, 1), so.x)) {
+    w = s.z - RIVER_G * pc.dt / cell * (ground(p + ivec2(0, 1)).x + so.x - here) + pc.dt * drive.y;
+    w = clamp(w / drag, -most, most);
+  } else if (p.y == size.y - 1 && s.x > DRY) {
+    w = g.z * river.time.z * g.w;
+  }
+  float hold = held(p) * 0.2;
+  if (s.x > DRY) {
+    u = mix(u, g.y * river.time.z * g.w, hold);
+    w = mix(w, g.z * river.time.z * g.w, hold);
+  }
+  imageStore(state_b, p, vec4(s.x, u, w, s.w));
+}
+
+void show(ivec2 p) {
+  vec4 s = b_at(p);
+  vec4 g = ground(p);
+  // The surface over the cells round about that hold water, carried a
+  // little up the banks so it runs into them rather than ending short.
+  float sum = 0.0;
+  float height = 0.0;
+  vec2 v = vec2(0.0);
+  float near = 0.0;
+  for (int y = -2; y <= 2; y++) {
+    for (int x = -2; x <= 2; x++) {
+      ivec2 q = inside(p + ivec2(x, y));
+      vec4 t = b_at(q);
+      if (t.x > 0.02) {
+        float k = exp(-0.7 * float(x * x + y * y));
+        sum += k;
+        height += k * (ground(q).x + t.x);
+        v += k * 0.5 * vec2(t.y + b_at(q + ivec2(-1, 0)).y, t.z + b_at(q + ivec2(0, -1)).z);
+        near = max(near, 1.0 - max(abs(float(x)), abs(float(y))) / 3.0);
+      }
+    }
+  }
+  height = sum > 0.0 ? height / sum : river.region.w;
+  v = sum > 0.0 ? v / sum : vec2(0.0);
+  // The slope, over cells holding water alone.
+  float he = b_at(p + ivec2(1, 0)).x;
+  float hw = b_at(p + ivec2(-1, 0)).x;
+  float hs = b_at(p + ivec2(0, 1)).x;
+  float hn = b_at(p + ivec2(0, -1)).x;
+  float mid = g.x + s.x;
+  float ee = he > 0.02 ? ground(p + ivec2(1, 0)).x + he : mid;
+  float ew = hw > 0.02 ? ground(p + ivec2(-1, 0)).x + hw : mid;
+  float es = hs > 0.02 ? ground(p + ivec2(0, 1)).x + hs : mid;
+  float en = hn > 0.02 ? ground(p + ivec2(0, -1)).x + hn : mid;
+  vec2 slope = s.x > 0.02 ? vec2(ee - ew, es - en) / (2.0 * cell) : vec2(0.0);
+  // Foam where water piles in on itself, runs faster than its own waves,
+  // shears past what stands in it or washes a stone; gone in a few seconds.
+  float foam = s.w;
+  if (s.x > DRY) {
+    float uw = b_at(p + ivec2(-1, 0)).y;
+    float wn = b_at(p + ivec2(0, -1)).z;
+    float closing = max(-(s.y - uw + s.z - wn) / cell, 0.0);
+    float turning = abs((b_at(p + ivec2(1, 0)).z - s.z) - (b_at(p + ivec2(0, 1)).y - s.y)) / cell;
+    float speed = length(v);
+    float swift = speed / sqrt(RIVER_G * max(s.x, 0.05));
+    float made = smoothstep(0.35, 1.6, closing) * 1.6 + smoothstep(1.1, 4.0, turning) * smoothstep(0.4, 1.2, speed) * 0.9 +
+      smoothstep(0.85, 1.5, swift) * 1.2 + smoothstep(0.12, 0.4, length(slope)) * 1.2;
+    foam = min(foam + made * river.time.y, 1.4);
+    foam *= exp(-river.time.y * 0.42);
+  } else {
+    foam *= exp(-river.time.y * 3.0);
+  }
+  imageStore(state_a, p, vec4(s.xyz, foam));
+  imageStore(show_a, p, vec4(slope, v));
+  imageStore(show_b, p, vec4(height - river.region.w, max(height - g.x, 0.0), foam, near));
+}
+
+void main() {
+  ivec2 p = ivec2(gl_GlobalInvocationID.xy);
+  if (any(greaterThanEqual(p, size))) {
+    return;
+  }
+  if (pc.mode == INIT) {
+    init(p);
+  } else if (pc.mode == CARRY) {
+    carry(p);
+  } else if (pc.mode == DEPTH) {
+    step_depth(p);
+  } else if (pc.mode == SPEED) {
+    step_speed(p);
+  } else {
+    show(p);
+  }
+}

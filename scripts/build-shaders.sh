@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
-# Compiles every shader in shaders/ into src/gpu/compiled/: SPIR-V for the
+# Compiles every shader in shaders/ into src/whirlwind/render/compiled/: SPIR-V for the
 # Vulkan backend and GLSL 330 for the OpenGL one, both from the one source,
-# and writes src/gpu/shaders.fn, which embeds them in the engine when it's
+# and writes src/whirlwind/render/shaders.fn, which embeds them in the engine when it's
 # built. Shaders are written once, in Vulkan's GLSL (version 450), with
 # per-draw values in a push constant block. Those in shaders/vulkan/ use
 # what only Vulkan offers here, as compute and storage buffers, and get no
@@ -13,8 +13,8 @@
 # shader. Run from the repository root.
 set -euo pipefail
 
-OUT="src/gpu/shaders.fn"
-DIR="src/gpu/compiled"
+OUT="src/whirlwind/render/shaders.fn"
+DIR="src/whirlwind/render/compiled"
 rm -rf "$DIR"
 mkdir -p "$DIR"
 
@@ -57,8 +57,8 @@ spirv() {
     # mentions: RAY_QUERY, tracing rays where it reads shadow maps, as
     # NAME_RQ; MESH, reading what mesh shaders give it, as NAME_MESH;
     # LAYERED, reading virtual meshes' textures as layers, as
-    # NAME_LAYERED. A line naming several defines them all, as
-    # NAME_MESH_RQ.
+    # NAME_LAYERED; MASKED, cutting away what alpha cuts, as NAME_MASKED.
+    # A line naming several defines them all, as NAME_MESH_RQ.
     while IFS= read -r line; do
       suffix=""; what=""; defines=()
       for variant in $line; do
@@ -66,6 +66,7 @@ spirv() {
           MESH) suffix="${suffix}_MESH"; what="$what after mesh shaders" ;;
           RAY_QUERY) suffix="${suffix}_RQ"; what="$what with ray queries" ;;
           LAYERED) suffix="${suffix}_LAYERED"; what="$what for virtual meshes" ;;
+          MASKED) suffix="${suffix}_MASKED"; what="$what cut by alpha" ;;
           *) echo "unknown variant $variant in $src" >&2; exit 1 ;;
         esac
         defines+=("-D$variant")

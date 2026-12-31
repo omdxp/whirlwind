@@ -1,0 +1,1012 @@
+// People walking routes: each a skinned model following a line round,
+// never straying further from it than there's pavement, waiting at the
+// kerb where it crosses a road, turning as a person turns rather than on
+// the spot, its feet kept on the ground as it rises and falls, blending from
+// standing into walking as it gets going so its feet don't slide, and
+// its hair, where the model hangs it on chains, swung by springs as it
+// moves and as the wind blows.
+
+use ..math.vmath;
+use ..assets.model;
+use ..animation.animation;
+use ..animation.springs;
+use clearance;
+use acting;
+use ..animation.motion;
+use ..animation.retarget;
+use ..render.scene3d;
+use ..render.scene3d_host;
+use std.vec;
+use std.math;
+use std.rand;
+use std.range;
+use std.c.mem;
+
+// How quickly a walker turns toward where it's going, in radians a
+// second, and how quickly it gets up to speed or slows, in metres a second
+// each second.
+const f32 TURN_RATE      = 1.7;
+const f32 SPEED_RATE     = 0.8;
+// How far someone standing shifts about their spot, in metres.
+const f32 SHIFTS         = 0.08;
+// How far ahead along its line a walker looks to where it's going, which
+// swings it round corners rather than turning at them, and how much room
+// it leaves round people and things, in metres.
+const f32 LOOKS_AHEAD    = 1.5;
+const f32 PERSONAL_SPACE = 0.45;
+// How close to a wall or a step a body comes, in metres.
+const f32 BODY           = 0.26;
+// How near someone ahead has it slow down, how near is as slow as it gets,
+// and the radius anyone takes up at most, by which people are told from
+// things.
+const f32 SLOWS_WITHIN   = 0.85;
+const f32 SLOWEST_AT     = 0.4;
+const f32 PERSON_ROUND   = 0.35;
+// How high a foot's lowest joint stands over the sole of its shoe.
+const f32 SOLE           = 0.045;
+
+// A model walkers are drawn as: its clips named "Walk" and "Idle", and
+// the speed its walk covers ground at, in metres a second. With `motion`
+// set it's moved by motion matching over that capture instead, its poses
+// carried onto the model by `retarget`, the clips only lending its hands.
+pub compound WalkerLook {
+  Model*          model;
+  ModelId         id;
+  f32             walk_speed;
+  MotionDatabase* motion;
+  Retarget*       retarget;
+}
+
+// The pairs of joints a 100STYLE capture moves on a MakeHuman body rigged
+// with MPFB's game-engine skeleton, body joint first; and the arm joints
+// whose rest is turned to lie as the capture's, held out straight; not
+// the collarbones, which slope as each body's own do, only moved by what
+// the performer's move.
+pub const str[44] MAKEHUMAN_FROM_100STYLE = [
+  "pelvis", "Hips", "spine_01", "Chest", "spine_02", "Chest2", "spine_03", "Chest4",
+  "neck_01", "Neck", "head", "Head",
+  "clavicle_l", "LeftCollar", "upperarm_l", "LeftShoulder", "lowerarm_l", "LeftElbow", "hand_l", "LeftWrist",
+  "clavicle_r", "RightCollar", "upperarm_r", "RightShoulder", "lowerarm_r", "RightElbow", "hand_r", "RightWrist",
+  "thigh_l", "LeftHip", "calf_l", "LeftKnee", "foot_l", "LeftAnkle", "ball_l", "LeftToe",
+  "thigh_r", "RightHip", "calf_r", "RightKnee", "foot_r", "RightAnkle", "ball_r", "RightToe",
+];
+pub const str[6] MAKEHUMAN_ARMS = [
+  "upperarm_l", "lowerarm_l", "hand_l", "upperarm_r", "lowerarm_r", "hand_r",
+];
+
+// How `model`, a MakeHuman body, takes the poses of `capture`, a 100STYLE
+// one, calibrated against `stance`, the capture's performer standing.
+pub fun makehuman_retarget(Capture* capture, Pose* stance, Model* model) Retarget {
+  Vec<str> pairs;
+  pairs.init(len(MAKEHUMAN_FROM_100STYLE));
+  defer pairs.free();
+  for n : MAKEHUMAN_FROM_100STYLE {
+    pairs.push(n);
+  }
+  ret makehuman_retarget_from(capture, stance, model, &pairs, "Hips", "LeftAnkle");
+}
+
+// The same from a capture whose joints go by other names: `pairs` names
+// each of the body's joints and then the capture's, whose root is `hips`
+// and one of whose ankles is `ankle`.
+pub fun makehuman_retarget_from(
+  Capture*  capture,
+  Pose*     stance,
+  Model*    model,
+  Vec<str>* pairs,
+  str       hips,
+  str       ankle
+) Retarget {
+  Vec<str> arms;
+  arms.init(len(MAKEHUMAN_ARMS));
+  defer arms.free();
+  for n : MAKEHUMAN_ARMS {
+    arms.push(n);
+  }
+  Retarget r = retarget_new(
+    &capture.skeleton,
+    &capture.names,
+    model,
+    pairs,
+    &arms,
+    "pelvis",
+    hips,
+    "foot_l",
+    ankle,
+    vec3(0, 0, 1)
+  );
+  // The arms point as the performer's do, the hands held straight off
+  // them, so the swing carries and the wrists don't bend back.
+  r.point(model, "upperarm_l", "lowerarm_l");
+  r.point(model, "lowerarm_l", "hand_l");
+  r.point(model, "upperarm_r", "lowerarm_r");
+  r.point(model, "lowerarm_r", "hand_r");
+  // The spine and neck too, so the body stands as upright as the
+  // performer does rather than stooping by what the rests differ.
+  r.point(model, "spine_01", "spine_02");
+  r.point(model, "spine_02", "spine_03");
+  r.point(model, "spine_03", "neck_01");
+  r.point(model, "neck_01", "head");
+  // And the legs, so the feet track under the hips as the performer's
+  // do instead of splaying by how far apart the rests hold them.
+  for leg : [["thigh_l", "calf_l"], ["calf_l", "foot_l"], ["foot_l", "ball_l"], ["thigh_r", "calf_r"],
+    ["calf_r", "foot_r"], ["foot_r", "ball_r"]] {
+    r.point(model, leg[0], leg[1]);
+  }
+  r.hold(model, "hand_l");
+  r.hold(model, "hand_r");
+  r.thumb_leads(model, "lowerarm_l", "hand_l", "thumb_01_l");
+  r.thumb_leads(model, "lowerarm_r", "hand_r", "thumb_01_r");
+  // MakeHuman's hands hang palm in, toward the thighs.
+  r.calibrate(
+    stance,
+    model,
+    ["hand_l", "hand_r"],
+    [vec3(-1, 0, 0), vec3(1, 0, 0)],
+    "neck_01",
+    "head"
+  );
+  ret r;
+}
+
+// Past this many metres from the camera a walker is drawn without the
+// detail only seen close.
+const f32 FAR_DETAIL = 45;
+
+// How long an arm takes to bring up what's held overhead, in seconds, and
+// how far the fingers close round its handle, in radians at each joint.
+const f32 LIFTING     = 0.7;
+const f32 HANDLE_GRIP = 0.55;
+
+pub compound RouteWalker {
+  num            look;
+  // How far it is from the camera, set by whoever draws it: far off, what
+  // can't be seen from there (the head's turns, the feet's grounding, the
+  // hair's swing) isn't worked out.
+  f32            away;
+  Animator       animator;
+  // Moved by motion matching, when its look has a capture: the matcher,
+  // its body's pose, and how fast it's moving over the ground.
+  MotionMatcher* matched;
+  Pose           body;
+  Vec3           velocity;
+  Springs        springs;
+  Vec<Vec3>      route;
+  // The point it's heading for, how far it's got toward it from the one
+  // before, and seconds left standing where it is.
+  num            next;
+  f32            gone;
+  f32            waiting;
+  // How far to either side of its line it may stray, in metres.
+  f32            strays;
+  // Where it was when last looked at for getting anywhere, seconds since
+  // then, and seconds left keeping to the middle of its line, dodging
+  // nothing, after it didn't.
+  Vec3           was;
+  f32            since;
+  f32            hugs;
+  // The points a road is crossed from, by their place in the route.
+  Vec<num>       crosses;
+  Vec3           at;
+  f32            facing;
+  f32            speed;
+  // The ground it walks, if there's a map of it, which nothing moves it
+  // off: not others it makes way for, nor its own strides.
+  Clearance*     ground;
+  // What it's doing besides, if anything, and whether it does it sitting.
+  Actor*         actor;
+  flag           sits;
+  // Whether it's holding something up over its head, an umbrella, in which
+  // hand, how far it leans, and how far the arm has come up with it, 0 to
+  // 1.
+  flag           lifts;
+  str            lifts_in;
+  f32            leans;
+  f32            lifted;
+  // Whether there's something it's looking at, and where.
+  flag           looking;
+  Vec3           look_to;
+  // Where its gaze has wandered, as a turn of the head off straight
+  // ahead, where it's wandering to, and seconds until it looks elsewhere.
+  f32            gaze;
+  f32            gaze_to;
+  f32            gaze_left;
+  // How far the body is lowered or raised so its lower foot meets the
+  // ground, eased from frame to frame.
+  f32            sole;
+  // How high over the ground each foot was last step, and where a foot
+  // came down this step, if one did.
+  f32[2]         feet;
+  flag           stepped;
+  Vec3           step_at;
+  // Joint matrices drawn this frame, one a joint.
+  Mat4*          joints;
+  num            joint_count;
+  Rand           rng;
+}
+
+// A walker drawn as `looks[look]`, starting at its route's first point
+// heading for the second, its moves varied by `seed`. Its route is a
+// closed line, its last point leading back to its first, points a metre
+// or so apart; one of a single point stands there.
+pub fun route_walker_new(WalkerLook* looks, num look, Vec<Vec3>* route, num seed) RouteWalker {
+  Model* m = looks[look].model;
+  RouteWalker w;
+  w.look = look;
+  w.animator = animator_new(m);
+  Vec<str> clips;
+  clips.init(2);
+  defer clips.free();
+  clips.push("Idle");
+  clips.push("Walk");
+  Vec<f32> at;
+  at.init(2);
+  defer at.free();
+  at.push(0);
+  at.push(looks[look].walk_speed);
+  _ = w.animator.add_blend("move", "speed", &clips, &at);
+  w.matched = nil;
+  w.velocity = vec3(0, 0, 0);
+  w.body = pose_rest(&m.skeleton);
+  if looks[look].motion != nil {
+    w.matched = malloc(sizeof(MotionMatcher));
+    *w.matched = motion_matcher(looks[look].motion);
+    // Its hands as its idle holds them, loosely curled; the capture has
+    // no fingers.
+    num idle = m.clip("Idle");
+    if idle >= 0 {
+      clip_sample(m.clips.get_ptr(idle), &m.skeleton, 0, &w.body);
+    }
+  }
+  w.springs = springs_new(m, "hair", spring_settings());
+  // The head, neck, upper back and shoulders, which hair stays out of.
+  w.springs.collide(m, "head", vec3(0, 0.08, 0), 0.105);
+  w.springs.collide(m, "neck_01", vec3(0, 0.04, 0), 0.065);
+  w.springs.collide(m, "spine_03", vec3(0, 0.12, 0), 0.13);
+  w.springs.collide(m, "clavicle_l", vec3(0, 0.12, 0), 0.07);
+  w.springs.collide(m, "clavicle_r", vec3(0, 0.12, 0), 0.07);
+  w.route.init(route.len());
+  w.route.push_many(route.data, route.len());
+  w.crosses.init(0);
+  w.gone = 0;
+  w.strays = 0.45;
+  w.hugs = 0;
+  w.since = 0;
+  w.was = vec3(0, 0, 0);
+  w.next = route.len() > 1 ? 1 : 0;
+  w.waiting = 0;
+  w.at = route.len() > 0 ? route.get(0) : vec3(0, 0, 0);
+  w.facing = 0;
+  if route.len() > 1 {
+    Vec3 d = route.get(1) - route.get(0);
+    w.facing = atan2_f32(d.x(), d.z());
+  }
+  w.speed = 0;
+  w.ground = nil;
+  w.actor = nil;
+  w.sits = false;
+  w.lifts = false;
+  w.lifts_in = "r";
+  w.leans = 0.16;
+  w.lifted = 0;
+  w.looking = false;
+  w.look_to = vec3(0, 0, 0);
+  w.gaze = 0;
+  w.gaze_to = 0;
+  w.gaze_left = 2;
+  w.sole = 0;
+  w.feet = [1, 1];
+  w.stepped = false;
+  w.step_at = vec3(0, 0, 0);
+  w.joint_count = m.skeleton.parents.len();
+  w.joints = malloc(max(w.joint_count, 1) * sizeof(Mat4));
+  // Standing as it's built till it's first moved.
+  pose_skin(&m.skeleton, &w.body, w.joints);
+  w.rng = rand_init(seed);
+  ret w;
+}
+
+// The angle from `a` to `b`, the short way round, in radians.
+fun turn_between(f32 a, f32 b) f32 {
+  f32 d = b - a;
+  f32 tau = 2 * (PI as f32);
+  for d > PI as f32 {
+    d -= tau;
+  }
+  for d < 0 - (PI as f32) {
+    d += tau;
+  }
+  ret d;
+}
+
+impl RouteWalker {
+  // Sets it off `metres` along its route from its first point, facing on
+  // along it.
+  pub begin(f32 metres) {
+    if self.route.len() < 2 {
+      ret;
+    }
+    f32 left = metres;
+    num tries = 0;
+    for left > self.leg() && tries < self.route.len() * 8 {
+      left -= self.leg();
+      self.next = (self.next + 1) % self.route.len();
+      tries += 1;
+    }
+    self.gone = clamp(left, 0, self.leg());
+    self.at = self.further(0);
+    Vec3 on = self.further(0.5) - self.at;
+    self.facing = atan2_f32(on.x(), on.z());
+  }
+
+  // The point it last passed, and how far that is from the next.
+  passed() Vec3 {
+    num n = self.route.len();
+    ret self.route.get((self.next + n - 1) % n);
+  }
+
+  leg() f32 {
+    Vec3 d = self.route.get(self.next) - self.passed();
+    ret sqrt_f32(d.x() * d.x() + d.z() * d.z());
+  }
+
+  // The point of its line `ahead` metres on from where it's got to.
+  further(f32 ahead) Vec3 {
+    num n = self.route.len();
+    num i = self.next;
+    f32 left = self.gone + ahead;
+    num tries = 0;
+    for tries < n {
+      Vec3 a = self.route.get((i + n - 1) % n);
+      Vec3 b = self.route.get(i);
+      f32 span = sqrt_f32((b.x() - a.x()) * (b.x() - a.x()) + (b.z() - a.z()) * (b.z() - a.z()));
+      if left <= span {
+        ret a + (b - a).scale(left / max(span, 0.0001));
+      }
+      left -= span;
+      i = (i + 1) % n;
+      tries += 1;
+    }
+    ret self.route.get(self.next);
+  }
+
+  // Whether the point `ahead` metres on or sooner is where it steps off
+  // the kerb.
+  crossing_within(f32 ahead) flag {
+    num n = self.route.len();
+    f32 far = self.leg() - self.gone;
+    num i = self.next;
+    num tries = 0;
+    for far < ahead && tries < 8 {
+      for c : self.crosses {
+        if c == i {
+          ret true;
+        }
+      }
+      Vec3 a = self.route.get(i);
+      i = (i + 1) % n;
+      far += (self.route.get(i) - a).length();
+      tries += 1;
+    }
+    ret false;
+  }
+
+  // Moves on to where along its line, up to as far ahead as it looks,
+  // it's nearest now, and never back the way it came: so there's no point
+  // it must reach that it could circle, and where the line turns back
+  // on itself it goes over to the way back once that's nearer.
+  progress() {
+    num n = self.route.len();
+    num i = self.next;
+    f32 from = self.gone;
+    f32 looked = 0;
+    f32 best = 1000000;
+    num best_next = self.next;
+    f32 best_gone = self.gone;
+    num tries = 0;
+    for tries < 16 && looked < LOOKS_AHEAD {
+      Vec3 a = self.route.get((i + n - 1) % n);
+      Vec3 b = self.route.get(i);
+      Vec3 way = vec3(b.x() - a.x(), 0, b.z() - a.z());
+      f32 span = way.length();
+      f32 along = span;
+      if span > 0.0001 {
+        way = way.scale(1 / span);
+        along = clamp(
+          (self.at.x() - a.x()) * way.x() + (self.at.z() - a.z()) * way.z(),
+          from,
+          span
+        );
+      }
+      Vec3 off = vec3(
+        a.x() + way.x() * along - self.at.x(),
+        0,
+        a.z() + way.z() * along - self.at.z()
+      );
+      if off.length() < best - 0.001 {
+        best = off.length();
+        best_next = i;
+        best_gone = along;
+      }
+      looked += span - from;
+      from = 0;
+      i = (i + 1) % n;
+      tries += 1;
+    }
+    self.next = best_next;
+    self.gone = best_gone;
+    if best_gone >= self.leg() - 0.01 {
+      self.next = (self.next + 1) % n;
+      self.gone = 0;
+    }
+  }
+
+  // Keeps it within `strays` of its line, and at the line's own height.
+  keep_to_line(f32 dt) {
+    Vec3 on = self.further(0);
+    Vec3 off = vec3(self.at.x() - on.x(), 0, self.at.z() - on.z());
+    f32 d = off.length();
+    f32 strays = self.hugs > 0 ? 0.05 : self.strays;
+    if d > strays {
+      // Eased back, a step at a time rather than all at once.
+      f32 back = min(d - strays, max(0.6 * dt, (d - strays) * 0.1));
+      off = off.scale((d - back) / d);
+    }
+    f32 up = self.at.y() + (on.y() - self.at.y()) * min(dt * 12, 1);
+    self.at = vec3(on.x() + off.x(), up, on.z() + off.z());
+  }
+
+  // Sees whether it's getting anywhere: one wedged between what it dodges
+  // and a wall keeps to the middle of its line, clear all along, until
+  // it's past.
+  unwedge(f32 dt) {
+    self.hugs = max(self.hugs - dt, 0);
+    self.since += dt;
+    if self.waiting > 0 {
+      self.since = 0;
+      self.was = self.at;
+    } elif self.since > 2 {
+      if (self.at - self.was).length() < 0.4 {
+        self.hugs = 3;
+      }
+      self.since = 0;
+      self.was = self.at;
+    }
+  }
+
+  // Moves `dt` seconds on in a wind pushing `wind` metres a second
+  // squared, keeping clear of `avoid`: each a spot to walk round, its
+  // radius in y, people as well as things. It waits at a kerb while
+  // `busy` says of where it would step off that a car's coming.
+  pub step(WalkerLook* looks, f32 dt, closure(Vec3) flag busy, Vec3 wind, Vec<Vec3>* avoid) {
+    WalkerLook look = looks[self.look];
+    f32 pace = look.walk_speed;
+    f32 want = 0;
+    f32 heading = self.facing;
+    if self.route.len() > 1 {
+      self.progress();
+      self.unwedge(dt);
+      // Asked soon enough that it comes to rest short of the kerb.
+      if self.crosses.len() > 0 && self.waiting <= 0 && self.crossing_within(0.9) &&
+        busy(self.further(2.5)) {
+        self.waiting = 0.5;
+      }
+      if self.waiting > 0 {
+        self.waiting -= dt;
+      } else {
+        Vec3 aim = self.further(self.hugs > 0 ? LOOKS_AHEAD * 0.4 : LOOKS_AHEAD);
+        Vec3 toward = vec3(aim.x() - self.at.x(), 0, aim.z() - self.at.z()).normalize();
+        if self.hugs <= 0 {
+          toward = (toward + self.keep_clear(avoid, toward)).normalize();
+        }
+        heading = atan2_f32(toward.x(), toward.z());
+        f32 turn = turn_between(self.facing, heading);
+        // Slower through a sharp turn, as people are.
+        want = pace * clamp(1 - abs(turn) / 2.4, 0.35, 1) * self.behind(avoid, toward);
+      }
+    }
+    f32 change = SPEED_RATE * dt;
+    self.speed += clamp(want - self.speed, 0 - change, change);
+    f32 turn = turn_between(self.facing, heading);
+    f32 most = TURN_RATE * dt;
+    self.facing += clamp(turn, 0 - most, most);
+    Vec3 forward = vec3(sin_f32(self.facing), 0, cos_f32(self.facing));
+    Pose* pose = &self.animator.pose;
+    if self.matched != nil {
+      // The matcher is asked for the speed and heading the route wants,
+      // so it picks the capture's own steps for turning and slowing; the
+      // body then moves as the frame playing carries it, scaled to its
+      // legs, so its feet stay where they land.
+      Vec3 wanted = vec3(sin_f32(heading), 0, cos_f32(heading)).scale(want);
+      self.matched.step(
+        dt,
+        Steering{
+          velocity      = self.velocity,
+          wanted        = wanted,
+          facing        = self.facing,
+          wanted_facing = heading
+        }
+      );
+      Vec3 carried = self.matched.playing_velocity().scale(look.retarget.scale);
+      Quat facing_turn = quat_axis_angle(vec3(0, 1, 0), self.facing);
+      Vec3 moving = facing_turn.rotate(carried);
+      // A little of the route's own pull keeps it on its line, while the
+      // capture walks: pulled while it stands, it would slide.
+      f32 stepping = want > 0.05 ? clamp(moving.length() / want, 0, 1) : 0;
+      self.velocity = moving + (wanted - moving).scale(0.2 * stepping * stepping);
+      look.retarget.apply(&self.matched.pose, &self.body);
+      pose = &self.body;
+      if self.actor != nil {
+        self.actor.step(dt, &self.body);
+      }
+      if self.away < FAR_DETAIL {
+        self.glance(look.model, dt);
+      }
+      self.lift(look.model, dt);
+      self.at = self.at + self.velocity.scale(dt);
+    } else {
+      self.at = self.at + forward.scale(self.speed * dt);
+      self.animator.set("speed", self.speed);
+      self.animator.update(dt);
+    }
+    if self.route.len() > 1 {
+      self.keep_to_line(dt);
+      if self.ground != nil {
+        // Where its line itself has less room, it squeezes through.
+        f32 room = min(BODY, self.ground.at(self.further(0)) - 0.02);
+        self.at = self.ground.keep_out(self.at, room);
+      }
+    } elif self.route.len() == 1 {
+      // Standing, it shifts its weight about its spot and never off it;
+      // sitting, it stays where its seat is.
+      Vec3 spot = self.route.get(0);
+      Vec3 off = (self.at - spot).scale(max(1 - dt * 2, 0));
+      f32 most_off = self.sits ? 0 : SHIFTS;
+      if off.length() > most_off {
+        off = most_off > 0 ? off.normalize().scale(most_off) : vec3(0, 0, 0);
+      }
+      self.at = spot + off;
+      // Going nowhere, whatever the capture playing does, so the next one
+      // picked is of someone standing.
+      self.velocity = vec3(0, 0, 0);
+    }
+    flag close = self.away < FAR_DETAIL;
+    if self.matched != nil && close {
+      self.ground_feet(look.model, dt);
+    }
+    if close {
+      self.springs.step(look.model, pose, self.placed(), dt, wind);
+    } else {
+      // Picked up again where the head is when it comes near.
+      self.springs.started = false;
+    }
+    pose_skin(&look.model.skeleton, pose, self.joints);
+  }
+
+  // How much of its pace is left it going `toward` with somebody among
+  // `avoid` just ahead: never none, so two who meet get past each other.
+  behind(Vec<Vec3>* avoid, Vec3 toward) f32 {
+    f32 left = 1;
+    for o : *avoid {
+      Vec3 to = vec3(o.x() - self.at.x(), 0, o.z() - self.at.z());
+      f32 d = to.length();
+      if o.y() > PERSON_ROUND || d < 0.001 || d > SLOWS_WITHIN || to.dot(toward) < 0.6 * d {
+        continue;
+      }
+      left = min(left, clamp((d - SLOWEST_AT) / (SLOWS_WITHIN - SLOWEST_AT), 0.25, 1));
+    }
+    ret left;
+  }
+
+  // Which way to lean off `toward` to keep clear of what's in `avoid`
+  // close ahead: away from each, harder the nearer it is.
+  keep_clear(Vec<Vec3>* avoid, Vec3 toward) Vec3 {
+    Vec3 push = vec3(0, 0, 0);
+    for o : *avoid {
+      Vec3 off = vec3(self.at.x() - o.x(), 0, self.at.z() - o.z());
+      f32 d = off.length();
+      f32 reach = o.y() + PERSONAL_SPACE;
+      // Itself, or something behind it, it leaves be.
+      if d < 0.001 || d > reach + 1.2 || off.dot(toward) > 0.3 * d {
+        continue;
+      }
+      f32 near = clamp(1 - (d - o.y()) / (reach + 1.2 - o.y()), 0, 1);
+      // Round it on the side it's already on, not through it.
+      Vec3 side = vec3(toward.z(), 0, 0 - toward.x());
+      f32 which = off.dot(side) >= 0 ? 1 : -1;
+      push = push + side.scale(which * near * near * 1.6) + off.scale(near * 0.4 / d);
+    }
+    if self.ground != nil {
+      f32 room = self.ground.at(self.at);
+      if room < PERSONAL_SPACE {
+        push = push + self.ground.way_out(self.at).scale(1 - room / PERSONAL_SPACE);
+      }
+    }
+    ret push;
+  }
+
+  // Turns the head and neck now and then toward something to look at,
+  // easing there and back, after its pose is set.
+  glance(Model* m, f32 dt) {
+    self.gaze_left -= dt;
+    if self.looking {
+      // Whoever's talking, as far round as a neck turns.
+      Vec3 to = self.look_to - self.at;
+      f32 round = turn_between(self.facing, atan2_f32(to.x(), to.z()));
+      self.gaze_to = clamp(round, -1.1, 1.1);
+    } elif self.gaze_left <= 0 {
+      f32 r = self.rng.next_dec() as f32;
+      // Mostly straight ahead; now and then a look aside.
+      self.gaze_to = r < 0.5 ? 0 : (r - 0.75) * 2.2;
+      self.gaze_left = 1.5 + (self.rng.next_dec() as f32) * 4;
+    }
+    f32 ease = 1 - exp((0 - dt / 0.5) as f64) as f32;
+    self.gaze += (self.gaze_to - self.gaze) * ease;
+    self.turn_joint(m, "neck_01", self.gaze * 0.4);
+    self.turn_joint(m, "head", self.gaze * 0.6);
+  }
+
+  // Turns joint `name` of the body `angle` radians about the body's up.
+  turn_joint(Model* m, str name, f32 angle) {
+    num j = m.find_joint(name);
+    if j < 0 {
+      ret;
+    }
+    JointPose local = self.body.joints.get(j);
+    Quat up_turn = quat_axis_angle(vec3(0, 1, 0), angle);
+    Quat frame = self.frame_of(m, j);
+    local.r = (frame.conjugate() * up_turn * frame * local.r).normalize();
+    self.body.joints.set(j, local);
+  }
+
+  // The turn joint `j`'s parent has in the model's space, as posed.
+  frame_of(Model* m, num j) Quat {
+    num p = m.skeleton.parents.get(j);
+    if p < 0 {
+      ret quat_identity();
+    }
+    Mat4 w = joint_world(&m.skeleton, &self.body, p);
+    Vec3 o = w.transform_point(vec3(0, 0, 0));
+    Vec3 x = (w.transform_point(vec3(1, 0, 0)) - o).normalize();
+    Vec3 y = (w.transform_point(vec3(0, 1, 0)) - o).normalize();
+    Vec3 z = x.cross(y).normalize();
+    ret quat_from_axes(x, z.cross(x), z);
+  }
+
+  // Lowers or raises the body so the lower of its feet, at heel or ball,
+  // rests on the ground, as the capture's own hips height needn't put it.
+  ground_feet(Model* m, f32 dt) {
+    Vec3[2] feet = [vec3(0, 1000000, 0), vec3(0, 1000000, 0)];
+    f32 lowest = 1000000;
+    num f = 0;
+    for name : ["foot_l", "foot_r", "ball_l", "ball_r"] {
+      num j = m.find_joint(name);
+      if j >= 0 {
+        Vec3 at = joint_world(&m.skeleton, &self.body, j).transform_point(vec3(0, 0, 0));
+        lowest = min(lowest, at.y());
+        if f < 2 {
+          feet[f] = at;
+        }
+      }
+      f += 1;
+    }
+    if lowest > 100000 {
+      ret;
+    }
+    f32 want = SOLE - lowest;
+    f32 ease = 1 - exp((0 - dt / 0.08) as f64) as f32;
+    self.sole += (want - self.sole) * ease;
+    // A foot coming down onto the ground is a step, heard there.
+    self.stepped = false;
+    Mat4 place = self.placed();
+    num k = 0;
+    for name : ["foot_l", "foot_r"] {
+      num j = m.find_joint(name);
+      if j >= 0 {
+        Vec3 at = feet[k];
+        f32 high = at.y() + self.sole - SOLE;
+        if high < 0.02 && self.feet[k] >= 0.02 {
+          self.stepped = true;
+          self.step_at = place.transform_point(at);
+        }
+        self.feet[k] = high;
+      }
+      k += 1;
+    }
+  }
+
+  // Where the model stands and which way it faces: models face +z as
+  // exported, turned about y to face along `facing`, its feet on the
+  // ground.
+  pub placed() Mat4 {
+    Vec3 at = self.at + vec3(0, self.sole, 0);
+    ret mat4_trs(at, quat_axis_angle(vec3(0, 1, 0), self.facing), vec3_splat(1));
+  }
+
+  // Where something held in the hand on `side`, "l" or "r", is in the
+  // world: at the palm, its y running out past the thumb as a cup or a
+  // handle gripped there stands, and its z straight off the palm.
+  pub held(Model* m, str side) Mat4 {
+    ret self.placed() * self.palm(m, side);
+  }
+
+  // The same in the model's space.
+  palm(Model* m, str side) Mat4 {
+    Vec3[3] at = [vec3(0, 0, 0), vec3(0, 0, 0), vec3(0, 0, 0)];
+    num k = 0;
+    for part : ["hand", "middle_01", "thumb_02"] {
+      str name = format("{str}_{str}", part, side);
+      num j = m.find_joint(name);
+      free(name);
+      if j < 0 {
+        ret mat4_identity();
+      }
+      at[k] = joint_world(&m.skeleton, &self.body, j).transform_point(vec3(0, 0, 0));
+      k += 1;
+    }
+    Vec3 fingers = (at[1] - at[0]).normalize();
+    Vec3 thumb = at[2] - at[0];
+    thumb = (thumb - fingers.scale(thumb.dot(fingers))).normalize();
+    Vec3 off = equals(side, "l") ? fingers.cross(thumb) : thumb.cross(fingers);
+    Vec3 where = at[0] + (at[1] - at[0]).scale(0.85) + off.scale(0.014);
+    ret mat4_trs(where, quat_from_axes(thumb.cross(off), thumb, off), vec3_splat(1));
+  }
+
+  // Which way what's held overhead stands, in the body's own space:
+  // leaning back and in from the hand, so it's over the head.
+  shaft() Vec3 {
+    f32 out = equals(self.lifts_in, "l") ? 1 : -1;
+    ret vec3(0 - out * self.leans * 0.7, 1, 0 - self.leans).normalize();
+  }
+
+  // Where what it holds overhead is in the world: its grip in the palm, its
+  // y up the shaft.
+  pub overhead(Model* m) Mat4 {
+    Vec3 up = self.shaft();
+    Vec3 side = up.cross(vec3(0, 0, 1)).normalize();
+    Vec3 grip = self.palm(m, self.lifts_in).transform_point(vec3(0, 0, 0.014));
+    ret self.placed() * mat4_trs(grip, quat_from_axes(side, up, side.cross(up)), vec3_splat(1));
+  }
+
+  // Brings an arm up over how the body moves, or lets it down, for what
+  // it holds over its head.
+  lift(Model* m, f32 dt) {
+    f32 was = self.lifted;
+    self.lifted = clamp(was + (self.lifts ? dt : 0 - dt) / LIFTING, 0, 1);
+    if self.lifted <= 0 && was <= 0 {
+      ret;
+    }
+    str side = self.lifts_in;
+    if was <= 0 {
+      self.grip(m, side, HANDLE_GRIP);
+    } elif self.lifted <= 0 {
+      self.grip(m, side, 0 - HANDLE_GRIP);
+      ret;
+    }
+    f32 share = self.lifted * self.lifted * (3 - 2 * self.lifted);
+    f32 out = equals(side, "l") ? 1 : -1;
+    str arm = format("upperarm_{str}", side);
+    str fore = format("lowerarm_{str}", side);
+    str hand = format("hand_{str}", side);
+    defer free(arm);
+    defer free(fore);
+    defer free(hand);
+    // The elbow by the ribs, the hand before the shoulder.
+    self.point_joint(m, arm, fore, vec3(out * 0.2, -0.93, 0.26), share);
+    self.point_joint(m, fore, hand, vec3(0 - out * 0.22, 0.72, 0.66), share);
+    // The hand closed round the shaft, the thumb up it, the knuckles ahead.
+    Vec3 up = self.shaft();
+    Vec3 fingers = vec3(0 - out * 0.35, 0, 1);
+    fingers = (fingers - up.scale(fingers.dot(up))).normalize();
+    Vec3 off = out > 0 ? fingers.cross(up) : up.cross(fingers);
+    Mat4 palm = self.palm(m, side);
+    Vec3 thumb = palm.transform_dir(vec3(0, 1, 0)).normalize();
+    Vec3 face = palm.transform_dir(vec3(0, 0, 1)).normalize();
+    Quat now = quat_from_axes(thumb.cross(face), thumb, face);
+    Quat want = quat_from_axes(up.cross(off), up, off);
+    self.turn_in_body(m, m.find_joint(hand), want * now.conjugate(), share);
+  }
+
+  // Turns joint `name` so the line from it to `next` runs along `way` in
+  // the body's space, `share` of the way there.
+  point_joint(Model* m, str name, str next, Vec3 way, f32 share) {
+    num j = m.find_joint(name);
+    num k = m.find_joint(next);
+    if j < 0 || k < 0 {
+      ret;
+    }
+    Vec3 from = joint_world(&m.skeleton, &self.body, j).transform_point(vec3(0, 0, 0));
+    Vec3 to = joint_world(&m.skeleton, &self.body, k).transform_point(vec3(0, 0, 0));
+    self.turn_in_body(m, j, quat_from_to((to - from).normalize(), way.normalize()), share);
+  }
+
+  // Turns joint `j` by `share` of `turn`, a turn in the body's space.
+  turn_in_body(Model* m, num j, Quat turn, f32 share) {
+    if j < 0 {
+      ret;
+    }
+    JointPose local = self.body.joints.get(j);
+    Quat frame = self.frame_of(m, j);
+    Quat part = quat_identity().slerp(turn, share);
+    local.r = (frame.conjugate() * part * frame * local.r).normalize();
+    self.body.joints.set(j, local);
+  }
+
+  // Closes the fingers of the hand on `side` round something, each of
+  // their joints bent `bend` radians further. Once is enough: nothing
+  // else moves them.
+  pub grip(Model* m, str side, f32 bend) {
+    Mat4 palm = self.palm(m, side);
+    // From the fingers toward the palm turns about the thumb's way.
+    Vec3 about = palm.transform_dir(vec3(0, 1, 0)).normalize();
+    str wrist = format("hand_{str}", side);
+    num h = m.find_joint(wrist);
+    free(wrist);
+    if h < 0 {
+      ret;
+    }
+    for finger : ["index", "middle", "ring", "pinky"] {
+      for n : ["01", "02", "03"] {
+        str name = format("{str}_{str}_{str}", finger, n, side);
+        num j = m.find_joint(name);
+        free(name);
+        if j < 0 {
+          continue;
+        }
+        Quat turn = quat_axis_angle(about, equals(side, "l") ? 0 - bend : bend);
+        JointPose local = self.body.joints.get(j);
+        Quat frame = self.frame_of(m, j);
+        local.r = (frame.conjugate() * turn * frame * local.r).normalize();
+        self.body.joints.set(j, local);
+      }
+    }
+  }
+
+  // Queues `worn`, made on the same skeleton as it is, over it.
+  pub draw_worn(ModelId worn, SceneRenderer* r) {
+    r.draw_skinned(worn, self.placed(), self.joints, self.joint_count, nil, 0);
+  }
+
+  // Queues the walker through `r`.
+  pub draw(WalkerLook* looks, SceneRenderer* r) {
+    r.draw_skinned(looks[self.look].id, self.placed(), self.joints, self.joint_count, nil, 0);
+  }
+
+  pub free() {
+    self.animator.free();
+    if self.matched != nil {
+      self.matched.free();
+      free(self.matched);
+    }
+    self.body.free();
+    if self.actor != nil {
+      free(self.actor);
+    }
+    self.springs.free();
+    self.route.free();
+    self.crosses.free();
+    free(self.joints);
+  }
+}
+
+test "a walker goes round its line for good, however sharp its corners and whatever stands by it, and never strays off it" {
+  // Up a pavement and back beside where it came, turning short at either
+  // end, a lamp standing on the line.
+  Vec<Vec3> avoid;
+  avoid.init(1);
+  defer avoid.free();
+  avoid.push(vec3(10, 0.3, 0.05));
+  RouteWalker w;
+  w.route.init(64);
+  num i = 0;
+  for i < 20 {
+    w.route.push(vec3(i as f32, 0.1, 0));
+    i += 1;
+  }
+  for i > 0 {
+    i -= 1;
+    w.route.push(vec3(i as f32, 0.1, 0.4));
+  }
+  w.crosses.init(0);
+  w.next = 1;
+  w.gone = 0;
+  w.strays = 0.45;
+  w.hugs = 0;
+  w.since = 0;
+  w.was = vec3(0, 0, 0);
+  w.ground = nil;
+  w.facing = 0;
+  w.at = w.route.get(0);
+  num laps = 0;
+  num step = 0;
+  for step < 60 * 180 {
+    f32 dt = 1.0 / 60;
+    num was = w.next;
+    w.progress();
+    if w.next < was {
+      laps += 1;
+    }
+    Vec3 aim = w.further(LOOKS_AHEAD);
+    Vec3 toward = vec3(aim.x() - w.at.x(), 0, aim.z() - w.at.z()).normalize();
+    toward = (toward + w.keep_clear(&avoid, toward)).normalize();
+    f32 turn = turn_between(w.facing, atan2_f32(toward.x(), toward.z()));
+    w.facing += clamp(turn, 0 - TURN_RATE * dt, TURN_RATE * dt);
+    f32 pace = 0.9 * clamp(1 - abs(turn) / 2.4, 0.35, 1);
+    w.at = w.at + vec3(sin_f32(w.facing), 0, cos_f32(w.facing)).scale(pace * dt);
+    w.keep_to_line(dt);
+    Vec3 on = w.further(0);
+    f32 off = vec3(w.at.x() - on.x(), 0, w.at.z() - on.z()).length();
+    assert off < w.strays + 0.4, "expected it on its line";
+    step += 1;
+  }
+  assert laps >= 3, "expected it round and round its line";
+  w.route.free();
+  w.crosses.free();
+}
+
+// A right arm hanging straight down from the shoulder, its hand's thumb
+// ahead.
+fun hanging_arm() Model {
+  Model m = model_new();
+  num k = 0;
+  for name : ["upperarm_r", "lowerarm_r", "hand_r", "middle_01_r", "thumb_02_r"] {
+    JointPose rest = joint_pose_identity();
+    rest.t = [vec3(-0.18, 1.4, 0), vec3(0, -0.28, 0), vec3(0, -0.25, 0), vec3(0, -0.09, 0), vec3(
+      0,
+      -0.05,
+      0.04
+    )][k];
+    m.skeleton.parents.push(k == 4 ? 2 : k - 1);
+    m.skeleton.rest.push(rest);
+    m.skeleton.inverse_bind.push(mat4_identity());
+    m.joint_names.push(substr(name, 0, len(name)));
+    k += 1;
+  }
+  m.skeleton.base = mat4_identity();
+  ret m;
+}
+
+test "an umbrella's brought up over the head in a hand round its shaft, and let down again" {
+  Model m = hanging_arm();
+  defer m.free();
+  RouteWalker w;
+  w.body = pose_rest(&m.skeleton);
+  defer w.body.free();
+  w.at = vec3(0, 0, 0);
+  w.sole = 0;
+  w.facing = 0;
+  w.leans = 0.16;
+  w.lifts = true;
+  w.lifts_in = "r";
+  w.lifted = 0;
+  num arm = m.find_joint("upperarm_r");
+  // Each frame the body's posed afresh and the arm brought up over that.
+  Pose hangs = pose_rest(&m.skeleton);
+  defer hangs.free();
+  num i = 0;
+  for i < 60 {
+    for j : 0..3 {
+      w.body.joints.set(j, hangs.joints.get(j));
+    }
+    w.lift(&m, 1.0 / 60);
+    i += 1;
+  }
+  Vec3 grip = w.overhead(&m).transform_point(vec3(0, 0, 0));
+  Vec3 top = w.overhead(&m).transform_point(vec3(0, 0.8, 0));
+  Vec3 palm = w.palm(&m, "r").transform_point(vec3(0, 0, 0));
+  assert (grip - palm).length() < 0.03, "expected its handle in the hand";
+  assert grip.y() > 1.2 && grip.z() > 0.1, "expected the hand before the shoulder";
+  assert top.y() > 1.9 && abs(top.x()) < 0.2 && abs(top.z()) < 0.2, "expected it over the head";
+  Vec3 thumb = w.palm(&m, "r").transform_dir(vec3(0, 1, 0)).normalize();
+  assert thumb.dot((top - grip).normalize()) > 0.99, "expected the thumb up the shaft";
+  w.lifts = false;
+  i = 0;
+  for i < 60 {
+    for j : 0..3 {
+      w.body.joints.set(j, hangs.joints.get(j));
+    }
+    w.lift(&m, 1.0 / 60);
+    i += 1;
+  }
+  assert w.lifted == 0 && abs(w.body.joints.get(arm).r.v[3] - 1) < 0.0001, "expected the arm down as it hung";
+}

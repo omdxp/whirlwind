@@ -1,0 +1,127 @@
+// What a window shows while what it's for loads: a line drawing itself as
+// more is ready, the game's own if it has one, and what's being loaded
+// under it. The loading stops now and then to draw a frame, so the window
+// keeps answering.
+
+use ..core.color;
+use ..core.types;
+use ..math.vmath;
+use ..movie.recorder;
+use ..render.gfx;
+use std.math;
+use std.range;
+use std.vec;
+
+// Seconds between its frames: enough to look alive, and little enough
+// that drawing them doesn't hold the loading up.
+const f64 BETWEEN = 0.03;
+// How tall the line stands and where its middle is, in window heights.
+const f32 TALL    = 0.34;
+const f32 MIDDLE  = 0.44;
+// How thick it is and how large the words are, in window heights.
+const f32 THICK   = 0.0028;
+const f32 WORDS   = 0.022;
+
+pub compound Loading {
+  Gfx       gfx;
+  Color     behind;
+  Color     ink;
+  // The line, a height of 1 from its foot at y 0 and with x 0 in the
+  // middle, the nearer the brighter by z; a bar where it's empty.
+  Vec<Vec3> line;
+  // How much is ready, and how much of that is shown yet.
+  f32       ready;
+  f32       shown;
+  f64       drawn_at;
+}
+
+// A loading screen in `gfx`'s window, its line in `ink` over `behind`.
+pub fun loading(
+  Gfx   gfx,
+  Color behind = rgba(9, 9, 11, 255),
+  Color ink    = rgba(255, 196, 41, 255)
+) Loading {
+  Loading l = Loading{gfx = gfx, behind = behind, ink = ink, ready = 0, shown = 0, drawn_at = -1};
+  l.line.init(0);
+  ret l;
+}
+
+impl Loading {
+  // Says that `ready` of it all, from 0 to 1, is loaded and `what` comes
+  // next. Returns false once the window's been closed, for the loading to
+  // be given up.
+  pub step(f32 ready, str what) flag {
+    self.ready = clamp(ready, self.ready, 1);
+    // Nothing of this belongs in a recording.
+    if recorder().on {
+      ret true;
+    }
+    f64 now = self.gfx.time();
+    if self.drawn_at >= 0 && now - self.drawn_at < BETWEEN {
+      ret !self.gfx.should_close();
+    }
+    self.drawn_at = now;
+    self.shown = self.ready;
+    self.gfx.begin_frame(self.behind);
+    self.draw(what);
+    self.gfx.end_frame();
+    ret !self.gfx.should_close();
+  }
+
+  draw(str what) {
+    f32 w = self.gfx.width();
+    f32 h = self.gfx.height();
+    f32 size = h * WORDS;
+    self.gfx.screen();
+    // Over whatever a renderer that's open already draws behind it.
+    self.gfx.rect(Rectangle{x = 0, y = 0, width = w, height = h}, self.behind);
+    if self.line.len() < 2 {
+      f32 wide = h * TALL;
+      Rectangle bar = Rectangle{
+        x      = (w - wide) / 2,
+        y      = h * MIDDLE,
+        width  = wide,
+        height = h * THICK * 2
+      };
+      self.gfx.rect(bar, with_alpha(self.ink, 50));
+      bar.width = wide * self.shown;
+      self.gfx.rect(bar, self.ink);
+    } else {
+      num upto = (self.shown * self.line.len() as f32) as num;
+      f32 foot = h * (MIDDLE + TALL / 2);
+      for i : 0..max(upto - 1, 0) {
+        Vec3 p = self.line.get(i);
+        Vec3 gap = self.line.get(i + 1) - p;
+        f32 near = clamp(0.55 + p.z() * 0.9, 0.2, 1);
+        f32 thick = max(h * THICK * near, 1);
+        // As many dots as leave no gap on the way to the next point.
+        f32 far = sqrt_f32(gap.x() * gap.x() + gap.y() * gap.y()) * h * TALL;
+        num dots = clamp((far / thick * 1.5) as num + 1, 1, 64);
+        Color ink = with_alpha(self.ink, (near * 255) as u8);
+        for k : 0..dots {
+          Vec3 q = p + gap.scale(k as f32 / dots as f32);
+          self.gfx.rect(
+            Rectangle{
+              x      = w / 2 + q.x() * h * TALL - thick / 2,
+              y      = foot - q.y() * h * TALL - thick / 2,
+              width  = thick,
+              height = thick
+            },
+            ink
+          );
+        }
+      }
+    }
+    self.gfx.text(
+      what,
+      (w - self.gfx.text_width(what, size)) / 2,
+      h * (MIDDLE + TALL / 2 + 0.07),
+      size,
+      rgba(235, 230, 220, 170)
+    );
+  }
+
+  pub free() {
+    self.line.free();
+  }
+}

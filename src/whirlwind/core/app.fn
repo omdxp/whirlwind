@@ -1,0 +1,68 @@
+// The frame loop: a fixed-timestep loop over any `Gfx` backend.
+
+use types;
+use clock;
+use ..render.gfx;
+use profiler;
+use ..movie.recorder;
+use std.string;
+
+// Returned by a scene when no window could be opened, as on a machine with
+// no display or no usable GPU.
+pub const num NO_WINDOW = -1;
+
+// Returned by a scene when the GPU lacks what it needs, as path tracing
+// needs ray queries.
+pub const num NO_FEATURE = -2;
+
+// The fixed-step loop on any `Gfx` backend: frames run until the window
+// closes or `max_frames` have drawn, and `screenshot`, when not empty,
+// saves the last of them. `fixed_update` runs zero or more times a frame
+// with steps of `1 / hz` seconds, then `draw` runs with how far the frame
+// falls between the last step and the next, from 0 to 1. A recording stops
+// it once it has what it was asked for. Returns how many frames ran. Each frame is profiled, when the profiler is on, in zones
+// for starting it, the steps, drawing and showing it.
+pub fun loop_gfx(
+  Gfx               g,
+  Color             background,
+  num               max_frames,
+  str               screenshot,
+  f32               hz,
+  closure(f32) void fixed_update,
+  closure(f32) void draw
+) num {
+  FixedStep clock = fixed_step(hz);
+  Profiler* prof = profiler();
+  Recorder* rec = recorder();
+  num frames = 0;
+  for !g.should_close() && !rec.done() {
+    if max_frames > 0 && frames >= max_frames {
+      break;
+    }
+    prof.frame_begin();
+    ProfZone starting = prof_zone("begin frame");
+    g.begin_frame(background);
+    starting.end();
+    num steps = clock.advance(g.frame_time());
+    ProfZone stepping = prof_zone("fixed steps");
+    num i = 0;
+    for i < steps {
+      fixed_update(clock.step);
+      i += 1;
+    }
+    stepping.end();
+    ProfZone drawing = prof_zone("draw");
+    draw(clock.alpha());
+    drawing.end();
+    frames += 1;
+    if max_frames > 0 && frames == max_frames && len(screenshot) > 0 {
+      g.screenshot(screenshot);
+    }
+    ProfZone showing = prof_zone("end frame");
+    g.end_frame();
+    showing.end();
+    rec.frame_done();
+    prof.frame_end();
+  }
+  ret frames;
+}

@@ -19,7 +19,8 @@ struct VCluster {
   // any strays from it (above 1 when too far to cull by).
   vec4 bounds;
   vec4 cone;
-  // Its error and its parent's, each over its own sphere.
+  // Its error and its parent's, each over its own sphere, and the most
+  // its surface may be from the full detail.
   vec4 self_sphere;
   vec4 parent_sphere;
   vec4 errors;

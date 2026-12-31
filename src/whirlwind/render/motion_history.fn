@@ -1,0 +1,158 @@
+// Tells each thing drawn where it was last frame, for its motion and for
+// how it's shaded.
+
+use ..math.vmath;
+use std.c.mem;
+use std.c.string;
+use std.math;
+use std.range;
+use std.vec;
+
+// Where one copy of a mesh was drawn in a frame: its model matrix and, for
+// a skinned one, where its bent vertices were in that frame's buffer, or
+// -1.
+pub compound MotionEntry {
+  f32[16] model;
+  num     bent;
+  // Whether it has moved since it was first drawn.
+  flag    roams;
+}
+
+// A mesh's copies as drawn last frame and so far this frame, in the order
+// they were drawn: a copy is taken to be the one drawn in the same place
+// in that order last frame. Scenes draw their objects in a steady order,
+// so it holds; where copies between were left out or added, as trees are
+// coming into view and going out of it, one that stands still is found
+// again by standing exactly where it did. A mesh with copies that go about
+// has every one noted, drawn or not, so none is taken for another.
+pub compound MotionHistory {
+  num              frame;
+  Vec<MotionEntry> last;
+  Vec<MotionEntry> now;
+  // Where in `last` the next copy noted is looked for first.
+  num              next;
+  // Whether any copy has ever moved.
+  flag             travels;
+}
+
+// How many places on in last frame's copies one standing still is looked
+// for, past others no longer drawn.
+const num MOTION_SEARCH = 24;
+// How far a copy may go in a frame, in metres, and still be taken for the
+// one drawn then.
+const f32 MOTION_REACH  = 4.0;
+
+pub fun motion_history_new() MotionHistory* {
+  MotionHistory* h = malloc(sizeof(MotionHistory));
+  h.frame = -1;
+  h.next = 0;
+  h.travels = false;
+  h.last.init(4);
+  h.now.init(4);
+  ret h;
+}
+
+pub fun motion_history_free(MotionHistory* h) {
+  h.last.free();
+  h.now.free();
+  free(h);
+}
+
+impl MotionHistory {
+  // Notes a copy in frame `frame` with `model` and, if skinned, its bent
+  // vertices at `bent`; returns where it was last frame, itself when it
+  // wasn't there, and whether it goes about.
+  pub note(num frame, f32* model, num bent) MotionEntry {
+    MotionEntry was = self.found(frame, model, bent);
+    was.roams = was.roams || was.bent >= 0 || memcmp(&was.model[0], model, 64) != 0;
+    if was.roams {
+      self.now.get_ptr(self.now.len() - 1).roams = true;
+      self.travels = true;
+    }
+    ret was;
+  }
+
+  // Adds a copy to this frame's and finds it in last frame's.
+  found(num frame, f32* model, num bent) MotionEntry {
+    if self.frame != frame {
+      Vec<MotionEntry> old = self.last;
+      self.last = self.now;
+      self.now = old;
+      self.now.clear();
+      // Last frame's copies count only if it was the frame just before.
+      if self.frame != frame - 1 {
+        self.last.clear();
+      }
+      self.frame = frame;
+      self.next = 0;
+    }
+    MotionEntry e;
+    memcpy(&e.model[0], model, 64);
+    e.bent = bent;
+    e.roams = bent >= 0;
+    self.now.push(e);
+    num at = self.next;
+    if bent >= 0 {
+      // Someone moving: whoever stood nearest, near by in the order, past
+      // others who've left or come.
+      num best = -1;
+      f32 nearest = MOTION_REACH * MOTION_REACH;
+      num k = at;
+      for k < self.last.len() && k < at + MOTION_SEARCH {
+        f32* was = &self.last.get_ptr(k).model[0];
+        Vec3 went = vec3(model[12] - was[12], model[13] - was[13], model[14] - was[14]);
+        if went.dot(went) < nearest {
+          nearest = went.dot(went);
+          best = k;
+        }
+        k += 1;
+      }
+      if best >= 0 {
+        self.next = best + 1;
+        ret self.last.get(best);
+      }
+    } else {
+      num k = at;
+      for k < self.last.len() && k < at + MOTION_SEARCH {
+        if memcmp(&self.last.get_ptr(k).model[0], model, 64) == 0 {
+          self.next = k + 1;
+          ret self.last.get(k);
+        }
+        k += 1;
+      }
+    }
+    // It moved, or wasn't drawn last frame: the next in order is it when
+    // that stood no farther off than anything goes in a frame.
+    if at < self.last.len() {
+      f32* was = &self.last.get_ptr(at).model[0];
+      Vec3 went = vec3(model[12] - was[12], model[13] - was[13], model[14] - was[14]);
+      if bent < 0 && went.dot(went) < MOTION_REACH * MOTION_REACH {
+        self.next = at + 1;
+        ret self.last.get(at);
+      }
+    }
+    MotionEntry same = e;
+    same.bent = -1;
+    ret same;
+  }
+}
+
+test "wheels that move are told apart, and go about once they have" {
+  MotionHistory* h = motion_history_new();
+  defer motion_history_free(h);
+  f32[16] at;
+  // Three wheels in a row, the last standing still.
+  for frame : 0..4 {
+    for i : 0..3 {
+      f32 z = i as f32 * 2.6 + (i < 2 ? frame as f32 * 0.9 : 0);
+      mat4_translation(vec3(0, 0, z)).store(&at[0]);
+      MotionEntry was = h.note(frame, &at[0], -1);
+      f32 went = z - was.model[14];
+      if frame > 0 {
+        assert abs(went - (i < 2 ? 0.9 : 0)) < 0.001, "expected each wheel to be its own";
+        assert was.roams == (i < 2), "expected only those that moved to go about";
+      }
+    }
+  }
+  assert h.travels, "expected the mesh to have copies that go about";
+}

@@ -1,0 +1,291 @@
+// The port a library that builds the whole picture up from a world drawn
+// smaller plugs into on Vulkan, and what's drawn round it: the colour,
+// movement and masks it's given, and its picture kept as anti-aliasing
+// keeps its own. The engine's own upscaling, in `taa_vk`, needs none of
+// this and stands in wherever a library can't.
+
+use taa_vk;
+use vk;
+use vkcontext;
+use vkpipeline;
+use ..shaders;
+use ....core.types;
+use ....math.vmath;
+use std.c.mem;
+use std.math;
+use std.range;
+use std.result;
+
+// The formats of how far each pixel moved and of how much what's there
+// changes without moving.
+pub const u32 MOVED_FORMAT    = VK_FORMAT_R16G16_SFLOAT;
+pub const u32 CHANGING_FORMAT = VK_FORMAT_R8_UNORM;
+
+// One frame for an upscaler: its images, each ready for a compute shader
+// to read, and `out` for one to write, and how they were drawn.
+pub compound UpscaleFrame {
+  u64     color;
+  u64     depth;
+  // How far each pixel was last frame, from where it is, in shares of the
+  // picture's width and height.
+  u64     moved;
+  // How much of each pixel changes without moving, 0 to 1.
+  u64     changing;
+  u64     out;
+  // The size the world was drawn at, and the size to build it up to.
+  u32     drawn_width;
+  u32     drawn_height;
+  u32     width;
+  u32     height;
+  // How far the camera was nudged, in pixels of what was drawn, down the
+  // screen for a `y` above 0.
+  Vector2 nudge;
+  // The time since the last frame, and whether what came before it is of
+  // something else, and no use.
+  f32     seconds;
+  flag    afresh;
+  // The camera's near and far planes, metres, and its vertical field of
+  // view, in radians.
+  f32     near;
+  f32     far;
+  f32     fov;
+  // How much crisper than built it's made, 0 to 1.
+  f32     crisper;
+}
+
+pub shape Upscaler {
+  // Gets ready to build pictures `width` by `height`, from a world drawn
+  // up to that size; false when it can't.
+  ready(u32 width, u32 height) flag;
+  // Records into the frame's commands the building of `f`.
+  record(UpscaleFrame* f);
+  free();
+}
+
+// How many frames the camera's nudges go before they repeat, for a world
+// `drawn` pixels wide shown `shown` wide: enough that every pixel shown is
+// drawn about eight times.
+pub fun nudge_steps(u32 drawn, u32 shown) num {
+  f32 ratio = (shown as f32) / max(drawn as f32, 1);
+  ret max((8 * ratio * ratio) as num, 8);
+}
+
+compound UpscalePush {
+  f32[16] reproject;
+  f32[4]  params;
+}
+
+// The passes drawn round upscaling, in a frame's order, and how many images
+// the first reads.
+const num DRAWS_FROM  = 0;
+const num DRAWS_KEPT  = 1;
+const num DRAWS_COPY  = 2;
+const num DRAWS_DEPTH = 3;
+const num DRAWN_FOR   = 4;
+const num READS       = 3;
+
+pub compound UpscalePasses {
+  VkContext*  ctx;
+  GpuPipeline from;
+  GpuPipeline kept;
+  GpuPipeline deep;
+  u64         set_layout;
+  u64         pool;
+  // One for each pass, for each frame in flight.
+  u64[DRAWN_FOR* FRAMES_IN_FLIGHT] sets;
+  u64         sampler;
+}
+
+pub fun upscale_passes_new(VkContext* c) Result<UpscalePasses*, str> {
+  UpscalePasses* u = malloc(sizeof(UpscalePasses));
+  memset(u, 0, sizeof(UpscalePasses));
+  u.ctx = c;
+  str why = u.build();
+  if len(why) > 0 {
+    u.free();
+    ret .Err(why);
+  }
+  ret .Ok(u);
+}
+
+impl UpscalePasses {
+  build() str {
+    VkContext* c = self.ctx;
+    VkDescriptorSetLayoutBinding[READS] bindings = [
+      image_binding(0),
+      image_binding(1),
+      image_binding(2)
+    ];
+    VkDescriptorSetLayoutCreateInfo layout_info = VkDescriptorSetLayoutCreateInfo{
+      sType        = VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO,
+      bindingCount = READS as u32,
+      pBindings    = &bindings[0],
+    };
+    if c.vk.CreateDescriptorSetLayout(c.device, &layout_info, nil, &self.set_layout) != 0 {
+      ret "could not create the upscaling descriptor layout";
+    }
+    num sets = DRAWN_FOR * FRAMES_IN_FLIGHT;
+    VkDescriptorPoolSize size = VkDescriptorPoolSize{
+      kind            = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER,
+      descriptorCount = (READS * sets) as u32,
+    };
+    VkDescriptorPoolCreateInfo pool_info = VkDescriptorPoolCreateInfo{
+      sType         = VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO,
+      maxSets       = sets as u32,
+      poolSizeCount = 1,
+      pPoolSizes    = &size,
+    };
+    if c.vk.CreateDescriptorPool(c.device, &pool_info, nil, &self.pool) != 0 {
+      ret "could not create the upscaling descriptor pool";
+    }
+    for i : 0..sets {
+      VkDescriptorSetAllocateInfo alloc = VkDescriptorSetAllocateInfo{
+        sType              = VK_STRUCTURE_TYPE_DESCRIPTOR_SET_ALLOCATE_INFO,
+        descriptorPool     = self.pool,
+        descriptorSetCount = 1,
+        pSetLayouts        = &self.set_layout,
+      };
+      if c.vk.AllocateDescriptorSets(c.device, &alloc, &self.sets[i]) != 0 {
+        ret "could not allocate the upscaling descriptor sets";
+      }
+    }
+    // Every read is of one texel.
+    VkSamplerCreateInfo sampler = VkSamplerCreateInfo{
+      sType         = VK_STRUCTURE_TYPE_SAMPLER_CREATE_INFO,
+      addressModeU  = VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_EDGE,
+      addressModeV  = VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_EDGE,
+      addressModeW  = VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_EDGE,
+      maxAnisotropy = 1,
+    };
+    if c.vk.CreateSampler(c.device, &sampler, nil, &self.sampler) != 0 {
+      ret "could not create the upscaling sampler";
+    }
+    PipelineDesc d = PipelineDesc{
+      vert          = &POST_VERT_SPV[0],
+      vert_words    = POST_VERT_SPV_WORDS,
+      frag          = &UPSCALE_FROM_FRAG_SPV[0],
+      frag_words    = UPSCALE_FROM_FRAG_SPV_WORDS,
+      push_size     = sizeof(UpscalePush) as u32,
+      set_layout    = self.set_layout,
+      color_format  = HDR_FORMAT,
+      second_format = MOVED_FORMAT,
+      third_format  = CHANGING_FORMAT,
+    };
+    let from = gpu_pipeline_build(c, &d);
+    if from.is_err() {
+      ret from.unwrap_err();
+    }
+    self.from = from.unwrap();
+    d.frag = &UPSCALE_KEPT_FRAG_SPV[0];
+    d.frag_words = UPSCALE_KEPT_FRAG_SPV_WORDS;
+    d.second_format = 0;
+    d.third_format = 0;
+    let kept = gpu_pipeline_build(c, &d);
+    if kept.is_err() {
+      ret kept.unwrap_err();
+    }
+    self.kept = kept.unwrap();
+    d.frag = &UPSCALE_DEPTH_FRAG_SPV[0];
+    d.frag_words = UPSCALE_DEPTH_FRAG_SPV_WORDS;
+    d.depth = true;
+    d.depth_only = true;
+    let deep = gpu_pipeline_build(c, &d);
+    if deep.is_err() {
+      ret deep.unwrap_err();
+    }
+    self.deep = deep.unwrap();
+    ret "";
+  }
+
+  // Draws the window over with `pipe`, reading the first `count` of
+  // `views`, as pass `pass` of a frame.
+  draw(GpuPipeline* pipe, num pass, u64* views, num count, Mat4 reproject, Vector2 jitter) {
+    VkContext* c = self.ctx;
+    u64 set = self.sets[c.slot() * DRAWN_FOR + pass];
+    VkDescriptorImageInfo[READS] infos;
+    VkWriteDescriptorSet[READS] writes;
+    for i : 0..count {
+      infos[i] = VkDescriptorImageInfo{
+        sampler     = self.sampler,
+        imageView   = views[i],
+        imageLayout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL,
+      };
+      writes[i] = VkWriteDescriptorSet{
+        sType           = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET,
+        dstSet          = set,
+        dstBinding      = i as u32,
+        descriptorCount = 1,
+        descriptorType  = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER,
+        pImageInfo      = &infos[i],
+      };
+    }
+    c.vk.UpdateDescriptorSets(c.device, count as u32, &writes[0], 0, nil);
+    UpscalePush push;
+    reproject.store(&push.reproject[0]);
+    push.params = [jitter.x, jitter.y, c.extent.width as f32, c.extent.height as f32];
+    pipe.bind(c);
+    pipe.bind_set(c, set);
+    pipe.push(c, &push);
+    c.vk.CmdDraw(c.cmd(), 3, 1, 0, 0);
+  }
+
+  // Records, in the pass drawing into the colour, the movement and the
+  // mask an upscaler's given, the making of them from the world drawn, its
+  // `current` colour, `depth` and `motion`. `reproject` and `jitter` are as
+  // `Taa.record` has them.
+  pub record_from(u64 current, u64 depth, u64 motion, Mat4 reproject, Vector2 jitter) {
+    u64[READS] views = [current, depth, motion];
+    self.draw(&self.from, DRAWS_FROM, &views[0], READS, reproject, jitter);
+  }
+
+  // Records, in the pass drawing into the new history, the picture `built`
+  // with the depth of the world it was built from.
+  pub record_kept(u64 built, u64 depth, Vector2 jitter) {
+    u64[2] views = [built, depth];
+    self.draw(&self.kept, DRAWS_KEPT, &views[0], 2, mat4_identity(), jitter);
+  }
+
+  // Records, in the pass drawing into it, a copy of the picture `built`, for
+  // what isn't to be kept to be drawn over.
+  pub record_copy(u64 built, u64 depth, Vector2 jitter) {
+    u64[2] views = [built, depth];
+    self.draw(&self.kept, DRAWS_COPY, &views[0], 2, mat4_identity(), jitter);
+  }
+
+  // Records, in the pass drawing into a depth image the window's size, the
+  // `depth` of the world drawn smaller.
+  pub record_depth(u64 depth, Vector2 jitter) {
+    self.draw(&self.deep, DRAWS_DEPTH, &depth, 1, mat4_identity(), jitter);
+  }
+
+  // Frees everything, once the GPU is done with it.
+  pub free() {
+    VkContext* c = self.ctx;
+    c.drain();
+    if self.deep.pipeline != 0 {
+      self.deep.free(c);
+    }
+    if self.from.pipeline != 0 {
+      self.from.free(c);
+    }
+    if self.kept.pipeline != 0 {
+      self.kept.free(c);
+    }
+    if self.sampler != 0 {
+      c.vk.DestroySampler(c.device, self.sampler, nil);
+    }
+    if self.pool != 0 {
+      c.vk.DestroyDescriptorPool(c.device, self.pool, nil);
+    }
+    if self.set_layout != 0 {
+      c.vk.DestroyDescriptorSetLayout(c.device, self.set_layout, nil);
+    }
+    free(self);
+  }
+}
+
+test "the smaller the world's drawn, the longer its nudges go before they repeat" {
+  assert nudge_steps(1920, 1920) == 8, "each pixel drawn as it's shown";
+  assert nudge_steps(1920, 3840) == 32, "a quarter of the pixels";
+  assert nudge_steps(4000, 3840) == 8, "never fewer";
+}

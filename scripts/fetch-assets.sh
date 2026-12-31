@@ -4,8 +4,9 @@
 # buffers from the Khronos glTF Sample Assets, which are CC0, Lee
 # Perry-Smith's scanned head from the three.js examples, which is CC BY
 # 3.0, ambientCG's CC0 surface textures, Poly Haven's CC0 scan of a
-# coastal boulder, and the neutral style of Ian Mason's 100STYLE motion
-# capture, which is CC BY 4.0. Each asset's
+# coastal boulder, the neutral style of Ian Mason's 100STYLE motion
+# capture, which is CC BY 4.0, and takes of Carnegie Mellon University's
+# motion capture database, free for any use. Each asset's
 # LICENSE.md, and THIRD_PARTY_NOTICES.md, say whose they are. Run from the repository
 # root; safe to run again.
 set -euo pipefail
@@ -75,6 +76,32 @@ if [ ! -f "$M/Neutral_TR1.bvh" ]; then
   unpack "$M/neutral.zip" "$M"
   rm -f "$M/neutral.zip"
 fi
+
+# People talking, selling, waiting and sitting, from Carnegie Mellon's
+# motion capture database, as a pinned copy of its BVH conversion has them.
+CMU_BASE="https://raw.githubusercontent.com/una-dinosauria/cmu-mocap/09a07f54f3bbb58797325f009282d0b2048a2871/data"
+while read -r take want; do
+  fetch_from "$CMU_BASE/$(printf '%03d' "$((10#${take%_*}))")/$take.bvh" "assets/mocap/cmu/$take.bvh" "$want"
+done <<'TAKES'
+15_06 171b1c9dabe0d044f1da669f1e00c7aeac17493b4a3eda1f89ebc1bf8b4f07cc
+18_08 b57e6ba15cf2bde4e6e4233da53425dde6d91952fb2bff17a89c5fce18a1a0ce
+18_12 66f8c02c2ecd501401fc8ce98b40c6e0f69b5ac410cf25edbe355d3f770dd646
+19_08 ec71249b3b3315325a57268e3d26b8b06fc895007573d60b78a9805e3295b845
+19_12 13094406c3fdf00b585d1c75e8494b69339e5dccf8c5e7f965c7f67f3a333a6e
+22_13 bfc1508f1e38c24320c5225b0b9ec09b02669094f63602f1d60653baf43a6c7e
+22_21 55639435a749d1785fdcbf9d3a77fe4b114c3d72824b17562b9e401b9352fa94
+40_10 bae07b3e33b646f7b6cc14af8b041bf7e126e4b15c6802cf32dbb484a0fe2ec1
+40_11 52300c763e14bde7cecc01558492c3db32f8b673a9f2f854d35b4086bec81b4b
+79_16 dae3edf7a552050bea87b7d564cf3f5628ac6635a5579b54d219c664107dc12e
+79_41 a3076a06805b3017d7b783916be9adcedaa9f47d404d9c0f6a97796fdbab44de
+80_06 a305df964c4699150537f8fb06582201385704af9cdfbbb8ddacfafcd152ea95
+80_08 e72c5894a867e629f8fc9d74793861243b0f915cd0682f0cf293f2e3ec6fc4c2
+80_14 f311836d7549ad2dcba227b0687e0df6da7ea4c7dc404d59ae26d7f5d2456364
+80_25 e62606b8bf3435eea1aaf6b0aaaa46d7e8b81b63cf2567eb0612b9e461d37faa
+80_31 13af3e4a223968249780ade6bdf7f14d713bfbef1ca8314740e24da497af462e
+80_44 b9bf5b69197ad5401c674cfd806cf18110bcca3f4474e505aa87c353c4d9cb44
+80_48 eb1f870c3eaa54c36cae39890f362947eab6d7a72ae01dabc309ee4b941270a6
+TAKES
 
 HEAD_BASE="https://raw.githubusercontent.com/mrdoob/three.js/4500a366ccfd5a59aa2ed296c386fa42bb4edb8c/examples/models/gltf/LeePerrySmith"
 H="assets/models/lee-perry-smith"

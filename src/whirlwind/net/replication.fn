@@ -1,0 +1,1036 @@
+// Replication: the server's view of the shared world, mirrored on every
+// client. Game code gives each replicated object a network id and, each
+// network tick, its state as bytes (written with `std.bytes`); the client
+// reads the same bytes back. What the bytes mean stays with the game.
+//
+// The server sends each client a snapshot every tick, but only what
+// changed since the last snapshot that client acknowledged, plus what was
+// removed. The client rebuilds the whole state from that snapshot and the
+// one it was measured against, keeps the last few, and acknowledges each.
+// A lost snapshot costs nothing but freshness: the next one is measured
+// against a snapshot the client is known to have.
+//
+// A snapshot is sent in as many parts as it takes, up to `MAX_PARTS`
+// packets, each a message on `CHANNEL_REPLICATION`:
+//
+// u32 tick       this snapshot's number
+// u32 baseline   the snapshot it's measured against, or NO_BASELINE
+// u8 part        which part this is, from 0
+// u8 parts       how many parts the snapshot has
+// u16 removed    then that many u32 ids
+// u16 changed    then that many: u32 id, u16 length, that many bytes
+//
+// The client takes a snapshot in once every part has arrived, and the
+// acknowledgement back is just the u32 tick. What doesn't fit waits for
+// the next snapshot, the objects nearest the client going first.
+//
+// Interest: an object given a place with `place` reaches a client only
+// while it's within that client's radius of its focus (`focus`), or the
+// object's own reach when it has one; out of it, the object is removed on
+// that client, and comes back when it's near again. It must come a little
+// closer to appear than it went to vanish, so one hovering at the edge
+// doesn't flicker. Objects without a place reach every client, as does
+// everything else for a client without a focus.
+
+use connection;
+use transport;
+use std.bytes;
+use std.vec;
+use std.option;
+use std.c.mem;
+use std.math;
+use std.time;
+use ..math.vmath;
+
+const num     NO_BASELINE   = 0xFFFFFFFF;
+// Snapshots each side remembers, by tick.
+const num     HISTORY       = 32;
+// Bytes a snapshot message may take.
+// Sealed packets carry 20 bytes more than their payload.
+const num     SNAPSHOT_ROOM = MAX_PACKET - 14 - 20;
+// The most packets one snapshot is sent in.
+pub const num MAX_PARTS     = 8;
+// Bytes of a part's header: tick, baseline, part, parts, and the two
+// counts.
+const num     PART_HEAD     = 14;
+
+// One replicated object's state: its network id and bytes.
+pub compound Blob {
+  num id;
+  u8* data;
+  num len;
+}
+
+fun blob_copy(num id, u8* data, num len) Blob {
+  u8* copy = malloc(max(len, 1));
+  memcpy(copy, data, len);
+  ret Blob{id = id, data = copy, len = len};
+}
+
+fun blob_same(Blob a, u8* data, num len) flag {
+  ret a.len == len && (len == 0 || memcmp(a.data, data, len) == 0);
+}
+
+// Every object's state at one tick, sorted by id.
+compound Snapshot {
+  num       tick;
+  Vec<Blob> items;
+}
+
+fun snapshot_empty(num tick) Snapshot {
+  Snapshot s;
+  s.tick = tick;
+  s.items.init(16);
+  ret s;
+}
+
+fun snapshot_clone(Snapshot* from, num tick) Snapshot {
+  Snapshot s = snapshot_empty(tick);
+  for b : from.items {
+    s.items.push(blob_copy(b.id, b.data, b.len));
+  }
+  ret s;
+}
+
+impl Snapshot {
+  // Where `id` is, or where it would go when absent (as -1 - place).
+  find(num id) num {
+    num lo = 0;
+    num hi = self.items.len();
+    for lo < hi {
+      num mid = (lo + hi) / 2;
+      num at = self.items.get(mid).id;
+      if at == id {
+        ret mid;
+      }
+      if at < id {
+        lo = mid + 1;
+      } else {
+        hi = mid;
+      }
+    }
+    ret -1 - lo;
+  }
+
+  put(num id, u8* data, num len) {
+    num at = self.find(id);
+    if at >= 0 {
+      Blob* b = self.items.get_ptr(at);
+      free(b.data);
+      *b = blob_copy(id, data, len);
+    } else {
+      self.items.insert(-1 - at, blob_copy(id, data, len));
+    }
+  }
+
+  take_out(num id) {
+    num at = self.find(id);
+    if at >= 0 {
+      free(self.items.get(at).data);
+      _ = self.items.remove_at(at);
+    }
+  }
+
+  clear() {
+    for b : self.items {
+      free(b.data);
+    }
+    self.items.clear();
+  }
+
+  free() {
+    self.clear();
+    self.items.free();
+  }
+}
+
+// A ring of the last `HISTORY` snapshots, by tick.
+compound History {
+  Vec<Snapshot> ring;
+}
+
+fun history_new() History {
+  History h;
+  h.ring.init(HISTORY);
+  num i = 0;
+  for i < HISTORY {
+    h.ring.push(snapshot_empty(-1));
+    i += 1;
+  }
+  ret h;
+}
+
+impl History {
+  // The snapshot of `tick`, when still remembered.
+  at(num tick) Snapshot* {
+    Snapshot* s = self.ring.get_ptr(tick % HISTORY);
+    ret s.tick == tick ? s : nil;
+  }
+
+  // Keeps `s`, in place of whatever was in its slot.
+  keep(Snapshot s) {
+    Snapshot* slot = self.ring.get_ptr(s.tick % HISTORY);
+    slot.free();
+    *slot = s;
+  }
+
+  forget() {
+    num i = 0;
+    for i < HISTORY {
+      Snapshot* s = self.ring.get_ptr(i);
+      s.clear();
+      s.tick = -1;
+      i += 1;
+    }
+  }
+
+  free() {
+    for s : self.ring {
+      Snapshot copy = s;
+      copy.free();
+    }
+    self.ring.free();
+  }
+}
+
+// Writes `n` as the two bytes at `at` in `w`, as `put_u16` would have.
+fun put_u16_at(ByteWriter* w, num at, num n) {
+  w.ptr()[at] = (n & 255) as u8;
+  w.ptr()[at + 1] = ((n >> 8) & 255) as u8;
+}
+
+// Takes the events on `CHANNEL_REPLICATION` out of `events`, calling
+// `each` with them, and leaves the game's.
+fun take_replication(Vec<NetEvent>* events, closure(NetEvent) void each) {
+  num i = 0;
+  for i < events.len() {
+    NetEvent e = events.get(i);
+    if e.kind == .Message && !e.reliable && e.channel == CHANNEL_REPLICATION {
+      each(e);
+      free(e.data);
+      _ = events.remove_at(i);
+    } else {
+      i += 1;
+    }
+  }
+}
+
+compound PeerView {
+  // What this client will have rebuilt for each recent tick sent to it.
+  History sent;
+  // The newest tick it acknowledged, or -1.
+  num     acked;
+  // Where its interest centers, and how far it reaches; a radius of 0
+  // means everything.
+  Vec3    focus;
+  f32     radius;
+  // Sent nothing: a connection that isn't a player's.
+  flag    muted;
+}
+
+// Where a placed object is, and how far from a client's focus it's sent,
+// 0 for the client's own radius.
+compound Placed {
+  num  id;
+  Vec3 at;
+  f32  reach;
+}
+
+// How much further an object shown to a client may go before it's taken
+// away, against how close it must come to appear.
+const f32 LEAVE_FACTOR = 1.2;
+
+pub compound ReplicationServer {
+  num             tick;
+  Snapshot        current;
+  Vec<PeerView>   peers;
+  // Placed objects, by id.
+  Vec<Placed>     places;
+  // A snapshot's parts as they're written.
+  Vec<ByteWriter> outs;
+  // The size of the last snapshot sent to each client, for tests and tools.
+  Vec<num>        last_size;
+}
+
+// Replication for a server of up to `max_clients`.
+pub fun replication_server(num max_clients) ReplicationServer {
+  ReplicationServer r;
+  r.tick = 1;
+  r.current = snapshot_empty(0);
+  r.peers.init(max_clients);
+  r.last_size.init(max_clients);
+  num i = 0;
+  for i < max_clients {
+    r.peers.push(
+      PeerView{
+        sent   = history_new(),
+        acked  = -1,
+        focus  = vec3_splat(0),
+        radius = 0,
+        muted  = false
+      }
+    );
+    r.last_size.push(0);
+    i += 1;
+  }
+  r.places.init(64);
+  r.outs.init(MAX_PARTS);
+  i = 0;
+  for i < MAX_PARTS {
+    r.outs.push(byte_writer(MAX_PACKET));
+    i += 1;
+  }
+  ret r;
+}
+
+impl ReplicationServer {
+  // Gives object `id` a place, so only clients near it are sent it.
+  pub place(num id, Vec3 at) {
+    self.place_within(id, at, 0);
+  }
+
+  // Gives object `id` a place and a reach of its own: it's sent to
+  // clients whose focus is within `reach` of it, whatever their radius.
+  pub place_within(num id, Vec3 at, f32 reach) {
+    num i = self.place_index(id);
+    if i >= 0 {
+      Placed* pl = self.places.get_ptr(i);
+      pl.at = at;
+      pl.reach = reach;
+    } else {
+      self.places.insert(-1 - i, Placed{id = id, at = at, reach = reach});
+    }
+  }
+
+  // Sends client `peer` only placed objects within `radius` of `at`; a
+  // radius of 0 sends it everything.
+  pub focus(num peer, Vec3 at, f32 radius) {
+    if peer >= 0 && peer < self.peers.len() {
+      PeerView* p = self.peers.get_ptr(peer);
+      p.focus = at;
+      p.radius = radius;
+    }
+  }
+
+  // Sends client `peer` nothing while `muted`, as for a connection that
+  // isn't a player's; a client joining or leaving starts unmuted.
+  pub mute(num peer, flag muted) {
+    if peer >= 0 && peer < self.peers.len() {
+      self.peers.get_ptr(peer).muted = muted;
+    }
+  }
+
+  // Where `id` is in `places`, or where it would go (as -1 - place).
+  place_index(num id) num {
+    num lo = 0;
+    num hi = self.places.len();
+    for lo < hi {
+      num mid = (lo + hi) / 2;
+      num at = self.places.get(mid).id;
+      if at == id {
+        ret mid;
+      }
+      if at < id {
+        lo = mid + 1;
+      } else {
+        hi = mid;
+      }
+    }
+    ret -1 - lo;
+  }
+
+  // True when object `id` should be on client `p`, which has it already
+  // when `shown`.
+  relevant(PeerView* p, num id, flag shown) flag {
+    num i = self.place_index(id);
+    if i < 0 {
+      ret true;
+    }
+    Placed pl = self.places.get(i);
+    f32 radius = pl.reach > 0 ? pl.reach : p.radius;
+    if radius <= 0 {
+      ret true;
+    }
+    f32 reach = shown ? radius * LEAVE_FACTOR : radius;
+    ret (pl.at - p.focus).length() <= reach;
+  }
+
+  // How far object `id` is from client `p`'s focus, 0 when it has no
+  // place, for sending the nearest first.
+  distance(PeerView* p, num id) f32 {
+    num i = self.place_index(id);
+    ret i < 0 ? 0 : (self.places.get(i).at - p.focus).length();
+  }
+  // Sets object `id`'s state to the `len` bytes at `data`.
+  pub set(num id, raw* data, num len) {
+    self.current.put(id, data as u8*, len);
+  }
+
+  // Object `id`'s current state, or none.
+  pub get(num id) Option<Blob> {
+    num at = self.current.find(id);
+    ret at >= 0 ? .Some(self.current.items.get(at)) : .None;
+  }
+
+  // Takes object `id` out of the world.
+  pub remove(num id) {
+    self.current.take_out(id);
+    num i = self.place_index(id);
+    if i >= 0 {
+      _ = self.places.remove_at(i);
+    }
+  }
+
+  // Takes acknowledgements out of `events`, and starts a joining or
+  // leaving client's view over. Call after `server.update`.
+  pub absorb(Vec<NetEvent>* events) {
+    for e : *events {
+      if (e.kind == .Connected || e.kind == .Disconnected) && e.peer < self.peers.len() {
+        PeerView* p = self.peers.get_ptr(e.peer);
+        p.sent.forget();
+        p.acked = -1;
+        p.radius = 0;
+        p.muted = false;
+      }
+    }
+    let on_ack = fun(NetEvent e) {
+      if e.peer >= self.peers.len() || e.len < 4 {
+        ret;
+      }
+      ByteReader r = byte_reader(e.data, e.len);
+      num tick = r.get_u32();
+      PeerView* p = self.peers.get_ptr(e.peer);
+      if p.acked < 0 || tick > p.acked {
+        p.acked = tick;
+      }
+    };
+    take_replication(events, on_ack);
+    on_ack.free();
+  }
+
+  // The size of the snapshots last sent, added up over every client, in
+  // bytes.
+  pub last_sent_bytes() num {
+    num total = 0;
+    for n : self.last_size {
+      total += n;
+    }
+    ret total;
+  }
+
+  // How many objects the world being replicated holds.
+  pub objects() num {
+    ret self.current.items.len();
+  }
+
+  // Sends this tick's snapshot to every connected client, every third one
+  // to a client whose link is congested, and moves on to the next tick.
+  // Call at the network rate.
+  pub send(NetServer* server) {
+    num peer = 0;
+    for peer < self.peers.len() {
+      Link* l = server.link(peer);
+      // A congested client gets one tick in three: still current, at a
+      // third of the traffic, until its link recovers.
+      if l.up && !self.peers.get(peer).muted && (!l.is_congested() || self.tick % 3 == 0) {
+        self.send_to(server, peer);
+      }
+      peer += 1;
+    }
+    self.tick += 1;
+  }
+
+  send_to(NetServer* server, num peer) {
+    PeerView* p = self.peers.get_ptr(peer);
+    Snapshot none = snapshot_empty(-1);
+    defer none.free();
+    Snapshot* base = p.acked >= 0 ? p.sent.at(p.acked) : nil;
+    flag has_base = base != nil;
+    if !has_base {
+      base = &none;
+    }
+    // What the client will have once it takes this snapshot in.
+    Snapshot after = snapshot_clone(base, self.tick);
+    // What's gone, then what changed, nearest the client first.
+    Vec<num> removed;
+    removed.init(16);
+    defer removed.free();
+    for b : base.items {
+      if self.current.find(b.id) < 0 || !self.relevant(p, b.id, true) {
+        removed.push(b.id);
+      }
+    }
+    Vec<num> changed;
+    changed.init(64);
+    defer changed.free();
+    num i = 0;
+    for i < self.current.items.len() {
+      Blob b = self.current.items.get(i);
+      num was = base.find(b.id);
+      if self.relevant(p, b.id, was >= 0) &&
+        !(was >= 0 && blob_same(base.items.get(was), b.data, b.len)) {
+        changed.push(i);
+      }
+      i += 1;
+    }
+    Vec<Blob>* items = &self.current.items;
+    changed.sort_by(fun(num a, num b) num {
+      f32 da = self.distance(p, items.get(a).id);
+      f32 db = self.distance(p, items.get(b).id);
+      ret da < db ? -1 : (da > db ? 1 : 0);
+    });
+    // Parts filled in turn: what's gone first, then what changed, as much
+    // as fits in `MAX_PARTS` packets.
+    num parts = 0;
+    num r = 0;
+    num c = 0;
+    num total = 0;
+    for parts < MAX_PARTS && (parts == 0 || r < removed.len() || c < changed.len()) {
+      ByteWriter* w = self.outs.get_ptr(parts);
+      w.clear();
+      w.put_u32(self.tick);
+      w.put_u32(has_base ? base.tick : NO_BASELINE);
+      w.put_u8(parts);
+      w.put_u8(0);
+      num count_at = w.len();
+      w.put_u16(0);
+      num n = 0;
+      for r < removed.len() && w.len() + 4 + 2 <= SNAPSHOT_ROOM {
+        num id = removed.get(r);
+        w.put_u32(id);
+        after.take_out(id);
+        r += 1;
+        n += 1;
+      }
+      put_u16_at(w, count_at, n);
+      count_at = w.len();
+      w.put_u16(0);
+      n = 0;
+      for c < changed.len() {
+        Blob b = self.current.items.get(changed.get(c));
+        if w.len() + 6 + b.len > SNAPSHOT_ROOM {
+          break;
+        }
+        w.put_u32(b.id);
+        w.put_u16(b.len);
+        w.put_bytes(b.data as raw*, b.len);
+        after.put(b.id, b.data, b.len);
+        c += 1;
+        n += 1;
+      }
+      put_u16_at(w, count_at, n);
+      total += w.len();
+      parts += 1;
+    }
+    p.sent.keep(after);
+    *self.last_size.get_ptr(peer) = total;
+    num k = 0;
+    for k < parts {
+      ByteWriter* w = self.outs.get_ptr(k);
+      w.ptr()[9] = parts as u8;
+      _ = server.send_on(peer, CHANNEL_REPLICATION, w.ptr() as raw*, w.len());
+      k += 1;
+    }
+  }
+
+  pub free() {
+    self.current.free();
+    for p : self.peers {
+      PeerView copy = p;
+      copy.sent.free();
+    }
+    self.peers.free();
+    self.places.free();
+    self.last_size.free();
+    for w : self.outs {
+      ByteWriter copy = w;
+      copy.free();
+    }
+    self.outs.free();
+  }
+}
+
+// Where between two snapshots to draw: `t` of the way from `older` to
+// `newer`. Both are -1 before any snapshot arrived; `newer` is `older`
+// when there's nothing later yet.
+pub compound Moment {
+  num older;
+  num newer;
+  f32 t;
+}
+
+pub compound ReplicationClient {
+  History    got;
+  // The parts of the snapshot arriving now, by part, and its tick, or -1.
+  num        gathering;
+  Vec<Blob>  parts;
+  // The newest snapshot rebuilt, or -1 before any.
+  num        latest;
+  // When the newest arrived, by the monotonic clock, and its size as sent.
+  f64        latest_at;
+  num        last_bytes;
+  ByteWriter out;
+}
+
+pub fun replication_client() ReplicationClient {
+  ReplicationClient r;
+  r.got = history_new();
+  r.gathering = -1;
+  r.parts.init(MAX_PARTS);
+  r.latest = -1;
+  r.latest_at = 0;
+  r.last_bytes = 0;
+  r.out = byte_writer(8);
+  ret r;
+}
+
+impl ReplicationClient {
+  // Takes snapshots out of `events`, rebuilds each and acknowledges it.
+  // Call after `client.update`.
+  pub absorb(NetClient* client, Vec<NetEvent>* events) {
+    for e : *events {
+      if e.kind == .Disconnected {
+        self.got.forget();
+        self.drop_parts();
+        self.latest = -1;
+      }
+    }
+    let on_snapshot = fun(NetEvent e) {
+      self.take_in(client, e.data, e.len);
+    };
+    take_replication(events, on_snapshot);
+    on_snapshot.free();
+  }
+
+  // How many objects the newest snapshot holds, 0 before any.
+  pub objects() num {
+    if self.latest < 0 {
+      ret 0;
+    }
+    Snapshot* s = self.got.at(self.latest);
+    ret s == nil ? 0 : s.items.len();
+  }
+
+  // Lets the parts gathered so far go.
+  drop_parts() {
+    for b : self.parts {
+      free(b.data);
+    }
+    self.parts.clear();
+    self.gathering = -1;
+  }
+
+  // Keeps part of a snapshot, and once every part is here, takes the
+  // snapshot in.
+  take_in(NetClient* client, u8* data, num len) {
+    ByteReader r = byte_reader(data, len);
+    num tick = r.get_u32();
+    _ = r.get_u32();
+    num part = r.get_u8();
+    num count = r.get_u8();
+    if !r.ok() || count < 1 || count > MAX_PARTS || part >= count ||
+      (self.latest >= 0 && tick <= self.latest) {
+      ret;
+    }
+    if tick != self.gathering {
+      if self.gathering > tick {
+        // A part of a snapshot older than the one gathering.
+        ret;
+      }
+      self.drop_parts();
+      self.gathering = tick;
+    }
+    for b : self.parts {
+      if b.id == part {
+        ret;
+      }
+    }
+    self.parts.push(blob_copy(part, data, len));
+    if self.parts.len() < count {
+      ret;
+    }
+    self.rebuild(client, tick);
+  }
+
+  // Rebuilds snapshot `tick` from its gathered parts and acknowledges it.
+  rebuild(NetClient* client, num tick) {
+    defer self.drop_parts();
+    ByteReader first = byte_reader(self.parts.get(0).data, self.parts.get(0).len);
+    first.at = 4;
+    num baseline = first.get_u32();
+    Snapshot none = snapshot_empty(-1);
+    defer none.free();
+    Snapshot* base = &none;
+    if baseline != NO_BASELINE {
+      base = self.got.at(baseline);
+      if base == nil {
+        // Measured against a snapshot no longer here: wait for the next.
+        ret;
+      }
+    }
+    Snapshot next = snapshot_clone(base, tick);
+    num total = 0;
+    for b : self.parts {
+      ByteReader r = byte_reader(b.data, b.len);
+      r.at = PART_HEAD - 4;
+      total += b.len;
+      num removed = r.get_u16();
+      num i = 0;
+      for i < removed && r.ok() {
+        next.take_out(r.get_u32());
+        i += 1;
+      }
+      num changed = r.get_u16();
+      i = 0;
+      for i < changed && r.ok() {
+        num id = r.get_u32();
+        num n = r.get_u16();
+        if n > r.remaining() {
+          r.failed = true;
+          break;
+        }
+        next.put(id, r.data + r.at, n);
+        r.at += n;
+        i += 1;
+      }
+      if !r.ok() {
+        next.free();
+        ret;
+      }
+    }
+    self.got.keep(next);
+    self.latest = tick;
+    self.latest_at = monotonic_seconds();
+    self.last_bytes = total;
+    self.out.clear();
+    self.out.put_u32(tick);
+    _ = client.send_on(
+      CHANNEL_REPLICATION,
+      self.out.ptr() as raw*,
+      self.out.len()
+    );
+  }
+
+  // Which snapshots to draw from `behind` seconds in the past, when the
+  // server sends one every `tick_seconds`. Drawing a little behind the
+  // newest, between two snapshots, keeps motion smooth while snapshots
+  // arrive unevenly and some never do; 0.1 seconds suits most links.
+  pub moment(f64 tick_seconds, f64 behind) Moment {
+    if self.latest < 0 {
+      ret Moment{older = -1, newer = -1, t = 0};
+    }
+    // The server's clock, in ticks, as far as this side can tell.
+    f64 now_ticks = (self.latest as f64) +
+      (monotonic_seconds() - self.latest_at) / tick_seconds;
+    f64 want = now_ticks - behind / tick_seconds;
+    num older = -1;
+    num newer = -1;
+    num k = 0;
+    for k < HISTORY {
+      num tick = self.latest - k;
+      if tick < 0 {
+        break;
+      }
+      if self.got.at(tick) != nil {
+        if (tick as f64) <= want {
+          older = tick;
+          break;
+        }
+        newer = tick;
+      }
+      k += 1;
+    }
+    if older < 0 {
+      // Everything remembered is newer than wanted: show the oldest.
+      ret Moment{older = newer, newer = newer, t = 0};
+    }
+    if newer < 0 {
+      ret Moment{older = older, newer = older, t = 0};
+    }
+    f64 t = (want - (older as f64)) / ((newer - older) as f64);
+    ret Moment{older = older, newer = newer, t = t as f32};
+  }
+
+  // Object `id`'s state in the snapshot of `tick`, or none when it wasn't
+  // there or the snapshot is gone.
+  pub get_at(num tick, num id) Option<Blob> {
+    if tick < 0 {
+      ret .None;
+    }
+    Snapshot* s = self.got.at(tick);
+    if s == nil {
+      ret .None;
+    }
+    num at = s.find(id);
+    ret at >= 0 ? .Some(s.items.get(at)) : .None;
+  }
+
+  // The newest snapshot's tick, or -1 before any arrived.
+  pub tick() num {
+    ret self.latest;
+  }
+
+  // How many objects the newest snapshot holds.
+  pub count() num {
+    Snapshot* s = self.newest();
+    ret s == nil ? 0 : s.items.len();
+  }
+
+  // The `i`th object of the newest snapshot, in id order.
+  pub at(num i) Blob {
+    ret self.newest().items.get(i);
+  }
+
+  // Object `id`'s state in the newest snapshot, or none.
+  pub get(num id) Option<Blob> {
+    Snapshot* s = self.newest();
+    if s == nil {
+      ret .None;
+    }
+    num at = s.find(id);
+    ret at >= 0 ? .Some(s.items.get(at)) : .None;
+  }
+
+  pub free() {
+    self.drop_parts();
+    self.parts.free();
+    self.got.free();
+    self.out.free();
+  }
+
+  newest() Snapshot* {
+    ret self.latest < 0 ? nil : self.got.at(self.latest);
+  }
+}
+
+fun set_str(ReplicationServer* rep, num id, str text) {
+  rep.set(id, text as raw*, len(text));
+}
+
+fun holds(ReplicationClient* view, num id, str text) flag {
+  let b = view.get(id);
+  ret b.is_some() && blob_same(b.unwrap(), text as u8*, len(text));
+}
+
+// Runs a server, a client and both sides of replication for `frames`
+// frames, sending a snapshot every other one.
+fun run_frames(
+  NetServer*         server,
+  NetClient*         client,
+  ReplicationServer* rep,
+  ReplicationClient* view,
+  num                frames
+) {
+  Vec<NetEvent> events;
+  events.init(16);
+  defer events.free();
+  num f = 0;
+  for f < frames {
+    server.update(&events);
+    rep.absorb(&events);
+    net_events_clear(&events);
+    if f % 2 == 0 {
+      rep.send(server);
+    }
+    client.update(&events);
+    view.absorb(client, &events);
+    net_events_clear(&events);
+    sleep_ms(2);
+    f += 1;
+  }
+}
+
+fun replication_round(NetConditions conditions, num frames) {
+  NetServer server;
+  assert len(net_server_open_with(&server, 0, 2, conditions, 21)) == 0, "expected the server open";
+  defer server.close();
+  NetClient client;
+  NetAddr at = net_addr("127.0.0.1", server.port()).unwrap();
+  assert len(net_client_open_with(&client, at, conditions, 22)) == 0, "expected the client open";
+  defer client.close();
+  ReplicationServer rep = replication_server(2);
+  defer rep.free();
+  ReplicationClient view = replication_client();
+  defer view.free();
+  set_str(&rep, 1, "crate at 1,0,2");
+  set_str(&rep, 2, "fox at 0,0,5");
+  set_str(&rep, 3, "ball at 3,1,0");
+  run_frames(&server, &client, &rep, &view, frames);
+  assert view.count() == 3, format("expected all three objects, got {num}", view.count());
+  assert holds(&view, 1, "crate at 1,0,2") && holds(&view, 3, "ball at 3,1,0"), "expected their states";
+
+  set_str(&rep, 2, "fox at 1,0,4");
+  rep.remove(3);
+  set_str(&rep, 4, "door open");
+  run_frames(&server, &client, &rep, &view, frames);
+  assert view.count() == 3, format("expected three objects again, got {num}", view.count());
+  assert holds(&view, 2, "fox at 1,0,4"), "expected the fox moved";
+  assert view.get(3).is_none(), "expected the ball gone";
+  assert holds(&view, 4, "door open"), "expected the door added";
+  assert holds(&view, 1, "crate at 1,0,2"), "expected the crate kept";
+}
+
+test "a client mirrors the server's objects as they change, appear and go" {
+  replication_round(net_perfect(), 60);
+}
+
+test "with nothing changing, a snapshot holds no objects" {
+  NetServer server;
+  assert len(net_server_open(&server, 0, 1)) == 0, "expected the server open";
+  defer server.close();
+  NetClient client;
+  NetAddr at = net_addr("127.0.0.1", server.port()).unwrap();
+  assert len(net_client_open(&client, at)) == 0, "expected the client open";
+  defer client.close();
+  ReplicationServer rep = replication_server(1);
+  defer rep.free();
+  ReplicationClient view = replication_client();
+  defer view.free();
+  num id = 0;
+  for id < 20 {
+    set_str(&rep, id, "an object standing still");
+    id += 1;
+  }
+  run_frames(&server, &client, &rep, &view, 60);
+  assert view.count() == 20, "expected every object";
+  // Tick, baseline, its one part of one, and two empty counts.
+  assert rep.last_size.get(0) == 14, format(
+    "expected a bare snapshot, got {num} bytes",
+    rep.last_size.get(0)
+  );
+}
+
+test "replication holds up over a lossy network" {
+  replication_round(NetConditions{latency = 0.02, jitter = 0.01, loss = 0.3}, 150);
+}
+
+test "a moment falls between the two snapshots around the time drawn" {
+  ReplicationClient view = replication_client();
+  defer view.free();
+  num tick = 10;
+  for tick <= 14 {
+    view.got.keep(snapshot_empty(tick));
+    tick += 1;
+  }
+  view.latest = 14;
+  view.latest_at = monotonic_seconds();
+  // Ten ticks a second, drawn 0.25 seconds back: tick 11.5 or so.
+  Moment m = view.moment(0.1, 0.25);
+  assert m.older == 11 && m.newer == 12, format(
+    "expected 11 to 12, got {num} to {num}",
+    m.older,
+    m.newer
+  );
+  assert m.t > 0.3 && m.t < 0.8, format("expected about halfway, got {f32}", m.t);
+  // Tick 12 lost: the moment spans the gap.
+  Snapshot* lost = view.got.at(12);
+  lost.tick = -1;
+  m = view.moment(0.1, 0.25);
+  assert m.older == 11 && m.newer == 13, format(
+    "expected 11 to 13, got {num} to {num}",
+    m.older,
+    m.newer
+  );
+  // Far back past everything: the oldest, standing still.
+  m = view.moment(0.1, 5);
+  assert m.older == 10 && m.newer == 10 && m.t == 0, "expected the oldest snapshot";
+}
+
+test "a client is sent only what's near its focus, and what comes near later" {
+  NetServer server;
+  assert len(net_server_open(&server, 0, 1)) == 0, "expected the server open";
+  defer server.close();
+  NetClient client;
+  NetAddr at = net_addr("127.0.0.1", server.port()).unwrap();
+  assert len(net_client_open(&client, at)) == 0, "expected the client open";
+  defer client.close();
+  ReplicationServer rep = replication_server(1);
+  defer rep.free();
+  ReplicationClient view = replication_client();
+  defer view.free();
+  set_str(&rep, 1, "near crate");
+  rep.place(1, vec3(2, 0, 0));
+  set_str(&rep, 2, "far crate");
+  rep.place(2, vec3(100, 0, 0));
+  set_str(&rep, 3, "the sky, placed nowhere");
+  run_frames(&server, &client, &rep, &view, 20);
+  rep.focus(client.slot, vec3(0, 0, 0), 20);
+  run_frames(&server, &client, &rep, &view, 40);
+  assert holds(&view, 1, "near crate") && holds(&view, 3, "the sky, placed nowhere"), "expected the near crate and the unplaced object";
+  assert view.get(2).is_none(), "expected the far crate left out";
+  // Walking over to it brings it in, and leaves the first behind.
+  rep.focus(client.slot, vec3(95, 0, 0), 20);
+  run_frames(&server, &client, &rep, &view, 40);
+  assert holds(&view, 2, "far crate"), "expected the far crate once near it";
+  assert view.get(1).is_none(), "expected the first crate gone once far from it";
+  // At the edge: in at 20, still in at 23, gone past 24.
+  rep.focus(client.slot, vec3(2 + 23, 0, 0), 20);
+  run_frames(&server, &client, &rep, &view, 40);
+  assert view.get(1).is_none(), "expected nothing at 23 to appear that wasn't shown";
+  rep.focus(client.slot, vec3(2 + 19, 0, 0), 20);
+  run_frames(&server, &client, &rep, &view, 40);
+  rep.focus(client.slot, vec3(2 + 23, 0, 0), 20);
+  run_frames(&server, &client, &rep, &view, 40);
+  assert holds(&view, 1, "near crate"), "expected a shown crate kept at 23";
+}
+
+test "a snapshot too big for one packet arrives whole in parts, nearest first" {
+  NetServer server;
+  assert len(net_server_open(&server, 0, 1)) == 0, "expected the server open";
+  defer server.close();
+  NetClient client;
+  NetAddr at = net_addr("127.0.0.1", server.port()).unwrap();
+  assert len(net_client_open(&client, at)) == 0, "expected the client open";
+  defer client.close();
+  ReplicationServer rep = replication_server(1);
+  defer rep.free();
+  ReplicationClient view = replication_client();
+  defer view.free();
+  // 150 objects of 40 bytes each: about six packets' worth.
+  num id = 0;
+  for id < 150 {
+    set_str(&rep, id, "forty bytes of an object's state, padded");
+    rep.place(id, vec3(id as f32, 0, 0));
+    id += 1;
+  }
+  run_frames(&server, &client, &rep, &view, 20);
+  assert view.count() == 150, format("expected all 150 objects, got {num}", view.count());
+  // Twelve times as many: the first snapshot holds the nearest, and the
+  // rest follow in later ones.
+  for id < 1800 {
+    set_str(&rep, id, "forty bytes of an object's state, padded");
+    rep.place(id, vec3(id as f32, 0, 0));
+    id += 1;
+  }
+  rep.focus(client.slot, vec3(0, 0, 0), 5000);
+  run_frames(&server, &client, &rep, &view, 6);
+  assert holds(&view, 151, "forty bytes of an object's state, padded") && view.count() < 1800, "expected the nearest new objects first, not everything at once";
+  run_frames(&server, &client, &rep, &view, 60);
+  assert view.count() == 1800, format(
+    "expected all 1800 objects in the end, got {num}",
+    view.count()
+  );
+}
+
+test "an object with a reach of its own is sent past a client's radius" {
+  NetServer server;
+  assert len(net_server_open(&server, 0, 1)) == 0, "expected the server open";
+  defer server.close();
+  NetClient client;
+  NetAddr at = net_addr("127.0.0.1", server.port()).unwrap();
+  assert len(net_client_open(&client, at)) == 0, "expected the client open";
+  defer client.close();
+  ReplicationServer rep = replication_server(1);
+  defer rep.free();
+  ReplicationClient view = replication_client();
+  defer view.free();
+  set_str(&rep, 1, "a car down the street");
+  rep.place_within(1, vec3(60, 0, 0), 100);
+  set_str(&rep, 2, "a crate as far");
+  rep.place(2, vec3(60, 0, 0));
+  run_frames(&server, &client, &rep, &view, 20);
+  rep.focus(client.slot, vec3(0, 0, 0), 20);
+  run_frames(&server, &client, &rep, &view, 40);
+  assert holds(&view, 1, "a car down the street"), "expected the car sent within its own reach";
+  assert view.get(2).is_none(), "expected the crate left out past the client's radius";
+}

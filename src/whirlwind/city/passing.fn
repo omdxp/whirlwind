@@ -1,0 +1,203 @@
+// Driving round what's left standing along a road: lanes laid along curves
+// are bent out past parked cars, those coming the other way keeping in to
+// leave room, and back again after.
+
+use ..math.vmath;
+use traffic;
+use std.math;
+use std.range;
+use std.vec;
+
+// How long and wide a car on the road may be, its mirrors in, and how far
+// it keeps from what it passes, in metres.
+pub const f32 PASS_LONG = 4.8;
+pub const f32 PASS_WIDE = 1.9;
+const f32     PASS_GAP  = 0.28;
+// The most one coming the other way keeps in for another to pass.
+const f32     KEEPS_IN  = 0.4;
+// How far apart a bent lane's points are, how long before what it passes
+// it's out already, and over how long it gets there.
+const f32     EVERY     = 1;
+const f32     EARLY     = 1.5;
+const f32     EASES     = 11;
+// How far from a lane something may be and still matter to it.
+const f32     MATTERS   = 8;
+// How many points either side of one its shift is evened out with.
+const num     EVENED    = 2;
+
+// Something standing by a road: its middle, the way it faces, and how long
+// and wide it is.
+pub compound Kerbside {
+  Vec3 at;
+  Vec3 facing;
+  f32  long_by;
+  f32  wide;
+}
+
+// Bends each of `lanes` round whatever in `standing` is in its way.
+pub fun pass_by(Vec<RoadLane>* lanes, Vec<Kerbside>* standing) {
+  for i : 0..lanes.len() {
+    RoadLane* lane = lanes.get_ptr(i);
+    Vec<f32> out;
+    num steps = max((lane.length() / EVERY) as num, 1);
+    out.init(steps + 1);
+    if shifts(lane, standing, steps, &out) {
+      RoadLane bent = shifted(lane, &out);
+      lane.free();
+      *lane = bent;
+    }
+    out.free();
+  }
+}
+
+// How far right of `lane` a car has to be at each of `steps` even steps
+// along it to clear what's `standing`, into `out`; whether anywhere at all.
+fun shifts(RoadLane* lane, Vec<Kerbside>* standing, num steps, Vec<f32>* out) flag {
+  Vec<f32> left;
+  left.init(steps + 1);
+  defer left.free();
+  left.resize(steps + 1, 0);
+  Vec<f32> right;
+  right.init(steps + 1);
+  defer right.free();
+  right.resize(steps + 1, 0);
+  f32 pace = lane.length() / steps as f32;
+  flag any = false;
+  for k : *standing {
+    num near = 0;
+    f32 nearest = MATTERS;
+    Vec3 to = vec3_splat(0);
+    Vec3 way = vec3_splat(0);
+    for i : 0..steps + 1 {
+      Vec3 at = vec3_splat(0);
+      Vec3 facing = vec3_splat(0);
+      lane.at(i as f32 * pace, &at, &facing);
+      Vec3 d = vec3(k.at.x() - at.x(), 0, k.at.z() - at.z());
+      if d.length() < nearest {
+        nearest = d.length();
+        near = i;
+        to = d;
+        way = vec3(facing.x(), 0, facing.z()).normalize();
+      }
+    }
+    if nearest >= MATTERS {
+      continue;
+    }
+    Vec3 side = vec3(0 - way.z(), 0, way.x());
+    Vec3 faces = vec3(k.facing.x(), 0, k.facing.z()).normalize();
+    f32 with_it = abs(faces.dot(way)) / 2;
+    f32 across = abs(faces.dot(side)) / 2;
+    f32 aside = to.dot(side);
+    f32 half = with_it * k.wide + across * k.long_by;
+    f32 reach = with_it * k.long_by + across * k.wide + PASS_LONG / 2 + EARLY;
+    // Its own room to the side of what's there; or for one it meets, room
+    // for that to pass between them.
+    flag passes = aside > 0 - PASS_WIDE / 2;
+    f32 need = passes
+    ? aside - half - PASS_GAP - PASS_WIDE / 2
+    : min(aside + half + PASS_GAP * 2 + PASS_WIDE * 1.5, KEEPS_IN);
+    if passes == (need > 0) {
+      continue;
+    }
+    any = true;
+    for i : 0..steps + 1 {
+      f32 off = abs((i - near) as f32) * pace - reach;
+      f32 t = clamp(1 - off / EASES, 0, 1);
+      f32 now = need * t * t * (3 - 2 * t);
+      if passes {
+        left.set(i, min(left.get(i), now));
+      } else {
+        right.set(i, max(right.get(i), now));
+      }
+    }
+  }
+  for i : 0..steps + 1 {
+    f32 sum = 0;
+    for j : 0 - EVENED..EVENED + 1 {
+      num at = clamp(i + j, 0, steps);
+      sum += left.get(at) + right.get(at);
+    }
+    out.push(sum / (EVENED * 2 + 1) as f32);
+  }
+  ret any;
+}
+
+// `lane` with a point at each of the even steps `out` has, that far right.
+fun shifted(RoadLane* lane, Vec<f32>* out) RoadLane {
+  Vec<Vec3> points;
+  points.init(out.len());
+  defer points.free();
+  for i : 0..out.len() {
+    Vec3 at = vec3_splat(0);
+    Vec3 facing = vec3_splat(0);
+    lane.at(lane.length() * i as f32 / (out.len() - 1) as f32, &at, &facing);
+    Vec3 side = vec3(0 - facing.z(), 0, facing.x()).normalize();
+    points.push(at + side.scale(out.get(i)));
+  }
+  ret road_lane(lane.from, lane.to, &points);
+}
+
+// The room between two cars' outlines, seen from above, less than nothing
+// where they're in each other.
+pub fun room_between(Kerbside* a, Kerbside* b) f32 {
+  f32 most = -1000;
+  Vec3 to = b.at - a.at;
+  Vec3 fa = vec3(a.facing.x(), 0, a.facing.z()).normalize();
+  Vec3 fb = vec3(b.facing.x(), 0, b.facing.z()).normalize();
+  for turned : 0..2 {
+    for by : [fa, fb] {
+      Vec3 along = turned == 0 ? by : vec3(0 - by.z(), 0, by.x());
+      f32 takes = 0;
+      takes += abs(fa.dot(along)) * a.long_by / 2;
+      takes += abs(fa.x() * along.z() - fa.z() * along.x()) * a.wide / 2;
+      takes += abs(fb.dot(along)) * b.long_by / 2;
+      takes += abs(fb.x() * along.z() - fb.z() * along.x()) * b.wide / 2;
+      most = max(most, abs(to.x() * along.x() + to.z() * along.z()) - takes);
+    }
+  }
+  ret most;
+}
+
+test "cars pass one left at the kerb, and those they meet leave them room" {
+  Vec<Vec3> there;
+  there.init(2);
+  defer there.free();
+  there.push(vec3(1.5, 0, 0));
+  there.push(vec3(1.5, 0, -80));
+  Vec<Vec3> back;
+  back.init(2);
+  defer back.free();
+  back.push(vec3(-1.5, 0, -80));
+  back.push(vec3(-1.5, 0, 0));
+  Vec<RoadLane> lanes;
+  lanes.init(2);
+  lanes.push(road_lane(0, 1, &there));
+  lanes.push(road_lane(1, 0, &back));
+  Vec<Kerbside> standing;
+  standing.init(1);
+  defer standing.free();
+  standing.push(
+    Kerbside{
+      at      = vec3(2.65, 0, -40),
+      facing  = vec3(0, 0, -1),
+      long_by = 4.8,
+      wide    = 1.84
+    }
+  );
+  pass_by(&lanes, &standing);
+  for i : 0..400 {
+    Kerbside goes = Kerbside{long_by = PASS_LONG, wide = PASS_WIDE};
+    lanes.get_ptr(0).at(i as f32 / 400 * lanes.get_ptr(0).length(), &goes.at, &goes.facing);
+    assert room_between(&goes, standing.get_ptr(0)) > 0.15, "expected it to clear the parked car";
+    for j : 0..100 {
+      Kerbside comes = Kerbside{long_by = PASS_LONG, wide = PASS_WIDE};
+      lanes.get_ptr(1).at(j as f32 / 100 * lanes.get_ptr(1).length(), &comes.at, &comes.facing);
+      assert room_between(&goes, &comes) > 0.15, "expected them to pass each other";
+    }
+  }
+  assert lanes.get_ptr(0).points.get(0).x() == 1.5, "expected it back in its lane well before";
+  for l : lanes {
+    l.free();
+  }
+  lanes.free();
+}

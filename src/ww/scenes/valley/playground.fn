@@ -1,0 +1,784 @@
+// The valley to fly round in by hand: a drone over the town, the river and
+// the farms, the weather and the time of year at the player's fingers, and
+// an edge past which its signal goes.
+
+use flight;
+use layout;
+use models;
+use options;
+use water;
+use weather;
+use deps.whirlwind.core.color;
+use deps.whirlwind.core.types;
+use deps.whirlwind.game.autosave;
+use deps.whirlwind.game.drone;
+use deps.whirlwind.game.haptics;
+use deps.whirlwind.game.map;
+use deps.whirlwind.game.play_area;
+use deps.whirlwind.game.settings;
+use deps.whirlwind.geometry.movers;
+use deps.whirlwind.geometry.solids;
+use deps.whirlwind.math.vmath;
+use deps.whirlwind.movie.recorder;
+use deps.whirlwind.platform.input;
+use deps.whirlwind.render.camera3d;
+use deps.whirlwind.render.gfx;
+use deps.whirlwind.render.gfx_dry;
+use deps.whirlwind.render.scene3d;
+use deps.whirlwind.render.scene3d_host;
+use deps.whirlwind.ui.prompts;
+use deps.whirlwind.world.heights;
+use std.c.mem;
+use std.math;
+use std.range;
+use std.string;
+use std.vec;
+
+// What's flown over, well inside what's modelled up close, and how high.
+pub const PlayArea AREA = PlayArea{
+  middle  = vec3(90, 0, 0),
+  half_x  = 430,
+  half_z  = 400,
+  corner  = 160,
+  ceiling = 240,
+  near    = 45,
+  grace   = 8
+};
+// How far over the ground the way back in is flown, clear of the roofs and
+// the trees.
+const f32     CLEAR_OF_ALL = 32;
+// How near the river it comes, and the height over it its rotors still
+// press the water down from.
+const f32     OVER_WATER   = 0.8;
+const f32     STIRS_UNDER  = 3.5;
+// How far a cliff's rock may stand out from where its height has it.
+const f32     ROCK_BULGES  = 5;
+// Where in the trailer a flight begins from, when it's not taken over from
+// it: over the river by the quay.
+pub const f32 BEGINS_AT    = 27;
+// How wide the camera sees, in degrees,
+// before the player says how wide; and how far in and out it zooms of
+// that.
+pub const f32 AS_FLOWN     = 47;
+const f32     WIDEST       = 1.2;
+const f32     NARROWEST    = 0.3;
+// How much a zoom button held for a second zooms.
+const f32     ZOOMS        = 2.2;
+// Hours that go by for each second the clock's wound on.
+const f32     WINDS        = 1.6;
+// The seconds the controls stay up from when a flight begins.
+const f32     TOLD_FOR     = 14;
+// What's told of the controls, as an action and what to call it, the first
+// few beside how to fly and the rest under them.
+const num     TOLD         = 9;
+const num     TOLD_ABOVE   = 3;
+const str[TOLD][2] TOLD_OF = [
+  ["up", "up"], ["down", "down"], ["fast", "faster"],
+  ["next season", "season"], ["rain", "rain or snow"], ["later", "time"], ["map", "map"], ["hide", "hide this"],
+  ["pause", "menu"]
+];
+// How hard the triggers push back as the drone climbs and drops, hanging
+// still and at their fullest.
+const f32   PUSH_LEAST = 0.12;
+const f32   PUSH_MOST  = 0.55;
+// How much faster it's felt to go than its usual speed before the wind
+// buzzes, and how hard that does at its fastest.
+const f32   WIND_FELT  = 0.22;
+// The lights on a gamepad: flying, and with its signal going.
+const Color FLYING = Color{r = 60, g = 150, b = 255, a = 255};
+const Color LOSING = Color{r = 255, g = 50, b = 20, a = 255};
+// How far gone the signal still is once it's said to be found again.
+const f32   FOUND        = 0.35;
+// Higher than any mountain here, for snow to come down from.
+const f32   NO_SNOW_HERE = 2600;
+
+// The size of the display's writing for each row of the window, and its
+// colour.
+const f32          WRITTEN      = 0.021;
+const num          SEASONS      = 4;
+const str[SEASONS] SEASON_NAMES = ["spring", "summer", "autumn", "winter"];
+
+pub compound Playground {
+  Drone                 drone;
+  Bounds                bounds;
+  Solids                solids;
+  // What it bumps into that moves, put in afresh every step.
+  Movers                movers;
+  // Whether what's solid has been gathered, which takes a moment.
+  flag                  built;
+  closure(f32, f32) f32 ground;
+  Input                 input;
+  // What's felt of it on a gamepad, whether that's to push back, and the
+  // light it has.
+  Haptics               felt;
+  flag                  pushes;
+  num                   lit;
+  f32                   knocked;
+  // How wide the camera sees, in radians, now and with no zoom, and how
+  // far it's zoomed, 1 not at all.
+  f32                   fov;
+  f32                   wide;
+  f32                   zoom;
+  f32                   shakes;
+  // The weather asked for: the season, by its name's place, and whether
+  // it's raining, or snowing.
+  num                   season;
+  flag                  falling;
+  FlightPose            now;
+  flag                  shows;
+  f32                   since;
+  // What's held for it when nobody's at the keys, as a check asks.
+  DroneInput            steered;
+}
+
+// The height of `land` at (`x`, `z`), and on a cliff that of the highest of
+// it a few steps round there, whose rock bulges out between the points its
+// height's kept at.
+fun clear_of(LandHeights* land, f32 x, f32 z) f32 {
+  f32 here = land.sample(x, z);
+  f32 most = here;
+  for way : [[1, 0], [-1, 0], [0, 1], [0, -1]] {
+    most = max(
+      most,
+      land.sample(x + way[0] as f32 * ROCK_BULGES, z + way[1] as f32 * ROCK_BULGES)
+    );
+  }
+  f32 steep = (most - here) / ROCK_BULGES;
+  ret here + (most - here) * clamp((steep - 0.7) / 0.5, 0, 1);
+}
+
+pub fun playground(ValleyOptions* o, LandHeights* land) Playground {
+  Playground p = Playground{
+    bounds = bounds_of(AREA),
+    solids = solids_new(2),
+    movers = movers_new(),
+    built  = false,
+    ground = fun(f32 x, f32 z) f32 {
+    ret max(clear_of(land, x, z), RIVER_LEVEL + OVER_WATER);
+  },
+    input   = input_new(),
+    felt    = haptics(),
+    pushes  = true,
+    lit     = -1,
+    knocked = 0,
+    fov     = deg_to_rad(AS_FLOWN as dec) as f32,
+    wide    = deg_to_rad(AS_FLOWN as dec) as f32,
+    zoom    = 1,
+    shakes  = 1,
+    season  = 1,
+    falling = false,
+    shows   = true,
+    since   = 0,
+    steered = o.steered
+  };
+  bind_controls(&p.input);
+  ret p;
+}
+
+// The controls to begin with, and what the player's told each is.
+fun bind_controls(Input* in) {
+  in.bind_key("forward", .W);
+  in.bind("forward", .Push(.LeftStickUp));
+  in.bind_key("back", .S);
+  in.bind("back", .Push(.LeftStickDown));
+  in.bind_key("left", .A);
+  in.bind("left", .Push(.LeftStickLeft));
+  in.bind_key("right", .D);
+  in.bind("right", .Push(.LeftStickRight));
+  in.bind_key("up", .Space);
+  in.bind_key("up", .E);
+  in.bind("up", .Push(.RightTrigger));
+  in.bind_key("down", .LeftControl);
+  in.bind_key("down", .Q);
+  in.bind("down", .Push(.LeftTrigger));
+  in.bind_key("fast", .LeftShift);
+  in.bind("fast", .Pad(.LeftBumper));
+  in.bind("fast", .Pad(.LeftThumb));
+  in.bind_look("turn", false, .RightX);
+  in.bind_look("tilt", true, .RightY);
+  in.bind_key_axis("turn_keys", .Left, .Right);
+  in.bind_key_axis("tilt_keys", .Down, .Up);
+  in.bind_key("zoom in", .Equal);
+  in.bind("zoom in", .Pad(.DpadUp));
+  in.bind_key("zoom out", .Minus);
+  in.bind("zoom out", .Pad(.DpadDown));
+  in.bind_key("begin", .Enter);
+  in.bind("begin", .Pad(.A));
+  in.bind("take hold", .Mouse(.Left));
+  in.bind_key("next season", .N);
+  in.bind("next season", .Pad(.DpadRight));
+  in.bind_key("last season", .B);
+  in.bind("last season", .Pad(.DpadLeft));
+  in.bind_key("spring", .Digit1);
+  in.bind_key("summer", .Digit2);
+  in.bind_key("autumn", .Digit3);
+  in.bind_key("winter", .Digit4);
+  in.bind_key("rain", .R);
+  in.bind("rain", .Pad(.X));
+  in.bind_key("later", .T);
+  in.bind("later", .Pad(.Y));
+  in.bind_key("map", .M);
+  in.bind("map", .Pad(.Touchpad));
+  in.bind("map", .Pad(.Back));
+  in.bind_key("hide", .H);
+  in.bind("hide", .Pad(.RightThumb));
+  // The menu's own, bound here only to be written among the rest.
+  in.bind_key("pause", .Escape);
+  in.bind("pause", .Pad(.Start));
+  in.tell("forward", "Forward");
+  in.tell("back", "Backward");
+  in.tell("left", "Left");
+  in.tell("right", "Right");
+  in.tell("up", "Climb");
+  in.tell("down", "Descend");
+  in.tell("fast", "Faster");
+  in.tell("zoom in", "Zoom in");
+  in.tell("zoom out", "Zoom out");
+  in.tell("next season", "Next season");
+  in.tell("last season", "Season before");
+  in.tell("rain", "Rain or snow");
+  in.tell("later", "Let time run on");
+  in.tell("map", "Map");
+  in.tell("hide", "Hide the display");
+  in.keep_as_usual();
+}
+
+impl Playground {
+  // Has the drone as the player's settings do.
+  pub as_set(Settings* s) {
+    self.wide = deg_to_rad(s.number("fov") as dec) as f32;
+    self.shakes = s.number("camera_shake");
+    self.pushes = s.on("triggers");
+  }
+
+  // Gathers what the drone bumps into: the town, the quay, the bridge
+  // and the track as they're built, and round what stands about in them, a trunk or a
+  // post, or a box.
+  pub build(Layout* layout, Models* models) {
+    if self.built {
+      ret;
+    }
+    self.built = true;
+    for g : 0..len(GROUNDS) {
+      if !equals(GROUNDS[g], "land") && !equals(GROUNDS[g], "mountains") {
+        self.solids.add_model(models.model(models.first_ground + g), mat4_identity());
+      }
+    }
+    for i : 0..layout.scene.props.len() {
+      let pr = layout.scene.props.get_ptr(i);
+      if contains(pr.model, "trees/") {
+        self.solids.add_pillar(pr.at, 0.24 * pr.scale, 8 * pr.scale);
+      } elif contains(pr.model, "street_lamp") {
+        self.solids.add_pillar(pr.at, 0.16, 2.9 * pr.scale);
+      } elif !names_any(pr.model, UNDERGROWTH, len(UNDERGROWTH)) &&
+        !contains(pr.model, "flower") {
+        Vec3 lo = vec3_splat(0);
+        Vec3 hi = vec3_splat(0);
+        models.model(models.first_prop + i).bounds(&lo, &hi);
+        self.solids.add_box(lo, hi, pr.placement());
+      }
+    }
+    self.solids.ready();
+  }
+
+  // Reads the input for the frame; whether it asks to fly.
+  pub asked(Gfx gfx) flag {
+    if recorder().on {
+      ret false;
+    }
+    Input* in = &self.input;
+    in.poll(gfx);
+    flag goes = false;
+    for way : ["forward", "back", "left", "right", "up", "down"] {
+      goes = goes || in.down(way);
+    }
+    ret goes || in.pressed("begin") || in.pressed("take hold") || in.axis("turn_keys") != 0 ||
+      in.axis("tilt_keys") != 0;
+  }
+
+  // Begins a flight from where `cam` is, in the weather there is.
+  pub take_off(Gfx gfx, Cam3D cam, FlightPose* sky) {
+    self.drone = drone_new(cam.position, cam.yaw, cam.pitch);
+    self.now = *sky;
+    self.now.season.snow_line = min(self.now.season.snow_line, NO_SNOW_HERE);
+    self.falling = sky.rain > 0.2 || sky.season.snowing > 0.4;
+    self.season = nearest_season(&sky.season);
+    self.since = 0;
+    gfx.hold_mouse(self.steered_by_hand());
+  }
+
+  // Has `kept` be how the flight is now, for another day to go on from.
+  pub keep_in(Autosave* kept) {
+    Drone* d = &self.drone;
+    kept.put("x", d.at.x());
+    kept.put("y", d.at.y());
+    kept.put("z", d.at.z());
+    kept.put("yaw", d.yaw);
+    kept.put("pitch", d.pitch);
+    kept.put("zoom", self.zoom);
+    kept.put("season", self.season as f32);
+    kept.put("falling", self.falling ? 1 : 0);
+    kept.put("hour", self.now.hour);
+    kept.put("wet", self.now.wet);
+    kept.put("shows", self.shows ? 1 : 0);
+  }
+
+  // Goes on from where `kept` says it was left, once it's taken off, in the
+  // season, the weather and the hour it was but for those `o` asks for. Out
+  // of the valley or under the ground, it begins as it would.
+  pub go_on(Autosave* kept, ValleyOptions* o) {
+    Vec3 at = vec3(kept.number("x", 0), kept.number("y", 0), kept.number("z", 0));
+    f32 floor = self.ground(at.x(), at.z());
+    if kept.has("x") && AREA.past(at) <= 0 && at.y() < AREA.ceiling && at.y() > floor - 1 {
+      at = vec3(at.x(), max(at.y(), floor + 1), at.z());
+      self.drone = drone_new(at, kept.number("yaw", 0), kept.number("pitch", 0));
+      self.zoom = clamp(kept.number("zoom", 1), NARROWEST, WIDEST);
+    }
+    if !o.season_asked {
+      self.season = clamp(kept.number("season", self.season as f32) as num, 0, SEASONS - 1);
+    }
+    if !o.rain_asked {
+      self.falling = kept.number("falling", self.falling ? 1 : 0) > 0.5;
+    }
+    if !o.hour_asked {
+      self.now.hour = clamp(kept.number("hour", self.now.hour), 0, 23.99);
+    }
+    self.shows = kept.number("shows", 1) > 0.5;
+    self.turn_sky(1, 1);
+    if !o.rain_asked {
+      self.now.wet = clamp(kept.number("wet", self.now.wet), 0, 1);
+    }
+  }
+
+  // What the player asks of the drone this frame.
+  wishes(f32 dt) DroneInput {
+    Input* in = &self.input;
+    DroneInput d = self.steered;
+    d.forward += in.between("back", "forward");
+    d.right += in.between("left", "right");
+    d.up += in.between("down", "up");
+    // Slower the closer it's zoomed in.
+    f32 fine = self.fov / self.wide;
+    d.turn = d.turn * dt + (in.axis("turn") + in.axis("turn_keys") * 1.6 * dt) * fine;
+    d.tilt = d.tilt * dt + (in.axis("tilt") + in.axis("tilt_keys") * 1.2 * dt) * fine;
+    d.fast = d.fast || in.down("fast");
+    ret d;
+  }
+
+  // Where the drone is and which way it faces, for a map.
+  pub focus() MapFocus {
+    ret MapFocus{at = self.drone.at, yaw = self.drone.yaw};
+  }
+
+  // The way back in, flown for the player: over the roofs, and turning to
+  // face it.
+  brought_back(f32 dt) DroneInput {
+    Vec3 at = self.drone.at;
+    Vec3 way = self.bounds.area.way_back(at);
+    f32 s = sin_f32(self.drone.yaw);
+    f32 c = cos_f32(self.drone.yaw);
+    f32 over = at.y() - self.ground(at.x(), at.z());
+    f32 up = way.y();
+    if up > -0.1 && over < CLEAR_OF_ALL {
+      up = clamp((CLEAR_OF_ALL - over) / 6, 0, 1);
+    }
+    f32 turn = 0;
+    if abs(way.x()) + abs(way.z()) > 0.1 {
+      f32 off = atan2_f32(way.x(), 0 - way.z()) - self.drone.yaw;
+      off -= 2 * (PI as f32) * floor_f32(off / (2 * (PI as f32)) + 0.5);
+      turn = clamp(off, -1.2, 1.2) * dt * 1.6;
+    }
+    ret DroneInput{
+      forward = way.x() * s - way.z() * c,
+      right   = way.x() * c + way.z() * s,
+      up      = up,
+      turn    = turn,
+      tilt    = (-0.12 - self.drone.pitch) * dt * 1.5,
+      fast    = true
+    };
+  }
+
+  // Flies a frame `dt` seconds long; where from it's seen.
+  pub fly(Gfx gfx, SceneRenderer* r, Weather* weather, f32 dt) Cam3D {
+    Input* in = &self.input;
+    in.poll(gfx);
+    self.since += dt;
+    if in.pressed("take hold") && !gfx.mouse_held() {
+      gfx.hold_mouse(true);
+    }
+    if in.pressed("hide") {
+      self.shows = !self.shows;
+    }
+    f32 closer = in.between("zoom out", "zoom in") * dt * ZOOMS;
+    self.zoom = clamp(
+      self.zoom * pow_f32(0.88, gfx.wheel()) * exp_f32(0 - closer),
+      NARROWEST,
+      WIDEST
+    );
+    self.fov += (self.wide * self.zoom - self.fov) * (1 - exp_f32(0 - dt * 9));
+
+    self.bounds.step(self.drone.at, dt);
+    DroneInput input = self.bounds.returning ? self.brought_back(dt) : self.wishes(dt);
+    if self.bounds.out && !self.bounds.returning {
+      // It answers less the further gone its signal is, but never less to
+      // being turned back.
+      Vec3 way = self.bounds.area.way_back(self.drone.at);
+      f32 leaving = 0 - self.drone.velocity.dot(way);
+      if leaving > 0 {
+        f32 drags = 1 -
+          exp_f32(0 - dt * 1.4 * (1 - self.bounds.left / self.bounds.area.grace));
+        self.drone.velocity = self.drone.velocity + way.scale(leaving * drags);
+      }
+    }
+    self.drone.shakes = self.shakes;
+    self.drone.step(input, dt, &self.solids, &self.movers, self.ground);
+    self.feel(gfx, &input, dt);
+    Vec3 at = self.drone.at;
+    f32 over = at.y() - RIVER_LEVEL;
+    if over < STIRS_UNDER {
+      r.splash(vec3(at.x(), RIVER_LEVEL, at.z()), 0.7, 0.0022 * (1 - over / STIRS_UNDER));
+    }
+    self.step_sky(dt);
+    weather.follow(r, &self.now, -1);
+    r.weak_signal(self.bounds.lost < 0.02 ? 0 : self.bounds.lost, self.since);
+    ret self.drone.camera();
+  }
+
+  // What the player feels of the drone: the wind at its fastest, its rotors
+  // close over the river, what it hits, its signal going, and the triggers
+  // stiffer the harder it's asked to climb and drop.
+  feel(Gfx gfx, DroneInput* asked, f32 dt) {
+    Drone* d = &self.drone;
+    Haptics* h = &self.felt;
+    if d.hit > self.knocked + 0.05 {
+      h.strike(0.45 + 0.55 * d.hit, 0.18 + 0.3 * d.hit, 0.25);
+    }
+    self.knocked = d.hit;
+    f32 past = clamp(
+      (d.velocity.length() - d.speed) / (d.fast_speed - d.speed),
+      0,
+      1
+    );
+    h.hum(0, WIND_FELT * past * past);
+    f32 works = clamp(d.power - 1.15, 0, 1);
+    h.hum(works * 0.12, works * 0.1);
+    f32 over = d.at.y() - RIVER_LEVEL;
+    if over < STIRS_UNDER {
+      h.hum(0.16 * (1 - over / STIRS_UNDER), 0.05);
+    }
+    f32 lost = self.bounds.lost;
+    if lost > 0.05 {
+      f32 flutters = max(sin_f32(self.since * 31) * sin_f32(self.since * 7.3), 0);
+      h.hum(0.1 * lost, 0.4 * lost * flutters);
+    }
+    if self.pushes {
+      f32 more = PUSH_MOST - PUSH_LEAST;
+      h.push_back(&self.input, "up", PUSH_LEAST + more * max(asked.up, 0));
+      h.push_back(&self.input, "down", PUSH_LEAST + more * 0.6 * max(0 - asked.up, 0));
+    }
+    h.step(gfx, &self.input, dt);
+    num light = self.bounds.out ? 1 : 0;
+    if self.input.by_pad && light != self.lit {
+      gfx.pads().glow(self.input.pad, light == 1 ? LOSING : FLYING);
+      self.lit = light;
+    }
+  }
+
+  // Holds the drone where it is while the game's paused, what's pressed
+  // meanwhile meant for the menu.
+  pub wait(Gfx gfx) {
+    self.input.poll(gfx);
+    self.felt.rest(gfx);
+    // How wide it sees is seen as it's chosen.
+    self.fov = self.wide * self.zoom;
+  }
+
+  // The weather and the year going over to what's asked for: wet as soon
+  // as it rains, and a while drying.
+  step_sky(f32 dt) {
+    Input* in = &self.input;
+    for k : 0..SEASONS {
+      if in.pressed(SEASON_NAMES[k]) {
+        self.season = k;
+      }
+    }
+    num turns = (in.pressed("next season") ? 1 : 0) - (in.pressed("last season") ? 1 : 0);
+    self.season = (self.season + turns + SEASONS) % SEASONS;
+    if in.pressed("rain") {
+      self.falling = !self.falling;
+    }
+    FlightPose* s = &self.now;
+    if in.down("later") {
+      s.hour += dt * WINDS;
+      s.hour -= s.hour >= 24 ? 24 : 0;
+    }
+    self.turn_sky(
+      1 - exp_f32(0 - dt * 0.9),
+      1 - exp_f32(0 - dt * (self.rains() > s.wet ? 0.6 : 0.05))
+    );
+  }
+
+  // How hard it rains once it does as it's asked to.
+  rains() f32 {
+    ret self.falling && self.season != SEASONS - 1 ? 0.8 : 0;
+  }
+
+  // Goes `soon` of the way over to the weather and the season asked for, 1
+  // all of it, and `soaks` of the way to as wet as that leaves it.
+  turn_sky(f32 soon, f32 soaks) {
+    FlightPose* s = &self.now;
+    flag winter = self.season == SEASONS - 1;
+    Season to = season_named(SEASON_NAMES[self.season]);
+    to.snow_line = min(to.snow_line, NO_SNOW_HERE);
+    to.snowing = winter && self.falling ? 1 : 0;
+    f32 rains = self.rains();
+    s.season = season_between(s.season, to, soon);
+    s.rain += (rains - s.rain) * soon;
+    s.gloom += ((self.falling ? 1 : 0) - s.gloom) * soon;
+    s.clouds += ((self.falling ? 0.86 : 0.3) - s.clouds) * soon;
+    s.cool += ((self.falling ? 0.5 : 0) - s.cool) * soon;
+    s.wet += (rains - s.wet) * soaks;
+  }
+
+  // How high it is over what's under it, the river's own top where that's
+  // the river.
+  height() f32 {
+    Vec3 at = self.drone.at;
+    f32 land = max(self.ground(at.x(), at.z()), RIVER_LEVEL);
+    ret max(at.y() - self.solids.below(at, land), 0);
+  }
+
+  // The drone's display over the picture,
+  // `beside` leaves room for the map in its corner.
+  pub draw_over(Gfx gfx, f32 beside) {
+    if !self.shows {
+      ret;
+    }
+    f32 w = gfx.width();
+    f32 h = gfx.height();
+    f32 size = h * WRITTEN;
+    f32 edge = h * 0.05;
+    Drone* d = &self.drone;
+    f32 lost = self.bounds.lost;
+    self.brackets(gfx, w, h);
+    f32 left_edge = max(edge, beside);
+
+    str line = format("{num} m", round_f32(self.height()) as num);
+    write(gfx, "HEIGHT", left_edge, h - edge - size * 2.75, size * 0.78, 0.85);
+    write(gfx, line, left_edge, h - edge - size * 1.9, size * 1.5, 1);
+    free(line);
+    line = format("{num} km/h", round_f32(d.velocity.length() * 3.6) as num);
+    write(
+      gfx,
+      "SPEED",
+      left_edge + size * 7,
+      h - edge - size * 2.75,
+      size * 0.78,
+      0.85
+    );
+    write(gfx, line, left_edge + size * 7, h - edge - size * 1.9, size * 1.5, 1);
+    free(line);
+
+    num minutes = floor_f32(self.now.hour * 60) as num % 1440;
+    line = format(
+      "{str}  {num}:{num}{num}",
+      SEASON_NAMES[self.season],
+      minutes / 60,
+      minutes % 60 / 10,
+      minutes % 10
+    );
+    write(
+      gfx,
+      line,
+      w - edge - gfx.text_width(line, size),
+      h - edge - size * 1.2,
+      size,
+      0.9
+    );
+    free(line);
+    self.signal_bars(gfx, w - edge, edge, size, lost);
+
+    if self.bounds.returning {
+      told(
+        gfx,
+        lost > FOUND ? "SIGNAL LOST" : "SIGNAL FOUND",
+        "bringing the drone back",
+        w / 2,
+        h * 0.3,
+        size,
+        self.since
+      );
+    } elif self.bounds.out {
+      line = format("turn back  {num}", ceil_f32(self.bounds.left) as num);
+      told(gfx, "LEAVING THE VALLEY", line, w / 2, h * 0.3, size, self.since);
+      free(line);
+    } elif !gfx.mouse_held() && !self.input.by_pad && self.steered_by_hand() {
+      middle(gfx, "click to fly", w / 2, h * 0.62, size * 1.1, 0.9);
+    }
+    f32 left = clamp(TOLD_FOR - self.since, 0, 1);
+    if left > 0 {
+      self.told_controls(gfx, w / 2, h * 0.8, size, left);
+    }
+  }
+
+  // The controls, as they are on what's being played with, `share` of them
+  // there.
+  told_controls(Gfx gfx, f32 x, f32 y, f32 size, f32 share) {
+    Prompts first = prompts(gfx, &self.input, size);
+    defer first.free();
+    first.add_all(["forward", "left", "back", "right"], 4, "fly");
+    first.add_look("look");
+    first.add_wheel("zoom");
+    Prompts then = prompts(gfx, &self.input, size);
+    defer then.free();
+    for k : 0..TOLD {
+      Prompts* line = k < TOLD_ABOVE ? &first : &then;
+      line.add(TOLD_OF[k][0], TOLD_OF[k][1]);
+    }
+    first.draw(x - first.width() / 2, y, share);
+    then.draw(x - then.width() / 2, y + size * 2, share);
+  }
+
+  steered_by_hand() flag {
+    DroneInput* s = &self.steered;
+    ret s.forward == 0 && s.right == 0 && s.up == 0 && s.turn == 0 && s.tilt == 0;
+  }
+
+  // The corners of the frame and a dot at its middle.
+  brackets(Gfx gfx, f32 w, f32 h) {
+    f32 arm = h * 0.045;
+    f32 thin = max(h * 0.0016, 1);
+    f32 in_x = w * 0.5 - h * 0.17;
+    f32 in_y = h * 0.33;
+    Color ink = rgba(255, 255, 255, 120);
+    for side : 0..4 {
+      f32 x = side % 2 == 0 ? in_x : w - in_x;
+      f32 y = side < 2 ? in_y : h - in_y;
+      f32 to_x = side % 2 == 0 ? 0 : 0 - arm;
+      f32 to_y = side < 2 ? 0 : 0 - arm;
+      gfx.rect(Rectangle{x = x + to_x, y = y, width = arm, height = thin}, ink);
+      gfx.rect(Rectangle{x = x, y = y + to_y, width = thin, height = arm}, ink);
+    }
+    f32 dot = thin * 2.5;
+    gfx.rect(
+      Rectangle{x = w / 2 - dot / 2, y = h / 2 - dot / 2, width = dot, height = dot},
+      rgba(255, 255, 255, 190)
+    );
+  }
+
+  // Five bars, as many lit as there's signal, ending at `right`.
+  signal_bars(Gfx gfx, f32 right, f32 top, f32 size, f32 lost) {
+    const num BARS = 5;
+    num lit = clamp(ceil_f32((1 - lost) * (BARS as f32)) as num, 0, BARS);
+    for k : 0..BARS {
+      f32 tall = size * (0.35 + 0.2 * (k as f32));
+      Color ink = k >= lit ? rgba(255, 255, 255, 70) : (lit < 4
+        ? rgba(255, 120, 80, 235)
+        : rgba(255, 255, 255, 225));
+      gfx.rect(
+        Rectangle{
+          x      = right - ((BARS - k) as f32) * size * 0.32,
+          y      = top + size * 1.15 - tall,
+          width  = size * 0.2,
+          height = tall
+        },
+        ink
+      );
+    }
+  }
+
+  pub free() {
+    self.solids.free();
+    self.movers.free();
+    self.ground.free();
+    self.input.free();
+  }
+}
+
+// Writes `s` in white, `share` of it there, over its own shade so it reads
+// against snow and sky.
+fun write(Gfx gfx, str s, f32 x, f32 y, f32 size, f32 share) {
+  gfx.text(s, x + size * 0.05, y + size * 0.07, size, rgba(0, 0, 0, (150 * share) as num));
+  gfx.text(s, x, y, size, rgba(255, 255, 255, (235 * share) as num));
+}
+
+fun middle(Gfx gfx, str s, f32 x, f32 y, f32 size, f32 share) {
+  write(gfx, s, x - gfx.text_width(s, size) / 2, y, size, share);
+}
+
+// A warning across the middle, its name beating over what to do about it.
+fun told(Gfx gfx, str name, str what, f32 x, f32 y, f32 size, f32 seconds) {
+  f32 beat = 0.75 + 0.25 * sin_f32(seconds * 7);
+  f32 big = size * 2.1;
+  f32 wide = max(gfx.text_width(name, big), gfx.text_width(what, size * 1.2)) + size * 4;
+  gfx.rect(
+    Rectangle{x = x - wide / 2, y = y - size, width = wide, height = size * 6},
+    rgba(20, 4, 2, 120)
+  );
+  gfx.text(
+    name,
+    x - gfx.text_width(name, big) / 2,
+    y,
+    big,
+    rgba(255, 110, 70, (245 * beat) as num)
+  );
+  middle(gfx, what, x, y + size * 2.9, size * 1.2, 1);
+}
+
+// Which of the seasons `s` is most like.
+fun nearest_season(Season* s) num {
+  if s.snow_line < 0 {
+    ret 3;
+  }
+  if s.bloom > 0.4 {
+    ret 0;
+  }
+  ret s.turned > 0.4 ? 2 : 1;
+}
+
+test "a season is known by its name's place again" {
+  for k : 0..SEASONS {
+    Season s = season_named(SEASON_NAMES[k]);
+    assert nearest_season(&s) == k, SEASON_NAMES[k];
+  }
+}
+
+test "a flight goes on from where it was kept, unless that's nowhere to fly" {
+  LandHeights land = LandHeights{x0 = -1000, z0 = -1000, step = 1000, nx = 3, nz = 3};
+  land.at.init(9);
+  defer land.free();
+  for _ : 0..9 {
+    land.at.push(5);
+  }
+  DryGfx dry = dry_gfx(1280, 720);
+  defer dry.free();
+  ValleyOptions o = valley_options();
+  FlightPose evening = FlightPose{hour = 18, season = season_summer()};
+  Autosave kept = autosave("Whirlwind tests");
+  defer kept.free();
+  Playground was = playground(&o, &land);
+  defer was.free();
+  was.take_off(&dry, cam3d(vec3(60, 40, -30), 1.2, -0.3), &evening);
+  was.season = 3;
+  was.falling = true;
+  was.now.hour = 7.5;
+  was.now.wet = 0.4;
+  was.shows = false;
+  was.keep_in(&kept);
+  Playground now = playground(&o, &land);
+  defer now.free();
+  now.take_off(&dry, cam3d(vec3(0, 20, 0), 0, 0), &evening);
+  now.go_on(&kept, &o);
+  assert (now.drone.at - vec3(60, 40, -30)).length() < 0.01, "expected it where it was";
+  assert abs(now.drone.yaw - 1.2) < 0.01 && now.season == 3 && now.falling, "expected it as it was";
+  assert abs(now.now.wet - 0.4) < 0.001 && !now.shows, "expected it still drying, the display hidden";
+  assert now.now.hour == 7.5 && now.now.season.snow_line < 0, "expected the same winter's morning";
+  // Kept under the ground, by a valley that's been changed since.
+  kept.put("y", -50);
+  o.season_asked = true;
+  Playground other = playground(&o, &land);
+  defer other.free();
+  other.take_off(&dry, cam3d(vec3(0, 20, 0), 0, 0), &evening);
+  other.go_on(&kept, &o);
+  assert other.drone.at.y() == 20 && other.season == 1, "expected it to begin as it was asked to";
+}

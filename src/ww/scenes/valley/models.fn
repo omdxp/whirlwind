@@ -1,0 +1,418 @@
+// Every model the valley's drawn with, each loaded once however often
+// it's placed, and kept cooked beside the build.
+
+use layout;
+use deps.whirlwind.assets.gltf;
+use deps.whirlwind.assets.model;
+use deps.whirlwind.core.files;
+use deps.whirlwind.math.vmath;
+use deps.whirlwind.render.scene3d;
+use deps.whirlwind.render.scene3d_host;
+use deps.whirlwind.ui.loading;
+use deps.whirlwind.world.scene;
+use std.c.mem;
+use std.fs;
+use std.io;
+use std.option;
+use std.path;
+use std.range;
+use std.result;
+use std.string;
+use std.toml;
+use std.vec;
+
+const str        PEOPLE_DIR = "assets/models/valley/people/";
+// What people have when it rains, as scripts/blender/rainwear.py makes it:
+// umbrellas, so many of them, and for some of the people a raincoat.
+const str        RAIN_DIR   = "assets/models/valley/rain/";
+const num        UMBRELLAS  = 8;
+// How many models go up between two looks at the window.
+const num        UPLOADED_AT_ONCE = 6;
+// Where a packed valley keeps its models, all of them cooked, so it needs
+// none of the files they were made from.
+const str        PACKED_DIR = "cooked/valley/";
+// Why there's no valley once its window's closed while it loads.
+pub const str    GIVEN_UP   = "closed while loading";
+const str        CARS_DIR   = "assets/models/valley/cars/";
+// What the valley's ground is made of, each drawn where it was built.
+pub const str[6] GROUNDS    = ["land", "mountains", "town", "quay", "bridge", "track"];
+// What grows low and thick.
+pub const str[11] UNDERGROWTH = [
+  "long_grass",
+  "rushes",
+  "weed_",
+  "cobbles",
+  "grass_medium",
+  "fern_02",
+  "nettle_plant",
+  "shrub_0",
+  "pine_sapling",
+  "dry_branches",
+  "tree_stump"
+];
+
+// Whether `path` names any of the `count` `parts`.
+pub fun names_any(str path, str[] parts, num count) flag {
+  for i : 0..count {
+    if contains(path, parts[i]) {
+      ret true;
+    }
+  }
+  ret false;
+}
+
+// Where a packed valley keeps the model at `path`: under one name, what
+// can't be in a file's name left out.
+fun packed_file(str path) str {
+  str name = copied(path);
+  defer free(name);
+  for i : 0..len(name) {
+    chr c = name[i];
+    flag kept = (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9');
+    if !kept {
+      name[i] = '_';
+    }
+  }
+  ret format("{str}{str}.wwm", PACKED_DIR, name);
+}
+
+// Whether there's a model at `path`, packed or as it was made.
+pub fun model_there(str path) flag {
+  str packed = packed_file(path);
+  defer free(packed);
+  ret exists(shipped_file(packed)) || exists(shipped_file(path));
+}
+
+// The model at `path` a packed valley has, or nothing where it isn't one.
+fun packed_model(str path) Option<Model> {
+  str packed = packed_file(path);
+  defer free(packed);
+  str file = shipped_file(packed);
+  if !exists(file) {
+    ret .None;
+  }
+  let read = model_load(file);
+  ret read.is_ok() ? .Some(read.unwrap()) : .None;
+}
+
+// The model at `path`, packed or as it was made, with nothing done to it
+// to draw it faster.
+pub fun model_read(str path) Option<Model> {
+  let packed = packed_model(path);
+  if packed.is_some() {
+    ret packed;
+  }
+  let read = gltf_load(shipped_file(path));
+  ret read.is_ok() ? .Some(read.unwrap()) : .None;
+}
+
+// Keeps `m`, the model at `path`, in the packed valley under `dir`; why it
+// couldn't, or "".
+pub fun pack_model(Model* m, str path, str dir) str {
+  str packed = packed_file(path);
+  defer free(packed);
+  str to = path_join(dir, packed);
+  defer free(to);
+  str folder = dirname(to);
+  defer free(folder);
+  _ = make_dir_all(folder);
+  let saved = m.save(to);
+  ret saved.is_err() ? format("could not write {str}: {str}", to, saved.unwrap_err().message) : "";
+}
+
+// A kind of car on the road: its body, its wheel and where the four go,
+// and the wheels' radius.
+pub compound CarKind {
+  str     model;
+  str     wheel;
+  Vec3[4] corners;
+  f32     radius;
+}
+
+pub compound Models {
+  // What's been loaded, from which files, and as what it was uploaded.
+  Vec<Model>     models;
+  Vec<str>       paths;
+  Vec<ModelId>   ids;
+  // Which of them each thing in the valley is: people, the ground, what's
+  // placed, cars, boats, then what's for the rain.
+  Vec<num>       which;
+  num            people;
+  num            first_ground;
+  num            first_prop;
+  num            first_car;
+  num            first_boat;
+  Vec<CarKind>   kinds;
+  // The umbrellas, and each person's raincoat, -1 for none.
+  num[UMBRELLAS] umbrellas;
+  Vec<num>       coats;
+}
+
+impl Models {
+  pub model(num thing) Model* {
+    ret self.models.get_ptr(self.which.get(thing));
+  }
+
+  pub id(num thing) ModelId {
+    ret self.ids.get(self.which.get(thing));
+  }
+
+  // Hands every model to `r`, showing how far it is from `from` to `to`
+  // on `screen`; returns why it couldn't, or "".
+  pub upload(SceneRenderer* r, Loading* screen, f32 from, f32 to) str {
+    num count = self.models.len();
+    for self.ids.len() < count {
+      num at = self.ids.len();
+      f32 done = at as f32 / count as f32;
+      if !screen.step(from + (to - from) * done, "Building the town") {
+        ret GIVEN_UP;
+      }
+      let up = r.upload_models(self.models.get_ptr(at), min(UPLOADED_AT_ONCE, count - at));
+      if up.is_err() {
+        ret up.unwrap_err();
+      }
+      Vec<ModelId> ids = up.unwrap();
+      self.ids.push_many(ids.data, ids.len());
+      ids.free();
+    }
+    ret "";
+  }
+
+  pub draw_ground(SceneRenderer* r) {
+    for g : 0..len(GROUNDS) {
+      r.draw_model(self.id(self.first_ground + g), mat4_identity());
+    }
+  }
+
+  // Loads the glTF model at `path` beside the others, unless it's there
+  // already; returns its place there, or -1 when it won't load. One that
+  // keeps `still` is cut into virtual parts.
+  pub load_once(str path, flag still) num {
+    num i = 0;
+    for i < self.paths.len() {
+      if equals(self.paths.get(i), path) {
+        ret i;
+      }
+      i += 1;
+    }
+    let packed = packed_model(path);
+    if packed.is_some() {
+      self.models.push(packed.unwrap());
+      self.paths.push(path);
+      ret self.models.len() - 1;
+    }
+    // The parts a kit keeps, after a `#`, go to the loader; the file is the rest.
+    num hash = index_of_char(path, '#');
+    str file = shipped_file(hash < 0 ? path : substr(path, 0, hash));
+    str parts = hash < 0 ? "" : substr(path, hash, len(path) - hash);
+    str named = format("{str}{str}", file, parts);
+    if ends_with(path, ".wwm") {
+      let cooked = model_load(file);
+      if cooked.is_err() {
+        ret -1;
+      }
+      // What a cooked model kept plain, a pine's needles clump by clump, is
+      // drawn a material at a time: thousands of clumps each too small to be
+      // worth drawing would otherwise all be left out.
+      Model m = cooked.unwrap();
+      _ = m.merge_parts();
+      self.models.push(m);
+    } else {
+      // A large model that never moves is cut into virtual parts once and
+      // kept cooked beside the build, read from there while it's newer than
+      // what it came from.
+      str cooked = format("fun-out/cooked/{str}.wwm", path);
+      let made = modified_time(file);
+      let kept = modified_time(cooked);
+      if made.is_ok() && kept.is_ok() && kept.unwrap() >= made.unwrap() && model_current(cooked) {
+        let ready = model_load(cooked);
+        if ready.is_ok() {
+          self.models.push(ready.unwrap());
+          self.paths.push(path);
+          free(cooked);
+          ret self.models.len() - 1;
+        }
+      }
+      let loaded = gltf_load(named);
+      if loaded.is_err() {
+        free(cooked);
+        ret -1;
+      }
+      Model m = loaded.unwrap();
+      // Scanned plants are cut out by alpha where their leaves are.
+      if names_any(path, UNDERGROWTH, len(UNDERGROWTH)) {
+        for i : 0..m.materials.len() {
+          ModelMaterial* mat = m.materials.get_ptr(i);
+          if mat.alpha_cutoff > 0 && mat.look == .Plain {
+            mat.look = .Leaf;
+          }
+        }
+      }
+      // What keeps still is cut into virtual parts, people get lighter
+      // versions for further off, and the rest is drawn a material at a
+      // time, not a piece at a time.
+      if !(still ? m.virtualize() : m.lighten()) {
+        _ = m.merge_parts();
+      } else {
+        str folder = dirname(cooked);
+        _ = make_dir_all(folder);
+        free(folder);
+        _ = m.save(cooked);
+      }
+      free(cooked);
+      self.models.push(m);
+    }
+    self.paths.push(path);
+    ret self.models.len() - 1;
+  }
+
+  pub free(SceneRenderer* r) {
+    for id : self.ids {
+      r.unload_model(id);
+    }
+    for m : self.models {
+      m.free();
+    }
+    self.models.free();
+    self.paths.free();
+    self.ids.free();
+    self.which.free();
+    self.kinds.free();
+    self.coats.free();
+  }
+}
+
+// Loads the models of everything in `layout`: the people first, in their
+// cast's order, showing how far it is up to `to` on `screen`.
+pub fun models_load(Layout* layout, Loading* screen, f32 to) Result<Models, str> {
+  Models m = Models{people = 0, first_ground = 0, first_prop = 0, first_car = 0, first_boat = 0};
+  m.models.init(256);
+  m.paths.init(256);
+  m.ids.init(256);
+  m.which.init(4096);
+  Vec<str> wanted;
+  wanted.init(4096);
+  defer wanted.free();
+
+  str cast_path = shipped_file(format("{str}people.toml", PEOPLE_DIR));
+  Vec<str> cast = names_in(cast_path);
+  defer cast.free();
+  if cast.len() == 0 {
+    ret .Err(format("no people listed in {str}; run scripts/fetch-assets.sh", cast_path));
+  }
+  m.people = cast.len();
+  for name : cast {
+    wanted.push(format("{str}{str}.glb", PEOPLE_DIR, name));
+  }
+  m.first_ground = wanted.len();
+  for name : GROUNDS {
+    wanted.push(format("{str}{str}.glb", VALLEY_DIR, name));
+  }
+  m.first_prop = wanted.len();
+  for pr : layout.scene.props {
+    wanted.push(pr.model);
+  }
+  // Each kind's wheel, then its body.
+  m.first_car = wanted.len();
+  m.kinds = car_kinds();
+  if m.kinds.len() == 0 {
+    ret .Err(
+      format("no cars listed in {str}cars.toml; make them with scripts/blender/cars.py", CARS_DIR)
+    );
+  }
+  for k : m.kinds {
+    wanted.push(k.wheel);
+    wanted.push(k.model);
+  }
+  m.first_boat = wanted.len();
+  for b : layout.boats {
+    wanted.push(b.model);
+  }
+  for u : 0..UMBRELLAS {
+    m.umbrellas[u] = wanted_if_made(&wanted, format("{str}umbrella_{num}.glb", RAIN_DIR, u));
+  }
+  m.coats.init(m.people);
+  for name : cast {
+    str who = substr(name, len("person_"), len(name) - len("person_"));
+    m.coats.push(wanted_if_made(&wanted, format("{str}raincoat_{str}.glb", RAIN_DIR, who)));
+    free(who);
+  }
+
+  for i : 0..wanted.len() {
+    str path = wanted.get(i);
+    if !screen.step(to * i as f32 / wanted.len() as f32, "Reading the valley") {
+      ret .Err(GIVEN_UP);
+    }
+    // Trees have lighter models of their own for distance, and leaves
+    // alpha cuts, which virtual meshes can't show: they're drawn as they
+    // are. So is what moves.
+    flag still = i >= m.first_ground && i < m.first_car && !contains(path, "trees/");
+    num at = m.load_once(path, still);
+    if at < 0 {
+      ret .Err(format("could not load {str}; run scripts/fetch-assets.sh", path));
+    }
+    m.which.push(at);
+  }
+  ret .Ok(m);
+}
+
+// Adds `path` to what's `wanted` where the file's been made; returns its
+// place there, or -1.
+fun wanted_if_made(Vec<str>* wanted, str path) num {
+  if !model_there(path) {
+    ret -1;
+  }
+  wanted.push(path);
+  ret wanted.len() - 1;
+}
+
+// The people the script that made them lists in `path`.
+fun names_in(str path) Vec<str> {
+  Vec<str> names;
+  names.init(24);
+  if !exists(path) {
+    ret names;
+  }
+  str text = read_to_string(path);
+  defer free(text);
+  TomlDoc doc = parse_document(text);
+  defer doc.free();
+  Vec<TomlTable> tables = doc.array("person");
+  defer tables.free();
+  for t : tables {
+    names.push(copied(t.get_str("name")));
+  }
+  ret names;
+}
+
+// The cars the valley drives, those scripts/blender/cars.py made.
+fun car_kinds() Vec<CarKind> {
+  Vec<CarKind> kinds;
+  kinds.init(16);
+  str path = shipped_file(format("{str}cars.toml", CARS_DIR));
+  if exists(path) {
+    str text = read_to_string(path);
+    defer free(text);
+    TomlDoc doc = parse_document(text);
+    defer doc.free();
+    Vec<TomlTable> tables = doc.array("car");
+    defer tables.free();
+    for t : tables {
+      CarKind k = CarKind{
+        model  = format("{str}{str}", CARS_DIR, t.get_str("model")),
+        wheel  = format("{str}car_wheel.glb", CARS_DIR),
+        radius = number_of(t, "radius", 0.335)
+      };
+      num n = 0;
+      for p : items_of(t, "corners") {
+        if n < 4 && vec3_of(p, &k.corners[n]) {
+          n += 1;
+        }
+      }
+      if n == 4 {
+        kinds.push(k);
+      }
+    }
+  }
+  ret kinds;
+}

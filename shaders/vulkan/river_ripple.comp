@@ -1,0 +1,177 @@
+#version 450
+#extension GL_GOOGLE_include_directive : require
+// The ripples finer than a river's flow. `mode` 0 makes the tile of small
+// waves, dozens of them summed, each running at the speed gravity and the
+// water's skin give its length. 1 and 2 step the patch of centimetre cells
+// round where the camera looks: waves across it, carried by the flow,
+// raised by rain, hulls and splashes; 1 also brings along what the patch
+// held before it moved.
+layout(local_size_x = 8, local_size_y = 8) in;
+
+#define RIVER_SET 0
+#include "river.glsl"
+
+layout(set = 0, binding = 6, rgba16f) writeonly uniform image2D tile_out;
+// Height, height a step before, and the slope.
+layout(set = 0, binding = 7, rgba16f) uniform image2D patch_a;
+layout(set = 0, binding = 8, rgba16f) uniform image2D patch_b;
+layout(set = 0, binding = 10) uniform sampler2D show_a;
+layout(set = 0, binding = 11) uniform sampler2D show_b;
+
+layout(push_constant) uniform Push {
+  uint mode;
+  float dt;
+} pc;
+
+const float TAU = 6.2831853;
+const uint WAVES = 48u;
+
+// Slope, height and how sharply the surface bends, which is what gathers
+// light under it.
+void make_tile(ivec2 p) {
+  vec2 at = (vec2(p) + 0.5) / float(RIVER_TILE_N);
+  vec2 slope = vec2(0.0);
+  float height = 0.0;
+  float bend = 0.0;
+  for (uint i = 0u; i < WAVES; i++) {
+    float t = (float(i) + river_hash(uvec3(i, 3u, 7u))) / float(WAVES);
+    // From two and a half metres long down to fifteen centimetres.
+    float cycles = exp2(mix(log2(RIVER_TILE / 2.5), log2(RIVER_TILE / 0.15), t));
+    float way = river_hash(uvec3(i, 11u, 5u)) * TAU;
+    vec2 n = round(vec2(cos(way), sin(way)) * cycles);
+    float k = length(n) * TAU / RIVER_TILE;
+    if (k <= 0.0) {
+      continue;
+    }
+    float w = sqrt(RIVER_G * k + 7.4e-5 * k * k * k);
+    float ph = dot(n, at) * TAU - w * river.time.x + river_hash(uvec3(i, 17u, 2u)) * TAU;
+    float steep = 0.03 * mix(1.0, 0.75, t);
+    float a = steep / k;
+    float s = sin(ph);
+    height += a * s;
+    slope += n / length(n) * steep * cos(ph);
+    bend -= steep * k * s;
+  }
+  imageStore(tile_out, p, vec4(slope, height, bend));
+}
+
+int side = int(river.grid.z);
+
+vec4 before(ivec2 p) {
+  return any(lessThan(p, ivec2(0))) || any(greaterThanEqual(p, ivec2(side))) ? vec4(0.0) : imageLoad(patch_a, p);
+}
+
+vec4 cubic(float t) {
+  float t2 = t * t;
+  float t3 = t2 * t;
+  return vec4(-0.5 * t3 + t2 - 0.5 * t, 1.5 * t3 - 2.5 * t2 + 1.0, -1.5 * t3 + 2.0 * t2 + 0.5 * t, 0.5 * t3 - 0.5 * t2);
+}
+
+// Both heights where the water now at `p` was.
+vec2 was(vec2 p) {
+  ivec2 i = ivec2(floor(p));
+  vec2 f = p - vec2(i);
+  vec4 wx = cubic(f.x);
+  vec4 wy = cubic(f.y);
+  vec2 sum = vec2(0.0);
+  for (int y = 0; y < 4; y++) {
+    for (int x = 0; x < 4; x++) {
+      sum += before(i + ivec2(x - 1, y - 1)).xy * wx[x] * wy[y];
+    }
+  }
+  return sum;
+}
+
+// The next height from the one now and the one before, `lap` how the
+// water round it stands and `bi` how that itself bends.
+float next(vec2 h, float lap, float bi) {
+  const float FAST = 0.42;
+  float c = FAST * pc.dt / river.patch_at.z;
+  float held = 1.985;
+  return (h.x * held - h.y * (held - 1.0)) + min(c * c, 0.22) * lap - 0.008 * bi;
+}
+
+void first(ivec2 p) {
+  vec2 at = river.patch_at.xy + (vec2(p) + 0.5) * river.patch_at.z;
+  vec2 uv = river_uv(at);
+  vec2 v = textureLod(show_a, uv, 0.0).zw;
+  vec4 water = textureLod(show_b, uv, 0.0);
+  if (water.y < 0.01 || any(lessThan(uv, vec2(0.0))) || any(greaterThan(uv, vec2(1.0)))) {
+    imageStore(patch_b, p, vec4(0.0));
+    return;
+  }
+  vec2 from = vec2(p + river.shift.xy) - v * pc.dt / river.patch_at.z;
+  vec2 h = was(from);
+  float n4 = was(from + vec2(1.0, 0.0)).x + was(from - vec2(1.0, 0.0)).x + was(from + vec2(0.0, 1.0)).x + was(from - vec2(0.0, 1.0)).x;
+  float d4 = was(from + vec2(1.0, 1.0)).x + was(from - vec2(1.0, 1.0)).x + was(from + vec2(1.0, -1.0)).x + was(from - vec2(1.0, -1.0)).x;
+  float lap = (n4 * 0.6667 + d4 * 0.1667) - h.x * 3.3333;
+  float now = next(h, lap, 0.0);
+  // Rain: a drop falls in some of the 16 cm squares each step, wherever in
+  // it, and dents the water about its own width.
+  if (river.patch_at.w > 0.0) {
+    ivec2 world = ivec2(floor(at / river.patch_at.z));
+    ivec2 square = ivec2(floor(vec2(world) / 8.0));
+    uint step_now = uint(river.time.x * 60.0);
+    for (int y = -1; y <= 1; y++) {
+      for (int x = -1; x <= 1; x++) {
+        ivec2 q = square + ivec2(x, y);
+        uvec3 key = uvec3(uvec2(q + 65536), step_now);
+        if (river_hash(key) < river.patch_at.w * 0.009) {
+          vec2 mid = (vec2(q) + vec2(river_hash(key + 7u), river_hash(key + 19u))) * 8.0;
+          float r2 = dot(vec2(world) - mid, vec2(world) - mid);
+          now -= (0.016 + 0.05 * pow(river_hash(key + 31u), 2.0)) * exp(-r2 / 3.5) * (1.0 - r2 / 7.0);
+        }
+      }
+    }
+  }
+  for (uint i = 0u; i < river.grid.w; i++) {
+    vec4 q = river.splashes[i];
+    float wide = max(q.z * 0.5, river.patch_at.z * 2.0);
+    float r2 = dot(at - q.xy, at - q.xy) / (wide * wide);
+    if (r2 < 8.0) {
+      now -= q.w * 0.5 * (1.0 - r2) * exp(-r2);
+    }
+  }
+  // Water run round something, or broken into foam, trembles of itself.
+  float stir = clamp(length(v) * 0.25 + water.z, 0.0, 1.2);
+  now += (river_hash(uvec3(uvec2(p / 3), uint(river.time.x * 30.0))) - 0.5) * 0.0011 * stir;
+  imageStore(patch_b, p, vec4(clamp(now, -0.12, 0.12), h.x, 0.0, 0.0));
+}
+
+float held_b(ivec2 p) {
+  return imageLoad(patch_b, clamp(p, ivec2(0), ivec2(side - 1))).x;
+}
+
+void second(ivec2 p) {
+  vec2 h = imageLoad(patch_b, p).xy;
+  float e = held_b(p + ivec2(1, 0));
+  float w = held_b(p + ivec2(-1, 0));
+  float s = held_b(p + ivec2(0, 1));
+  float n = held_b(p + ivec2(0, -1));
+  float d4 = held_b(p + ivec2(1, 1)) + held_b(p + ivec2(-1, -1)) + held_b(p + ivec2(1, -1)) + held_b(p + ivec2(-1, 1));
+  float n4 = e + w + s + n;
+  float far4 = held_b(p + ivec2(2, 0)) + held_b(p + ivec2(-2, 0)) + held_b(p + ivec2(0, 2)) + held_b(p + ivec2(0, -2));
+  float lap = (n4 * 0.6667 + d4 * 0.1667) - h.x * 3.3333;
+  float bi = 20.0 * h.x - 8.0 * n4 + 2.0 * d4 + far4;
+  float now = next(h, lap, bi);
+  vec2 slope = vec2(e - w, s - n) / (2.0 * river.patch_at.z);
+  imageStore(patch_a, p, vec4(now, h.x, slope));
+}
+
+void main() {
+  ivec2 p = ivec2(gl_GlobalInvocationID.xy);
+  if (pc.mode == 0u) {
+    if (all(lessThan(p, ivec2(RIVER_TILE_N)))) {
+      make_tile(p);
+    }
+    return;
+  }
+  if (any(greaterThanEqual(p, ivec2(side)))) {
+    return;
+  }
+  if (pc.mode == 1u) {
+    first(p);
+  } else {
+    second(p);
+  }
+}

@@ -1,0 +1,456 @@
+// A world laid out as a map in relief: over a grid, the height of the
+// ground, the height of whatever stands on it, what that is and its colour,
+// taken from the models the world's built of. `pixels` puts all of it in one
+// picture, which `Gfx.relief` draws as a model of the world seen from any
+// side.
+
+use heights;
+use ..assets.image;
+use ..assets.model;
+use ..assets.png;
+use ..geometry.mesh;
+use ..math.vmath;
+use std.math;
+use std.range;
+use std.vec;
+
+// What a cell of the map is, by the number its shader knows it by.
+pub enum ReliefKind {
+  Ground  = 0,
+  Paved   = 1,
+  Built   = 2,
+  // A tree that keeps its needles, and one whose leaves turn.
+  Needles = 3,
+  Leaves  = 4,
+  Water   = 5,
+}
+
+// Cells along a side of the squares the map keeps the highest point of, so
+// what looks across it can pass over them at once.
+pub const num RELIEF_SQUARE = 16;
+// The metres its heights go over, from its lowest.
+pub const f32 RELIEF_SPAN   = 512;
+// How far over the ground something has to come to stand on it rather than
+// be part of it: a kerb, a step or a road is the ground.
+const f32     STANDS        = 1.3;
+// How far under the turf a road may lie and still be seen for one: the
+// land's points are too far apart to follow its bed.
+const f32     SUNK          = 1;
+// As far as 16 bits go.
+const f32     WHOLE         = 65535;
+
+pub compound ReliefMap {
+  // Its corner, how wide a cell is and how many there are.
+  f32      x0;
+  f32      z0;
+  f32      cell;
+  num      nx;
+  num      nz;
+  // The height its span starts from.
+  f32      lowest;
+  Vec<f32> ground;
+  // How far what stands in each cell comes over the ground, 0 for nothing.
+  Vec<f32> over;
+  Vec<u8>  kind;
+  // Each cell's colour, three bytes as they're shown.
+  Vec<u8>  color;
+}
+
+pub fun relief_map(f32 x0, f32 z0, f32 cell, num nx, num nz, f32 lowest) ReliefMap {
+  ReliefMap m = ReliefMap{x0 = x0, z0 = z0, cell = cell, nx = nx, nz = nz, lowest = lowest};
+  m.ground.init(nx * nz);
+  m.ground.resize(nx * nz, lowest);
+  m.over.init(nx * nz);
+  m.over.resize(nx * nz, 0);
+  m.kind.init(nx * nz);
+  m.kind.resize(nx * nz, 0);
+  m.color.init(nx * nz * 3);
+  m.color.resize(nx * nz * 3, 128);
+  ret m;
+}
+
+// The pixels across and down of the picture a map `nx` by `nz` makes: the
+// cells' colours and kinds beside their heights, and the squares under them.
+pub fun relief_across(num nx) num {
+  ret nx * 2;
+}
+
+pub fun relief_down(num nz) num {
+  ret nz + (nz + RELIEF_SQUARE - 1) / RELIEF_SQUARE;
+}
+
+fun as_shown(f32 linear) u8 {
+  ret (pow_f32(clamp(linear, 0, 1), 1 / 2.2) * 255) as u8;
+}
+
+// The colour the surface of material `at` of `m` is seen as from far off,
+// linear: its own by the middle of its picture's.
+fun seen_from_afar(Model* m, num at) Vec3 {
+  if at < 0 {
+    ret vec3_splat(0.5);
+  }
+  ModelMaterial* mat = m.materials.get_ptr(at);
+  Vec3 own = vec3(mat.color[0], mat.color[1], mat.color[2]);
+  if mat.base_texture < 0 {
+    ret own;
+  }
+  let read = m.images.get_ptr(mat.base_texture).decode();
+  if read.is_err() {
+    ret own;
+  }
+  Image picture = read.unwrap();
+  defer picture.free();
+  Vec3 sum = vec3_splat(0);
+  f32 count = 0;
+  // A few thousand of them are as good as all.
+  num step = max(picture.width * picture.height / 4096, 1);
+  num i = 0;
+  for i < picture.width * picture.height {
+    u8* p = &picture.rgba.data[i * 4];
+    if p[3] > 127 {
+      sum = sum + vec3(
+        srgb_to_linear((p[0] as f32) / 255),
+        srgb_to_linear((p[1] as f32) / 255),
+        srgb_to_linear((p[2] as f32) / 255)
+      );
+      count += 1;
+    }
+    i += step;
+  }
+  ret own * sum.scale(1 / max(count, 1));
+}
+
+impl ReliefMap {
+  // Lays `land` over it, all of it under `water` water. Where the land has
+  // a hole for something to stand in, it goes straight across.
+  pub lay(LandHeights* land, f32 water) {
+    for gz : 0..self.nz {
+      for gx : 0..self.nx {
+        f32 x = self.x0 + (gx as f32 + 0.5) * self.cell;
+        f32 z = self.z0 + (gz as f32 + 0.5) * self.cell;
+        f32 h = land.covers(x, z) ? land.sample(x, z) : self.lowest - 1;
+        num i = gz * self.nx + gx;
+        self.ground.set(i, h);
+        self.kind.set(
+          i,
+          (h < water && h >= self.lowest ? ReliefKind.Water : ReliefKind.Ground) as num as u8
+        );
+      }
+    }
+    self.fill_holes();
+  }
+
+  // Fills each hole with what's straight across it both ways, going more by
+  // the way it's narrower: a road's bed by its two sides, not its far ends.
+  fill_holes() {
+    num n = self.nx * self.nz;
+    Vec<f32> sum;
+    sum.init(n);
+    defer sum.free();
+    sum.resize(n, 0);
+    Vec<f32> weight;
+    weight.init(n);
+    defer weight.free();
+    weight.resize(n, 0);
+    for gz : 0..self.nz {
+      self.span_line(gz * self.nx, 1, self.nx, &sum, &weight);
+    }
+    for gx : 0..self.nx {
+      self.span_line(gx, self.nx, self.nz, &sum, &weight);
+    }
+    for i : 0..n {
+      if self.ground.get(i) < self.lowest {
+        self.ground.set(
+          i,
+          weight.get(i) > 0 ? sum.get(i) / weight.get(i) : self.lowest
+        );
+      }
+    }
+  }
+
+  // Adds what goes straight across each hole of a line of `count` cells,
+  // `step` apart from `first` on, and level on past its ends.
+  span_line(num first, num step, num count, Vec<f32>* sum, Vec<f32>* weight) {
+    // The last of it that was there.
+    num last = -1;
+    for k : 0..count + 1 {
+      flag there = k < count && self.ground.get(first + k * step) >= self.lowest;
+      if k < count && !there {
+        continue;
+      }
+      if last < k - 1 && (last >= 0 || there) {
+        f32 to = there ? self.ground.get(first + k * step) : self.ground.get(first + last * step);
+        f32 from = last >= 0 ? self.ground.get(first + last * step) : to;
+        f32 wide = (last >= 0 && there ? k - last : count * 2) as f32;
+        f32 counts = 1 / (wide * wide);
+        for m : last + 1..k {
+          num i = first + m * step;
+          f32 share = (m - last) as f32 / ((k - last) as f32);
+          sum.set(i, sum.get(i) + (from + (to - from) * share) * counts);
+          weight.set(i, weight.get(i) + counts);
+        }
+      }
+      last = k;
+    }
+  }
+
+  // Puts `m` on it as it's placed by `world`: what's near the ground paves
+  // it, and what's over it is built there.
+  pub build(Model* m, Mat4 world) {
+    for i : 0..m.parts.len() {
+      ModelPart part = m.parts.get(i);
+      self.build_mesh(
+        m.meshes.get_ptr(part.mesh),
+        world * part.world,
+        seen_from_afar(m, part.material)
+      );
+    }
+    for i : 0..m.virtuals.len() {
+      VirtualPart* part = m.virtuals.get_ptr(i);
+      MeshData full = mesh_new();
+      if part.pages.full_detail(&full) {
+        self.build_mesh(&full, world, seen_from_afar(m, part.material));
+      }
+      full.free();
+    }
+  }
+
+  build_mesh(MeshData* mesh, Mat4 world, Vec3 color) {
+    num t = 0;
+    for t + 2 < mesh.indices.len() {
+      Vec3[3] p;
+      for k : 0..3 {
+        num v = (mesh.indices.get(t + k) as num) * MESH_FLOATS;
+        p[k] = world.transform_point(
+          vec3(
+            mesh.vertices.get(v),
+            mesh.vertices.get(v + 1),
+            mesh.vertices.get(v + 2)
+          )
+        );
+      }
+      self.build_face(p[0], p[1], p[2], color);
+      t += 3;
+    }
+  }
+
+  // Puts the triangle `a`, `b`, `c` over the cells whose middles it's over.
+  build_face(Vec3 a, Vec3 b, Vec3 c, Vec3 color) {
+    f32 wide = (b.x() - a.x()) * (c.z() - a.z()) - (b.z() - a.z()) * (c.x() - a.x());
+    if abs(wide) < 0.000001 {
+      ret;
+    }
+    f32 left = (min(a.x(), min(b.x(), c.x())) - self.x0) / self.cell - 0.5;
+    f32 right = (max(a.x(), max(b.x(), c.x())) - self.x0) / self.cell - 0.5;
+    f32 near = (min(a.z(), min(b.z(), c.z())) - self.z0) / self.cell - 0.5;
+    f32 far = (max(a.z(), max(b.z(), c.z())) - self.z0) / self.cell - 0.5;
+    for gz : max(ceil_f32(near) as num, 0)..min(floor_f32(far) as num, self.nz - 1) + 1 {
+      for gx : max(ceil_f32(left) as num, 0)..min(floor_f32(right) as num, self.nx - 1) + 1 {
+        f32 x = self.x0 + (gx as f32 + 0.5) * self.cell - a.x();
+        f32 z = self.z0 + (gz as f32 + 0.5) * self.cell - a.z();
+        f32 u = (x * (c.z() - a.z()) - z * (c.x() - a.x())) / wide;
+        f32 v = (z * (b.x() - a.x()) - x * (b.z() - a.z())) / wide;
+        if u >= 0 && v >= 0 && u + v <= 1 {
+          f32 y = a.y() + (b.y() - a.y()) * u + (c.y() - a.y()) * v;
+          self.put(gz * self.nx + gx, y, color);
+        }
+      }
+    }
+  }
+
+  // Something of colour `color` at height `y` in cell `i`.
+  put(num i, f32 y, Vec3 color) {
+    f32 over = y - self.ground.get(i);
+    flag bare = self.kind.get(i) as num == ReliefKind.Ground as num;
+    if over < (bare ? 0 - SUNK : self.over.get(i)) {
+      ret;
+    }
+    if over < STANDS {
+      self.ground.set(i, y);
+      self.kind.set(i, ReliefKind.Paved as num as u8);
+    } else {
+      self.over.set(i, over);
+      self.kind.set(i, ReliefKind.Built as num as u8);
+    }
+    self.color.set(i * 3, as_shown(color.x()));
+    self.color.set(i * 3 + 1, as_shown(color.y()));
+    self.color.set(i * 3 + 2, as_shown(color.z()));
+  }
+
+  // Grows a tree at `at`, `tall` metres and `wide` from its trunk to its
+  // furthest twigs: a cone where it keeps its needles, else round.
+  pub grow(Vec3 at, f32 tall, f32 wide, flag needles) {
+    f32 x = (at.x() - self.x0) / self.cell - 0.5;
+    f32 z = (at.z() - self.z0) / self.cell - 0.5;
+    f32 reach = wide / self.cell;
+    for gz : max(ceil_f32(z - reach) as num, 0)..min(floor_f32(z + reach) as num, self.nz - 1) + 1 {
+      for gx : max(ceil_f32(x - reach) as num, 0)..min(floor_f32(x + reach) as num, self.nx - 1) +
+        1 {
+        f32 dx = gx as f32 - x;
+        f32 dz = gz as f32 - z;
+        f32 out = sqrt_f32(dx * dx + dz * dz) / reach;
+        num i = gz * self.nx + gx;
+        if out > 1 || self.kind.get(i) as num == ReliefKind.Built as num {
+          continue;
+        }
+        f32 h = needles
+        ? tall * (1 - 0.8 * out)
+        : tall * (0.55 + 0.45 * sqrt_f32(1 - out * out));
+        h += at.y() - self.ground.get(i);
+        if h > self.over.get(i) {
+          self.over.set(i, h);
+          self.kind.set(i, (needles ? ReliefKind.Needles : ReliefKind.Leaves) as num as u8);
+        }
+      }
+    }
+  }
+
+  // All of it as one picture, `relief_across` by `relief_down` RGBA pixels:
+  // each cell's colour and kind; beside them, 16 bits each, its ground's
+  // height and how far what's there comes over it; and under them the
+  // highest point of each square.
+  pub pixels() Vec<u8> {
+    num across = relief_across(self.nx);
+    Vec<u8> px;
+    px.init(across * relief_down(self.nz) * 4);
+    px.resize(across * relief_down(self.nz) * 4, 255);
+    num squares = (self.nx + RELIEF_SQUARE - 1) / RELIEF_SQUARE;
+    Vec<f32> highest;
+    highest.init(squares);
+    defer highest.free();
+    for gz : 0..self.nz {
+      if gz % RELIEF_SQUARE == 0 {
+        highest.clear();
+        highest.resize(squares, self.lowest);
+      }
+      for gx : 0..self.nx {
+        num i = gz * self.nx + gx;
+        u8* p = &px.data[(gz * across + gx) * 4];
+        p[0] = self.color.get(i * 3);
+        p[1] = self.color.get(i * 3 + 1);
+        p[2] = self.color.get(i * 3 + 2);
+        // Never clear, which some that keep pictures lose the colour of.
+        p[3] = 255 - self.kind.get(i);
+        u8* h = &px.data[(gz * across + self.nx + gx) * 4];
+        put_16(h, (self.ground.get(i) - self.lowest) / RELIEF_SPAN);
+        put_16(&h[2], self.over.get(i) / RELIEF_SPAN);
+        num s = gx / RELIEF_SQUARE;
+        highest.set(s, max(highest.get(s), self.ground.get(i) + self.over.get(i)));
+      }
+      if gz % RELIEF_SQUARE == RELIEF_SQUARE - 1 || gz == self.nz - 1 {
+        num row = self.nz + gz / RELIEF_SQUARE;
+        for s : 0..squares {
+          // A little over, for what's lost in 16 bits.
+          put_16(
+            &px.data[(row * across + s) * 4],
+            (highest.get(s) - self.lowest + 0.05) / RELIEF_SPAN
+          );
+        }
+      }
+    }
+    ret px;
+  }
+
+  pub free() {
+    self.ground.free();
+    self.over.free();
+    self.kind.free();
+    self.color.free();
+  }
+}
+
+fun put_16(u8* p, f32 share) {
+  num n = round_f32(clamp(share, 0, 1) * WHOLE) as num;
+  p[0] = (n / 256) as u8;
+  p[1] = (n % 256) as u8;
+}
+
+fun read_16(u8* p) f32 {
+  ret ((p[0] as num * 256 + p[1] as num) as f32) / WHOLE;
+}
+
+// The picture kept at `path`, if it's one of a map `nx` by `nz`.
+pub fun relief_read(str path, num nx, num nz) Option<Image> {
+  let read = png_read(path);
+  if read.is_err() {
+    ret .None;
+  }
+  Image picture = read.unwrap();
+  if picture.width != relief_across(nx) || picture.height != relief_down(nz) {
+    picture.free();
+    ret .None;
+  }
+  ret .Some(picture);
+}
+
+test "what's near the ground paves it, and what's over it stands on it" {
+  ReliefMap m = relief_map(0, 0, 1, 8, 8, -10);
+  defer m.free();
+  m.build_face(
+    vec3(0, -9.5, 0),
+    vec3(8, -9.5, 0),
+    vec3(0, -9.5, 8),
+    vec3(1, 0, 0)
+  );
+  assert m.kind.get(0) as num == ReliefKind.Paved as num, "expected paving";
+  assert abs(m.ground.get(0) + 9.5) < 0.001 && m.over.get(0) == 0, "expected the ground raised to it";
+  m.build_face(vec3(0, 5, 0), vec3(4, 5, 0), vec3(0, 5, 4), vec3(0, 1, 0));
+  assert m.kind.get(0) as num == ReliefKind.Built as num, "expected it built";
+  assert abs(m.over.get(0) - 14.5) < 0.001, "expected how far it stands over the paving";
+  assert m.color.get(1) as num == 255 && m.color.get(0) as num == 0, "expected its roof's colour";
+  assert m.kind.get(63) as num == ReliefKind.Ground as num, "expected the far corner left";
+  m.put(63, -10.6, vec3(1, 1, 1));
+  assert m.kind.get(63) as num == ReliefKind.Paved as num, "expected a road just under the turf seen";
+}
+
+test "the ground goes straight across a hole, and on past its edges" {
+  ReliefMap m = relief_map(0, 0, 1, 6, 1, -10);
+  defer m.free();
+  for i, h :: [-1000.0, 2, -1000, -1000, 5, -1000] {
+    m.ground.set(i, h as f32);
+  }
+  m.fill_holes();
+  for i, h :: [2.0, 2, 3, 4, 5, 5] {
+    assert abs(m.ground.get(i) - h as f32) < 0.001, "expected it filled";
+  }
+}
+
+test "a long narrow hole is filled from its sides, not its ends" {
+  ReliefMap m = relief_map(0, 0, 1, 40, 3, -10);
+  defer m.free();
+  for gx : 0..40 {
+    m.ground.set(gx, 6);
+    m.ground.set(40 + gx, gx == 0 ? 0 as f32 : -1000);
+    m.ground.set(80 + gx, 8);
+  }
+  m.fill_holes();
+  assert abs(m.ground.get(60) - 7) < 0.1, "expected it between its two sides";
+}
+
+test "a tree stands over the ground and never over a house" {
+  ReliefMap m = relief_map(0, 0, 1, 16, 16, 0);
+  defer m.free();
+  m.build_face(vec3(0, 6, 0), vec3(8, 6, 0), vec3(0, 6, 8), vec3(1, 1, 1));
+  m.grow(vec3(4, 0, 4), 12, 4, true);
+  assert abs(m.over.get(0) - 6) < 0.001, "expected the house as it was";
+  num by_trunk = 5 * 16 + 5;
+  assert m.kind.get(by_trunk) as num == ReliefKind.Needles as num, "expected the tree beside it";
+  assert m.over.get(by_trunk) < 12 && m.over.get(by_trunk) > 4, "expected it lower than its tip";
+}
+
+test "its picture holds each height, and the highest of each square" {
+  ReliefMap m = relief_map(0, 0, 1, 20, 20, -10);
+  defer m.free();
+  m.grow(vec3(18.5, -10, 2.5), 30, 1, false);
+  Vec<u8> px = m.pixels();
+  defer px.free();
+  num across = relief_across(20);
+  assert px.len() == across * relief_down(20) * 4, "expected a row more for each square down";
+  u8* tree = &px.data[(2 * across + 20 + 18) * 4];
+  assert abs(read_16(tree) * RELIEF_SPAN) < 0.01, "expected the ground at its lowest";
+  assert abs(read_16(&tree[2]) * RELIEF_SPAN - 30) < 0.01, "expected the tree's height";
+  assert 255 - px.get((2 * across + 18) * 4 + 3) as num == ReliefKind.Leaves as num, "expected its kind";
+  u8* second = &px.data[(20 * across + 1) * 4];
+  assert read_16(second) * RELIEF_SPAN >= 30, "expected the second square as high as the tree";
+  assert read_16(&px.data[20 * across * 4]) * RELIEF_SPAN < 0.1, "expected the first one low";
+}

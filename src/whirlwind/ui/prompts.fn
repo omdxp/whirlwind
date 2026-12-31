@@ -1,0 +1,392 @@
+// The controls as the player has them in their hands, drawn as pictures
+// in a line of text: a gamepad's own buttons, the mouse, or a key with its
+// name on it. They follow what's being played with, from one frame to the
+// next, and what each action is bound to.
+
+use ..core.color;
+use ..core.types;
+use ..platform.controls;
+use ..platform.input;
+use ..platform.keys;
+use ..platform.pads;
+use ..render.gfx;
+use ..text.font;
+use std.math;
+use std.option;
+use std.range;
+use std.string;
+use std.vec;
+
+// The typeface's pictures, by their places after `FIRST_ICON`. Those with
+// a left and a right, or four ways round, have the rest straight after.
+const num CROSS       = 0x00;
+const num LETTERS     = 0x04;
+const num LEFT_ONE    = 0x08;
+const num LEFT_TWO    = 0x0A;
+const num LEFT_LB     = 0x0C;
+const num LEFT_LT     = 0x0E;
+const num LEFT_L      = 0x10;
+const num LEFT_ZL     = 0x12;
+const num STICK       = 0x14;
+const num STICK_THREE = 0x16;
+const num STICK_LS    = 0x18;
+const num STICK_WAYS  = 0x1A;
+const num DPAD_WAYS   = 0x23;
+const num OPTIONS     = 0x27;
+const num CREATE      = 0x28;
+const num MENU        = 0x29;
+const num VIEW        = 0x2A;
+const num PLUS        = 0x2B;
+const num MINUS       = 0x2C;
+const num HOME        = 0x2D;
+const num TOUCHPAD    = 0x2E;
+const num MOUSE       = 0x2F;
+const num WHEEL       = 0x31;
+const num MOUSE_MOVED = 0x32;
+const num KEY_LEFT    = 0x33;
+const num KEY_RIGHT   = 0x34;
+const num KEY_MIDDLE  = 0x35;
+
+// How wide a key's end is for the size it's written at, and how much of a
+// key is round its name either side.
+const f32 KEY_END   = 0.2;
+const f32 KEY_ROOM  = 0.24;
+// The least a key's as wide as, and how large its name is on it.
+const f32 KEY_LEAST = 0.88;
+const f32 KEY_WORDS = 0.72;
+// How much larger than the words beside it a control is, about the middle
+// of a capital, which is this far down the line.
+const f32 LARGER    = 1.22;
+const f32 MIDDLE    = 0.61;
+// How far a control is from the next, from what it does, and that from
+// the next one.
+const f32 BESIDE    = 0.12;
+const f32 BEFORE    = 0.4;
+const f32 BETWEEN   = 1.5;
+// The most controls one thing's done with: a key for each way.
+const num MOST_BY   = 4;
+
+// The picture of gamepad button `b`, or -1 for none.
+fun pad_icon(PadButton b, PadKind kind) num {
+  flag sony = kind == .PlayStation;
+  flag nintendo = kind == .Nintendo;
+  num face = -1;
+  fit b {
+    .A           -> { face = 0; }
+    .B           -> { face = 1; }
+    .X           -> { face = 2; }
+    .Y           -> { face = 3; }
+    .LeftBumper  -> { ret sony ? LEFT_ONE : (nintendo ? LEFT_L : LEFT_LB); }
+    .RightBumper -> { ret (sony ? LEFT_ONE : (nintendo ? LEFT_L : LEFT_LB)) + 1; }
+    .LeftThumb   -> { ret sony ? STICK_THREE : STICK_LS; }
+    .RightThumb  -> { ret (sony ? STICK_THREE : STICK_LS) + 1; }
+    .DpadLeft    -> { ret DPAD_WAYS; }
+    .DpadRight   -> { ret DPAD_WAYS + 1; }
+    .DpadUp      -> { ret DPAD_WAYS + 2; }
+    .DpadDown    -> { ret DPAD_WAYS + 3; }
+    .Start       -> { ret sony ? OPTIONS : (nintendo ? PLUS : MENU); }
+    .Back        -> { ret sony ? CREATE : (nintendo ? MINUS : VIEW); }
+    .Guide       -> { ret HOME; }
+    // Where there's none, what's in its place does what it would.
+    .Touchpad    -> { ret sony ? TOUCHPAD : (nintendo ? MINUS : VIEW); }
+    _            -> {}
+  }
+  if face < 0 {
+    ret -1;
+  }
+  // Nintendo's letters are the other way round from everyone else's.
+  ret sony ? CROSS + face : LETTERS + (nintendo ? [1, 0, 3, 2][face] : face);
+}
+
+fun push_icon(PadPush p, PadKind kind) num {
+  num at = p as num;
+  if p == .LeftTrigger || p == .RightTrigger {
+    num left = kind == .PlayStation ? LEFT_TWO : (kind == .Nintendo ? LEFT_ZL : LEFT_LT);
+    ret left + (p == .RightTrigger ? 1 : 0);
+  }
+  ret STICK_WAYS + at;
+}
+
+// The picture of `s` on a gamepad of `kind`, or -1 where it's written, as
+// a key is.
+pub fun icon_of(Source s, PadKind kind) num {
+  fit s {
+    .Key(_)   -> { ret -1; }
+    .Mouse(m) -> { ret MOUSE + (m as num); }
+    .Pad(b)   -> { ret pad_icon(b, kind); }
+    .Push(p)  -> { ret push_icon(p, kind); }
+  }
+}
+
+// Writes the character `icon` is drawn as into `out`, ended with 0.
+fun spelled(num icon, chr* out) {
+  num code = FIRST_ICON + icon;
+  out[0] = (224 + code / 4096) as chr;
+  out[1] = (128 + code / 64 % 64) as chr;
+  out[2] = (128 + code % 64) as chr;
+  out[3] = 0;
+}
+
+fun icon_width(Gfx g, num icon, f32 size) f32 {
+  chr[4] text;
+  spelled(icon, &text[0]);
+  ret g.text_width(&text[0] as str, size * LARGER);
+}
+
+// Draws `icon` larger than the words round it, on their line.
+fun draw_icon(Gfx g, num icon, f32 x, f32 y, f32 size, Color ink) {
+  draw_glyph(g, icon, x, y - size * MIDDLE * (LARGER - 1), size * LARGER, ink);
+}
+
+fun draw_glyph(Gfx g, num icon, f32 x, f32 y, f32 size, Color ink) {
+  chr[4] text;
+  spelled(icon, &text[0]);
+  g.text(&text[0] as str, x, y, size, ink);
+}
+
+// What's written on key `name`'s picture: arrows as arrows.
+fun on_key(str name) str {
+  fit name {
+    "Up"    -> { ret "↑"; }
+    "Down"  -> { ret "↓"; }
+    "Left"  -> { ret "←"; }
+    "Right" -> { ret "→"; }
+    _       -> { ret name; }
+  }
+}
+
+fun key_width(Gfx g, str name, f32 size) f32 {
+  f32 big = size * LARGER;
+  ret max(g.text_width(name, big * KEY_WORDS) + big * KEY_ROOM * 2, big * KEY_LEAST);
+}
+
+// A key `name` is written on, `alpha` of it there.
+fun draw_key(Gfx g, str name, f32 x, f32 y, f32 size, u8 alpha) {
+  f32 wide = key_width(g, name, size);
+  f32 big = size * LARGER;
+  f32 top = y - size * MIDDLE * (LARGER - 1);
+  f32 end = big * KEY_END;
+  // Its pieces lie over each other, so they're dimmer, not clearer.
+  Color ink = rgba(alpha, alpha, alpha, min((alpha as f32) * 1.4, 255) as u8);
+  f32 from = x + end * 0.5;
+  f32 last = x + wide - end * 1.5;
+  for from < last {
+    draw_glyph(g, KEY_MIDDLE, from, top, big, ink);
+    from += end * 0.7;
+  }
+  draw_glyph(g, KEY_MIDDLE, last, top, big, ink);
+  draw_glyph(g, KEY_LEFT, x, top, big, ink);
+  draw_glyph(g, KEY_RIGHT, x + wide - end, top, big, ink);
+  f32 small = big * KEY_WORDS;
+  g.text(
+    name,
+    x + (wide - g.text_width(name, small)) / 2,
+    top + (big - small) * MIDDLE,
+    small,
+    rgba(18, 20, 26, ink.a)
+  );
+}
+
+// How wide `bound` is drawn by `draw_control`.
+pub fun control_width(Gfx g, Option<Source> bound, PadKind kind, f32 size) f32 {
+  if bound.is_none() {
+    ret g.text_width("none", size);
+  }
+  num icon = icon_of(bound.unwrap(), kind);
+  ret icon >= 0
+  ? icon_width(g, icon, size)
+  : key_width(g, on_key(source_name(bound.unwrap(), kind)), size);
+}
+
+// Draws control `bound` on the line of text `size` tall whose top is at
+// `y`, as it is on a gamepad of `kind`, `alpha` of it there; returns how
+// wide that is.
+pub fun draw_control(
+  Gfx            g,
+  Option<Source> bound,
+  PadKind        kind,
+  f32            x,
+  f32            y,
+  f32            size,
+  u8             alpha
+) f32 {
+  if bound.is_none() {
+    g.text("none", x, y, size, rgba(255, 255, 255, alpha / 2));
+    ret g.text_width("none", size);
+  }
+  num icon = icon_of(bound.unwrap(), kind);
+  if icon >= 0 {
+    draw_icon(g, icon, x, y, size, rgba(255, 255, 255, alpha));
+  } else {
+    draw_key(g, on_key(source_name(bound.unwrap(), kind)), x, y, size, alpha);
+  }
+  ret control_width(g, bound, kind, size);
+}
+
+// Draws what `action` is asked for by on what's being played with; returns
+// how wide that is, 0 where nothing asks for it.
+pub fun draw_asked(Gfx g, Input* in, str action, f32 x, f32 y, f32 size, u8 alpha) f32 {
+  let bound = in.bound(action, in.by_pad);
+  ret bound.is_some() ? draw_control(g, bound, in.pad_kind(g), x, y, size, alpha) : 0;
+}
+
+compound Prompt {
+  // The controls, or one picture where `icon` isn't -1.
+  Source[MOST_BY] by;
+  num             count;
+  num             icon;
+  str             does;
+}
+
+// A line of controls and what each does.
+pub compound Prompts {
+  Gfx         gfx;
+  Input*      input;
+  PadKind     kind;
+  f32         size;
+  Vec<Prompt> all;
+}
+
+pub fun prompts(Gfx g, Input* in, f32 size) Prompts {
+  Prompts p = Prompts{gfx = g, input = in, kind = in.pad_kind(g), size = size};
+  p.all.init(8);
+  ret p;
+}
+
+impl Prompts {
+  // Adds what asks for `action`, which `does` that; nothing where nothing
+  // asks for it.
+  pub add(str action, str does) {
+    self.add_all(&action, 1, does);
+  }
+
+  // Adds what asks for each of `count` `actions`, up to four, that do one
+  // thing together, as four ways to move do: one stick where a stick has
+  // them all.
+  pub add_all(str* actions, num count, str does) {
+    Input* in = self.input;
+    Prompt p = Prompt{count = 0, icon = -1, does = does};
+    num stick = -1;
+    flag together = count > 1;
+    for k : 0..min(count, MOST_BY) {
+      let bound = in.bound(actions[k], in.by_pad);
+      if bound.is_none() {
+        together = false;
+        continue;
+      }
+      p.by[p.count] = bound.unwrap();
+      num on = stick_of(bound.unwrap());
+      together = together && on >= 0 && (stick < 0 || stick == on);
+      stick = on;
+      p.count += 1;
+    }
+    if p.count == 0 {
+      ret;
+    }
+    p.icon = together ? STICK + stick : -1;
+    self.all.push(p);
+  }
+
+  // Adds what turns the camera.
+  pub add_look(str does) {
+    self.add_picture(self.input.by_pad ? STICK + 1 : MOUSE_MOVED, does);
+  }
+
+  // Adds one of a gamepad's sticks, the left or the right, whichever way
+  // it's pushed.
+  pub add_stick(flag left, str does) {
+    self.add_picture(left ? STICK : STICK + 1, does);
+  }
+
+  // Adds the mouse's wheel, while it's a mouse that's played with.
+  pub add_wheel(str does) {
+    if !self.input.by_pad {
+      self.add_picture(WHEEL, does);
+    }
+  }
+
+  add_picture(num icon, str does) {
+    self.all.push(Prompt{count = 0, icon = icon, does = does});
+  }
+
+  // How wide it's drawn.
+  pub width() f32 {
+    ret self.go(false, 0, 0, 0);
+  }
+
+  // Draws it from (`x`, `y`), `share` of it there.
+  pub draw(f32 x, f32 y, f32 share) {
+    _ = self.go(true, x, y, share);
+  }
+
+  // Draws it, or only goes along it; how wide it is.
+  go(flag draws, f32 x, f32 y, f32 share) f32 {
+    Gfx g = self.gfx;
+    f32 size = self.size;
+    f32 at = x;
+    u8 alpha = (235 * clamp(share, 0, 1)) as u8;
+    for i : 0..self.all.len() {
+      Prompt* p = self.all.get_ptr(i);
+      at += i > 0 ? size * BETWEEN : 0;
+      if p.icon >= 0 {
+        if draws {
+          draw_icon(g, p.icon, at, y, size, rgba(255, 255, 255, alpha));
+        }
+        at += icon_width(g, p.icon, size);
+      } else {
+        for k : 0..p.count {
+          at += k > 0 ? size * BESIDE : 0;
+          if draws {
+            _ = draw_control(g, .Some(p.by[k]), self.kind, at, y, size, alpha);
+          }
+          at += control_width(g, .Some(p.by[k]), self.kind, size);
+        }
+      }
+      at += size * BEFORE;
+      if draws {
+        shaded(g, p.does, at, y, size, share);
+      }
+      at += g.text_width(p.does, size);
+    }
+    ret at - x;
+  }
+
+  pub free() {
+    self.all.free();
+  }
+}
+
+// Which stick `s` pushes, 0 the left and 1 the right, or -1.
+fun stick_of(Source s) num {
+  fit s {
+    .Push(p) -> {
+      num at = p as num;
+      ret at < (PadPush.LeftTrigger as num) ? at / 4 : -1;
+    }
+    _ -> { ret -1; }
+  }
+}
+
+// Writes `s` over its own shade, so it reads against snow and sky.
+fun shaded(Gfx g, str s, f32 x, f32 y, f32 size, f32 share) {
+  g.text(s, x + size * 0.05, y + size * 0.07, size, rgba(0, 0, 0, (150 * share) as u8));
+  g.text(s, x, y, size, rgba(255, 255, 255, (235 * share) as u8));
+}
+
+test "a button's picture is that of the gamepad it's on" {
+  Source south = .Pad(.A);
+  assert icon_of(south, .PlayStation) == CROSS, "expected a cross";
+  assert icon_of(south, .Xbox) == LETTERS, "expected an A";
+  assert icon_of(south, .Nintendo) == LETTERS + 1, "expected a B";
+  assert icon_of(.Push(.RightTrigger), .PlayStation) == LEFT_TWO + 1, "expected R2";
+  assert icon_of(.Push(.RightStickDown), .Xbox) == STICK_WAYS + 7, "expected the right stick down";
+  assert icon_of(.Pad(.DpadDown), .Xbox) == DPAD_WAYS + 3, "expected the D-pad's foot";
+  assert icon_of(.Key(.Space), .Xbox) == -1, "expected a key written";
+}
+
+test "an icon is spelled as the character the typeface has it at" {
+  chr[4] text;
+  spelled(KEY_RIGHT, &text[0]);
+  num next = 0;
+  assert utf8_decode(&text[0] as str, 0, &next) == FIRST_ICON + KEY_RIGHT && next == 3, "expected it back";
+}

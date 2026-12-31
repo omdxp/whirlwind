@@ -1,0 +1,367 @@
+// The whirlwind the emblem's wings stir up: small butterflies circling up
+// round it, more of them and faster the harder it's stirred, and settling
+// out of the air as it dies away.
+
+use deps.whirlwind.geometry.mesh;
+use deps.whirlwind.math.vmath;
+use deps.whirlwind.render.scene3d;
+use deps.whirlwind.render.scene3d_host;
+use std.math;
+use std.rand;
+use std.range;
+use std.vec;
+
+pub const num BUTTERFLIES = 2600;
+// How long a beat of the emblem's wings is, in seconds.
+pub const f32 BEAT_LONG   = 1.5;
+// How much stronger each beat makes the whirlwind, of 1, how long that
+// takes to come, and how long it lasts.
+const f32     STIRS       = 0.34;
+const f32     COMES_IN    = 1.4;
+const f32     DIES_IN     = 22;
+// How high it reaches, in metres.
+const f32     HIGH        = 34;
+// Half as wide as the whirlpool under it, and how far that's drawn down in
+// its middle at its strongest, in metres.
+const f32     POOL        = 11;
+const f32     POOL_DEEP   = 3;
+// How many drops are in the air off the whirlpool, how long each is up at
+// most, in seconds, and how big it is.
+const num     DROPS       = 900;
+const f32     DROP_UP     = 1.5;
+const f32     DROP_SIZE   = 0.085;
+const Vec3    DROP_LIGHT  = vec3(0.34, 0.42, 0.55);
+// How big a small butterfly's wing is, and its beats a second.
+const f32     WING_SIZE   = 0.34;
+const f32     FLUTTERS    = 5;
+const num     HUES        = 6;
+const Vec3[HUES] HUE_OF = [
+  vec3(1.1, 0.5, 0.08),
+  vec3(1.0, 0.2, 0.06),
+  vec3(0.85, 0.1, 0.3),
+  vec3(0.42, 0.14, 0.95),
+  vec3(0.08, 0.4, 1.0),
+  vec3(0.06, 0.75, 0.55)
+];
+
+// One beat `t` seconds in: 0 before and after it, 1 with the wings as far
+// folded as they go, quicker down than up.
+pub fun wing_beat(f32 t) f32 {
+  f32 u = clamp(t / BEAT_LONG, 0, 1);
+  f32 s = sin_f32(pow_f32(u, 0.7) * PI as f32);
+  ret s * s;
+}
+
+// How far from the middle the whirlwind is `y` metres up: narrow at its
+// foot, wide enough for the emblem to stand in, wider still at its top.
+pub fun swirl_radius(f32 y) f32 {
+  ret 1.2 + 6.8 * smooth_step(clamp(y / 6.5, 0, 1)) + 0.014 * max(y - 9, 0) * max(y - 9, 0);
+}
+
+// One of the small butterflies: how high it is of the way up, from 0 to 1,
+// how far round, how far off its circle, how strong the whirlwind must be
+// to take it up, and how it looks.
+compound Flier {
+  f32  rise;
+  f32  round;
+  f32  off;
+  f32  heavy;
+  f32  quick;
+  f32  phase;
+  f32  size;
+  Vec3 hue;
+}
+
+// A drop thrown off the water: where it left it, how fast, how long ago,
+// how long it's up for, and how strong the whirlpool must be to throw it.
+compound Drop {
+  Vec3 from;
+  Vec3 speed;
+  f32  since;
+  f32  up;
+  f32  heavy;
+}
+
+pub compound Swirl {
+  Vec<Flier> all;
+  Vec<Drop>  drops;
+  // How far round the water has turned, in radians.
+  f32        turned;
+  Rand       rng;
+  // How strong it is, from 0 to 1, and how strong it's coming to be.
+  f32        strength;
+  f32        coming;
+  f32        clock;
+}
+
+pub fun swirl(num count) Swirl {
+  Swirl s = Swirl{strength = 0, coming = 0, clock = 0, turned = 0, rng = rand_init(63)};
+  s.drops.init(DROPS);
+  for i : 0..DROPS {
+    s.drops.push(
+      Drop{
+        from  = vec3_splat(0),
+        speed = vec3_splat(0),
+        since = 1,
+        up    = 0.001 * (i % 97) as f32,
+        heavy = i as f32 / DROPS as f32
+      }
+    );
+  }
+  s.all.init(count);
+  Rand rng = rand_init(1963);
+  let share = fun[&rng]() f32 {
+    ret rng.range(0, 10000) as f32 / 10000;
+  };
+  for i : 0..count {
+    f32 bright = 0.35 + 0.75 * share();
+    s.all.push(
+      Flier{
+        rise  = share(),
+        round = share() * 2 * PI as f32,
+        off   = share() * 2 - 1,
+        heavy = i as f32 / count as f32,
+        quick = 0.75 + 0.5 * share(),
+        phase = share() * 2 * PI as f32,
+        size  = 0.6 + 0.8 * share() * share(),
+        hue   = HUE_OF[rng.range(0, HUES - 1)].scale(bright),
+      }
+    );
+  }
+  share.free();
+  ret s;
+}
+
+impl Swirl {
+  // One beat's worth more of it.
+  pub stir() {
+    self.coming = min(self.coming + STIRS, 1);
+  }
+
+  pub step(f32 dt) {
+    self.clock += dt;
+    self.coming *= exp_f32(0 - dt / DIES_IN);
+    self.strength += (self.coming - self.strength) * (1 - exp_f32(0 - dt / COMES_IN));
+    f32 s = self.strength;
+    self.turned += dt * (0.8 + 5.2 * s);
+    self.throw_drops(dt);
+    for i : 0..self.all.len() {
+      Flier* f = self.all.get_ptr(i);
+      f.rise += dt * f.quick * (0.012 + 0.075 * s);
+      if f.rise > 1 {
+        f.rise -= 1;
+      }
+      f32 radius = swirl_radius(f.rise * HIGH);
+      f.round += dt * f.quick * (1.2 + 11 * s) / radius;
+    }
+  }
+
+  // Any number from 0 to 1.
+  share() f32 {
+    ret self.rng.range(0, 10000) as f32 / 10000;
+  }
+
+  // The drops in the air moved on, each that's down thrown up again from
+  // somewhere round the whirlpool, the way the water there turns.
+  throw_drops(f32 dt) {
+    for i : 0..self.drops.len() {
+      Drop* d = self.drops.get_ptr(i);
+      d.since += dt;
+      if d.since < d.up {
+        continue;
+      }
+      f32 round = self.share() * 2 * PI as f32;
+      f32 far = POOL * (0.12 + 0.75 * self.share() * self.share());
+      f32 hard = 0.35 + 0.65 * self.strength;
+      f32 along = (3 + 4 * self.share()) * hard;
+      f32 out = (0.4 + 1.6 * self.share()) * hard;
+      f32 rises = (1.2 + 5.2 * self.share() * self.share()) * hard;
+      d.from = vec3(sin_f32(round) * far, 0 - self.dips(far) + 0.05, cos_f32(round) * far);
+      d.speed = vec3(
+        cos_f32(round) * along + sin_f32(round) * out,
+        rises,
+        cos_f32(round) * out - sin_f32(round) * along
+      );
+      d.since = 0;
+      d.up = min(rises * 2 / 9.81 + 0.1, DROP_UP);
+    }
+  }
+
+  // How far the water's drawn down `far` metres from its middle.
+  dips(f32 far) f32 {
+    f32 q = far / POOL;
+    ret POOL_DEEP * self.strength * exp_f32(0 - q * q * 5);
+  }
+
+  // Where `f` is.
+  place(Flier* f) Vec3 {
+    // The lowest are down in the whirlpool.
+    f32 y = 0.4 + f.rise * HIGH - 1.1 * self.strength * exp_f32(0 - f.rise * 14);
+    f32 t = self.clock;
+    f32 radius = swirl_radius(y) * (1 + 0.16 * f.off) + 0.3 * sin_f32(t * 1.3 + f.phase);
+    // Its foot stays put while the rest of it sways.
+    f32 sway = y / HIGH * (0.6 + 1.6 * self.strength);
+    ret vec3(
+      sin_f32(f.round) * radius + sway * sin_f32(t * 0.45 + y * 0.12),
+      y + 0.25 * sin_f32(t * 2.1 + f.phase * 3),
+      cos_f32(f.round) * radius + sway * cos_f32(t * 0.37 + y * 0.1)
+    );
+  }
+
+  pub draw(SceneRenderer* r, MeshId wing) {
+    for i : 0..self.all.len() {
+      Flier* f = self.all.get_ptr(i);
+      // Taken up as it's strong enough for it, gone at its top and foot.
+      f32 here = smooth_step(clamp((self.strength * 1.15 - f.heavy) * 8, 0, 1)) *
+        smooth_step(clamp(f.rise * 30, 0, 1)) * smooth_step(clamp((1 - f.rise) * 6, 0, 1));
+      if here < 0.02 {
+        continue;
+      }
+      Vec3 at = self.place(f);
+      // It heads round and a little up, its back to the middle's side.
+      Vec3 ahead = vec3(cos_f32(f.round), 0.25, 0 - sin_f32(f.round)).normalize();
+      Vec3 inward = vec3(0 - sin_f32(f.round), 0, 0 - cos_f32(f.round));
+      Vec3 back = (vec3(0, 1, 0) + inward.scale(0.35)).normalize();
+      Vec3 side = ahead.cross(back).normalize();
+      back = side.cross(ahead);
+      f32 beat = sin_f32(self.clock * FLUTTERS * f.quick * 2 * PI as f32 + f.phase);
+      f32 lifted = 0.35 + 0.85 * beat;
+      Vec3 size = vec3_splat(WING_SIZE * f.size * here);
+      for which : [1.0, -1.0] {
+        // Each wing out to its own side, raised about the body.
+        Vec3 out = side.scale(cos_f32(lifted) * which) + back.scale(sin_f32(lifted));
+        r.draw_glow(
+          wing,
+          mat4_trs(at, quat_from_axes(out, ahead, out.cross(ahead)), size),
+          f.hue
+        );
+      }
+    }
+  }
+
+  // Has the sea turn under it, `r` drawing it after.
+  pub stir_sea(SceneRenderer* r) {
+    r.whirlpool(vec3_splat(0), POOL, self.strength, self.turned);
+  }
+
+  // The butterflies' own light on the water: some of each colour's, going
+  // round low over it as they do.
+  pub light_sea(SceneRenderer* r) {
+    for i : 0..3 {
+      f32 round = self.turned * 0.4 + i as f32 * 2.1;
+      Vec3 at = vec3(sin_f32(round) * POOL * 0.75, 2.6, cos_f32(round) * POOL * 0.75);
+      r.point_light(at, HUE_OF[i + 2].scale(26 * self.strength), 30);
+    }
+  }
+
+  pub draw_drops(SceneRenderer* r, MeshId drop) {
+    for d : self.drops {
+      if d.heavy > self.strength * 1.1 {
+        break;
+      }
+      f32 t = d.since;
+      Vec3 at = d.from + d.speed.scale(t) - vec3(0, 4.9 * t * t, 0);
+      // Drawn out along its way, as a drop too quick to see is.
+      Vec3 way = d.speed - vec3(0, 9.81 * t, 0);
+      f32 fast = max(way.length(), 0.01);
+      f32 left = clamp((d.up - t) * 6, 0, 1);
+      r.draw_glow(
+        drop,
+        mat4_trs(
+          at,
+          quat_from_to(vec3(0, 1, 0), way.scale(1 / fast)),
+          vec3(1, 1 + fast * 0.55, 1).scale(DROP_SIZE * left)
+        ),
+        DROP_LIGHT
+      );
+    }
+  }
+
+  pub free() {
+    self.all.free();
+    self.drops.free();
+  }
+}
+
+// `m` with its triangles seen from behind too, in place of it.
+pub fun two_sided(MeshData m) MeshData {
+  num n = m.indices.len();
+  num i = 0;
+  for i + 2 < n {
+    m.indices.push(m.indices.get(i));
+    m.indices.push(m.indices.get(i + 2));
+    m.indices.push(m.indices.get(i + 1));
+    i += 3;
+  }
+  ret m;
+}
+
+// The points round a wing, out from the body along x and ahead along y: the
+// large one before and the small one behind it.
+const num WING_POINTS = 11;
+const f32[WING_POINTS * 2] WING_EDGE = [
+  0.05, 0.12,
+  0.4, 0.62,
+  0.82, 0.92,
+  1.08, 0.9,
+  1.05, 0.56,
+  0.84, 0.16,
+  0.6, 0.0,
+  0.76, -0.22,
+  0.68, -0.56,
+  0.42, -0.72,
+  0.05, -0.2
+];
+
+// A small butterfly's right wing, a metre across, seen from both sides. Its
+// left is the same one turned over.
+pub fun wing_mesh() MeshData {
+  MeshData m = mesh_new();
+  for i : 0..WING_POINTS + 1 {
+    f32 x = i == 0 ? 0 : WING_EDGE[(i - 1) * 2];
+    f32 y = i == 0 ? 0 : WING_EDGE[(i - 1) * 2 + 1];
+    for v : [x, y, 0, 0, 0, 1, x, y] {
+      m.vertices.push(v);
+    }
+  }
+  for i : 1..WING_POINTS {
+    m.indices.push(0);
+    m.indices.push((i + 1) as u32);
+    m.indices.push(i as u32);
+  }
+  ret two_sided(m);
+}
+
+test "each beat makes the whirlwind stronger, never past all of it, and it dies away" {
+  Swirl s = swirl(20);
+  defer s.free();
+  for i : 0..300 {
+    s.step(1.0 / 60);
+  }
+  assert s.strength == 0 && s.dips(0) == 0, "expected still air and water until it's stirred";
+  s.stir();
+  for i : 0..240 {
+    s.step(1.0 / 60);
+  }
+  f32 one = s.strength;
+  assert one > 0.15 && one < STIRS, one;
+  for i : 0..10 {
+    s.stir();
+  }
+  for i : 0..300 {
+    s.step(1.0 / 60);
+  }
+  assert s.strength > one * 2 && s.strength <= 1, s.strength;
+  for i : 0..60 * 200 {
+    s.step(1.0 / 60);
+  }
+  assert s.strength < 0.01, s.strength;
+  for f : s.all {
+    assert f.rise >= 0 && f.rise <= 1, "expected each to go round again from its foot";
+  }
+}
+
+test "the emblem stands inside the whirlwind" {
+  assert swirl_radius(0) < 2, "expected a narrow foot";
+  assert swirl_radius(9) > 7 && swirl_radius(HIGH) > swirl_radius(9), "expected it wide round the emblem";
+}

@@ -1,0 +1,614 @@
+// The `ww valley` scene: a town and a ranch in a valley, flown through in
+// one take as the day, the weather and the year go by. Needs
+// `scripts/fetch-assets.sh` run first.
+
+use chart;
+use cars;
+use credits;
+use layout;
+use ....lorenz;
+use models;
+use options;
+use pack;
+use people;
+use playground;
+use scenery;
+use sound;
+use title;
+use tower_clock;
+use viewpoint;
+use water;
+use weather;
+use wildlife;
+use deps.whirlwind.core.app;
+use deps.whirlwind.core.color;
+use deps.whirlwind.core.profiler;
+use deps.whirlwind.game.autosave;
+use deps.whirlwind.game.bindings;
+use deps.whirlwind.game.options;
+use deps.whirlwind.game.map;
+use deps.whirlwind.game.pause;
+use deps.whirlwind.math.vmath;
+use deps.whirlwind.movie.recorder;
+use deps.whirlwind.render.camera3d;
+use deps.whirlwind.render.gfx;
+use deps.whirlwind.render.gfx_host;
+use deps.whirlwind.render.scene3d;
+use deps.whirlwind.render.scene3d_host;
+use deps.whirlwind.ui.loading;
+use deps.whirlwind.ui.saving;
+use deps.whirlwind.ui.hud;
+use deps.whirlwind.world.heights;
+use flight;
+use std.c.mem;
+use std.io;
+use std.math;
+use std.option;
+use std.path;
+use std.result;
+use std.string;
+use std.vec;
+
+// What its settings are kept under.
+const str    SAVED_AS     = "Whirlwind Valley";
+// Which seconds of the emblem's line show that it's being kept: fewer than
+// all, for it to be followed as it's drawn.
+const f32    SAVING_FROM  = 24.25;
+const f32    SAVING_TO    = 32.25;
+// How loud it's left while it's paused, and how near lighter trees come
+// at each setting of the detail there is.
+const f32    PAUSED_SOUND = 0.25;
+const f32[3] NEARER       = [0.55, 0.78, 1];
+// The rows a picture's drawn with from which trees are at their finest as
+// far as they ever are, how much nearer they're lighter with the fewest,
+// and how quickly that changes, a second.
+const f32    FINE_ROWS    = 2160;
+const f32    COARSE_NEAR  = 0.5;
+const f32    NEARS        = 0.4;
+
+// The valley, and everything in it.
+compound Valley {
+  ValleyOptions  asked;
+  SceneRenderer* r;
+  Gfx            gfx;
+  Layout         layout;
+  Models         models;
+  // The land's heights, read from its mesh.
+  LandHeights    land;
+  Scenery        scenery;
+  Water          water;
+  Weather        weather;
+  Cars           cars;
+  People         people;
+  Wildlife       wildlife;
+  TowerClock     tower;
+  Title          title;
+  Viewpoint      view;
+  Playground     play;
+  Sounds         sounds;
+  Options        options;
+  PauseMenu      pause;
+  GameMap        map;
+  // The flight as it was left, and what shows that it's being kept.
+  Autosave       kept;
+  SavingMark     saving;
+  // How near lighter trees come for how many rows are drawn, 1 for the
+  // furthest.
+  f32            fine;
+  // Whether the map was opened from the menu, which it then goes back to.
+  flag           from_menu;
+  // Whether it stood still the frame before.
+  flag           stood;
+  // Whether there's somebody to play it, who may pause it.
+  flag           played;
+  // Whether there's a window.
+  flag           open;
+  // Seconds it's gone on for, and frames drawn.
+  f32            seconds;
+  num            drawn;
+}
+
+impl Valley {
+  // Fills it in, drawn by `host`; returns why it couldn't be, or "".
+  build(GfxHost* host) str {
+    ValleyOptions* o = &self.asked;
+    let read = layout_read();
+    if read.is_err() {
+      ret read.unwrap_err();
+    }
+    self.layout = read.unwrap();
+    str why = gfx_open(host, "vulkan", 1280, 720, "Whirlwind valley", !o.uncapped);
+    if len(why) > 0 {
+      ret why;
+    }
+    self.open = true;
+    self.gfx = host.gfx();
+    self.played = o.frames == 0 && !recorder().on;
+    self.options = options_new(SAVED_AS, self.gfx, AS_FLOWN);
+    self.options.settings.switch_on(
+      "Display",
+      "minimap",
+      "Minimap",
+      "The valley in relief in a corner, turning with the drone.",
+      true
+    );
+    if self.played {
+      self.options.suit(self.gfx);
+      self.options.load();
+      self.options.show_now(self.gfx);
+    }
+    self.options.settings.put_all(o.settings);
+    Loading screen = loading(self.gfx);
+    defer screen.free();
+    screen.line = butterfly();
+    let loaded = models_load(&self.layout, &screen, 0.2);
+    if loaded.is_err() {
+      ret loaded.unwrap_err();
+    }
+    self.models = loaded.unwrap();
+    self.scenery = scenery(&self.layout, &self.models);
+    SceneRenderer* r = scene3d_open(host, &why);
+    if r == nil {
+      ret why;
+    }
+    self.r = r;
+    self.options.prepare(r);
+    why = self.models.upload(r, &screen, 0.24, 0.92);
+    if len(why) > 0 {
+      ret why;
+    }
+    _ = screen.step(0.92, "Waking the people");
+    let dressed = people(&self.layout, &self.models, r);
+    if dressed.is_err() {
+      ret dressed.unwrap_err();
+    }
+    self.people = dressed.unwrap();
+    self.cars = cars(&self.layout, &self.models);
+    // Built on a 3 m grid, z running the other way to Blender's y.
+    self.land = heights_of(self.models.model(self.models.first_ground), -458, -518, 3, 367, 347);
+    // Its cliffs are the mountains' own rock, the land let in under them.
+    self.land.raise_by(self.models.model(self.models.first_ground + 1));
+    _ = screen.step(0.96, "Filling the river");
+    self.water = water(&self.layout, &self.models, &self.land, r);
+    self.wildlife = wildlife(&self.water, r);
+    self.tower = tower_clock(r);
+    self.weather = weather(o, r);
+    r.shadow_distance(220);
+    r.global_illumination(4);
+    self.title = title(r);
+    self.view = viewpoint(o);
+    self.play = playground(o, &self.land);
+    self.play.build(&self.layout, &self.models);
+    self.cars.stand_all(&self.play.solids, &self.land, &self.layout.parked);
+    if self.played {
+      load_bindings(&self.play.input, &self.options.settings);
+    }
+    self.pause = pause_menu(self.gfx, &self.options, &self.play.input);
+    _ = screen.step(0.97, "Drawing the map");
+    self.map = valley_map(self.gfx, &self.layout, &self.models, &self.land, AREA);
+    self.from_menu = false;
+    self.fine = 1;
+    self.pause.add("Map", "The whole valley in relief, to look round and mark where to go.");
+    self.pause.add("Start afresh", "The drone back where it began.");
+    self.pause.add("Watch the trailer", "The valley in one take, from its start.");
+    credit_valley(&self.pause);
+    self.kept = autosave(SAVED_AS);
+    self.saving = saving_mark(self.gfx, butterfly(SAVING_FROM, SAVING_TO));
+    self.stood = false;
+    flag goes_on = (self.played && !o.placed || o.resumes) && self.kept.load();
+    if len(o.menu) > 0 && !equals(o.menu, "map") {
+      self.pause.show_page(self.gfx, o.menu);
+    }
+    if o.flown || goes_on {
+      self.take_off();
+      if goes_on {
+        self.play.go_on(&self.kept, o);
+        self.map.mark = self.kept.has("mark_x")
+        ? .Some(
+          vec3(
+            self.kept.number("mark_x", 0),
+            self.kept.number("mark_y", 0),
+            self.kept.number("mark_z", 0)
+          )
+        )
+        : .None;
+      }
+    }
+    if equals(o.menu, "map") {
+      self.map.show(self.gfx, self.focus());
+    }
+    self.sounds = sounds(&self.layout, &self.cars, &self.people, o.score, o.hour);
+    _ = screen.step(1, "");
+    ret "";
+  }
+
+  // Begins the drone's flight, where the trailer's best left for one or
+  // where it was asked to.
+  take_off() {
+    ValleyOptions* o = &self.asked;
+    FlightPose begins = self.view.flight.pose(o.moment > 0 ? o.moment : BEGINS_AT);
+    if o.season_asked {
+      begins.season = o.season;
+    }
+    if o.hour_asked {
+      begins.hour = o.hour;
+    }
+    if o.rain_asked {
+      begins.rain = o.rain;
+      begins.wet = o.rain;
+    }
+    // From here on it's the player's.
+    self.weather.least_rain = 0;
+    self.weather.least_wet = 0;
+    Cam3D from = o.framed
+    ? self.view.cam
+    : cam3d(begins.eye, atan2_f32(begins.way.x(), 0 - begins.way.z()), 0);
+    self.view.framed = false;
+    self.view.flying = true;
+    self.play.take_off(self.gfx, from, &begins);
+  }
+
+  // Keeps the flight as it is, if any of it's changed, showing that it is
+  // where `shows`.
+  keep(flag shows) {
+    if !self.played || !self.view.flying {
+      ret;
+    }
+    self.play.keep_in(&self.kept);
+    if self.map.mark.is_some() {
+      Vec3 mark = self.map.mark.unwrap();
+      self.kept.put("mark_x", mark.x());
+      self.kept.put("mark_y", mark.y());
+      self.kept.put("mark_z", mark.z());
+    } else {
+      for id : ["mark_x", "mark_y", "mark_z"] {
+        self.kept.drop(id);
+      }
+    }
+    flag fresh = self.kept.changed;
+    str why = self.kept.save();
+    if len(why) > 0 {
+      println_fmt("ww: {str}", why);
+      free(why);
+    } elif fresh && shows {
+      self.saving.show();
+    }
+  }
+
+  // How near lighter trees come with as many rows drawn as there are now,
+  // eased so none's seen to change; what's recorded has them all.
+  fineness() f32 {
+    if recorder().on {
+      ret 1;
+    }
+    f32 rows = self.gfx.height();
+    f32 now = clamp(rows * self.options.drawn_scale(rows) / FINE_ROWS, COARSE_NEAR, 1);
+    f32 most = NEARS * self.gfx.frame_time();
+    self.fine += clamp(now - self.fine, 0 - most, most);
+    ret self.fine;
+  }
+
+  // Whether the world stands still behind the menu or the map.
+  still() flag {
+    ret self.pause.open || self.map.open;
+  }
+
+  // Where the map's of: the drone while it's flown, else the camera.
+  focus() MapFocus {
+    ret self.view.flying
+    ? self.play.focus()
+    : MapFocus{at = self.view.cam.position, yaw = self.view.cam.yaw};
+  }
+
+  step(f32 dt) {
+    if self.still() {
+      ret;
+    }
+    self.seconds += dt;
+    Vec3 eye = self.view.at;
+    // A breeze that rises and falls.
+    f32 t = self.seconds;
+    f32 gust = 0.6 + 0.5 * sin_f32(t * 0.7) + 0.3 * sin_f32(t * 2.3);
+    ProfZone walking = prof_zone("walkers");
+    self.people.step(
+      dt,
+      &self.cars,
+      eye,
+      vec3(1.2, 0, 0.5).scale(gust),
+      self.weather.rain
+    );
+    walking.end();
+    ProfZone driving = prof_zone("traffic");
+    if self.view.flying {
+      self.cars.mind(self.play.drone.at, self.play.drone.radius);
+    }
+    self.cars.step(dt, eye);
+    driving.end();
+    if self.view.flying {
+      Movers* movers = &self.play.movers;
+      movers.clear();
+      self.cars.fill(movers);
+      self.people.fill(movers, self.weather.rain);
+      self.water.fill(movers, &self.models, self.view.clock);
+    }
+    ProfZone living = prof_zone("fish and birds");
+    self.wildlife.step(dt, eye, &self.land, &self.water);
+    living.end();
+    self.sounds.step(
+      dt,
+      &self.view,
+      &self.play,
+      &self.weather,
+      &self.cars,
+      &self.people,
+      &self.wildlife
+    );
+  }
+
+  draw() {
+    ValleyOptions* o = &self.asked;
+    SceneRenderer* r = self.r;
+    if o.stops.len() > 1 && o.frames > 0 && self.drawn % o.frames == 0 &&
+      self.drawn / o.frames < o.stops.len() {
+      ValleyStop stop = o.stops.get(self.drawn / o.frames);
+      self.view.go(stop);
+      self.weather.shine(r, stop.hour);
+    }
+    self.drawn += 1;
+    // A recording has the time to draw every row, whatever's been chosen.
+    if !recorder().on {
+      self.options.apply(self.gfx, r, &self.play.input);
+      f32 world = self.pause.world;
+      self.options.apply_sound(self.sounds.au, world, PAUSED_SOUND + (1 - PAUSED_SOUND) * world);
+      self.play.as_set(&self.options.settings);
+    }
+    if o.follow >= 0 && o.follow < self.people.all.len() {
+      self.view.beside(self.people.all.get_ptr(o.follow));
+    }
+    // The trailer's clock runs by frames when they're counted, so a frame
+    // saved is always the same moment.
+    f32 counted = o.frames > 0 && !recorder().on ? 1.0 / 60 : 0;
+    f32 into = 0;
+    // It's flown to where it is once, even where the menu's up from the start.
+    if self.still() && self.drawn > 1 {
+      self.play.wait(self.gfx);
+      self.sounds.wait(&self.view, &self.play, self.map.open ? 0 : 1 - self.pause.up);
+      into = self.view.wait(self.gfx, r, &self.play);
+    } else {
+      into = self.view.draw(self.gfx, r, counted, &self.play, &self.weather);
+    }
+    self.sounds.listen(&self.view, self.gfx.frame_time());
+
+    Vec3 eye = self.view.at;
+    f32 clock = self.view.clock;
+    self.title.draw(r, into);
+    self.models.draw_ground(r);
+    self.scenery.draw(
+      r,
+      &self.models,
+      eye,
+      NEARER[self.options.settings.picked("detail")] * self.fineness()
+    );
+    self.weather.draw(r, into, clock);
+    self.water.draw(r, clock);
+    for l : self.layout.lamps {
+      r.point_light(l.at, l.color.scale(9), l.range);
+    }
+    self.people.draw(r, &self.models, self.weather.rain, self.weather.season.snowing);
+    self.wildlife.draw(r);
+    self.tower.draw(r, self.weather.hour);
+    self.cars.draw(r, self.weather.hour);
+    self.water.draw_boats(r, &self.models, clock, eye);
+    self.map.sky = map_sky(&self.weather, clock);
+    self.draw_shown(into);
+    f32 dt = self.gfx.frame_time();
+    // Every so often as it's flown, and as the player stops to rest.
+    flag stands = self.still();
+    if stands ? !self.stood : self.kept.due(dt) {
+      self.keep(true);
+    }
+    self.stood = stands;
+    f32 h = self.gfx.height();
+    self.saving.draw(self.gfx, self.gfx.width() - h * 0.07, h * 0.865, dt);
+  }
+
+  // What's over the picture, `into` seconds into the trailer or less than
+  // 0 out of it.
+  draw_shown(f32 into) {
+    if self.still() {
+      self.step_menu();
+      ret;
+    }
+    if into >= 0 {
+      draw_over(self.gfx, into);
+    } elif self.view.flying {
+      self.draw_drone_display();
+    } else {
+      str line = format("{num} fps on {str}", self.gfx.fps(), self.gfx.name());
+      defer free(line);
+      hud(self.gfx, line, ["an old town and a forest at golden hour"], 1);
+    }
+    self.step_menu();
+  }
+
+  // What the drone's flown by, the map in its corner where the player has
+  // it.
+  draw_drone_display() {
+    Gfx g = self.gfx;
+    f32 h = g.height();
+    flag shows = self.play.shows && self.options.settings.on("minimap");
+    f32 across = h * SMALL;
+    f32 edge = h * SMALL_EDGE;
+    if self.play.shows {
+      draw_mark(g, &self.map, self.view.cam, self.view.fov);
+    }
+    if shows {
+      self.map.draw_small(
+        g,
+        Rectangle{
+          x      = edge * 1.3,
+          y      = h - edge * 1.3 - across,
+          width  = across,
+          height = across
+        },
+        self.focus(),
+        g.frame_time()
+      );
+    }
+    self.play.draw_over(g, shows ? across + edge * 2.6 : 0);
+  }
+
+  // The pause menu over it all, and what the player asks of it. It comes
+  // up by itself when they turn to another window while flying.
+  step_menu() {
+    if self.map.open {
+      self.pause.wait(self.gfx, self.gfx.frame_time());
+      if self.map.step(self.gfx, self.focus(), self.gfx.frame_time()) && self.from_menu {
+        self.pause.show(self.gfx);
+      }
+      ret;
+    }
+    if self.view.flying && !self.pause.open && self.play.input.pressed("map") {
+      self.from_menu = false;
+      self.map.show(self.gfx, self.focus());
+      ret;
+    }
+    if self.pause.open || self.played {
+      Gfx g = self.gfx;
+      if self.view.flying && !self.pause.open && !g.focused() {
+        self.pause.show(g);
+      }
+      fit self.pause.step(g, g.frame_time()) {
+        .Quit -> { g.quit(); }
+        .Added(which) -> {
+          if which == 0 {
+            self.from_menu = true;
+            self.map.show(g, self.focus());
+          } elif which == 1 {
+            self.take_off();
+          } else {
+            self.view.start_over(g, self.r);
+          }
+        }
+        _ -> {}
+      }
+    }
+  }
+
+  free() {
+    self.keep(false);
+    self.kept.free();
+    self.saving.free(self.gfx);
+    self.pause.free();
+    self.map.free(self.gfx);
+    self.options.free();
+    self.sounds.free();
+    self.view.free();
+    self.play.free();
+    self.title.free(self.r);
+    self.wildlife.free(self.r);
+    self.tower.free(self.r);
+    self.water.free(self.r);
+    self.land.free();
+    self.cars.free();
+    self.people.free(self.r);
+    self.scenery.free();
+    self.models.free(self.r);
+    self.layout.free();
+  }
+}
+
+// Where the picture of each of several stops goes: beside `shot`, under
+// its number.
+fun stop_shots(str shot, num count) Vec<str> {
+  Vec<str> names;
+  names.init(count);
+  str end = extname(shot);
+  str stem = substr(shot, 0, len(shot) - len(end));
+  defer free(stem);
+  num i = 1;
+  for i <= count {
+    names.push(format("{str}-{num}{str}", stem, i, end));
+    i += 1;
+  }
+  ret names;
+}
+
+pub fun run_valley(ValleyOptions o) ValleyStats {
+  ValleyStats stats = ValleyStats{frames = NO_WINDOW, seconds = 0, error = ""};
+  GfxHost* host = malloc(sizeof(GfxHost));
+  defer free(host);
+  // The parts of it hold on to each other, so it stays where it's put.
+  Valley* v = malloc(sizeof(Valley));
+  defer free(v);
+  *v = Valley{asked = o, r = nil, open = false, seconds = 0, drawn = 0};
+  stats.error = v.build(host);
+  if len(stats.error) > 0 {
+    if v.open {
+      host.close();
+    }
+    // Closed before there was anything to see: it ran, for no frames.
+    if equals(stats.error, GIVEN_UP) {
+      stats = ValleyStats{frames = 0, seconds = 0, error = ""};
+    }
+    ret stats;
+  }
+  if len(o.pack) > 0 {
+    stats.error = pack_valley(&v.models, o.pack);
+    stats.frames = len(stats.error) > 0 ? NO_WINDOW : 0;
+    v.free();
+    host.close();
+    ret stats;
+  }
+  recorder().lasting(max(FLIGHT_LONG - o.moment, 1) as f64);
+  if o.profile {
+    str not_profiling = host.start_profiling();
+    if len(not_profiling) > 0 {
+      println_fmt("ww: {str}", not_profiling);
+    }
+    _ = profiler().start("");
+  }
+  flag touring = o.stops.len() > 1 && o.frames > 0;
+  Vec<str> shots = stop_shots(o.shot, o.stops.len());
+  defer {
+    for s : shots {
+      free(s);
+    }
+    shots.free();
+  }
+  let on_step = fun(f32 dt) {
+    v.step(dt);
+  };
+  let on_draw = fun[&shots](f32 alpha) {
+    _ = alpha;
+    v.draw();
+    if touring && v.drawn % o.frames == 0 && len(o.shot) > 0 {
+      v.gfx.screenshot(shots.get(v.drawn / o.frames - 1));
+    }
+  };
+  f64 started = v.gfx.time();
+  stats.frames = loop_gfx(
+    v.gfx,
+    rgba(150, 185, 220, 255),
+    touring ? o.frames * o.stops.len() : o.frames,
+    touring ? "" : o.shot,
+    60,
+    on_step,
+    on_draw
+  );
+  stats.seconds = v.gfx.time() - started;
+  on_step.free();
+  on_draw.free();
+  if o.profile {
+    str passes = host.profile();
+    print(passes);
+    free(passes);
+    str memory = host.memory_held();
+    print(memory);
+    free(memory);
+    print(profiler().summary());
+  }
+  v.free();
+  host.close();
+  ret stats;
+}

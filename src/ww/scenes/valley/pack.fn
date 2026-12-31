@@ -1,0 +1,107 @@
+// Packing the valley: everything it reads put under one folder, ready to
+// load, for a copy of the game that has none of what it was made from.
+
+use chart;
+use layout;
+use models;
+use sound;
+use wildlife;
+use deps.whirlwind.core.files;
+use std.fs;
+use std.io;
+use std.range;
+use std.path;
+use std.result;
+use std.string;
+use std.vec;
+
+// What it reads besides its models: the lists the scripts that made it
+// wrote, and the captures its people move by with their licences.
+const str[8] LISTS = [
+  "assets/models/valley/valley.toml",
+  "assets/models/valley/town.toml",
+  "assets/models/valley/people/people.toml",
+  "assets/models/valley/cars/cars.toml",
+  "assets/mocap/100style/Neutral_FW.bvh",
+  "assets/mocap/100style/Neutral_ID.bvh",
+  "assets/mocap/100style/Neutral_TR1.bvh",
+  "assets/mocap/100style/LICENSE.md"
+];
+const str CAPTURES = "assets/mocap/cmu";
+
+// Copies the file at `rel` to the same place under `dir`, or to `named`
+// there; why it couldn't, or "".
+fun packed(str rel, str dir, str named = "") str {
+  str to = path_join(dir, len(named) > 0 ? named : rel);
+  defer free(to);
+  str folder = dirname(to);
+  defer free(folder);
+  if make_dir_all(folder).is_err() || !copy_file(shipped_file(rel), to) {
+    ret format("could not copy {str} to {str}", rel, to);
+  }
+  ret "";
+}
+
+// Copies every file right under `from` that `keeps` says to into the same
+// folder under `dir`; why it couldn't, or "".
+fun packed_folder(str from, str dir, closure(str) flag keeps) str {
+  let listed = list_dir(shipped_file(from));
+  if listed.is_err() {
+    ret format("could not read {str}", from);
+  }
+  Vec<str> names = listed.unwrap();
+  defer names.free();
+  for name : names {
+    if keeps(name) {
+      str why = packed(path_join(from, name), dir);
+      if len(why) > 0 {
+        ret why;
+      }
+    }
+  }
+  ret "";
+}
+
+// Puts everything the valley reads under `dir`, its `models` as they're
+// drawn; why it couldn't, or "".
+pub fun pack_valley(Models* models, str dir) str {
+  for i : 0..models.models.len() {
+    str why = pack_model(models.models.get_ptr(i), models.paths.get(i), dir);
+    if len(why) > 0 {
+      ret why;
+    }
+  }
+  let trout = model_read(TROUT);
+  if trout.is_some() {
+    Model fish = trout.unwrap();
+    str why = pack_model(&fish, TROUT, dir);
+    fish.free();
+    if len(why) > 0 {
+      ret why;
+    }
+  }
+  for rel : LISTS {
+    str why = packed(rel, dir);
+    if len(why) > 0 {
+      ret why;
+    }
+  }
+  let every = fun(str name) flag {
+    ret len(name) > 0;
+  };
+  defer every.free();
+  str moves = packed_folder(CAPTURES, dir, every);
+  if len(moves) > 0 {
+    ret moves;
+  }
+  // The trailer's score, and none of the others it was chosen from.
+  let heard = fun(str name) flag {
+    ret ends_with(name, ".wav") && !starts_with(name, "score_");
+  };
+  defer heard.free();
+  str sounds = packed_folder(SOUNDS_DIR, dir, heard);
+  if len(sounds) > 0 {
+    ret sounds;
+  }
+  ret packed(KEPT, dir, PACKED);
+}

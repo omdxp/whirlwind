@@ -6,16 +6,22 @@ names as `min_fun_version` or later, and a C compiler Fun can use.
 
 ```sh
 bash scripts/fetch-glfw.sh
+bash scripts/fetch-sdl.sh
 bash scripts/fetch-jolt.sh
 bash scripts/fetch-wamr.sh
 bash scripts/fetch-wasi-sdk.sh
+bash scripts/fetch-fsr.sh
+bash scripts/fetch-openal.sh
 bash scripts/fetch-assets.sh
 fun build
 ./fun-out/bin/ww demo
 ```
 
-- `fetch-glfw.sh` builds GLFW, the window and input library, as a static
-  library in `vendor/glfw`.
+- `fetch-glfw.sh` puts GLFW, the window and input library, in
+  `vendor/glfw`.
+- `fetch-sdl.sh` puts SDL in `vendor/sdl`, which reads gamepads and works
+  their motors, triggers and lights. Without it gamepads are read through
+  GLFW and don't shake.
 - `fetch-jolt.sh` builds joltc, the C interface to Jolt Physics, as a
   shared library in `vendor/joltc`. It needs git, cmake and a C++
   compiler, and takes a few minutes. Jolt is built deterministic with
@@ -27,6 +33,11 @@ fun build
 - `fetch-wasi-sdk.sh` downloads wasi-sdk into `vendor/wasi-sdk`, which
   `fun build` compiles mods to WebAssembly with; point `WASI_SDK_PATH` at
   it. Only mods need it, and only to build them.
+- `fetch-fsr.sh` puts AMD's own build of FidelityFX Super Resolution 3.1
+  in `vendor/fsr`, on Windows; elsewhere it does nothing. Without it the
+  engine's own upscaling does its work.
+- `fetch-openal.sh` puts OpenAL Soft's own build in `vendor/openal`, on
+  Windows, which plays every sound; elsewhere it does nothing.
 - `fetch-assets.sh` downloads the sample models, textures and motion
   capture too large to keep in the repository, each checked against its
   SHA-256. Scenes that draw them say so when they're missing.
@@ -46,11 +57,10 @@ The scripts are safe to run again; they skip what's already there.
   `libvulkan1` with a Vulkan driver runs the Vulkan scenes.
 - **Windows**: the MSVC toolchain (Visual Studio Build Tools with the C++
   workload), CMake for Jolt, and Git for Windows, whose Bash runs the
-  scripts. For sound, OpenAL Soft's `soft_oal.dll` or `OpenAL32.dll` next
-  to `ww.exe` or on `PATH`.
+  scripts.
 
-OpenGL, Vulkan, OpenAL, joltc and WAMR are loaded while `ww` runs rather
-than linked, so it starts on any machine: without OpenAL it plays
+GLFW, OpenGL, Vulkan, OpenAL, joltc and WAMR are loaded while `ww` runs
+rather than linked, so it starts on any machine: without OpenAL it plays
 silently, without joltc only the scenes with physics can't run, and
 without WAMR mods don't load.
 
@@ -76,7 +86,7 @@ bash scripts/check.sh
 Shaders are written once, in `shaders/`, in Vulkan's GLSL.
 `scripts/build-shaders.sh` compiles each to SPIR-V for Vulkan, and those
 outside `shaders/vulkan/` to GLSL 330 for OpenGL too, into
-`src/gpu/compiled/`, and writes `src/gpu/shaders.fn`, which embeds them in
+`src/whirlwind/render/compiled/`, and writes `src/whirlwind/render/shaders.fn`, which embeds them in
 the engine as it's built. Both are committed, so building Whirlwind needs
 neither tool; after editing a shader, run the script, which needs
 `glslangValidator` and `spirv-cross` (Homebrew `glslang spirv-cross`,
@@ -89,8 +99,8 @@ offer what `X` needs.
 `docs/api/` is written from the source by `fun doc`:
 
 ```sh
-fun doc src -out docs/api
+fun doc src/whirlwind -out docs/api
 ```
 
-CI runs `fun doc src -out docs/api -check`, which fails when a page is out
+CI runs `fun doc src/whirlwind -out docs/api -check`, which fails when a page is out
 of date, so run it after changing anything public or its doc comment.

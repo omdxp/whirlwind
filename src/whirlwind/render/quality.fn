@@ -1,0 +1,85 @@
+// How much the picture is given: what a player's graphics settings turn
+// up and down, whatever scene is drawn. A scene asks for what it wants;
+// this is how much of it the machine is up to.
+
+pub enum Level {
+  Off    = 0,
+  Low    = 1,
+  Medium = 2,
+  High   = 3,
+}
+
+pub compound Quality {
+  // How far the sun's shadows are looked for: off for none.
+  Level shadows;
+  // What surfaces reflect, where rays are traced: off, the sky and the
+  // light round them alone; low, that and what's there in smooth ones;
+  // medium, in all; high, lit in turn by a ray of its own.
+  Level reflections;
+  // The light close things throw on each other: off, only what the light
+  // probes hold; and more rays for it the higher.
+  Level bounces;
+  // How fine what's far off is drawn.
+  Level detail;
+  flag  bloom;
+  flag  flares;
+  flag  motion_blur;
+  flag  depth_of_field;
+  // Water on the lens, and the corners a lens darkens.
+  flag  lens;
+  // Shafts of light and shade through haze.
+  flag  shafts;
+  // How much brighter than it is all of it is shown, in stops.
+  f32   brighter;
+}
+
+// Everything there is.
+pub fun quality_full() Quality {
+  ret Quality{
+    shadows        = .High,
+    reflections    = .High,
+    bounces        = .High,
+    detail         = .High,
+    bloom          = true,
+    flares         = true,
+    motion_blur    = true,
+    depth_of_field = true,
+    lens           = true,
+    shafts         = true,
+    brighter       = 0
+  };
+}
+
+// How far shadows are looked for at each level, in metres.
+const f32[4] SHADOW_REACH = [0, 60, 250, 1000000];
+// The roughest surface that traces what it reflects at each level.
+const f32[4] MIRRORS_TO   = [-1, 0.25, 2, 2];
+// How far a surface may stray from its finest, against the usual.
+const f32[4] COARSER      = [4, 2.6, 1.6, 1];
+
+impl Quality {
+  // What shaders read of it: how far shadows reach, the roughest surface
+  // reflecting by rays, 1 for what those meet to be lit by a ray too, and
+  // the level of light bouncing close by.
+  pub for_shaders(f32* four) {
+    four[0] = SHADOW_REACH[self.shadows as num];
+    four[1] = MIRRORS_TO[self.reflections as num];
+    four[2] = self.reflections == .High ? 1 : 0;
+    four[3] = (self.bounces as num) as f32;
+  }
+
+  pub coarser() f32 {
+    ret COARSER[self.detail as num];
+  }
+}
+
+test "less detail strays further, and nothing's held back at full" {
+  Quality q = quality_full();
+  f32[4] four;
+  q.for_shaders(&four[0]);
+  assert q.coarser() == 1 && four[2] == 1, "full";
+  q.detail = .Low;
+  q.reflections = .Off;
+  q.for_shaders(&four[0]);
+  assert q.coarser() > 2 && four[1] < 0, "low";
+}

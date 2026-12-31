@@ -1,0 +1,909 @@
+// Running water simulated on the GPU: a shallow-water flow over a bed
+// (`river_flow.comp`), ripples finer than it and rings where drops and
+// splashes land (`river_ripple.comp`), and spray where the current strikes
+// what stands in it (`river_spray.comp`); then drawn after everything
+// solid, so the bed shows through it (`river.frag`), and, from under it,
+// the world laid over with the water between (`river_under.frag`).
+// `river.glsl` holds what they share.
+
+use vkcontext;
+use vkpipeline;
+use ..shaders;
+use vk;
+use ....world.river;
+use ....math.vmath;
+use std.vec;
+use std.result;
+use std.c.mem;
+use std.math;
+
+// As `river.glsl` has them.
+const num TILE_N       = 512;
+const num TILE_LEVELS  = 10;
+const num MAX_SPLASHES = 16;
+const num MAX_EMITTERS = 32;
+const num MAX_HULLS    = 16;
+// Floats in the block for each hull.
+const num HULL_FLOATS  = 16;
+// The patch of fine cells round where the camera looks: cells a side, and
+// a cell's width in metres.
+const num PATCH_N      = 1024;
+const f32 PATCH_CELL   = 0.02;
+// Drops of spray in the air at once, at most.
+const num MAX_DROPS    = 24576;
+const num DROP_BYTES   = 32;
+// A new river runs this many frames ahead of itself, this many steps a
+// frame, so it's drawn already parting round what stands in it.
+const num WARM_FRAMES  = 60;
+const num WARM_STEPS   = 16;
+
+// `river_flow.comp`'s modes.
+const u32 INIT  = 0;
+const u32 CARRY = 1;
+const u32 DEPTH = 2;
+const u32 SPEED = 3;
+const u32 SHOW  = 4;
+// How far over the water's level its waves still reach a lens, metres.
+const f32 LAPS  = 0.5;
+
+// The block `river.glsl` lays out.
+compound RiverBlock {
+  f32[4]                      region;
+  u32[4]                      grid;
+  f32[4]                      patch_at;
+  i32[4]                      shift;
+  f32[4]                      time;
+  f32[64]                     splashes;
+  f32[128]                    emitters;
+  u32[4]                      afloat;
+  f32[MAX_HULLS* HULL_FLOATS] hulls;
+}
+
+compound RiverPush {
+  u32 mode;
+  f32 dt;
+}
+
+pub compound River {
+  VkContext*   ctx;
+  // The simulation's set, one a frame slot; and the set the water's drawn
+  // with, two a slot: over what's behind it, and over it all from under.
+  u64          layout;
+  u64          draw_layout;
+  u64          pool;
+  u64[2]       sets;
+  u64[4]       draw_sets;
+  GpuPipeline  flow_pipe;
+  GpuPipeline  ripple_pipe;
+  GpuPipeline  spray_pipe;
+  GpuPipeline  behind_pipe;
+  GpuPipeline  surface_pipe;
+  GpuPipeline  ribbon_pipe;
+  GpuPipeline  drops_pipe;
+  GpuPipeline  under_pipe;
+  GpuBuffer[2] blocks;
+  GpuBuffer    bed;
+  GpuBuffer    drops;
+  // The flow's state twice, what's drawn of it, the tile with every
+  // level, and the patch twice.
+  GpuImage     state_a;
+  GpuImage     state_b;
+  GpuImage     show_a;
+  GpuImage     show_b;
+  GpuImage     tile;
+  u64          tile_top;
+  GpuImage     patch_a;
+  GpuImage     patch_b;
+  u64          smooth;
+  u64          wrapping;
+  RiverBlock   block;
+  num          nx;
+  num          nz;
+  // The patch's corner in its own cells, and whether it's been placed.
+  num          patch_x;
+  num          patch_z;
+  flag         placed;
+  num          warm;
+  flag         started;
+  f32          seconds;
+  f32          last_seconds;
+  // Seconds it went on for while it warmed and nothing else moved.
+  f32          ahead;
+  num          splash_count;
+  num          hull_count;
+  num          emitter_count;
+}
+
+fun river_binding(u32 binding, u32 kind, u32 stages) VkDescriptorSetLayoutBinding {
+  ret VkDescriptorSetLayoutBinding{
+    binding         = binding,
+    descriptorType  = kind,
+    descriptorCount = 1,
+    stageFlags      = stages,
+  };
+}
+
+fun river_layout(VkContext* c, VkDescriptorSetLayoutBinding* bindings, u32 count, u64* out) flag {
+  VkDescriptorSetLayoutCreateInfo info = VkDescriptorSetLayoutCreateInfo{
+    sType        = VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO,
+    bindingCount = count,
+    pBindings    = bindings,
+  };
+  ret c.vk.CreateDescriptorSetLayout(c.device, &info, nil, out) == 0;
+}
+
+compound SimKinds {
+  u32[12] of;
+}
+
+// What the simulation's set binds, in order.
+fun sim_kinds() SimKinds {
+  u32 image = VK_DESCRIPTOR_TYPE_STORAGE_IMAGE;
+  u32 sampled = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER;
+  u32 buffer = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER;
+  ret SimKinds{
+    of = [VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER, buffer, image, image, image, image, image, image, image, buffer, sampled, sampled]
+  };
+}
+
+fun river_descriptors(VkContext* c, River* r) flag {
+  SimKinds kinds = sim_kinds();
+  VkDescriptorSetLayoutBinding[12] sim;
+  num b = 0;
+  for b < 12 {
+    sim[b] = river_binding(b as u32, kinds.of[b], VK_SHADER_STAGE_COMPUTE_BIT);
+    b += 1;
+  }
+  u32 both = VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT;
+  u32 sampled = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER;
+  VkDescriptorSetLayoutBinding[9] drawn = [
+    river_binding(0, VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER, both),
+    river_binding(1, sampled, both),
+    river_binding(2, sampled, both),
+    river_binding(3, sampled, both),
+    river_binding(4, sampled, both),
+    river_binding(5, sampled, both),
+    river_binding(6, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, both),
+    river_binding(7, sampled, both),
+    river_binding(8, sampled, both)
+  ];
+  if !river_layout(c, &sim[0], 12, &r.layout) || !river_layout(c, &drawn[0], 9, &r.draw_layout) {
+    ret false;
+  }
+  VkDescriptorPoolSize[4] sizes = [
+    VkDescriptorPoolSize{kind = VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER, descriptorCount = 6},
+    VkDescriptorPoolSize{kind = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, descriptorCount = 8},
+    VkDescriptorPoolSize{kind = VK_DESCRIPTOR_TYPE_STORAGE_IMAGE, descriptorCount = 14},
+    VkDescriptorPoolSize{kind = sampled, descriptorCount = 32}
+  ];
+  VkDescriptorPoolCreateInfo pool_info = VkDescriptorPoolCreateInfo{
+    sType         = VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO,
+    maxSets       = 6,
+    poolSizeCount = 4,
+    pPoolSizes    = &sizes[0],
+  };
+  if c.vk.CreateDescriptorPool(c.device, &pool_info, nil, &r.pool) != 0 {
+    ret false;
+  }
+  u64[6] layouts = [r.layout, r.layout, r.draw_layout, r.draw_layout, r.draw_layout, r.draw_layout];
+  u64[6] made;
+  VkDescriptorSetAllocateInfo alloc = VkDescriptorSetAllocateInfo{
+    sType              = VK_STRUCTURE_TYPE_DESCRIPTOR_SET_ALLOCATE_INFO,
+    descriptorPool     = r.pool,
+    descriptorSetCount = 6,
+    pSetLayouts        = &layouts[0],
+  };
+  if c.vk.AllocateDescriptorSets(c.device, &alloc, &made[0]) != 0 {
+    ret false;
+  }
+  r.sets[0] = made[0];
+  r.sets[1] = made[1];
+  num d = 0;
+  for d < 4 {
+    r.draw_sets[d] = made[2 + d];
+    d += 1;
+  }
+  ret true;
+}
+
+// An image the simulation writes and the water's drawn from, left in the
+// general layout, cleared.
+fun river_image(VkContext* c, raw* cmd, num w, num h, u32 format, num levels, GpuImage* out) flag {
+  let made = c.create_image(
+    w as u32,
+    h as u32,
+    format,
+    levels as u32,
+    VK_IMAGE_USAGE_STORAGE_BIT | VK_IMAGE_USAGE_SAMPLED_BIT | VK_IMAGE_USAGE_TRANSFER_SRC_BIT |
+      VK_IMAGE_USAGE_TRANSFER_DST_BIT,
+    VK_IMAGE_ASPECT_COLOR_BIT
+  );
+  if made.is_err() {
+    ret false;
+  }
+  *out = made.unwrap();
+  VkImageSubresourceRange all = color_range();
+  all.levelCount = levels as u32;
+  f32[4] none = [0, 0, 0, 0];
+  c.image_barrier(
+    cmd,
+    out.image,
+    all,
+    VK_IMAGE_LAYOUT_UNDEFINED,
+    VK_IMAGE_LAYOUT_GENERAL,
+    0,
+    VK_ACCESS_TRANSFER_WRITE_BIT,
+    VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT,
+    VK_PIPELINE_STAGE_TRANSFER_BIT
+  );
+  c.vk.CmdClearColorImage(cmd, out.image, VK_IMAGE_LAYOUT_GENERAL, &none[0], 1, &all);
+  ret true;
+}
+
+fun river_images(VkContext* c, River* r) flag {
+  u32 whole = VK_FORMAT_R32G32B32A32_SFLOAT;
+  u32 half = VK_FORMAT_R16G16B16A16_SFLOAT;
+  raw* cmd = c.run_once_begin();
+  flag ok = river_image(c, cmd, r.nx, r.nz, whole, 1, &r.state_a) &&
+    river_image(c, cmd, r.nx, r.nz, whole, 1, &r.state_b) &&
+    river_image(c, cmd, r.nx, r.nz, half, 1, &r.show_a) &&
+    river_image(c, cmd, r.nx, r.nz, half, 1, &r.show_b) &&
+    river_image(c, cmd, TILE_N, TILE_N, half, TILE_LEVELS, &r.tile) &&
+    river_image(c, cmd, PATCH_N, PATCH_N, half, 1, &r.patch_a) &&
+    river_image(c, cmd, PATCH_N, PATCH_N, half, 1, &r.patch_b);
+  c.vk.CmdFillBuffer(cmd, r.drops.buffer, 0, VK_WHOLE_SIZE, 0);
+  c.memory_barrier(
+    cmd,
+    VK_ACCESS_TRANSFER_WRITE_BIT,
+    VK_ACCESS_SHADER_READ_BIT | VK_ACCESS_SHADER_WRITE_BIT,
+    VK_PIPELINE_STAGE_TRANSFER_BIT,
+    VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT | VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT
+  );
+  c.run_once_end(cmd);
+  if !ok {
+    ret false;
+  }
+  VkImageSubresourceRange top = color_range();
+  VkImageViewCreateInfo view = VkImageViewCreateInfo{
+    sType            = VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO,
+    image            = r.tile.image,
+    viewType         = VK_IMAGE_VIEW_TYPE_2D,
+    format           = half,
+    subresourceRange = top,
+  };
+  VkSamplerCreateInfo smooth = VkSamplerCreateInfo{
+    sType         = VK_STRUCTURE_TYPE_SAMPLER_CREATE_INFO,
+    magFilter     = VK_FILTER_LINEAR,
+    minFilter     = VK_FILTER_LINEAR,
+    addressModeU  = VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_EDGE,
+    addressModeV  = VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_EDGE,
+    addressModeW  = VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_EDGE,
+    maxAnisotropy = 1,
+  };
+  VkSamplerCreateInfo wrapping = VkSamplerCreateInfo{
+    sType         = VK_STRUCTURE_TYPE_SAMPLER_CREATE_INFO,
+    magFilter     = VK_FILTER_LINEAR,
+    minFilter     = VK_FILTER_LINEAR,
+    mipmapMode    = VK_SAMPLER_MIPMAP_MODE_LINEAR,
+    addressModeU  = VK_SAMPLER_ADDRESS_MODE_REPEAT,
+    addressModeV  = VK_SAMPLER_ADDRESS_MODE_REPEAT,
+    addressModeW  = VK_SAMPLER_ADDRESS_MODE_REPEAT,
+    maxAnisotropy = 1,
+    maxLod        = TILE_LEVELS as f32,
+  };
+  ret c.vk.CreateImageView(c.device, &view, nil, &r.tile_top) == 0 &&
+    c.vk.CreateSampler(c.device, &smooth, nil, &r.smooth) == 0 &&
+    c.vk.CreateSampler(c.device, &wrapping, nil, &r.wrapping) == 0;
+}
+
+// The river running over `bed`, drawn after the frame's set
+// (`frame_layout`) and a material's (`material_layout`), tracing
+// reflections when `traced`.
+pub fun river_new(
+  VkContext* c,
+  RiverBed*  bed,
+  u64        frame_layout,
+  u64        material_layout,
+  flag       traced
+) Result<River*, str> {
+  River* r = malloc(sizeof(River));
+  memset(r, 0, sizeof(River));
+  r.ctx = c;
+  r.nx = bed.nx;
+  r.nz = bed.nz;
+  r.warm = WARM_FRAMES;
+  r.ahead = 0;
+  r.block.region = [bed.x, bed.z, bed.cell, bed.level];
+  r.block.grid = [bed.nx as u32, bed.nz as u32, PATCH_N as u32, 0];
+  r.block.time = [0, 0, bed.speed, MAX_DROPS as f32];
+  r.emitter_count = min(bed.spray.len() / 4, MAX_EMITTERS);
+  num e = 0;
+  for e < r.emitter_count * 4 {
+    r.block.emitters[e] = bed.spray.get(e);
+    e += 1;
+  }
+  let cells = c.upload_buffer(
+    bed.cells.data as raw*,
+    (bed.cells.len() * 4) as u64,
+    VK_BUFFER_USAGE_STORAGE_BUFFER_BIT
+  );
+  let drops = c.device_buffer(
+    (MAX_DROPS * DROP_BYTES) as u64,
+    VK_BUFFER_USAGE_STORAGE_BUFFER_BIT | VK_BUFFER_USAGE_TRANSFER_DST_BIT
+  );
+  if cells.is_ok() {
+    r.bed = cells.unwrap();
+  }
+  if drops.is_ok() {
+    r.drops = drops.unwrap();
+  }
+  flag ok = cells.is_ok() && drops.is_ok();
+  num s = 0;
+  for s < FRAMES_IN_FLIGHT {
+    let block = c.host_buffer(sizeof(RiverBlock) as u64, VK_BUFFER_USAGE_UNIFORM_BUFFER_BIT);
+    if block.is_ok() {
+      r.blocks[s] = block.unwrap();
+    } else {
+      ok = false;
+    }
+    s += 1;
+  }
+  if !ok || !river_images(c, r) {
+    r.free();
+    ret .Err("no GPU memory for the river");
+  }
+  if !river_descriptors(c, r) {
+    r.free();
+    ret .Err("could not set up the river's descriptors");
+  }
+  r.write_sets();
+  if !river_pipelines(c, r, frame_layout, material_layout, traced) {
+    r.free();
+    ret .Err("could not build the river's passes");
+  }
+  ret .Ok(r);
+}
+
+fun kept(Result<GpuPipeline, str> made, GpuPipeline* out) flag {
+  if made.is_err() {
+    ret false;
+  }
+  *out = made.unwrap();
+  ret true;
+}
+
+fun river_pipelines(VkContext* c, River* r, u64 frame_layout, u64 material_layout, flag traced) flag {
+  u64[1] sim = [r.layout];
+  u32 push = sizeof(RiverPush) as u32;
+  VkVertexInputAttributeDescription[3] attrs = [
+    vertex_attr(0, VK_FORMAT_R32G32B32_SFLOAT, 0),
+    vertex_attr(1, VK_FORMAT_R32G32B32_SFLOAT, 12),
+    vertex_attr(2, VK_FORMAT_R32G32_SFLOAT, 24)
+  ];
+  PipelineDesc surface = PipelineDesc{
+    vert         = &RIVER_VERT_SPV[0],
+    vert_words   = RIVER_VERT_SPV_WORDS,
+    frag         = traced ? &RIVER_FRAG_RQ_SPV[0] : &RIVER_FRAG_SPV[0],
+    frag_words   = traced ? RIVER_FRAG_RQ_SPV_WORDS : RIVER_FRAG_SPV_WORDS,
+    set_layouts  = [frame_layout, material_layout, r.draw_layout, 0],
+    set_count    = 3,
+    depth        = true,
+    color_format = HDR_FORMAT,
+  };
+  // Past the simulated stretch, a ribbon of the caller's own.
+  PipelineDesc ribbon = surface;
+  ribbon.vert = &OCEAN_VERT_SPV[0];
+  ribbon.vert_words = OCEAN_VERT_SPV_WORDS;
+  ribbon.stride = 32;
+  ribbon.attrs = &attrs[0];
+  ribbon.attr_count = 3;
+  PipelineDesc drops = surface;
+  drops.vert = &RIVER_SPRAY_VERT_SPV[0];
+  drops.vert_words = RIVER_SPRAY_VERT_SPV_WORDS;
+  drops.frag = traced ? &RIVER_SPRAY_FRAG_RQ_SPV[0] : &RIVER_SPRAY_FRAG_SPV[0];
+  drops.frag_words = traced ? RIVER_SPRAY_FRAG_RQ_SPV_WORDS : RIVER_SPRAY_FRAG_SPV_WORDS;
+  drops.blend = true;
+  drops.depth_behind = true;
+  PipelineDesc behind = PipelineDesc{
+    vert         = &POST_VERT_SPV[0],
+    vert_words   = POST_VERT_SPV_WORDS,
+    frag         = &RIVER_BEHIND_FRAG_SPV[0],
+    frag_words   = RIVER_BEHIND_FRAG_SPV_WORDS,
+    set_layouts  = [frame_layout, r.draw_layout, 0, 0],
+    set_count    = 2,
+    color_format = HDR_FORMAT,
+  };
+  PipelineDesc under = behind;
+  under.frag = traced ? &RIVER_UNDER_FRAG_RQ_SPV[0] : &RIVER_UNDER_FRAG_SPV[0];
+  under.frag_words = traced ? RIVER_UNDER_FRAG_RQ_SPV_WORDS : RIVER_UNDER_FRAG_SPV_WORDS;
+  ret kept(
+    gpu_compute_new(c, &RIVER_FLOW_COMP_SPV[0], RIVER_FLOW_COMP_SPV_WORDS, push, &sim[0], 1),
+    &r.flow_pipe
+  ) &&
+    kept(
+    gpu_compute_new(c, &RIVER_RIPPLE_COMP_SPV[0], RIVER_RIPPLE_COMP_SPV_WORDS, push, &sim[0], 1),
+    &r.ripple_pipe
+  ) &&
+    kept(
+    gpu_compute_new(c, &RIVER_SPRAY_COMP_SPV[0], RIVER_SPRAY_COMP_SPV_WORDS, push, &sim[0], 1),
+    &r.spray_pipe
+  ) && kept(gpu_pipeline_build(c, &behind), &r.behind_pipe) &&
+    kept(gpu_pipeline_build(c, &surface), &r.surface_pipe) &&
+    kept(gpu_pipeline_build(c, &ribbon), &r.ribbon_pipe) &&
+    kept(gpu_pipeline_build(c, &drops), &r.drops_pipe) &&
+    kept(gpu_pipeline_build(c, &under), &r.under_pipe);
+}
+
+impl River {
+  // Points every set at what never changes: the block of its slot, the
+  // buffers and the images.
+  write_sets() {
+    VkContext* c = self.ctx;
+    SimKinds kinds = sim_kinds();
+    u32 general = VK_IMAGE_LAYOUT_GENERAL;
+    num s = 0;
+    for s < FRAMES_IN_FLIGHT {
+      VkDescriptorBufferInfo[3] buffers = [
+        VkDescriptorBufferInfo{buffer = self.blocks[s].buffer, offset = 0, range = VK_WHOLE_SIZE},
+        VkDescriptorBufferInfo{buffer = self.bed.buffer, offset = 0, range = VK_WHOLE_SIZE},
+        VkDescriptorBufferInfo{buffer = self.drops.buffer, offset = 0, range = VK_WHOLE_SIZE}
+      ];
+      u64[12] views = [
+        0,
+        0,
+        self.state_a.view,
+        self.state_b.view,
+        self.show_a.view,
+        self.show_b.view,
+        self.tile_top,
+        self.patch_a.view,
+        self.patch_b.view,
+        0,
+        self.show_a.view,
+        self.show_b.view
+      ];
+      VkDescriptorImageInfo[12] images;
+      VkWriteDescriptorSet[12] writes;
+      num w = 0;
+      for w < 12 {
+        images[w] = VkDescriptorImageInfo{
+          sampler     = self.smooth,
+          imageView   = views[w],
+          imageLayout = general,
+        };
+        writes[w] = VkWriteDescriptorSet{
+          sType           = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET,
+          dstSet          = self.sets[s],
+          dstBinding      = w as u32,
+          descriptorCount = 1,
+          descriptorType  = kinds.of[w],
+        };
+        if w == 0 {
+          writes[w].pBufferInfo = &buffers[0];
+        } elif w == 1 {
+          writes[w].pBufferInfo = &buffers[1];
+        } elif w == 9 {
+          writes[w].pBufferInfo = &buffers[2];
+        } else {
+          writes[w].pImageInfo = &images[w];
+        }
+        w += 1;
+      }
+      c.vk.UpdateDescriptorSets(c.device, 12, &writes[0], 0, nil);
+      for which : [0, 1] {
+        u64 set = self.draw_sets[s * 2 + which];
+        self.write_drawn(set, 0, self.blocks[s].buffer, VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER);
+        self.write_drawn(set, 6, self.drops.buffer, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER);
+        self.write_view(set, 1, self.show_a.view, self.smooth, general);
+        self.write_view(set, 2, self.show_b.view, self.smooth, general);
+        self.write_view(set, 3, self.tile.view, self.wrapping, general);
+        self.write_view(set, 4, self.patch_a.view, self.smooth, general);
+      }
+      s += 1;
+    }
+  }
+
+  write_drawn(u64 set, u32 binding, u64 buffer, u32 kind) {
+    VkDescriptorBufferInfo info = VkDescriptorBufferInfo{
+      buffer = buffer,
+      offset = 0,
+      range  = VK_WHOLE_SIZE,
+    };
+    VkWriteDescriptorSet w = VkWriteDescriptorSet{
+      sType           = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET,
+      dstSet          = set,
+      dstBinding      = binding,
+      descriptorCount = 1,
+      descriptorType  = kind,
+      pBufferInfo     = &info,
+    };
+    self.ctx.vk.UpdateDescriptorSets(self.ctx.device, 1, &w, 0, nil);
+  }
+
+  write_view(u64 set, u32 binding, u64 view, u64 sampler, u32 image_layout) {
+    VkDescriptorImageInfo info = VkDescriptorImageInfo{
+      sampler     = sampler,
+      imageView   = view,
+      imageLayout = image_layout,
+    };
+    VkWriteDescriptorSet w = VkWriteDescriptorSet{
+      sType           = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET,
+      dstSet          = set,
+      dstBinding      = binding,
+      descriptorCount = 1,
+      descriptorType  = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER,
+      pImageInfo      = &info,
+    };
+    self.ctx.vk.UpdateDescriptorSets(self.ctx.device, 1, &w, 0, nil);
+  }
+
+  // The frame's images the water's drawn over: the world and its depth,
+  // and the copy of it kept to show through; the same again for the pass
+  // laid over it all from under the water.
+  pub drawn_over(u64 world, u64 depth, u64 behind, u64 behind_again) {
+    num s = self.ctx.slot();
+    u32 sampled = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
+    for which : [0, 1] {
+      u64 set = self.draw_sets[s * 2 + which];
+      self.write_view(set, 5, which == 0 ? behind : behind_again, self.smooth, sampled);
+      self.write_view(set, 7, world, self.smooth, sampled);
+      self.write_view(set, 8, depth, self.smooth, sampled);
+    }
+  }
+
+  // Moves the river on to `seconds`, rain falling on it as hard as `rain`,
+  // 0 to 1.
+  pub set(f32 seconds, f32 rain) {
+    self.seconds = seconds;
+    self.block.patch_at[3] = rain;
+  }
+
+  // Pushes the water down at `at`, over `radius` metres, by `push` metres:
+  // what falls in, or a hull rocking.
+  pub splash(Vec3 at, f32 radius, f32 push) {
+    if self.splash_count >= MAX_SPLASHES {
+      ret;
+    }
+    num i = self.splash_count * 4;
+    self.block.splashes[i] = at.x();
+    self.block.splashes[i + 1] = at.z();
+    self.block.splashes[i + 2] = max(radius, 0.05);
+    self.block.splashes[i + 3] = push;
+    self.splash_count += 1;
+  }
+
+  // Keeps the water out of a hull afloat this frame: `world` places it, its
+  // bow along x, `length` metres long at the water and half as wide there
+  // as the `HULL_WIDTHS` of `widths`, evenly spaced from stern to bow.
+  pub hull(Mat4 world, f32 length, f32* widths) {
+    if self.hull_count >= MAX_HULLS {
+      ret;
+    }
+    Vec3 at = world.transform_point(vec3(0, 0, 0));
+    Vec3 ahead = world.transform_point(vec3(1, 0, 0)) - at;
+    f32 flat = max(sqrt_f32(ahead.x() * ahead.x() + ahead.z() * ahead.z()), 0.0001);
+    f32* h = &self.block.hulls[self.hull_count * HULL_FLOATS];
+    h[0] = at.x();
+    h[1] = at.z();
+    h[2] = ahead.x() / flat;
+    h[3] = ahead.z() / flat;
+    h[4] = length;
+    num k = 0;
+    for k < HULL_WIDTHS {
+      h[8 + k] = widths[k];
+      k += 1;
+    }
+    self.hull_count += 1;
+  }
+
+  pub drops_buffer() u64 {
+    ret self.drops.buffer;
+  }
+
+  // Whether `eye` is under the water, or so near it its waves reach a lens
+  // there, where it's simulated.
+  pub laps(Vec3 eye) flag {
+    ret self.over(eye - vec3(0, LAPS, 0));
+  }
+
+  // Whether `eye` is under the water, where it's simulated.
+  pub over(Vec3 eye) flag {
+    f32 x = (eye.x() - self.block.region[0]) / self.block.region[2];
+    f32 z = (eye.z() - self.block.region[1]) / self.block.region[2];
+    ret eye.y() < self.block.region[3] && x > 0 && z > 0 && x < self.nx as f32 &&
+      z < self.nz as f32;
+  }
+
+  wait_between() {
+    self.ctx.memory_barrier(
+      self.ctx.cmd(),
+      VK_ACCESS_SHADER_WRITE_BIT,
+      VK_ACCESS_SHADER_READ_BIT | VK_ACCESS_SHADER_WRITE_BIT,
+      VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,
+      VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT
+    );
+  }
+
+  flow(u32 mode, f32 dt) {
+    RiverPush push = RiverPush{mode = mode, dt = dt};
+    self.flow_pipe.push(self.ctx, &push);
+    self.ctx.vk.CmdDispatch(
+      self.ctx.cmd(),
+      ((self.nx + 7) / 8) as u32,
+      ((self.nz + 7) / 8) as u32,
+      1
+    );
+    self.wait_between();
+  }
+
+  // One frame of the flow, `dt` seconds.
+  flow_on(f32 dt) {
+    self.flow(CARRY, dt);
+    num steps = clamp(ceil_f32(dt * 120) as num, 1, 4);
+    num k = 0;
+    for k < steps {
+      self.flow(DEPTH, dt / (steps as f32));
+      self.flow(SPEED, dt / (steps as f32));
+      k += 1;
+    }
+    self.flow(SHOW, dt);
+  }
+
+  // Every level of the tile below the top made from the one above it.
+  smaller_levels() {
+    VkContext* c = self.ctx;
+    raw* cmd = c.cmd();
+    i32 size = TILE_N as i32;
+    num level = 1;
+    c.memory_barrier(
+      cmd,
+      VK_ACCESS_SHADER_WRITE_BIT,
+      VK_ACCESS_TRANSFER_READ_BIT | VK_ACCESS_TRANSFER_WRITE_BIT,
+      VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,
+      VK_PIPELINE_STAGE_TRANSFER_BIT
+    );
+    for level < TILE_LEVELS {
+      VkImageBlit blit = VkImageBlit{
+        srcSubresource = VkImageSubresourceLayers{
+          aspectMask     = VK_IMAGE_ASPECT_COLOR_BIT,
+          mipLevel       = (level - 1) as u32,
+          baseArrayLayer = 0,
+          layerCount     = 1,
+        },
+        dstSubresource = VkImageSubresourceLayers{
+          aspectMask     = VK_IMAGE_ASPECT_COLOR_BIT,
+          mipLevel       = level as u32,
+          baseArrayLayer = 0,
+          layerCount     = 1,
+        },
+      };
+      blit.srcOffsets[1] = VkOffset3D{x = size, y = size, z = 1};
+      blit.dstOffsets[1] = VkOffset3D{x = size / 2, y = size / 2, z = 1};
+      c.vk.CmdBlitImage(
+        cmd,
+        self.tile.image,
+        VK_IMAGE_LAYOUT_GENERAL,
+        self.tile.image,
+        VK_IMAGE_LAYOUT_GENERAL,
+        1,
+        &blit,
+        VK_FILTER_LINEAR
+      );
+      c.memory_barrier(
+        cmd,
+        VK_ACCESS_TRANSFER_WRITE_BIT,
+        VK_ACCESS_TRANSFER_READ_BIT,
+        VK_PIPELINE_STAGE_TRANSFER_BIT,
+        VK_PIPELINE_STAGE_TRANSFER_BIT
+      );
+      size = size / 2;
+      level += 1;
+    }
+  }
+
+  // Puts the patch of fine cells where the camera at `eye` looking along
+  // `ahead` meets the water, within a few metres of it.
+  place_patch(Vec3 eye, Vec3 ahead) {
+    f32 high = abs(eye.y() - self.block.region[3]);
+    f32 away = 8;
+    if ahead.y() < -0.02 && eye.y() > self.block.region[3] {
+      away = min(high / -ahead.y(), 8);
+    }
+    f32 flat = sqrt_f32(max(ahead.x() * ahead.x() + ahead.z() * ahead.z(), 1e-6));
+    f32 reach = min(away * flat, 8);
+    f32 half = (PATCH_N as f32) * PATCH_CELL * 0.5;
+    num x = floor_f32((eye.x() + ahead.x() / flat * reach - half) / PATCH_CELL) as num;
+    num z = floor_f32((eye.z() + ahead.z() / flat * reach - half) / PATCH_CELL) as num;
+    if !self.placed {
+      self.patch_x = x;
+      self.patch_z = z;
+      self.placed = true;
+    }
+    // A cut to somewhere else brings nothing along.
+    self.block.shift = [
+      clamp(x - self.patch_x, -PATCH_N * 2, PATCH_N * 2) as i32,
+      clamp(z - self.patch_z, -PATCH_N * 2, PATCH_N * 2) as i32,
+      self.emitter_count as i32,
+      self.over(eye) ? 1 : 0
+    ];
+    self.patch_x = x;
+    self.patch_z = z;
+    self.block.patch_at[0] = (x as f32) * PATCH_CELL;
+    self.block.patch_at[1] = (z as f32) * PATCH_CELL;
+    self.block.patch_at[2] = PATCH_CELL;
+  }
+
+  // Records, in the compute pass being recorded, the water moved on to
+  // this frame, seen by a camera at `eye` looking along `ahead`.
+  pub record_simulate(Vec3 eye, Vec3 ahead) {
+    VkContext* c = self.ctx;
+    raw* cmd = c.cmd();
+    num slot = c.slot();
+    self.place_patch(eye, ahead);
+    f32 dt = clamp(self.seconds - self.last_seconds, 0, 1.0 / 30);
+    self.last_seconds = self.seconds;
+    if self.warm > 0 {
+      // What stirs it goes by the time, and would push the same way step
+      // after step, piling it up, if that stood still.
+      self.ahead += dt > 0 ? 0 : 1.0 / 60;
+      dt = 1.0 / 60;
+    }
+    self.block.time[0] = self.seconds + self.ahead;
+    self.block.time[1] = dt;
+    self.block.grid[3] = self.splash_count as u32;
+    self.splash_count = 0;
+    self.block.afloat[0] = self.hull_count as u32;
+    self.hull_count = 0;
+    memcpy(self.blocks[slot].mapped, &self.block, sizeof(RiverBlock));
+    u64 set = self.sets[slot];
+    self.flow_pipe.bind(c);
+    self.flow_pipe.bind_set_at(c, 0, set);
+    if !self.started {
+      self.flow(INIT, 0);
+      self.started = true;
+    }
+    if dt > 0 {
+      num frames = self.warm > 0 ? WARM_STEPS : 1;
+      num f = 0;
+      for f < frames {
+        self.flow_on(dt);
+        f += 1;
+      }
+      self.warm = max(self.warm - 1, 0);
+    }
+    self.ripple_pipe.bind(c);
+    self.ripple_pipe.bind_set_at(c, 0, set);
+    RiverPush push = RiverPush{mode = 0, dt = dt * 0.5};
+    self.ripple_pipe.push(c, &push);
+    c.vk.CmdDispatch(cmd, (TILE_N / 8) as u32, (TILE_N / 8) as u32, 1);
+    if dt > 0 {
+      for mode : [1, 2] {
+        push.mode = mode as u32;
+        self.ripple_pipe.push(c, &push);
+        c.vk.CmdDispatch(cmd, (PATCH_N / 8) as u32, (PATCH_N / 8) as u32, 1);
+        self.wait_between();
+      }
+      self.spray_pipe.bind(c);
+      self.spray_pipe.bind_set_at(c, 0, set);
+      self.spray_pipe.push(c, &push);
+      c.vk.CmdDispatch(cmd, ((MAX_DROPS + 255) / 256) as u32, 1, 1);
+    }
+    self.smaller_levels();
+    c.memory_barrier(
+      cmd,
+      VK_ACCESS_SHADER_WRITE_BIT | VK_ACCESS_TRANSFER_WRITE_BIT,
+      VK_ACCESS_SHADER_READ_BIT,
+      VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT | VK_PIPELINE_STAGE_TRANSFER_BIT,
+      VK_PIPELINE_STAGE_VERTEX_SHADER_BIT | VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT
+    );
+  }
+
+  // Records, in the pass being recorded, the copy of the world so far the
+  // water shows through.
+  pub record_behind(u64 frame_set) {
+    VkContext* c = self.ctx;
+    self.behind_pipe.bind(c);
+    self.behind_pipe.bind_set_at(c, 0, frame_set);
+    self.behind_pipe.bind_set_at(c, 1, self.draw_sets[c.slot() * 2]);
+    c.vk.CmdDraw(c.cmd(), 3, 1, 0, 0);
+  }
+
+  // Records, in the pass being recorded, the water: where it's simulated,
+  // the ribbon past that (`count` indices, none when 0), and the spray.
+  pub record_draw(
+    u64 frame_set,
+    u64 material_set,
+    u64 vertices,
+    u64 offset,
+    u64 indices,
+    u32 count
+  ) {
+    VkContext* c = self.ctx;
+    raw* cmd = c.cmd();
+    u64 set = self.draw_sets[c.slot() * 2];
+    for pipe : [&self.surface_pipe, &self.ribbon_pipe, &self.drops_pipe] {
+      if pipe == &self.ribbon_pipe && count == 0 {
+        continue;
+      }
+      pipe.bind(c);
+      pipe.bind_set_at(c, 0, frame_set);
+      pipe.bind_set_at(c, 1, material_set);
+      pipe.bind_set_at(c, 2, set);
+      if pipe == &self.surface_pipe {
+        c.vk.CmdDraw(cmd, ((self.nx / 2) * (self.nz / 2) * 6) as u32, 1, 0, 0);
+      } elif pipe == &self.ribbon_pipe {
+        u64 from = offset;
+        u64 buffer = vertices;
+        c.vk.CmdBindVertexBuffers(cmd, 0, 1, &buffer, &from);
+        c.vk.CmdBindIndexBuffer(cmd, indices, 0, VK_INDEX_TYPE_UINT32);
+        c.vk.CmdDrawIndexed(cmd, count, 1, 0, 0, 0);
+      } else {
+        c.vk.CmdDraw(cmd, (MAX_DROPS * 6) as u32, 1, 0, 0);
+      }
+    }
+  }
+
+  // Records, in the pass being recorded, the world laid over with the
+  // water between it and a camera under the surface.
+  pub record_under(u64 frame_set) {
+    VkContext* c = self.ctx;
+    self.under_pipe.bind(c);
+    self.under_pipe.bind_set_at(c, 0, frame_set);
+    self.under_pipe.bind_set_at(c, 1, self.draw_sets[c.slot() * 2 + 1]);
+    c.vk.CmdDraw(c.cmd(), 3, 1, 0, 0);
+  }
+
+  pub free() {
+    VkContext* c = self.ctx;
+    c.drain();
+    for pipe : [
+      &self.flow_pipe,
+      &self.ripple_pipe,
+      &self.spray_pipe,
+      &self.behind_pipe,
+      &self.surface_pipe,
+      &self.ribbon_pipe,
+      &self.drops_pipe,
+      &self.under_pipe
+    ] {
+      if pipe.pipeline != 0 {
+        pipe.free(c);
+      }
+    }
+    for buf : [&self.blocks[0], &self.blocks[1], &self.bed, &self.drops] {
+      if buf.buffer != 0 {
+        c.free_buffer(buf);
+      }
+    }
+    if self.tile_top != 0 {
+      c.vk.DestroyImageView(c.device, self.tile_top, nil);
+    }
+    for image : [
+      &self.state_a,
+      &self.state_b,
+      &self.show_a,
+      &self.show_b,
+      &self.tile,
+      &self.patch_a,
+      &self.patch_b
+    ] {
+      if image.image != 0 {
+        c.free_image(image);
+      }
+    }
+    for sampler : [self.smooth, self.wrapping] {
+      if sampler != 0 {
+        c.vk.DestroySampler(c.device, sampler, nil);
+      }
+    }
+    if self.pool != 0 {
+      c.vk.DestroyDescriptorPool(c.device, self.pool, nil);
+    }
+    for layout : [self.layout, self.draw_layout] {
+      if layout != 0 {
+        c.vk.DestroyDescriptorSetLayout(c.device, layout, nil);
+      }
+    }
+    free(self);
+  }
+}

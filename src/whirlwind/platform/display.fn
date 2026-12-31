@@ -1,0 +1,156 @@
+// The screens a window can be on, and how it's put on one.
+
+use glfw;
+use std.math;
+use std.range;
+use std.string;
+use std.time;
+use std.vec;
+
+pub enum WindowMode {
+  Windowed   = 0,
+  // The whole screen as it is, other windows a key away.
+  Borderless = 1,
+  // The whole screen to itself, set to the size asked for.
+  Fullscreen = 2,
+}
+
+pub compound ScreenSize {
+  i32 width;
+  i32 height;
+}
+
+pub compound Screen {
+  str             name;
+  // What it's set to, and how many pictures a second it shows.
+  ScreenSize      now;
+  i32             rate;
+  // Every size it can be set to, largest first.
+  Vec<ScreenSize> sizes;
+}
+
+// How a game is shown.
+pub compound Showing {
+  WindowMode mode;
+  // Which screen, counted from the main one.
+  num        screen;
+  // The window's size, or in `Fullscreen` the screen's.
+  ScreenSize size;
+  // Waits for the screen between frames, so none is seen torn.
+  flag       vsync;
+  // The most frames a second, or 0 for as many as there are.
+  num        limit;
+}
+
+// Frames are waited for asleep until this long before they're due, as
+// systems wake late, then awake.
+const f64 WAKES_LATE = 0.002;
+
+fun monitor(num screen) raw* {
+  i32 count = 0;
+  raw** all = glfw.GetMonitors(&count);
+  ret all == nil || screen < 0 || screen >= count as num ? glfw.GetPrimaryMonitor() : all[screen];
+}
+
+// Every screen there is, none before a window's opened; `free_screens`
+// frees them.
+pub fun screens() Vec<Screen> {
+  Vec<Screen> out;
+  out.init(2);
+  if glfw.GetMonitors == nil {
+    ret out;
+  }
+  i32 count = 0;
+  raw** all = glfw.GetMonitors(&count);
+  for i : 0..(count as num) {
+    VideoMode* now = glfw.GetVideoMode(all[i]);
+    if now == nil {
+      continue;
+    }
+    Screen s = Screen{
+      name = format("{str}", glfw.GetMonitorName(all[i])),
+      now = ScreenSize{width = now.width, height = now.height},
+      rate = now.rate
+    };
+    s.sizes.init(16);
+    i32 modes = 0;
+    VideoMode* mode = glfw.GetVideoModes(all[i], &modes);
+    // Smallest first as GLFW has them, one for each rate and depth.
+    for m : 0..(modes as num) {
+      VideoMode v = mode[modes as num - 1 - m];
+      ScreenSize size = ScreenSize{width = v.width, height = v.height};
+      num last = s.sizes.len() - 1;
+      if last < 0 || !same_size(s.sizes.get(last), size) {
+        s.sizes.push(size);
+      }
+    }
+    out.push(s);
+  }
+  ret out;
+}
+
+pub fun free_screens(Vec<Screen>* all) {
+  for s : *all {
+    free(s.name);
+    s.sizes.free();
+  }
+  all.free();
+}
+
+pub fun same_size(ScreenSize a, ScreenSize b) flag {
+  ret a.width == b.width && a.height == b.height;
+}
+
+// Puts `window` on the screen as `d` says.
+pub fun show_on(raw* window, Showing d) {
+  raw* on = monitor(d.screen);
+  if on == nil {
+    ret;
+  }
+  VideoMode* now = glfw.GetVideoMode(on);
+  i32 x = 0;
+  i32 y = 0;
+  glfw.GetMonitorPos(on, &x, &y);
+  fit d.mode {
+    .Fullscreen -> {
+      glfw.SetWindowMonitor(window, on, 0, 0, d.size.width, d.size.height, now.rate);
+    }
+    .Borderless -> {
+      glfw.SetWindowAttrib(window, GLFW_DECORATED, GLFW_FALSE);
+      glfw.SetWindowMonitor(window, nil, x, y, now.width, now.height, 0);
+    }
+    .Windowed -> {
+      ScreenSize size = ScreenSize{
+        width  = min(d.size.width, now.width),
+        height = min(d.size.height, now.height)
+      };
+      // As large as the screen, its frame would be off it.
+      flag fills = same_size(size, ScreenSize{width = now.width, height = now.height});
+      glfw.SetWindowAttrib(window, GLFW_DECORATED, fills ? GLFW_FALSE : GLFW_TRUE);
+      glfw.SetWindowMonitor(
+        window,
+        nil,
+        x + (now.width - size.width) / 2,
+        y + (now.height - size.height) / 2,
+        size.width,
+        size.height,
+        0
+      );
+    }
+  }
+}
+
+// Waits until a frame is due, the one before having begun at `began`
+// seconds, at no more than `limit` a second.
+pub fun wait_for_frame(f64 began, num limit) {
+  if limit <= 0 {
+    ret;
+  }
+  f64 due = began + 1 / (limit as f64);
+  f64 left = due - glfw.GetTime() - WAKES_LATE;
+  if left > 0 {
+    sleep_ms((left * 1000) as num);
+  }
+  for glfw.GetTime() < due {
+  }
+}

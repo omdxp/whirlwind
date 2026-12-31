@@ -15,9 +15,37 @@ const float LOOK_CLOTH = 3.0;
 const float LOOK_SKIN = 4.0;
 const float LOOK_HAIR = 5.0;
 const float LOOK_EYE = 6.0;
+const float LOOK_WINDOW = 7.0;
+const float LOOK_GROUND = 8.0;
+const float LOOK_CRAG = 9.0;
+const float LOOK_LEAF = 10.0;
+const float LOOK_WORN = 11.0;
 
 bool look_is(float kind, float look) {
   return abs(kind - look) < 0.5;
+}
+
+// How much of a film rain leaves on a surface of `kind`, a `LOOK_`: all
+// over what's hard and shut, little on grass, soil, leaves and cloth, where
+// it runs in or beads and doesn't shine.
+float rain_film(float kind) {
+  return look_is(kind, LOOK_GROUND) || look_is(kind, LOOK_CRAG) || look_is(kind, LOOK_LEAF) || look_is(kind, LOOK_CLOTH) ? 0.3 : 1.0;
+}
+
+// What a leaf lets through of the light on its far side, over what it
+// sends back of the light on its near one: yellower, since the blue and
+// some of the red are taken on the way.
+const vec3 LEAF_THROUGH = vec3(1.2, 1.05, 0.45);
+
+// The light through a leaf of colour `base` from `l` behind it toward `v`
+// before it, `face` its own flat side turned toward `v`: spread evenly,
+// and gathered a little about the way it was going, so leaves before the
+// sun are rimmed with light. Its cosine is applied.
+vec3 leaf_through(vec3 base, vec3 face, vec3 v, vec3 l) {
+  float onto = max(-dot(face, l), 0.0);
+  float ahead = max(-dot(v, l), 0.0);
+  float gathered = 0.75 + 1.75 * ahead * ahead * ahead * ahead * ahead * ahead;
+  return base * LEAF_THROUGH * onto * gathered / PI;
 }
 
 // How much light cloth's sheen sends back all told, lit evenly from

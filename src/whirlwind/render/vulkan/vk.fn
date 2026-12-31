@@ -1,0 +1,1711 @@
+// The part of Vulkan Whirlwind calls, loaded while the program runs. The
+// Vulkan loader library hands out one function, `vkGetInstanceProcAddr`;
+// every other entry point is looked up through it, first for the instance
+// and then for the device.
+//
+// Dispatchable handles (instance, physical device, device, queue, command
+// buffer) are pointers, `raw*`; every other handle is a 64-bit value, `u64`.
+
+use std.dynlib;
+use std.option;
+use std.result;
+
+pub const u32 VK_SUCCESS        = 0;
+pub const i32 VK_SUBOPTIMAL_KHR = 1000001003;
+pub const i32 VK_ERROR_OUT_OF_DATE_KHR = -1000001004;
+pub const u64 VK_NO_TIMEOUT     = 0xFFFFFFFFFFFFFFFF;
+pub const u32 VK_QUEUE_FAMILY_IGNORED = 0xFFFFFFFF;
+pub const u32 VK_TRUE           = 1;
+
+pub const u32 VK_STRUCTURE_TYPE_APPLICATION_INFO = 0;
+pub const u32 VK_STRUCTURE_TYPE_INSTANCE_CREATE_INFO = 1;
+pub const u32 VK_STRUCTURE_TYPE_DEVICE_QUEUE_CREATE_INFO = 2;
+pub const u32 VK_STRUCTURE_TYPE_DEVICE_CREATE_INFO = 3;
+pub const u32 VK_STRUCTURE_TYPE_SUBMIT_INFO = 4;
+pub const u32 VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO = 5;
+pub const u32 VK_STRUCTURE_TYPE_SEMAPHORE_CREATE_INFO = 9;
+pub const u32 VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO = 12;
+pub const u32 VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO = 15;
+pub const u32 VK_STRUCTURE_TYPE_COMMAND_POOL_CREATE_INFO = 39;
+pub const u32 VK_STRUCTURE_TYPE_COMMAND_BUFFER_ALLOCATE_INFO = 40;
+pub const u32 VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO = 42;
+pub const u32 VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER = 45;
+pub const u32 VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO = 14;
+pub const u32 VK_STRUCTURE_TYPE_SHADER_MODULE_CREATE_INFO = 16;
+pub const u32 VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO = 18;
+pub const u32 VK_STRUCTURE_TYPE_PIPELINE_VERTEX_INPUT_STATE_CREATE_INFO = 19;
+pub const u32 VK_STRUCTURE_TYPE_PIPELINE_INPUT_ASSEMBLY_STATE_CREATE_INFO = 20;
+pub const u32 VK_STRUCTURE_TYPE_PIPELINE_VIEWPORT_STATE_CREATE_INFO = 22;
+pub const u32 VK_STRUCTURE_TYPE_PIPELINE_RASTERIZATION_STATE_CREATE_INFO = 23;
+pub const u32 VK_STRUCTURE_TYPE_PIPELINE_MULTISAMPLE_STATE_CREATE_INFO = 24;
+pub const u32 VK_STRUCTURE_TYPE_PIPELINE_COLOR_BLEND_STATE_CREATE_INFO = 26;
+pub const u32 VK_STRUCTURE_TYPE_PIPELINE_DYNAMIC_STATE_CREATE_INFO = 27;
+pub const u32 VK_STRUCTURE_TYPE_GRAPHICS_PIPELINE_CREATE_INFO = 28;
+pub const u32 VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO = 30;
+pub const u32 VK_STRUCTURE_TYPE_SAMPLER_CREATE_INFO = 31;
+pub const u32 VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO = 32;
+pub const u32 VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO = 33;
+pub const u32 VK_STRUCTURE_TYPE_QUERY_POOL_CREATE_INFO = 11;
+pub const u32 VK_QUERY_TYPE_TIMESTAMP = 2;
+pub const u32 VK_QUERY_RESULT_64_BIT = 0x00000001;
+pub const u32 VK_QUERY_RESULT_WAIT_BIT = 0x00000002;
+// Where `timestampPeriod`, the nanoseconds a timestamp counts, sits in
+// `VkPhysicalDeviceProperties`, inside its limits.
+pub const num VK_TIMESTAMP_PERIOD_OFFSET = 720;
+// And `maxStorageBufferRange`, the most bytes one storage buffer binding
+// may span.
+pub const num VK_MAX_STORAGE_BUFFER_RANGE_OFFSET = 324;
+pub const u32 VK_STRUCTURE_TYPE_DESCRIPTOR_SET_ALLOCATE_INFO = 34;
+pub const u32 VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET = 35;
+pub const u32 VK_STRUCTURE_TYPE_SWAPCHAIN_CREATE_INFO_KHR = 1000001000;
+pub const u32 VK_STRUCTURE_TYPE_PRESENT_INFO_KHR = 1000001001;
+pub const u32 VK_STRUCTURE_TYPE_RENDERING_INFO = 1000044000;
+pub const u32 VK_STRUCTURE_TYPE_RENDERING_ATTACHMENT_INFO = 1000044001;
+pub const u32 VK_STRUCTURE_TYPE_PIPELINE_RENDERING_CREATE_INFO = 1000044002;
+pub const u32 VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_DYNAMIC_RENDERING_FEATURES = 1000044003;
+pub const u32 VK_STRUCTURE_TYPE_SEMAPHORE_TYPE_CREATE_INFO = 1000207002;
+pub const u32 VK_STRUCTURE_TYPE_TIMELINE_SEMAPHORE_SUBMIT_INFO = 1000207003;
+pub const u32 VK_STRUCTURE_TYPE_SEMAPHORE_WAIT_INFO = 1000207004;
+pub const u32 VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FEATURES_2 = 1000059000;
+pub const u32 VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_2_FEATURES = 51;
+pub const u32 VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FRAGMENT_SHADER_BARYCENTRIC_FEATURES_KHR = 1000203000;
+pub const u32 VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_RAY_QUERY_FEATURES_KHR = 1000348013;
+pub const u32 VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_ACCELERATION_STRUCTURE_FEATURES_KHR = 1000150013;
+pub const u32 VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_MESH_SHADER_FEATURES_EXT = 1000328000;
+pub const u32 VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_MESH_SHADER_PROPERTIES_EXT = 1000328001;
+pub const u32 VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_PROPERTIES_2 = 1000059001;
+pub const u32 VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_MEMORY_PROPERTIES_2 = 1000059006;
+pub const u32 VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_MEMORY_BUDGET_PROPERTIES_EXT = 1000237000;
+pub const u32 VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_SUBGROUP_SIZE_CONTROL_FEATURES = 1000225002;
+
+// Where features Whirlwind reads sit among the flags of
+// `VkPhysicalDeviceFeatures` and `VkPhysicalDeviceVulkan12Features`.
+pub const num VK_FEATURE_MULTI_DRAW_INDIRECT = 9;
+pub const num VK_FEATURE_TEXTURE_COMPRESSION_BC = 22;
+pub const num VK_FEATURE_FRAGMENT_STORES_AND_ATOMICS = 26;
+pub const num VK_FEATURE_SHADER_SAMPLED_IMAGE_ARRAY_DYNAMIC_INDEXING = 34;
+pub const num VK_FEATURE_SHADER_INT64 = 40;
+pub const num VK12_FEATURE_DRAW_INDIRECT_COUNT = 1;
+pub const num VK12_FEATURE_SHADER_BUFFER_INT64_ATOMICS = 5;
+pub const num VK12_FEATURE_SHADER_SAMPLED_IMAGE_ARRAY_NON_UNIFORM_INDEXING = 14;
+pub const num VK12_FEATURE_TIMELINE_SEMAPHORE = 37;
+pub const num VK_FEATURE_SHADER_STORAGE_IMAGE_READ_WITHOUT_FORMAT = 31;
+pub const num VK_FEATURE_SHADER_STORAGE_IMAGE_WRITE_WITHOUT_FORMAT = 32;
+pub const num VK_FEATURE_SHADER_INT16 = 41;
+pub const num VK12_FEATURE_SHADER_FLOAT16 = 7;
+pub const num VK12_FEATURE_SHADER_SUBGROUP_EXTENDED_TYPES = 34;
+
+pub const u32 VK_SHADER_STAGE_VERTEX_BIT = 0x00000001;
+pub const u32 VK_SHADER_STAGE_FRAGMENT_BIT = 0x00000010;
+pub const u32 VK_SHADER_STAGE_COMPUTE_BIT = 0x00000020;
+pub const u32 VK_FORMAT_R32G32_SFLOAT = 103;
+pub const u32 VK_FORMAT_R32_SFLOAT = 100;
+pub const u32 VK_FORMAT_R16G16B16A16_SFLOAT = 97;
+pub const u32 VK_FORMAT_R16G16_SFLOAT = 83;
+pub const u32 VK_FORMAT_R8_UNORM = 9;
+pub const u32 VK_FORMAT_R32G32B32_SFLOAT = 106;
+pub const u32 VK_FORMAT_R32G32B32A32_SFLOAT = 109;
+pub const u32 VK_VERTEX_INPUT_RATE_VERTEX = 0;
+pub const u32 VK_PRIMITIVE_TOPOLOGY_TRIANGLE_LIST = 3;
+pub const u32 VK_POLYGON_MODE_FILL = 0;
+pub const u32 VK_CULL_MODE_NONE = 0;
+pub const u32 VK_CULL_MODE_BACK_BIT = 0x00000002;
+pub const u32 VK_FORMAT_D32_SFLOAT = 126;
+pub const u32 VK_COMPARE_OP_LESS = 1;
+pub const u32 VK_COMPARE_OP_LESS_OR_EQUAL = 3;
+pub const u32 VK_STRUCTURE_TYPE_PIPELINE_DEPTH_STENCIL_STATE_CREATE_INFO = 25;
+pub const u32 VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER = 6;
+pub const u32 VK_BUFFER_USAGE_UNIFORM_BUFFER_BIT = 0x00000010;
+pub const u32 VK_IMAGE_USAGE_DEPTH_STENCIL_ATTACHMENT_BIT = 0x00000020;
+pub const u32 VK_IMAGE_ASPECT_DEPTH_BIT = 0x00000002;
+pub const u32 VK_IMAGE_LAYOUT_DEPTH_STENCIL_ATTACHMENT_OPTIMAL = 3;
+pub const u32 VK_ACCESS_DEPTH_STENCIL_ATTACHMENT_READ_BIT = 0x00000200;
+pub const u32 VK_ACCESS_DEPTH_STENCIL_ATTACHMENT_WRITE_BIT = 0x00000400;
+pub const u32 VK_PIPELINE_STAGE_EARLY_FRAGMENT_TESTS_BIT = 0x00000100;
+pub const u32 VK_PIPELINE_STAGE_LATE_FRAGMENT_TESTS_BIT = 0x00000200;
+pub const u32 VK_FRONT_FACE_COUNTER_CLOCKWISE = 0;
+pub const u32 VK_SAMPLE_COUNT_1_BIT = 0x00000001;
+pub const u32 VK_BLEND_FACTOR_ZERO = 0;
+pub const u32 VK_BLEND_FACTOR_ONE = 1;
+pub const u32 VK_BLEND_FACTOR_SRC_ALPHA = 6;
+pub const u32 VK_BLEND_FACTOR_ONE_MINUS_SRC_ALPHA = 7;
+pub const u32 VK_BLEND_OP_ADD   = 0;
+pub const u32 VK_COLOR_COMPONENT_RGBA = 0x0000000F;
+pub const u32 VK_DYNAMIC_STATE_VIEWPORT = 0;
+pub const u32 VK_DYNAMIC_STATE_SCISSOR = 1;
+pub const u32 VK_PIPELINE_BIND_POINT_GRAPHICS = 0;
+pub const u32 VK_PIPELINE_BIND_POINT_COMPUTE = 1;
+pub const u32 VK_BUFFER_USAGE_STORAGE_BUFFER_BIT = 0x00000020;
+pub const u32 VK_BUFFER_USAGE_INDIRECT_BUFFER_BIT = 0x00000100;
+pub const u32 VK_DESCRIPTOR_TYPE_STORAGE_BUFFER = 7;
+pub const u32 VK_DESCRIPTOR_TYPE_STORAGE_IMAGE = 3;
+pub const u32 VK_STRUCTURE_TYPE_COMPUTE_PIPELINE_CREATE_INFO = 29;
+pub const u32 VK_STRUCTURE_TYPE_BUFFER_MEMORY_BARRIER = 44;
+pub const u32 VK_STRUCTURE_TYPE_MEMORY_BARRIER = 46;
+pub const u64 VK_WHOLE_SIZE     = 0xFFFFFFFFFFFFFFFF;
+pub const u32 VK_ACCESS_INDIRECT_COMMAND_READ_BIT = 0x00000001;
+pub const u32 VK_ACCESS_VERTEX_ATTRIBUTE_READ_BIT = 0x00000004;
+pub const u32 VK_ACCESS_SHADER_WRITE_BIT = 0x00000040;
+pub const u32 VK_PIPELINE_STAGE_DRAW_INDIRECT_BIT = 0x00000002;
+pub const u32 VK_PIPELINE_STAGE_VERTEX_INPUT_BIT = 0x00000004;
+pub const u32 VK_PIPELINE_STAGE_VERTEX_SHADER_BIT = 0x00000008;
+pub const u32 VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT = 0x00000800;
+pub const u32 VK_BUFFER_USAGE_INDEX_BUFFER_BIT = 0x00000040;
+pub const u32 VK_ACCESS_INDEX_READ_BIT = 0x00000002;
+pub const u32 VK_ACCESS_UNIFORM_READ_BIT = 0x00000008;
+pub const u32 VK_BUFFER_USAGE_VERTEX_BUFFER_BIT = 0x00000080;
+pub const u32 VK_INDEX_TYPE_UINT16 = 0;
+pub const u32 VK_INDEX_TYPE_UINT32 = 1;
+pub const u32 VK_BUFFER_USAGE_TRANSFER_SRC_BIT = 0x00000001;
+pub const u32 VK_IMAGE_USAGE_TRANSFER_DST_BIT = 0x00000002;
+pub const u32 VK_IMAGE_USAGE_SAMPLED_BIT = 0x00000004;
+pub const u32 VK_IMAGE_USAGE_STORAGE_BIT = 0x00000008;
+pub const u32 VK_IMAGE_TYPE_2D  = 1;
+pub const u32 VK_IMAGE_TYPE_3D  = 2;
+pub const u32 VK_IMAGE_TILING_OPTIMAL = 0;
+pub const u32 VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL = 5;
+pub const u32 VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL = 7;
+pub const u32 VK_ACCESS_SHADER_READ_BIT = 0x00000020;
+pub const u32 VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT = 0x00000080;
+pub const u32 VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT = 0x00000001;
+pub const u32 VK_FILTER_NEAREST = 0;
+pub const u32 VK_FILTER_LINEAR  = 1;
+pub const u32 VK_SAMPLER_MIPMAP_MODE_NEAREST = 0;
+pub const u32 VK_SAMPLER_MIPMAP_MODE_LINEAR = 1;
+pub const u32 VK_SAMPLER_ADDRESS_MODE_REPEAT = 0;
+pub const u32 VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_EDGE = 2;
+pub const u32 VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER = 1;
+pub const u32 VK_DESCRIPTOR_POOL_CREATE_FREE_DESCRIPTOR_SET_BIT = 0x00000001;
+
+pub const u32 VK_INSTANCE_CREATE_ENUMERATE_PORTABILITY_BIT_KHR = 0x00000001;
+pub const u32 VK_QUEUE_GRAPHICS_BIT = 0x00000001;
+pub const u32 VK_PHYSICAL_DEVICE_TYPE_INTEGRATED_GPU = 1;
+pub const u32 VK_PHYSICAL_DEVICE_TYPE_DISCRETE_GPU = 2;
+
+pub const u32 VK_FORMAT_R8G8B8A8_UNORM = 37;
+pub const u32 VK_FORMAT_R8G8B8A8_SRGB = 43;
+pub const u32 VK_FORMAT_BC7_UNORM_BLOCK = 145;
+pub const u32 VK_FORMAT_BC7_SRGB_BLOCK = 146;
+pub const u32 VK_FORMAT_B8G8R8A8_UNORM = 44;
+pub const u32 VK_FORMAT_B8G8R8A8_SRGB = 50;
+pub const u32 VK_COLOR_SPACE_SRGB_NONLINEAR_KHR = 0;
+
+pub const u32 VK_PRESENT_MODE_IMMEDIATE_KHR = 0;
+pub const u32 VK_PRESENT_MODE_MAILBOX_KHR = 1;
+pub const u32 VK_PRESENT_MODE_FIFO_KHR = 2;
+
+pub const u32 VK_IMAGE_USAGE_TRANSFER_SRC_BIT = 0x00000001;
+pub const u32 VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT = 0x00000010;
+pub const u32 VK_BUFFER_USAGE_TRANSFER_DST_BIT = 0x00000002;
+pub const u32 VK_SHARING_MODE_EXCLUSIVE = 0;
+pub const u32 VK_COMPOSITE_ALPHA_OPAQUE_BIT_KHR = 0x00000001;
+pub const u32 VK_IMAGE_VIEW_TYPE_2D = 1;
+pub const u32 VK_IMAGE_VIEW_TYPE_3D = 2;
+pub const u32 VK_IMAGE_VIEW_TYPE_2D_ARRAY = 5;
+pub const u32 VK_IMAGE_ASPECT_COLOR_BIT = 0x00000001;
+
+pub const u32 VK_IMAGE_LAYOUT_UNDEFINED = 0;
+pub const u32 VK_IMAGE_LAYOUT_GENERAL = 1;
+pub const u32 VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL = 2;
+pub const u32 VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL = 6;
+pub const u32 VK_IMAGE_LAYOUT_PRESENT_SRC_KHR = 1000001002;
+
+pub const u32 VK_ACCESS_TRANSFER_READ_BIT = 0x00000800;
+pub const u32 VK_ACCESS_COLOR_ATTACHMENT_READ_BIT = 0x00000080;
+pub const u32 VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT = 0x00000100;
+pub const u32 VK_ACCESS_HOST_READ_BIT = 0x00002000;
+pub const u32 VK_ACCESS_TRANSFER_WRITE_BIT = 0x00001000;
+
+pub const u32 VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT = 0x00000001;
+pub const u32 VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT = 0x00000400;
+pub const u32 VK_PIPELINE_STAGE_TRANSFER_BIT = 0x00001000;
+pub const u32 VK_PIPELINE_STAGE_BOTTOM_OF_PIPE_BIT = 0x00002000;
+pub const u32 VK_PIPELINE_STAGE_ALL_COMMANDS_BIT = 0x00010000;
+pub const u32 VK_PIPELINE_STAGE_HOST_BIT = 0x00004000;
+
+pub const u32 VK_ATTACHMENT_LOAD_OP_LOAD = 0;
+pub const u32 VK_ATTACHMENT_LOAD_OP_CLEAR = 1;
+pub const u32 VK_ATTACHMENT_STORE_OP_STORE = 0;
+pub const u32 VK_RESOLVE_MODE_NONE = 0;
+
+pub const u32 VK_COMMAND_POOL_CREATE_RESET_COMMAND_BUFFER_BIT = 0x00000002;
+pub const u32 VK_COMMAND_BUFFER_LEVEL_PRIMARY = 0;
+pub const u32 VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT = 0x00000001;
+pub const u32 VK_SEMAPHORE_TYPE_TIMELINE = 1;
+
+pub const u32 VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT = 0x00000002;
+pub const u32 VK_MEMORY_PROPERTY_HOST_COHERENT_BIT = 0x00000004;
+pub const u32 VK_MEMORY_PROPERTY_HOST_CACHED_BIT = 0x00000008;
+
+// Vulkan versions as `VK_MAKE_API_VERSION` packs them.
+pub fun vk_version(u32 major, u32 minor, u32 patch) u32 {
+  ret (major << 22) | (minor << 12) | patch;
+}
+
+pub fun vk_version_major(u32 v) u32 {
+  ret (v >> 22) & 0x7F;
+}
+
+pub fun vk_version_minor(u32 v) u32 {
+  ret (v >> 12) & 0x3FF;
+}
+
+pub fun vk_version_patch(u32 v) u32 {
+  ret v & 0xFFF;
+}
+
+pub compound VkExtent2D {
+  u32 width;
+  u32 height;
+}
+
+pub compound VkExtent3D {
+  u32 width;
+  u32 height;
+  u32 depth;
+}
+
+pub compound VkOffset2D {
+  i32 x;
+  i32 y;
+}
+
+pub compound VkOffset3D {
+  i32 x;
+  i32 y;
+  i32 z;
+}
+
+pub compound VkRect2D {
+  VkOffset2D offset;
+  VkExtent2D extent;
+}
+
+// What `CmdClearAttachments` clears: an aspect of an attachment of the
+// pass being recorded, to a color or, as depth then stencil, a depth.
+pub compound VkClearAttachment {
+  u32    aspectMask;
+  u32    colorAttachment;
+  f32[4] clearValue;
+}
+
+pub compound VkClearRect {
+  VkRect2D rect;
+  u32      baseArrayLayer;
+  u32      layerCount;
+}
+
+pub compound VkApplicationInfo {
+  u32  sType;
+  raw* pNext;
+  str  pApplicationName;
+  u32  applicationVersion;
+  str  pEngineName;
+  u32  engineVersion;
+  u32  apiVersion;
+}
+
+pub compound VkInstanceCreateInfo {
+  u32                sType;
+  raw*               pNext;
+  u32                flags;
+  VkApplicationInfo* pApplicationInfo;
+  u32                enabledLayerCount;
+  str*               ppEnabledLayerNames;
+  u32                enabledExtensionCount;
+  str*               ppEnabledExtensionNames;
+}
+
+pub compound VkExtensionProperties {
+  u8[256] extensionName;
+  u32     specVersion;
+}
+
+// The leading fields of VkPhysicalDeviceProperties. `rest` covers the
+// device limits and sparse properties Whirlwind doesn't read yet, so the
+// driver has the whole structure's room to write into.
+pub compound VkPhysicalDeviceProperties {
+  u32      apiVersion;
+  u32      driverVersion;
+  u32      vendorID;
+  u32      deviceID;
+  u32      deviceType;
+  u8[256]  deviceName;
+  u8[16]   pipelineCacheUUID;
+  u64[128] rest;
+}
+
+pub compound VkQueueFamilyProperties {
+  u32        queueFlags;
+  u32        queueCount;
+  u32        timestampValidBits;
+  VkExtent3D minImageTransferGranularity;
+}
+
+pub compound VkMemoryType {
+  u32 propertyFlags;
+  u32 heapIndex;
+}
+
+pub const u32 VK_MEMORY_HEAP_DEVICE_LOCAL_BIT = 1;
+
+pub compound VkMemoryHeap {
+  u64 size;
+  u32 flags;
+}
+
+pub compound VkPhysicalDeviceMemoryProperties {
+  u32              memoryTypeCount;
+  VkMemoryType[32] memoryTypes;
+  u32              memoryHeapCount;
+  VkMemoryHeap[16] memoryHeaps;
+}
+
+pub compound VkPhysicalDeviceMemoryProperties2 {
+  u32  sType;
+  raw* pNext;
+  VkPhysicalDeviceMemoryProperties memoryProperties;
+}
+
+pub compound VkPhysicalDeviceMemoryBudgetPropertiesEXT {
+  u32     sType;
+  raw*    pNext;
+  u64[16] heapBudget;
+  u64[16] heapUsage;
+}
+
+pub compound VkDeviceQueueCreateInfo {
+  u32  sType;
+  raw* pNext;
+  u32  flags;
+  u32  queueFamilyIndex;
+  u32  queueCount;
+  f32* pQueuePriorities;
+}
+
+pub compound VkDeviceCreateInfo {
+  u32                      sType;
+  raw*                     pNext;
+  u32                      flags;
+  u32                      queueCreateInfoCount;
+  VkDeviceQueueCreateInfo* pQueueCreateInfos;
+  u32                      enabledLayerCount;
+  str*                     ppEnabledLayerNames;
+  u32                      enabledExtensionCount;
+  str*                     ppEnabledExtensionNames;
+  raw*                     pEnabledFeatures;
+}
+
+pub compound VkPhysicalDeviceDynamicRenderingFeatures {
+  u32  sType;
+  raw* pNext;
+  u32  dynamicRendering;
+}
+
+// The core features, their 55 flags in the order Vulkan declares them.
+pub compound VkPhysicalDeviceFeatures2 {
+  u32     sType;
+  raw*    pNext;
+  u32[55] features;
+}
+
+// Vulkan 1.2's features, its 47 flags in the order Vulkan declares them.
+pub compound VkPhysicalDeviceVulkan12Features {
+  u32     sType;
+  raw*    pNext;
+  u32[47] features;
+}
+
+pub compound VkPhysicalDeviceFragmentShaderBarycentricFeaturesKHR {
+  u32  sType;
+  raw* pNext;
+  u32  fragmentShaderBarycentric;
+}
+
+pub compound VkPhysicalDeviceRayQueryFeaturesKHR {
+  u32  sType;
+  raw* pNext;
+  u32  rayQuery;
+}
+
+pub compound VkPhysicalDeviceAccelerationStructureFeaturesKHR {
+  u32  sType;
+  raw* pNext;
+  u32  accelerationStructure;
+  u32  accelerationStructureCaptureReplay;
+  u32  accelerationStructureIndirectBuild;
+  u32  accelerationStructureHostCommands;
+  u32  descriptorBindingAccelerationStructureUpdateAfterBind;
+}
+
+pub compound VkPhysicalDeviceMeshShaderFeaturesEXT {
+  u32  sType;
+  raw* pNext;
+  u32  taskShader;
+  u32  meshShader;
+  u32  multiviewMeshShader;
+  u32  primitiveFragmentShadingRateMeshShader;
+  u32  meshShaderQueries;
+}
+
+pub compound VkPhysicalDeviceSubgroupSizeControlFeatures {
+  u32  sType;
+  raw* pNext;
+  u32  subgroupSizeControl;
+  u32  computeFullSubgroups;
+}
+
+pub compound VkPhysicalDeviceProperties2 {
+  u32                        sType;
+  raw*                       pNext;
+  VkPhysicalDeviceProperties properties;
+}
+
+pub compound VkPhysicalDeviceMeshShaderPropertiesEXT {
+  u32    sType;
+  raw*   pNext;
+  u32    maxTaskWorkGroupTotalCount;
+  u32[3] maxTaskWorkGroupCount;
+  u32    maxTaskWorkGroupInvocations;
+  u32[3] maxTaskWorkGroupSize;
+  u32    maxTaskPayloadSize;
+  u32    maxTaskSharedMemorySize;
+  u32    maxTaskPayloadAndSharedMemorySize;
+  u32    maxMeshWorkGroupTotalCount;
+  u32[3] maxMeshWorkGroupCount;
+  u32    maxMeshWorkGroupInvocations;
+  u32[3] maxMeshWorkGroupSize;
+  u32    maxMeshSharedMemorySize;
+  u32    maxMeshPayloadAndSharedMemorySize;
+  u32    maxMeshOutputMemorySize;
+  u32    maxMeshPayloadAndOutputMemorySize;
+  u32    maxMeshOutputComponents;
+  u32    maxMeshOutputVertices;
+  u32    maxMeshOutputPrimitives;
+  u32    maxMeshOutputLayers;
+  u32    maxMeshMultiviewViewCount;
+  u32    meshOutputPerVertexGranularity;
+  u32    meshOutputPerPrimitiveGranularity;
+  u32    maxPreferredTaskWorkGroupInvocations;
+  u32    maxPreferredMeshWorkGroupInvocations;
+  u32    prefersLocalInvocationVertexOutput;
+  u32    prefersLocalInvocationPrimitiveOutput;
+  u32    prefersCompactVertexOutput;
+  u32    prefersCompactPrimitiveOutput;
+}
+
+pub compound VkSurfaceCapabilitiesKHR {
+  u32        minImageCount;
+  u32        maxImageCount;
+  VkExtent2D currentExtent;
+  VkExtent2D minImageExtent;
+  VkExtent2D maxImageExtent;
+  u32        maxImageArrayLayers;
+  u32        supportedTransforms;
+  u32        currentTransform;
+  u32        supportedCompositeAlpha;
+  u32        supportedUsageFlags;
+}
+
+pub compound VkSurfaceFormatKHR {
+  u32 format;
+  u32 colorSpace;
+}
+
+pub compound VkSwapchainCreateInfoKHR {
+  u32        sType;
+  raw*       pNext;
+  u32        flags;
+  u64        surface;
+  u32        minImageCount;
+  u32        imageFormat;
+  u32        imageColorSpace;
+  VkExtent2D imageExtent;
+  u32        imageArrayLayers;
+  u32        imageUsage;
+  u32        imageSharingMode;
+  u32        queueFamilyIndexCount;
+  u32*       pQueueFamilyIndices;
+  u32        preTransform;
+  u32        compositeAlpha;
+  u32        presentMode;
+  u32        clipped;
+  u64        oldSwapchain;
+}
+
+pub compound VkComponentMapping {
+  u32 r;
+  u32 g;
+  u32 b;
+  u32 a;
+}
+
+pub compound VkImageSubresourceRange {
+  u32 aspectMask;
+  u32 baseMipLevel;
+  u32 levelCount;
+  u32 baseArrayLayer;
+  u32 layerCount;
+}
+
+pub compound VkImageSubresourceLayers {
+  u32 aspectMask;
+  u32 mipLevel;
+  u32 baseArrayLayer;
+  u32 layerCount;
+}
+
+// A region of one image scaled into another, as two corners each.
+pub compound VkImageBlit {
+  VkImageSubresourceLayers srcSubresource;
+  VkOffset3D[2]            srcOffsets;
+  VkImageSubresourceLayers dstSubresource;
+  VkOffset3D[2]            dstOffsets;
+}
+
+pub compound VkImageCopy {
+  VkImageSubresourceLayers srcSubresource;
+  VkOffset3D               srcOffset;
+  VkImageSubresourceLayers dstSubresource;
+  VkOffset3D               dstOffset;
+  VkExtent3D               extent;
+}
+
+pub compound VkImageViewCreateInfo {
+  u32                     sType;
+  raw*                    pNext;
+  u32                     flags;
+  u64                     image;
+  u32                     viewType;
+  u32                     format;
+  VkComponentMapping      components;
+  VkImageSubresourceRange subresourceRange;
+}
+
+pub compound VkCommandPoolCreateInfo {
+  u32  sType;
+  raw* pNext;
+  u32  flags;
+  u32  queueFamilyIndex;
+}
+
+pub compound VkCommandBufferAllocateInfo {
+  u32  sType;
+  raw* pNext;
+  u64  commandPool;
+  u32  level;
+  u32  commandBufferCount;
+}
+
+pub compound VkCommandBufferBeginInfo {
+  u32  sType;
+  raw* pNext;
+  u32  flags;
+  raw* pInheritanceInfo;
+}
+
+pub compound VkSemaphoreCreateInfo {
+  u32  sType;
+  raw* pNext;
+  u32  flags;
+}
+
+pub compound VkSemaphoreTypeCreateInfo {
+  u32  sType;
+  raw* pNext;
+  u32  semaphoreType;
+  u64  initialValue;
+}
+
+// The values to wait for and signal on the timeline semaphores of a
+// submit, one per semaphore; a binary semaphore's value is ignored.
+pub compound VkTimelineSemaphoreSubmitInfo {
+  u32  sType;
+  raw* pNext;
+  u32  waitSemaphoreValueCount;
+  u64* pWaitSemaphoreValues;
+  u32  signalSemaphoreValueCount;
+  u64* pSignalSemaphoreValues;
+}
+
+pub compound VkSemaphoreWaitInfo {
+  u32  sType;
+  raw* pNext;
+  u32  flags;
+  u32  semaphoreCount;
+  u64* pSemaphores;
+  u64* pValues;
+}
+
+pub compound VkSubmitInfo {
+  u32   sType;
+  raw*  pNext;
+  u32   waitSemaphoreCount;
+  u64*  pWaitSemaphores;
+  u32*  pWaitDstStageMask;
+  u32   commandBufferCount;
+  raw** pCommandBuffers;
+  u32   signalSemaphoreCount;
+  u64*  pSignalSemaphores;
+}
+
+pub compound VkPresentInfoKHR {
+  u32  sType;
+  raw* pNext;
+  u32  waitSemaphoreCount;
+  u64* pWaitSemaphores;
+  u32  swapchainCount;
+  u64* pSwapchains;
+  u32* pImageIndices;
+  i32* pResults;
+}
+
+pub compound VkImageMemoryBarrier {
+  u32                     sType;
+  raw*                    pNext;
+  u32                     srcAccessMask;
+  u32                     dstAccessMask;
+  u32                     oldLayout;
+  u32                     newLayout;
+  u32                     srcQueueFamilyIndex;
+  u32                     dstQueueFamilyIndex;
+  u64                     image;
+  VkImageSubresourceRange subresourceRange;
+}
+
+pub compound VkRenderingAttachmentInfo {
+  u32    sType;
+  raw*   pNext;
+  u64    imageView;
+  u32    imageLayout;
+  u32    resolveMode;
+  u64    resolveImageView;
+  u32    resolveImageLayout;
+  u32    loadOp;
+  u32    storeOp;
+  // VkClearValue, a union; colors are four floats.
+  f32[4] clearValue;
+}
+
+pub compound VkRenderingInfo {
+  u32                        sType;
+  raw*                       pNext;
+  u32                        flags;
+  VkRect2D                   renderArea;
+  u32                        layerCount;
+  u32                        viewMask;
+  u32                        colorAttachmentCount;
+  VkRenderingAttachmentInfo* pColorAttachments;
+  VkRenderingAttachmentInfo* pDepthAttachment;
+  raw*                       pStencilAttachment;
+}
+
+pub compound VkBufferCreateInfo {
+  u32  sType;
+  raw* pNext;
+  u32  flags;
+  u64  size;
+  u32  usage;
+  u32  sharingMode;
+  u32  queueFamilyIndexCount;
+  u32* pQueueFamilyIndices;
+}
+
+pub compound VkMemoryRequirements {
+  u64 size;
+  u64 alignment;
+  u32 memoryTypeBits;
+}
+
+pub compound VkMemoryAllocateInfo {
+  u32  sType;
+  raw* pNext;
+  u64  allocationSize;
+  u32  memoryTypeIndex;
+}
+
+pub compound VkBufferImageCopy {
+  u64                      bufferOffset;
+  u32                      bufferRowLength;
+  u32                      bufferImageHeight;
+  VkImageSubresourceLayers imageSubresource;
+  VkOffset3D               imageOffset;
+  VkExtent3D               imageExtent;
+}
+
+pub compound VkViewport {
+  f32 x;
+  f32 y;
+  f32 width;
+  f32 height;
+  f32 minDepth;
+  f32 maxDepth;
+}
+
+pub compound VkShaderModuleCreateInfo {
+  u32  sType;
+  raw* pNext;
+  u32  flags;
+  u64  codeSize;
+  u32* pCode;
+}
+
+pub compound VkPushConstantRange {
+  u32 stageFlags;
+  u32 offset;
+  u32 size;
+}
+
+pub compound VkPipelineLayoutCreateInfo {
+  u32                  sType;
+  raw*                 pNext;
+  u32                  flags;
+  u32                  setLayoutCount;
+  u64*                 pSetLayouts;
+  u32                  pushConstantRangeCount;
+  VkPushConstantRange* pPushConstantRanges;
+}
+
+pub compound VkPipelineShaderStageCreateInfo {
+  u32  sType;
+  raw* pNext;
+  u32  flags;
+  u32  stage;
+  u64  module;
+  str  pName;
+  raw* pSpecializationInfo;
+}
+
+pub compound VkSpecializationMapEntry {
+  u32 constantID;
+  u32 offset;
+  u64 size;
+}
+
+pub compound VkSpecializationInfo {
+  u32                       mapEntryCount;
+  VkSpecializationMapEntry* pMapEntries;
+  u64                       dataSize;
+  raw*                      pData;
+}
+
+// A pipeline cache, primed with what an earlier run kept, so pipelines
+// built before are built again without compiling their shaders.
+pub const u32 VK_STRUCTURE_TYPE_PIPELINE_CACHE_CREATE_INFO = 17;
+
+pub compound VkPipelineCacheCreateInfo {
+  u32  sType;
+  raw* pNext;
+  u32  flags;
+  u64  initialDataSize;
+  raw* pInitialData;
+}
+
+pub compound VkComputePipelineCreateInfo {
+  u32                             sType;
+  raw*                            pNext;
+  u32                             flags;
+  VkPipelineShaderStageCreateInfo stage;
+  u64                             layout;
+  u64                             basePipelineHandle;
+  i32                             basePipelineIndex;
+}
+
+pub compound VkBufferMemoryBarrier {
+  u32  sType;
+  raw* pNext;
+  u32  srcAccessMask;
+  u32  dstAccessMask;
+  u32  srcQueueFamilyIndex;
+  u32  dstQueueFamilyIndex;
+  u64  buffer;
+  u64  offset;
+  u64  size;
+}
+
+pub compound VkDescriptorBufferInfo {
+  u64 buffer;
+  u64 offset;
+  u64 range;
+}
+
+pub compound VkBufferCopy {
+  u64 srcOffset;
+  u64 dstOffset;
+  u64 size;
+}
+
+pub compound VkVertexInputBindingDescription {
+  u32 binding;
+  u32 stride;
+  u32 inputRate;
+}
+
+pub compound VkVertexInputAttributeDescription {
+  u32 location;
+  u32 binding;
+  u32 format;
+  u32 offset;
+}
+
+pub compound VkPipelineVertexInputStateCreateInfo {
+  u32  sType;
+  raw* pNext;
+  u32  flags;
+  u32  vertexBindingDescriptionCount;
+  VkVertexInputBindingDescription* pVertexBindingDescriptions;
+  u32  vertexAttributeDescriptionCount;
+  VkVertexInputAttributeDescription* pVertexAttributeDescriptions;
+}
+
+pub compound VkPipelineInputAssemblyStateCreateInfo {
+  u32  sType;
+  raw* pNext;
+  u32  flags;
+  u32  topology;
+  u32  primitiveRestartEnable;
+}
+
+pub compound VkPipelineViewportStateCreateInfo {
+  u32         sType;
+  raw*        pNext;
+  u32         flags;
+  u32         viewportCount;
+  VkViewport* pViewports;
+  u32         scissorCount;
+  VkRect2D*   pScissors;
+}
+
+pub compound VkPipelineRasterizationStateCreateInfo {
+  u32  sType;
+  raw* pNext;
+  u32  flags;
+  u32  depthClampEnable;
+  u32  rasterizerDiscardEnable;
+  u32  polygonMode;
+  u32  cullMode;
+  u32  frontFace;
+  u32  depthBiasEnable;
+  f32  depthBiasConstantFactor;
+  f32  depthBiasClamp;
+  f32  depthBiasSlopeFactor;
+  f32  lineWidth;
+}
+
+pub compound VkPipelineMultisampleStateCreateInfo {
+  u32  sType;
+  raw* pNext;
+  u32  flags;
+  u32  rasterizationSamples;
+  u32  sampleShadingEnable;
+  f32  minSampleShading;
+  u32* pSampleMask;
+  u32  alphaToCoverageEnable;
+  u32  alphaToOneEnable;
+}
+
+pub compound VkPipelineColorBlendAttachmentState {
+  u32 blendEnable;
+  u32 srcColorBlendFactor;
+  u32 dstColorBlendFactor;
+  u32 colorBlendOp;
+  u32 srcAlphaBlendFactor;
+  u32 dstAlphaBlendFactor;
+  u32 alphaBlendOp;
+  u32 colorWriteMask;
+}
+
+pub compound VkPipelineColorBlendStateCreateInfo {
+  u32    sType;
+  raw*   pNext;
+  u32    flags;
+  u32    logicOpEnable;
+  u32    logicOp;
+  u32    attachmentCount;
+  VkPipelineColorBlendAttachmentState* pAttachments;
+  f32[4] blendConstants;
+}
+
+pub compound VkPipelineDynamicStateCreateInfo {
+  u32  sType;
+  raw* pNext;
+  u32  flags;
+  u32  dynamicStateCount;
+  u32* pDynamicStates;
+}
+
+pub compound VkPipelineDepthStencilStateCreateInfo {
+  u32    sType;
+  raw*   pNext;
+  u32    flags;
+  u32    depthTestEnable;
+  u32    depthWriteEnable;
+  u32    depthCompareOp;
+  u32    depthBoundsTestEnable;
+  u32    stencilTestEnable;
+  // Two VkStencilOpStates, seven u32s each; stencil stays off.
+  u32[7] front;
+  u32[7] back;
+  f32    minDepthBounds;
+  f32    maxDepthBounds;
+}
+
+pub compound VkPipelineRenderingCreateInfo {
+  u32  sType;
+  raw* pNext;
+  u32  viewMask;
+  u32  colorAttachmentCount;
+  u32* pColorAttachmentFormats;
+  u32  depthAttachmentFormat;
+  u32  stencilAttachmentFormat;
+}
+
+pub compound VkGraphicsPipelineCreateInfo {
+  u32  sType;
+  raw* pNext;
+  u32  flags;
+  u32  stageCount;
+  VkPipelineShaderStageCreateInfo* pStages;
+  VkPipelineVertexInputStateCreateInfo* pVertexInputState;
+  VkPipelineInputAssemblyStateCreateInfo* pInputAssemblyState;
+  raw* pTessellationState;
+  VkPipelineViewportStateCreateInfo* pViewportState;
+  VkPipelineRasterizationStateCreateInfo* pRasterizationState;
+  VkPipelineMultisampleStateCreateInfo* pMultisampleState;
+  raw* pDepthStencilState;
+  VkPipelineColorBlendStateCreateInfo* pColorBlendState;
+  VkPipelineDynamicStateCreateInfo* pDynamicState;
+  u64  layout;
+  u64  renderPass;
+  u32  subpass;
+  u64  basePipelineHandle;
+  i32  basePipelineIndex;
+}
+
+pub compound VkImageCreateInfo {
+  u32        sType;
+  raw*       pNext;
+  u32        flags;
+  u32        imageType;
+  u32        format;
+  VkExtent3D extent;
+  u32        mipLevels;
+  u32        arrayLayers;
+  u32        samples;
+  u32        tiling;
+  u32        usage;
+  u32        sharingMode;
+  u32        queueFamilyIndexCount;
+  u32*       pQueueFamilyIndices;
+  u32        initialLayout;
+}
+
+pub compound VkSamplerCreateInfo {
+  u32  sType;
+  raw* pNext;
+  u32  flags;
+  u32  magFilter;
+  u32  minFilter;
+  u32  mipmapMode;
+  u32  addressModeU;
+  u32  addressModeV;
+  u32  addressModeW;
+  f32  mipLodBias;
+  u32  anisotropyEnable;
+  f32  maxAnisotropy;
+  u32  compareEnable;
+  u32  compareOp;
+  f32  minLod;
+  f32  maxLod;
+  u32  borderColor;
+  u32  unnormalizedCoordinates;
+}
+
+pub compound VkDescriptorSetLayoutBinding {
+  u32  binding;
+  u32  descriptorType;
+  u32  descriptorCount;
+  u32  stageFlags;
+  u64* pImmutableSamplers;
+}
+
+pub compound VkDescriptorSetLayoutCreateInfo {
+  u32                           sType;
+  raw*                          pNext;
+  u32                           flags;
+  u32                           bindingCount;
+  VkDescriptorSetLayoutBinding* pBindings;
+}
+
+pub compound VkDescriptorPoolSize {
+  u32 kind;
+  u32 descriptorCount;
+}
+
+// A barrier on all memory, as `CmdPipelineBarrier` takes in its memory
+// barriers.
+pub compound VkMemoryBarrier {
+  u32  sType;
+  raw* pNext;
+  u32  srcAccessMask;
+  u32  dstAccessMask;
+}
+
+pub compound VkQueryPoolCreateInfo {
+  u32  sType;
+  raw* pNext;
+  u32  flags;
+  u32  queryType;
+  u32  queryCount;
+  u32  pipelineStatistics;
+}
+
+pub compound VkDescriptorPoolCreateInfo {
+  u32                   sType;
+  raw*                  pNext;
+  u32                   flags;
+  u32                   maxSets;
+  u32                   poolSizeCount;
+  VkDescriptorPoolSize* pPoolSizes;
+}
+
+pub compound VkDescriptorSetAllocateInfo {
+  u32  sType;
+  raw* pNext;
+  u64  descriptorPool;
+  u32  descriptorSetCount;
+  u64* pSetLayouts;
+}
+
+pub compound VkDescriptorImageInfo {
+  u64 sampler;
+  u64 imageView;
+  u32 imageLayout;
+}
+
+pub compound VkWriteDescriptorSet {
+  u32                     sType;
+  raw*                    pNext;
+  u64                     dstSet;
+  u32                     dstBinding;
+  u32                     dstArrayElement;
+  u32                     descriptorCount;
+  u32                     descriptorType;
+  VkDescriptorImageInfo*  pImageInfo;
+  VkDescriptorBufferInfo* pBufferInfo;
+  raw*                    pTexelBufferView;
+}
+
+// Ray queries and the acceleration structures they trace, from
+// VK_KHR_acceleration_structure and VK_KHR_ray_query, and the buffer device
+// addresses their builds read from.
+pub const num VK12_FEATURE_BUFFER_DEVICE_ADDRESS = 38;
+pub const u32 VK_STRUCTURE_TYPE_ACCELERATION_STRUCTURE_BUILD_GEOMETRY_INFO_KHR = 1000150000;
+pub const u32 VK_STRUCTURE_TYPE_ACCELERATION_STRUCTURE_DEVICE_ADDRESS_INFO_KHR = 1000150002;
+pub const u32 VK_STRUCTURE_TYPE_ACCELERATION_STRUCTURE_GEOMETRY_INSTANCES_DATA_KHR = 1000150004;
+pub const u32 VK_STRUCTURE_TYPE_ACCELERATION_STRUCTURE_GEOMETRY_TRIANGLES_DATA_KHR = 1000150005;
+pub const u32 VK_STRUCTURE_TYPE_ACCELERATION_STRUCTURE_GEOMETRY_KHR = 1000150006;
+pub const u32 VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET_ACCELERATION_STRUCTURE_KHR = 1000150007;
+pub const u32 VK_STRUCTURE_TYPE_COPY_ACCELERATION_STRUCTURE_INFO_KHR = 1000150010;
+pub const u32 VK_STRUCTURE_TYPE_ACCELERATION_STRUCTURE_CREATE_INFO_KHR = 1000150017;
+pub const u32 VK_STRUCTURE_TYPE_ACCELERATION_STRUCTURE_BUILD_SIZES_INFO_KHR = 1000150020;
+pub const u32 VK_STRUCTURE_TYPE_BUFFER_DEVICE_ADDRESS_INFO = 1000244001;
+pub const u32 VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_FLAGS_INFO = 1000060000;
+pub const u32 VK_ACCELERATION_STRUCTURE_TYPE_TOP_LEVEL_KHR = 0;
+pub const u32 VK_ACCELERATION_STRUCTURE_TYPE_BOTTOM_LEVEL_KHR = 1;
+pub const u32 VK_ACCELERATION_STRUCTURE_BUILD_TYPE_DEVICE_KHR = 1;
+pub const u32 VK_GEOMETRY_TYPE_TRIANGLES_KHR = 0;
+pub const u32 VK_GEOMETRY_TYPE_INSTANCES_KHR = 2;
+pub const u32 VK_GEOMETRY_OPAQUE_BIT_KHR = 0x00000001;
+pub const u32 VK_BUILD_ACCELERATION_STRUCTURE_ALLOW_UPDATE_BIT_KHR = 0x00000001;
+pub const u32 VK_BUILD_ACCELERATION_STRUCTURE_ALLOW_COMPACTION_BIT_KHR = 0x00000002;
+pub const u32 VK_BUILD_ACCELERATION_STRUCTURE_PREFER_FAST_TRACE_BIT_KHR = 0x00000004;
+pub const u32 VK_BUILD_ACCELERATION_STRUCTURE_PREFER_FAST_BUILD_BIT_KHR = 0x00000008;
+pub const u32 VK_BUILD_ACCELERATION_STRUCTURE_MODE_BUILD_KHR = 0;
+pub const u32 VK_BUILD_ACCELERATION_STRUCTURE_MODE_UPDATE_KHR = 1;
+pub const u32 VK_COPY_ACCELERATION_STRUCTURE_MODE_COMPACT_KHR = 1;
+pub const u32 VK_QUERY_TYPE_ACCELERATION_STRUCTURE_COMPACTED_SIZE_KHR = 1000150000;
+pub const u32 VK_GEOMETRY_INSTANCE_TRIANGLE_FACING_CULL_DISABLE_BIT_KHR = 0x00000001;
+pub const u32 VK_GEOMETRY_INSTANCE_FORCE_OPAQUE_BIT_KHR = 0x00000004;
+pub const u32 VK_GEOMETRY_INSTANCE_FORCE_NO_OPAQUE_BIT_KHR = 0x00000008;
+pub const u32 VK_BUFFER_USAGE_SHADER_DEVICE_ADDRESS_BIT = 0x00020000;
+pub const u32 VK_BUFFER_USAGE_ACCELERATION_STRUCTURE_BUILD_INPUT_READ_ONLY_BIT_KHR = 0x00080000;
+pub const u32 VK_BUFFER_USAGE_ACCELERATION_STRUCTURE_STORAGE_BIT_KHR = 0x00100000;
+pub const u32 VK_MEMORY_ALLOCATE_DEVICE_ADDRESS_BIT = 0x00000002;
+pub const u32 VK_DESCRIPTOR_TYPE_ACCELERATION_STRUCTURE_KHR = 1000150000;
+pub const u32 VK_ACCESS_ACCELERATION_STRUCTURE_READ_BIT_KHR = 0x00200000;
+pub const u32 VK_ACCESS_ACCELERATION_STRUCTURE_WRITE_BIT_KHR = 0x00400000;
+pub const u32 VK_PIPELINE_STAGE_ACCELERATION_STRUCTURE_BUILD_BIT_KHR = 0x02000000;
+// Mesh shaders, from VK_EXT_mesh_shader.
+pub const u32 VK_SHADER_STAGE_MESH_BIT_EXT = 0x00000080;
+pub const u32 VK_PIPELINE_STAGE_MESH_SHADER_BIT_EXT = 0x00100000;
+
+// Every scratch address a build is given is aligned to this, the most any
+// device may ask for.
+pub const u64 VK_ACCELERATION_STRUCTURE_SCRATCH_ALIGNMENT = 256;
+
+pub compound VkMemoryAllocateFlagsInfo {
+  u32  sType;
+  raw* pNext;
+  u32  flags;
+  u32  deviceMask;
+}
+
+pub compound VkBufferDeviceAddressInfo {
+  u32  sType;
+  raw* pNext;
+  u64  buffer;
+}
+
+// A triangle geometry's vertices and indices, by device address.
+pub compound VkAccelerationStructureGeometryTrianglesDataKHR {
+  u32  sType;
+  raw* pNext;
+  u32  vertexFormat;
+  u64  vertexData;
+  u64  vertexStride;
+  u32  maxVertex;
+  u32  indexType;
+  u64  indexData;
+  u64  transformData;
+}
+
+// A top level's instances, by device address. It shares its place in
+// `VkAccelerationStructureGeometryKHR` with the triangles' data, which
+// Vulkan declares as a union; this is its first 32 bytes.
+pub compound VkAccelerationStructureGeometryInstancesDataKHR {
+  u32  sType;
+  raw* pNext;
+  u32  arrayOfPointers;
+  u64  data;
+}
+
+pub compound VkAccelerationStructureGeometryKHR {
+  u32  sType;
+  raw* pNext;
+  u32  geometryType;
+  VkAccelerationStructureGeometryTrianglesDataKHR geometry;
+  u32  flags;
+}
+
+pub compound VkAccelerationStructureBuildGeometryInfoKHR {
+  u32  sType;
+  raw* pNext;
+  u32  type;
+  u32  flags;
+  u32  mode;
+  u64  srcAccelerationStructure;
+  u64  dstAccelerationStructure;
+  u32  geometryCount;
+  VkAccelerationStructureGeometryKHR* pGeometries;
+  raw* ppGeometries;
+  u64  scratchData;
+}
+
+pub compound VkAccelerationStructureBuildRangeInfoKHR {
+  u32 primitiveCount;
+  u32 primitiveOffset;
+  u32 firstVertex;
+  u32 transformOffset;
+}
+
+pub compound VkAccelerationStructureBuildSizesInfoKHR {
+  u32  sType;
+  raw* pNext;
+  u64  accelerationStructureSize;
+  u64  updateScratchSize;
+  u64  buildScratchSize;
+}
+
+pub compound VkAccelerationStructureCreateInfoKHR {
+  u32  sType;
+  raw* pNext;
+  u32  createFlags;
+  u64  buffer;
+  u64  offset;
+  u64  size;
+  u32  type;
+  u64  deviceAddress;
+}
+
+pub compound VkAccelerationStructureDeviceAddressInfoKHR {
+  u32  sType;
+  raw* pNext;
+  u64  accelerationStructure;
+}
+
+pub compound VkCopyAccelerationStructureInfoKHR {
+  u32  sType;
+  raw* pNext;
+  u64  src;
+  u64  dst;
+  u32  mode;
+}
+
+pub compound VkWriteDescriptorSetAccelerationStructureKHR {
+  u32  sType;
+  raw* pNext;
+  u32  accelerationStructureCount;
+  u64* pAccelerationStructures;
+}
+
+// One instance of a top level, as the GPU reads it: a row-major 3 by 4
+// transform, then the custom index in the low 24 bits with the mask in the
+// high 8, the hit group offset in the low 24 with the flags in the high 8,
+// and the bottom level's device address.
+pub compound VkAccelerationStructureInstanceKHR {
+  f32[12] transform;
+  u32     custom_index_mask;
+  u32     offset_flags;
+  u64     accelerationStructureReference;
+}
+
+// The loader library and every Vulkan function Whirlwind calls, named as
+// Vulkan names them without the `vk`.
+pub compound Vk {
+  Library                         lib;
+  // Loaded only when the device was made with ray queries; see `load_ray`.
+  fun(raw*, VkBufferDeviceAddressInfo*) u64 GetBufferDeviceAddress;
+  fun(raw*, VkAccelerationStructureCreateInfoKHR*, raw*, u64*) i32 CreateAccelerationStructureKHR;
+  fun(raw*, u64, raw*) void       DestroyAccelerationStructureKHR;
+  fun(raw*, u32, VkAccelerationStructureBuildGeometryInfoKHR*, u32*, VkAccelerationStructureBuildSizesInfoKHR*) void GetAccelerationStructureBuildSizesKHR;
+  fun(raw*, u32, VkAccelerationStructureBuildGeometryInfoKHR*, VkAccelerationStructureBuildRangeInfoKHR**) void CmdBuildAccelerationStructuresKHR;
+  fun(raw*, VkAccelerationStructureDeviceAddressInfoKHR*) u64 GetAccelerationStructureDeviceAddressKHR;
+  fun(raw*, u32, u64*, u32, u64, u32) void CmdWriteAccelerationStructuresPropertiesKHR;
+  fun(raw*, VkCopyAccelerationStructureInfoKHR*) void CmdCopyAccelerationStructureKHR;
+  // Loaded only when the device was made with mesh shaders; see
+  // `load_mesh`.
+  fun(raw*, u64, u64, u32, u32) void CmdDrawMeshTasksIndirectEXT;
+  fun(raw*, str) raw*             GetInstanceProcAddr;
+  // Global functions, which need no instance.
+  fun(u32*) i32                   EnumerateInstanceVersion;
+  fun(str, u32*, VkExtensionProperties*) i32 EnumerateInstanceExtensionProperties;
+  fun(VkInstanceCreateInfo*, raw*, raw**) i32 CreateInstance;
+  // Instance functions.
+  fun(raw*, raw*) void            DestroyInstance;
+  fun(raw*, u32*, raw**) i32      EnumeratePhysicalDevices;
+  fun(raw*, VkPhysicalDeviceProperties*) void GetPhysicalDeviceProperties;
+  fun(raw*, u32*, VkQueueFamilyProperties*) void GetPhysicalDeviceQueueFamilyProperties;
+  fun(raw*, VkPhysicalDeviceMemoryProperties*) void GetPhysicalDeviceMemoryProperties;
+  fun(raw*, str, u32*, VkExtensionProperties*) i32 EnumerateDeviceExtensionProperties;
+  fun(raw*, VkDeviceCreateInfo*, raw*, raw**) i32 CreateDevice;
+  fun(raw*, str) raw*             GetDeviceProcAddr;
+  fun(raw*, u64, raw*) void       DestroySurfaceKHR;
+  fun(raw*, u32, u64, u32*) i32   GetPhysicalDeviceSurfaceSupportKHR;
+  fun(raw*, u64, VkSurfaceCapabilitiesKHR*) i32 GetPhysicalDeviceSurfaceCapabilitiesKHR;
+  fun(raw*, u64, u32*, VkSurfaceFormatKHR*) i32 GetPhysicalDeviceSurfaceFormatsKHR;
+  fun(raw*, u64, u32*, u32*) i32  GetPhysicalDeviceSurfacePresentModesKHR;
+  fun(raw*, VkPhysicalDeviceFeatures2*) void GetPhysicalDeviceFeatures2;
+  fun(raw*, VkPhysicalDeviceProperties2*) void GetPhysicalDeviceProperties2;
+  fun(raw*, VkPhysicalDeviceMemoryProperties2*) void GetPhysicalDeviceMemoryProperties2;
+  // Device functions.
+  fun(raw*, raw*) void            DestroyDevice;
+  fun(raw*, u32, u32, raw**) void GetDeviceQueue;
+  fun(raw*) i32                   DeviceWaitIdle;
+  fun(raw*, VkSwapchainCreateInfoKHR*, raw*, u64*) i32 CreateSwapchainKHR;
+  fun(raw*, u64, raw*) void       DestroySwapchainKHR;
+  fun(raw*, u64, u32*, u64*) i32  GetSwapchainImagesKHR;
+  fun(raw*, u64, u64, u64, u64, u32*) i32 AcquireNextImageKHR;
+  fun(raw*, VkPresentInfoKHR*) i32 QueuePresentKHR;
+  fun(raw*, VkImageViewCreateInfo*, raw*, u64*) i32 CreateImageView;
+  fun(raw*, u64, raw*) void       DestroyImageView;
+  fun(raw*, VkCommandPoolCreateInfo*, raw*, u64*) i32 CreateCommandPool;
+  fun(raw*, u64, raw*) void       DestroyCommandPool;
+  fun(raw*, VkCommandBufferAllocateInfo*, raw**) i32 AllocateCommandBuffers;
+  fun(raw*, VkCommandBufferBeginInfo*) i32 BeginCommandBuffer;
+  fun(raw*) i32                   EndCommandBuffer;
+  fun(raw*, u32) i32              ResetCommandBuffer;
+  fun(raw*, VkSemaphoreCreateInfo*, raw*, u64*) i32 CreateSemaphore;
+  fun(raw*, u64, raw*) void       DestroySemaphore;
+  fun(raw*, VkSemaphoreWaitInfo*, u64) i32 WaitSemaphores;
+  fun(raw*, u64, u64*) i32        GetSemaphoreCounterValue;
+  fun(raw*, u32, VkSubmitInfo*, u64) i32 QueueSubmit;
+  fun(raw*, u32, u32, u32, u32, raw*, u32, raw*, u32, VkImageMemoryBarrier*) void CmdPipelineBarrier;
+  fun(raw*, VkRenderingInfo*) void CmdBeginRendering;
+  fun(raw*) void                  CmdEndRendering;
+  fun(raw*, u64, u32, u64, u32, VkBufferImageCopy*) void CmdCopyImageToBuffer;
+  fun(raw*, VkBufferCreateInfo*, raw*, u64*) i32 CreateBuffer;
+  fun(raw*, u64, raw*) void       DestroyBuffer;
+  fun(raw*, u64, VkMemoryRequirements*) void GetBufferMemoryRequirements;
+  fun(raw*, VkMemoryAllocateInfo*, raw*, u64*) i32 AllocateMemory;
+  fun(raw*, u64, raw*) void       FreeMemory;
+  fun(raw*, u64, u64, u64) i32    BindBufferMemory;
+  fun(raw*, u64, u64, u64, u32, raw**) i32 MapMemory;
+  fun(raw*, u64) void             UnmapMemory;
+  fun(raw*, VkShaderModuleCreateInfo*, raw*, u64*) i32 CreateShaderModule;
+  fun(raw*, u64, raw*) void       DestroyShaderModule;
+  fun(raw*, VkPipelineLayoutCreateInfo*, raw*, u64*) i32 CreatePipelineLayout;
+  fun(raw*, u64, raw*) void       DestroyPipelineLayout;
+  fun(raw*, u64, u32, VkGraphicsPipelineCreateInfo*, raw*, u64*) i32 CreateGraphicsPipelines;
+  fun(raw*, u64, raw*) void       DestroyPipeline;
+  fun(raw*, u32, u64) void        CmdBindPipeline;
+  fun(raw*, u32, u32, VkViewport*) void CmdSetViewport;
+  fun(raw*, u32, u32, VkRect2D*) void CmdSetScissor;
+  fun(raw*, u32, u32, u64*, u64*) void CmdBindVertexBuffers;
+  fun(raw*, u64, u64, u32) void   CmdBindIndexBuffer;
+  fun(raw*, u64, u32, u32, u32, raw*) void CmdPushConstants;
+  fun(raw*, u32, u32, u32, u32) void CmdDraw;
+  fun(raw*, u32, u32, u32, i32, u32) void CmdDrawIndexed;
+  fun(raw*, u64, u64, u32, u32) void CmdDrawIndirect;
+  fun(raw*, u64, u64, u32, u32) void CmdDrawIndexedIndirect;
+  fun(raw*, u64, u64) void        CmdDispatchIndirect;
+  fun(raw*, VkQueryPoolCreateInfo*, raw*, u64*) i32 CreateQueryPool;
+  fun(raw*, u64, raw*) void       DestroyQueryPool;
+  fun(raw*, u64, u32, u32) void   CmdResetQueryPool;
+  fun(raw*, u32, u64, u32) void   CmdWriteTimestamp;
+  fun(raw*, u64, u32, u32, u64, raw*, u64, u32) i32 GetQueryPoolResults;
+  fun(raw*, u32, VkClearAttachment*, u32, VkClearRect*) void CmdClearAttachments;
+  fun(raw*, u64, u32, VkComputePipelineCreateInfo*, raw*, u64*) i32 CreateComputePipelines;
+  fun(raw*, VkPipelineCacheCreateInfo*, raw*, u64*) i32 CreatePipelineCache;
+  fun(raw*, u64, u64*, raw*) i32  GetPipelineCacheData;
+  fun(raw*, u64, raw*) void       DestroyPipelineCache;
+  fun(raw*, u32, u32, u32) void   CmdDispatch;
+  fun(raw*, u64, u64, u64, u32) void CmdFillBuffer;
+  fun(raw*, u64, u64, u32, VkBufferCopy*) void CmdCopyBuffer;
+  fun(raw*, u64, u32, f32*, u32, VkImageSubresourceRange*) void CmdClearColorImage;
+  fun(raw*, VkImageCreateInfo*, raw*, u64*) i32 CreateImage;
+  fun(raw*, u64, raw*) void       DestroyImage;
+  fun(raw*, u64, VkMemoryRequirements*) void GetImageMemoryRequirements;
+  fun(raw*, u64, u64, u64) i32    BindImageMemory;
+  fun(raw*, u64, u64, u32, u32, VkBufferImageCopy*) void CmdCopyBufferToImage;
+  fun(raw*, u64, u32, u64, u32, u32, VkImageBlit*, u32) void CmdBlitImage;
+  fun(raw*, u64, u32, u64, u32, u32, VkImageCopy*) void CmdCopyImage;
+  fun(raw*, VkSamplerCreateInfo*, raw*, u64*) i32 CreateSampler;
+  fun(raw*, u64, raw*) void       DestroySampler;
+  fun(raw*, VkDescriptorSetLayoutCreateInfo*, raw*, u64*) i32 CreateDescriptorSetLayout;
+  fun(raw*, u64, raw*) void       DestroyDescriptorSetLayout;
+  fun(raw*, VkDescriptorPoolCreateInfo*, raw*, u64*) i32 CreateDescriptorPool;
+  fun(raw*, u64, raw*) void       DestroyDescriptorPool;
+  fun(raw*, VkDescriptorSetAllocateInfo*, u64*) i32 AllocateDescriptorSets;
+  fun(raw*, u64, u32, u64*) i32   FreeDescriptorSets;
+  fun(raw*, u32, VkWriteDescriptorSet*, u32, raw*) void UpdateDescriptorSets;
+  fun(raw*, u32, u64, u32, u32, u64*, u32, u32*) void CmdBindDescriptorSets;
+  fun(raw*) i32                   QueueWaitIdle;
+  fun(raw*, u64, u32, raw**) void FreeCommandBuffers;
+}
+
+// Where the Vulkan loader lives: on macOS from the LunarG SDK or Homebrew,
+// or MoltenVK on its own, which answers the same calls.
+fun loader_paths() str[] {
+  str[] p = malloc(9 * 8);
+  p[0] = "libvulkan.so.1";
+  p[1] = "vulkan-1.dll";
+  p[2] = "libvulkan.1.dylib";
+  p[3] = "/usr/local/lib/libvulkan.1.dylib";
+  p[4] = "/opt/homebrew/lib/libvulkan.1.dylib";
+  p[5] = "libMoltenVK.dylib";
+  p[6] = "/usr/local/lib/libMoltenVK.dylib";
+  p[7] = "/opt/homebrew/lib/libMoltenVK.dylib";
+  p[8] = "libvulkan.so";
+  ret p;
+}
+
+// Opens the Vulkan loader and looks up the functions that need no
+// instance. Fails with a message when there is no Vulkan on this machine.
+pub fun vk_load(Vk* vk) Result<flag, str> {
+  str[] paths = loader_paths();
+  defer free(paths);
+  let lib = library_open_any(paths, 9);
+  if lib.is_err() {
+    ret .Err("no Vulkan loader found");
+  }
+  vk.lib = lib.unwrap();
+  let gipa = vk.lib.symbol("vkGetInstanceProcAddr");
+  if gipa.is_none() {
+    vk.lib.close();
+    ret .Err("the Vulkan loader has no vkGetInstanceProcAddr");
+  }
+  vk.GetInstanceProcAddr = gipa.unwrap() as fun(raw*, str) raw*;
+  num m = 0;
+  vk.EnumerateInstanceVersion = vk.instance_proc(nil, "vkEnumerateInstanceVersion", &m) as fun(u32*) i32;
+  vk.EnumerateInstanceExtensionProperties = vk.instance_proc(
+    nil,
+    "vkEnumerateInstanceExtensionProperties",
+    &m
+  ) as fun(str, u32*, VkExtensionProperties*) i32;
+  vk.CreateInstance = vk.instance_proc(nil, "vkCreateInstance", &m) as fun(VkInstanceCreateInfo*, raw*, raw**) i32;
+  if m > 0 {
+    vk.lib.close();
+    ret .Err("the Vulkan loader is older than Vulkan 1.1");
+  }
+  ret .Ok(true);
+}
+
+impl Vk {
+  // The address of `name` for `instance`, counting it in `missing` when
+  // absent.
+  pub instance_proc(raw* instance, str name, num* missing) raw* {
+    raw* p = self.GetInstanceProcAddr(instance, name);
+    if p == nil {
+      *missing += 1;
+    }
+    ret p;
+  }
+
+  pub device_proc(raw* device, str name, num* missing) raw* {
+    raw* p = self.GetDeviceProcAddr(device, name);
+    if p == nil {
+      *missing += 1;
+    }
+    ret p;
+  }
+
+  // Looks up the instance functions. Returns how many were missing.
+  pub load_instance(raw* inst) num {
+    num m = 0;
+    self.DestroyInstance = self.instance_proc(inst, "vkDestroyInstance", &m) as fun(raw*, raw*) void;
+    self.EnumeratePhysicalDevices = self.instance_proc(inst, "vkEnumeratePhysicalDevices", &m) as fun(raw*, u32*, raw**) i32;
+    self.GetPhysicalDeviceProperties = self.instance_proc(
+      inst,
+      "vkGetPhysicalDeviceProperties",
+      &m
+    ) as fun(raw*, VkPhysicalDeviceProperties*) void;
+    self.GetPhysicalDeviceQueueFamilyProperties = self.instance_proc(
+      inst,
+      "vkGetPhysicalDeviceQueueFamilyProperties",
+      &m
+    ) as fun(raw*, u32*, VkQueueFamilyProperties*) void;
+    self.GetPhysicalDeviceMemoryProperties = self.instance_proc(
+      inst,
+      "vkGetPhysicalDeviceMemoryProperties",
+      &m
+    ) as fun(raw*, VkPhysicalDeviceMemoryProperties*) void;
+    self.EnumerateDeviceExtensionProperties = self.instance_proc(
+      inst,
+      "vkEnumerateDeviceExtensionProperties",
+      &m
+    ) as fun(raw*, str, u32*, VkExtensionProperties*) i32;
+    self.CreateDevice = self.instance_proc(inst, "vkCreateDevice", &m) as fun(raw*, VkDeviceCreateInfo*, raw*, raw**) i32;
+    self.GetDeviceProcAddr = self.instance_proc(inst, "vkGetDeviceProcAddr", &m) as fun(raw*, str) raw*;
+    self.DestroySurfaceKHR = self.instance_proc(inst, "vkDestroySurfaceKHR", &m) as fun(raw*, u64, raw*) void;
+    self.GetPhysicalDeviceSurfaceSupportKHR = self.instance_proc(
+      inst,
+      "vkGetPhysicalDeviceSurfaceSupportKHR",
+      &m
+    ) as fun(raw*, u32, u64, u32*) i32;
+    self.GetPhysicalDeviceSurfaceCapabilitiesKHR = self.instance_proc(
+      inst,
+      "vkGetPhysicalDeviceSurfaceCapabilitiesKHR",
+      &m
+    ) as fun(raw*, u64, VkSurfaceCapabilitiesKHR*) i32;
+    self.GetPhysicalDeviceSurfaceFormatsKHR = self.instance_proc(
+      inst,
+      "vkGetPhysicalDeviceSurfaceFormatsKHR",
+      &m
+    ) as fun(raw*, u64, u32*, VkSurfaceFormatKHR*) i32;
+    self.GetPhysicalDeviceSurfacePresentModesKHR = self.instance_proc(
+      inst,
+      "vkGetPhysicalDeviceSurfacePresentModesKHR",
+      &m
+    ) as fun(raw*, u64, u32*, u32*) i32;
+    self.GetPhysicalDeviceFeatures2 = self.instance_proc(
+      inst,
+      "vkGetPhysicalDeviceFeatures2",
+      &m
+    ) as fun(raw*, VkPhysicalDeviceFeatures2*) void;
+    self.GetPhysicalDeviceProperties2 = self.instance_proc(
+      inst,
+      "vkGetPhysicalDeviceProperties2",
+      &m
+    ) as fun(raw*, VkPhysicalDeviceProperties2*) void;
+    self.GetPhysicalDeviceMemoryProperties2 = self.instance_proc(
+      inst,
+      "vkGetPhysicalDeviceMemoryProperties2",
+      &m
+    ) as fun(raw*, VkPhysicalDeviceMemoryProperties2*) void;
+    ret m;
+  }
+
+  // Looks up the device functions. Returns how many were missing.
+  pub load_device(raw* dev) num {
+    num m = 0;
+    self.DestroyDevice = self.device_proc(dev, "vkDestroyDevice", &m) as fun(raw*, raw*) void;
+    self.GetDeviceQueue = self.device_proc(dev, "vkGetDeviceQueue", &m) as fun(raw*, u32, u32, raw**) void;
+    self.DeviceWaitIdle = self.device_proc(dev, "vkDeviceWaitIdle", &m) as fun(raw*) i32;
+    self.CreateSwapchainKHR = self.device_proc(dev, "vkCreateSwapchainKHR", &m) as fun(raw*, VkSwapchainCreateInfoKHR*, raw*, u64*) i32;
+    self.DestroySwapchainKHR = self.device_proc(dev, "vkDestroySwapchainKHR", &m) as fun(raw*, u64, raw*) void;
+    self.GetSwapchainImagesKHR = self.device_proc(dev, "vkGetSwapchainImagesKHR", &m) as fun(raw*, u64, u32*, u64*) i32;
+    self.AcquireNextImageKHR = self.device_proc(dev, "vkAcquireNextImageKHR", &m) as fun(raw*, u64, u64, u64, u64, u32*) i32;
+    self.QueuePresentKHR = self.device_proc(dev, "vkQueuePresentKHR", &m) as fun(raw*, VkPresentInfoKHR*) i32;
+    self.CreateImageView = self.device_proc(dev, "vkCreateImageView", &m) as fun(raw*, VkImageViewCreateInfo*, raw*, u64*) i32;
+    self.DestroyImageView = self.device_proc(dev, "vkDestroyImageView", &m) as fun(raw*, u64, raw*) void;
+    self.CreateCommandPool = self.device_proc(dev, "vkCreateCommandPool", &m) as fun(raw*, VkCommandPoolCreateInfo*, raw*, u64*) i32;
+    self.DestroyCommandPool = self.device_proc(dev, "vkDestroyCommandPool", &m) as fun(raw*, u64, raw*) void;
+    self.AllocateCommandBuffers = self.device_proc(dev, "vkAllocateCommandBuffers", &m) as fun(raw*, VkCommandBufferAllocateInfo*, raw**) i32;
+    self.BeginCommandBuffer = self.device_proc(dev, "vkBeginCommandBuffer", &m) as fun(raw*, VkCommandBufferBeginInfo*) i32;
+    self.EndCommandBuffer = self.device_proc(dev, "vkEndCommandBuffer", &m) as fun(raw*) i32;
+    self.ResetCommandBuffer = self.device_proc(dev, "vkResetCommandBuffer", &m) as fun(raw*, u32) i32;
+    self.CreateSemaphore = self.device_proc(dev, "vkCreateSemaphore", &m) as fun(raw*, VkSemaphoreCreateInfo*, raw*, u64*) i32;
+    self.DestroySemaphore = self.device_proc(dev, "vkDestroySemaphore", &m) as fun(raw*, u64, raw*) void;
+    self.WaitSemaphores = self.device_proc(dev, "vkWaitSemaphores", &m) as fun(raw*, VkSemaphoreWaitInfo*, u64) i32;
+    self.GetSemaphoreCounterValue = self.device_proc(dev, "vkGetSemaphoreCounterValue", &m) as fun(raw*, u64, u64*) i32;
+    self.QueueSubmit = self.device_proc(dev, "vkQueueSubmit", &m) as fun(raw*, u32, VkSubmitInfo*, u64) i32;
+    self.CmdPipelineBarrier = self.device_proc(dev, "vkCmdPipelineBarrier", &m) as fun(raw*, u32, u32, u32, u32, raw*, u32, raw*, u32, VkImageMemoryBarrier*) void;
+    self.CmdBeginRendering = self.device_proc(dev, "vkCmdBeginRendering", &m) as fun(raw*, VkRenderingInfo*) void;
+    self.CmdEndRendering = self.device_proc(dev, "vkCmdEndRendering", &m) as fun(raw*) void;
+    self.CmdCopyImageToBuffer = self.device_proc(dev, "vkCmdCopyImageToBuffer", &m) as fun(raw*, u64, u32, u64, u32, VkBufferImageCopy*) void;
+    self.CreateBuffer = self.device_proc(dev, "vkCreateBuffer", &m) as fun(raw*, VkBufferCreateInfo*, raw*, u64*) i32;
+    self.DestroyBuffer = self.device_proc(dev, "vkDestroyBuffer", &m) as fun(raw*, u64, raw*) void;
+    self.GetBufferMemoryRequirements = self.device_proc(
+      dev,
+      "vkGetBufferMemoryRequirements",
+      &m
+    ) as fun(raw*, u64, VkMemoryRequirements*) void;
+    self.AllocateMemory = self.device_proc(dev, "vkAllocateMemory", &m) as fun(raw*, VkMemoryAllocateInfo*, raw*, u64*) i32;
+    self.FreeMemory = self.device_proc(dev, "vkFreeMemory", &m) as fun(raw*, u64, raw*) void;
+    self.BindBufferMemory = self.device_proc(dev, "vkBindBufferMemory", &m) as fun(raw*, u64, u64, u64) i32;
+    self.MapMemory = self.device_proc(dev, "vkMapMemory", &m) as fun(raw*, u64, u64, u64, u32, raw**) i32;
+    self.UnmapMemory = self.device_proc(dev, "vkUnmapMemory", &m) as fun(raw*, u64) void;
+    self.CreateShaderModule = self.device_proc(dev, "vkCreateShaderModule", &m) as fun(raw*, VkShaderModuleCreateInfo*, raw*, u64*) i32;
+    self.DestroyShaderModule = self.device_proc(dev, "vkDestroyShaderModule", &m) as fun(raw*, u64, raw*) void;
+    self.CreatePipelineLayout = self.device_proc(dev, "vkCreatePipelineLayout", &m) as fun(raw*, VkPipelineLayoutCreateInfo*, raw*, u64*) i32;
+    self.DestroyPipelineLayout = self.device_proc(dev, "vkDestroyPipelineLayout", &m) as fun(raw*, u64, raw*) void;
+    self.CreateGraphicsPipelines = self.device_proc(dev, "vkCreateGraphicsPipelines", &m) as fun(raw*, u64, u32, VkGraphicsPipelineCreateInfo*, raw*, u64*) i32;
+    self.DestroyPipeline = self.device_proc(dev, "vkDestroyPipeline", &m) as fun(raw*, u64, raw*) void;
+    self.CmdBindPipeline = self.device_proc(dev, "vkCmdBindPipeline", &m) as fun(raw*, u32, u64) void;
+    self.CmdSetViewport = self.device_proc(dev, "vkCmdSetViewport", &m) as fun(raw*, u32, u32, VkViewport*) void;
+    self.CmdSetScissor = self.device_proc(dev, "vkCmdSetScissor", &m) as fun(raw*, u32, u32, VkRect2D*) void;
+    self.CmdBindVertexBuffers = self.device_proc(dev, "vkCmdBindVertexBuffers", &m) as fun(raw*, u32, u32, u64*, u64*) void;
+    self.CmdBindIndexBuffer = self.device_proc(dev, "vkCmdBindIndexBuffer", &m) as fun(raw*, u64, u64, u32) void;
+    self.CmdPushConstants = self.device_proc(dev, "vkCmdPushConstants", &m) as fun(raw*, u64, u32, u32, u32, raw*) void;
+    self.CmdDraw = self.device_proc(dev, "vkCmdDraw", &m) as fun(raw*, u32, u32, u32, u32) void;
+    self.CmdDrawIndexed = self.device_proc(dev, "vkCmdDrawIndexed", &m) as fun(raw*, u32, u32, u32, i32, u32) void;
+    self.CmdDrawIndirect = self.device_proc(dev, "vkCmdDrawIndirect", &m) as fun(raw*, u64, u64, u32, u32) void;
+    self.CmdDrawIndexedIndirect = self.device_proc(dev, "vkCmdDrawIndexedIndirect", &m) as fun(raw*, u64, u64, u32, u32) void;
+    self.CmdDispatchIndirect = self.device_proc(dev, "vkCmdDispatchIndirect", &m) as fun(raw*, u64, u64) void;
+    self.CmdClearAttachments = self.device_proc(dev, "vkCmdClearAttachments", &m) as fun(raw*, u32, VkClearAttachment*, u32, VkClearRect*) void;
+    self.CreateComputePipelines = self.device_proc(
+      dev,
+      "vkCreateComputePipelines",
+      &m
+    ) as fun(raw*, u64, u32, VkComputePipelineCreateInfo*, raw*, u64*) i32;
+    self.CreatePipelineCache = self.device_proc(
+      dev,
+      "vkCreatePipelineCache",
+      &m
+    ) as fun(raw*, VkPipelineCacheCreateInfo*, raw*, u64*) i32;
+    self.GetPipelineCacheData = self.device_proc(
+      dev,
+      "vkGetPipelineCacheData",
+      &m
+    ) as fun(raw*, u64, u64*, raw*) i32;
+    self.DestroyPipelineCache = self.device_proc(dev, "vkDestroyPipelineCache", &m) as fun(raw*, u64, raw*) void;
+    self.CmdDispatch = self.device_proc(dev, "vkCmdDispatch", &m) as fun(raw*, u32, u32, u32) void;
+    self.CmdFillBuffer = self.device_proc(dev, "vkCmdFillBuffer", &m) as fun(raw*, u64, u64, u64, u32) void;
+    self.CmdCopyBuffer = self.device_proc(dev, "vkCmdCopyBuffer", &m) as fun(raw*, u64, u64, u32, VkBufferCopy*) void;
+    self.CmdClearColorImage = self.device_proc(dev, "vkCmdClearColorImage", &m) as fun(raw*, u64, u32, f32*, u32, VkImageSubresourceRange*) void;
+    self.CreateImage = self.device_proc(dev, "vkCreateImage", &m) as fun(raw*, VkImageCreateInfo*, raw*, u64*) i32;
+    self.DestroyImage = self.device_proc(dev, "vkDestroyImage", &m) as fun(raw*, u64, raw*) void;
+    self.GetImageMemoryRequirements = self.device_proc(
+      dev,
+      "vkGetImageMemoryRequirements",
+      &m
+    ) as fun(raw*, u64, VkMemoryRequirements*) void;
+    self.BindImageMemory = self.device_proc(dev, "vkBindImageMemory", &m) as fun(raw*, u64, u64, u64) i32;
+    self.CmdCopyBufferToImage = self.device_proc(dev, "vkCmdCopyBufferToImage", &m) as fun(raw*, u64, u64, u32, u32, VkBufferImageCopy*) void;
+    self.CmdCopyImage = self.device_proc(dev, "vkCmdCopyImage", &m) as fun(raw*, u64, u32, u64, u32, u32, VkImageCopy*) void;
+    self.CmdBlitImage = self.device_proc(dev, "vkCmdBlitImage", &m) as fun(raw*, u64, u32, u64, u32, u32, VkImageBlit*, u32) void;
+    self.CreateSampler = self.device_proc(dev, "vkCreateSampler", &m) as fun(raw*, VkSamplerCreateInfo*, raw*, u64*) i32;
+    self.DestroySampler = self.device_proc(dev, "vkDestroySampler", &m) as fun(raw*, u64, raw*) void;
+    self.CreateDescriptorSetLayout = self.device_proc(dev, "vkCreateDescriptorSetLayout", &m) as fun(raw*, VkDescriptorSetLayoutCreateInfo*, raw*, u64*) i32;
+    self.DestroyDescriptorSetLayout = self.device_proc(
+      dev,
+      "vkDestroyDescriptorSetLayout",
+      &m
+    ) as fun(raw*, u64, raw*) void;
+    self.CreateDescriptorPool = self.device_proc(dev, "vkCreateDescriptorPool", &m) as fun(raw*, VkDescriptorPoolCreateInfo*, raw*, u64*) i32;
+    self.DestroyDescriptorPool = self.device_proc(dev, "vkDestroyDescriptorPool", &m) as fun(raw*, u64, raw*) void;
+    self.CreateQueryPool = self.device_proc(dev, "vkCreateQueryPool", &m) as fun(raw*, VkQueryPoolCreateInfo*, raw*, u64*) i32;
+    self.DestroyQueryPool = self.device_proc(dev, "vkDestroyQueryPool", &m) as fun(raw*, u64, raw*) void;
+    self.CmdResetQueryPool = self.device_proc(dev, "vkCmdResetQueryPool", &m) as fun(raw*, u64, u32, u32) void;
+    self.CmdWriteTimestamp = self.device_proc(dev, "vkCmdWriteTimestamp", &m) as fun(raw*, u32, u64, u32) void;
+    self.GetQueryPoolResults = self.device_proc(dev, "vkGetQueryPoolResults", &m) as fun(raw*, u64, u32, u32, u64, raw*, u64, u32) i32;
+    self.AllocateDescriptorSets = self.device_proc(dev, "vkAllocateDescriptorSets", &m) as fun(raw*, VkDescriptorSetAllocateInfo*, u64*) i32;
+    self.FreeDescriptorSets = self.device_proc(dev, "vkFreeDescriptorSets", &m) as fun(raw*, u64, u32, u64*) i32;
+    self.UpdateDescriptorSets = self.device_proc(dev, "vkUpdateDescriptorSets", &m) as fun(raw*, u32, VkWriteDescriptorSet*, u32, raw*) void;
+    self.CmdBindDescriptorSets = self.device_proc(dev, "vkCmdBindDescriptorSets", &m) as fun(raw*, u32, u64, u32, u32, u64*, u32, u32*) void;
+    self.QueueWaitIdle = self.device_proc(dev, "vkQueueWaitIdle", &m) as fun(raw*) i32;
+    self.FreeCommandBuffers = self.device_proc(dev, "vkFreeCommandBuffers", &m) as fun(raw*, u64, u32, raw**) void;
+    ret m;
+  }
+
+  // Looks up the function drawing with mesh shaders, for a device made
+  // with them. Returns how many were missing.
+  pub load_mesh(raw* dev) num {
+    num m = 0;
+    self.CmdDrawMeshTasksIndirectEXT = self.device_proc(
+      dev,
+      "vkCmdDrawMeshTasksIndirectEXT",
+      &m
+    ) as fun(raw*, u64, u64, u32, u32) void;
+    ret m;
+  }
+
+  // Looks up the functions building and tracing acceleration structures,
+  // for a device made with ray queries. Returns how many were missing.
+  pub load_ray(raw* dev) num {
+    num m = 0;
+    self.GetBufferDeviceAddress = self.device_proc(dev, "vkGetBufferDeviceAddress", &m) as fun(raw*, VkBufferDeviceAddressInfo*) u64;
+    self.CreateAccelerationStructureKHR = self.device_proc(
+      dev,
+      "vkCreateAccelerationStructureKHR",
+      &m
+    ) as fun(raw*, VkAccelerationStructureCreateInfoKHR*, raw*, u64*) i32;
+    self.DestroyAccelerationStructureKHR = self.device_proc(
+      dev,
+      "vkDestroyAccelerationStructureKHR",
+      &m
+    ) as fun(raw*, u64, raw*) void;
+    self.GetAccelerationStructureBuildSizesKHR = self.device_proc(
+      dev,
+      "vkGetAccelerationStructureBuildSizesKHR",
+      &m
+    ) as fun(raw*, u32, VkAccelerationStructureBuildGeometryInfoKHR*, u32*, VkAccelerationStructureBuildSizesInfoKHR*) void;
+    self.CmdBuildAccelerationStructuresKHR = self.device_proc(
+      dev,
+      "vkCmdBuildAccelerationStructuresKHR",
+      &m
+    ) as fun(raw*, u32, VkAccelerationStructureBuildGeometryInfoKHR*, VkAccelerationStructureBuildRangeInfoKHR**) void;
+    self.GetAccelerationStructureDeviceAddressKHR = self.device_proc(
+      dev,
+      "vkGetAccelerationStructureDeviceAddressKHR",
+      &m
+    ) as fun(raw*, VkAccelerationStructureDeviceAddressInfoKHR*) u64;
+    self.CmdWriteAccelerationStructuresPropertiesKHR = self.device_proc(
+      dev,
+      "vkCmdWriteAccelerationStructuresPropertiesKHR",
+      &m
+    ) as fun(raw*, u32, u64*, u32, u64, u32) void;
+    self.CmdCopyAccelerationStructureKHR = self.device_proc(
+      dev,
+      "vkCmdCopyAccelerationStructureKHR",
+      &m
+    ) as fun(raw*, VkCopyAccelerationStructureInfoKHR*) void;
+    ret m;
+  }
+}
+
+test "acceleration structure structs are laid out as Vulkan declares them" {
+  assert sizeof(VkAccelerationStructureGeometryTrianglesDataKHR) == 64, "expected the triangles' data in 64 bytes";
+  assert sizeof(VkAccelerationStructureGeometryInstancesDataKHR) == 32, "expected the instances' data in 32 bytes";
+  assert sizeof(VkAccelerationStructureGeometryKHR) == 96, "expected a geometry in 96 bytes";
+  assert sizeof(VkAccelerationStructureBuildGeometryInfoKHR) == 80, "expected a build's info in 80 bytes";
+  assert sizeof(VkAccelerationStructureCreateInfoKHR) == 64, "expected a create info in 64 bytes";
+  assert sizeof(VkAccelerationStructureInstanceKHR) == 64, "expected an instance in 64 bytes";
+  assert sizeof(VkAccelerationStructureBuildRangeInfoKHR) == 16, "expected a build range in 16 bytes";
+}
+
+test "mesh shader properties and specialization structs are laid out as Vulkan declares them" {
+  assert sizeof(VkPhysicalDeviceMeshShaderPropertiesEXT) == 160, "expected mesh shader properties in 160 bytes";
+  VkPhysicalDeviceMeshShaderPropertiesEXT p = VkPhysicalDeviceMeshShaderPropertiesEXT{};
+  u64 at = (&p.maxPreferredMeshWorkGroupInvocations as u64) - (&p as u64);
+  assert at == 140, "expected the preferred mesh workgroup size at byte 140";
+  assert sizeof(VkSpecializationMapEntry) == 16, "expected a map entry in 16 bytes";
+  assert sizeof(VkSpecializationInfo) == 32, "expected a specialization in 32 bytes";
+}
+
+test "Vulkan versions pack and unpack" {
+  u32 v = vk_version(1, 3, 0);
+  assert v == 4206592, "expected Vulkan 1.3 packed as VK_MAKE_API_VERSION does";
+  assert vk_version_major(v) == 1 && vk_version_minor(v) == 3, "expected 1.3 back";
+}

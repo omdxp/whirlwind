@@ -1,0 +1,425 @@
+// The images models share on the GPU, kept at the size the player's asked
+// for: how many times each is halved from its file's, one made smaller from
+// the levels it already has, and one made larger read from its file again
+// on threads of its own while frames go on.
+
+use vkcontext;
+use vk;
+use compress_vk;
+use ..quality;
+use ....assets.image;
+use ....assets.model;
+use ....assets.png;
+use ....core.jobs;
+use ....math.vmath;
+use std.c.mem;
+use std.fs;
+use std.io;
+use std.math;
+use std.range;
+use std.result;
+use std.string;
+use std.sync;
+use std.atomic;
+use std.sys;
+use std.time;
+use std.vec;
+
+// Threads reading images again, and how many are read or wait to be taken
+// at once: each is held as pixels till then.
+const num READERS     = 8;
+const num READS_AHEAD = 32;
+
+// Gives `img`'s wholly clear pixels the mean colour of its solid ones:
+// what's cut away shows in the smaller levels sampled from afar, where a
+// white behind a dark brow or a leaf would bleed round its edges.
+fun fill_clear(Image* img) {
+  num count = img.width * img.height;
+  u8* px = img.rgba.data;
+  num[3] sum = [0, 0, 0];
+  num solid = 0;
+  flag clear = false;
+  num i = 0;
+  for i < count {
+    if px[i * 4 + 3] >= 128 {
+      sum[0] += px[i * 4] as num;
+      sum[1] += px[i * 4 + 1] as num;
+      sum[2] += px[i * 4 + 2] as num;
+      solid += 1;
+    } elif px[i * 4 + 3] < 8 {
+      clear = true;
+    }
+    i += 1;
+  }
+  if !clear || solid == 0 {
+    ret;
+  }
+  i = 0;
+  for i < count {
+    if px[i * 4 + 3] < 8 {
+      px[i * 4] = (sum[0] / solid) as u8;
+      px[i * 4 + 1] = (sum[1] / solid) as u8;
+      px[i * 4 + 2] = (sum[2] / solid) as u8;
+    }
+    i += 1;
+  }
+}
+
+// A hash of `len` bytes, eight at a time, to tell images' files apart by.
+pub fun bytes_key(u8* data, num len) u64 {
+  u64 h = 0xCBF29CE484222325;
+  num i = 0;
+  for i < len {
+    u64 word = 0;
+    memcpy(&word, &data[i], min(len - i, 8));
+    h = (h ^ word) * 0x9E3779B97F4A7C15;
+    h = h ^ (h >> 32);
+    i += 8;
+  }
+  ret h;
+}
+
+// An image on the GPU that every model holding the same one shares, found
+// by a hash of its file, its length and the format it's read in; its mean
+// colour, and how many models hold it.
+pub compound SharedImage {
+  u64      key;
+  num      length;
+  u32      format;
+  GpuImage image;
+  f32[3]   mean;
+  num      users;
+  // The size its file has it.
+  num      width;
+  num      height;
+  // How many times it's been halved from that, the cutoff its levels were
+  // made for, 0 for none, and the file it's read from again at another
+  // size, `from` bytes in, or nil.
+  num      less;
+  f32      cutoff;
+  str      file;
+  num      from;
+  // Whether it's being read again, and whether it can't be.
+  flag     reading;
+  flag     stuck;
+}
+
+impl SharedImage {
+  // How many times it's to be halved for textures halved `asked` times.
+  pub wants(num asked) num {
+    ret halvings_of(self.width, self.height, asked);
+  }
+
+  // Whether it's not the size it should be with textures halved `asked`
+  // times, and can be made it.
+  pub misfits(num asked) flag {
+    ret self.users > 0 && self.file != nil && !self.stuck && self.less != self.wants(asked);
+  }
+
+  // An image like it halved `more` times over, from its own smaller levels,
+  // recorded into `cmd`: its first is what they were copied from still.
+  pub smaller(VkContext* c, raw* cmd, num more) Result<GpuImage, str> {
+    GpuImage* from = &self.image;
+    u32 by = more as u32;
+    if from.levels <= by {
+      ret .Err("an image with no level that small");
+    }
+    let made = c.create_image(
+      max(from.width >> by, 1),
+      max(from.height >> by, 1),
+      from.packed ? packed_format(self.format) : self.format,
+      from.levels - by,
+      VK_IMAGE_USAGE_TRANSFER_SRC_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT |
+        VK_IMAGE_USAGE_SAMPLED_BIT,
+      VK_IMAGE_ASPECT_COLOR_BIT
+    );
+    if made.is_err() {
+      ret made;
+    }
+    GpuImage to = made.unwrap();
+    to.packed = from.packed;
+    c.copy_levels(cmd, from, by, &to);
+    ret .Ok(to);
+  }
+}
+
+// One of a model's images as pixels, when it could be read, and what its
+// colour comes to on the whole, linear, read as sRGB and as it is.
+pub compound DecodedImage {
+  Image  pixels;
+  flag   ok;
+  // The size its file has it.
+  num    width;
+  num    height;
+  f32[3] srgb_mean;
+  f32[3] plain_mean;
+}
+
+// Textures this small are never kept smaller.
+const num LEAST_TEXTURE = 256;
+
+// How many of `asked` halvings a `width` by `height` texture's put through.
+pub fun halvings_of(num width, num height, num asked) num {
+  num side = max(width, height);
+  num n = 0;
+  for n < asked && side > LEAST_TEXTURE {
+    side = side / 2;
+    n += 1;
+  }
+  ret n;
+}
+
+// How many times textures are halved kept as `level` says.
+pub fun halvings_at(Level level) num {
+  ret clamp((Level.High as num) - (level as num), 0, 2);
+}
+
+impl DecodedImage {
+  // Reads `file` into it, unless it's been read, halved `halvings` times as
+  // a colour that's `seen` or as numbers.
+  pub read(ModelImage* file, num halvings, flag seen) {
+    if self.ok {
+      ret;
+    }
+    let pixels = file.decode();
+    if pixels.is_ok() {
+      self.pixels = pixels.unwrap();
+      self.ok = true;
+      self.width = self.pixels.width;
+      self.height = self.pixels.height;
+      fill_clear(&self.pixels);
+      for _ : 0..halvings_of(self.width, self.height, halvings) {
+        Image less = halved(&self.pixels, seen);
+        self.pixels.free();
+        self.pixels = less;
+      }
+      self.find_means();
+    }
+  }
+
+  // Every seventh pixel is plenty for a mean. They're counted by value, so
+  // each value's made linear once.
+  find_means() {
+    num[3][256] counts;
+    memset(&counts, 0, sizeof(num) * 3 * 256);
+    num count = 0;
+    u8* px = self.pixels.rgba.data;
+    num last = self.pixels.width * self.pixels.height * 4;
+    num at = 0;
+    for at < last {
+      for c : 0..3 {
+        counts[c][px[at + c]] = counts[c][px[at + c]] + 1;
+      }
+      count += 1;
+      at += 28;
+    }
+    for c : 0..3 {
+      f64 srgb = 0;
+      f64 plain = 0;
+      for v : 0..256 {
+        f64 many = counts[c][v] as f64;
+        srgb += many * (srgb_to_linear(v as f32 / 255) as f64);
+        plain += many * (v as f64 / 255);
+      }
+      self.srgb_mean[c] = count > 0 ? (srgb / count as f64) as f32 : 1;
+      self.plain_mean[c] = count > 0 ? (plain / count as f64) as f32 : 1;
+    }
+  }
+}
+
+// An image read from its file again: which of those shared it is, by its
+// place and key, halved `less` times, as pixels or, cut out by alpha, as
+// every level it has.
+pub compound ImageRead {
+  num     at;
+  u64     key;
+  num     less;
+  flag    ok;
+  Image   pixels;
+  // Every level, one after another, when `cut`.
+  flag    cut;
+  Vec<u8> levels;
+}
+
+impl ImageRead {
+  pub free() {
+    if self.ok {
+      self.pixels.free();
+      if self.cut {
+        self.levels.free();
+      }
+    }
+  }
+}
+
+compound ReadsDone {
+  Mutex          lock;
+  Vec<ImageRead> done;
+  JobCounter     pending;
+}
+
+// Reads images again on threads of its own.
+pub compound ImageReader {
+  JobSystem* threads;
+  ReadsDone* shared;
+  // Those asked for and not taken yet.
+  num        ahead;
+}
+
+pub fun image_reader_new() ImageReader* {
+  ImageReader* r = malloc(sizeof(ImageReader));
+  r.threads = job_system_new(clamp(cpu_count() / 2, 1, READERS));
+  r.shared = malloc(sizeof(ReadsDone));
+  r.shared.lock = mutex_new();
+  _ = r.shared.lock.init();
+  r.shared.done.init(READS_AHEAD);
+  r.shared.pending = job_counter();
+  r.ahead = 0;
+  ret r;
+}
+
+// The `length` bytes `from` bytes into the file at `path`, none when they
+// can't be read.
+fun bytes_at(str path, num from, num length) Vec<u8> {
+  Vec<u8> bytes;
+  bytes.init(length);
+  File f = open_read(path);
+  if f.handle == nil {
+    ret bytes;
+  }
+  defer f.close();
+  bytes.resize(length, 0);
+  if f.read_at(from, bytes.data, length) != length {
+    bytes.clear();
+  }
+  ret bytes;
+}
+
+// The image `s` is, the one at `at` of those shared, read from its file
+// halved `less` times: not when the file's no longer what it was.
+fun read_again(SharedImage* s, num at, num less) ImageRead {
+  ImageRead out = ImageRead{at = at, key = s.key, less = less, ok = false};
+  Vec<u8> bytes = bytes_at(s.file, s.from, s.length);
+  defer bytes.free();
+  if bytes.len() != s.length || bytes_key(bytes.data, bytes.len()) != s.key {
+    ret out;
+  }
+  ModelImage file = ModelImage{encoded = bytes};
+  DecodedImage image = DecodedImage{ok = false};
+  image.read(&file, less, s.format == VK_FORMAT_R8G8B8A8_SRGB);
+  if image.ok {
+    out.pixels = image.pixels;
+    out.ok = true;
+    if s.cutoff > 0 {
+      out.levels = cutout_levels(out.pixels, s.cutoff);
+      out.cut = true;
+    }
+  }
+  ret out;
+}
+
+impl ImageReader {
+  // Whether another may be asked for yet.
+  pub ready() flag {
+    ret self.ahead < READS_AHEAD;
+  }
+
+  // Starts reading `s`, the one at `at` of those shared, halved `less`
+  // times.
+  pub ask(SharedImage* s, num at, num less) {
+    s.reading = true;
+    self.ahead += 1;
+    ReadsDone* shared = self.shared;
+    SharedImage what = *s;
+    // It may be let go while it's read.
+    what.file = format("{str}", s.file);
+    self.threads.submit(fun() {
+      SharedImage one = what;
+      ImageRead read = read_again(&one, at, less);
+      free(one.file);
+      _ = shared.lock.lock();
+      shared.done.push(read);
+      _ = shared.lock.unlock();
+    }, &shared.pending);
+  }
+
+  // Whether any's been read and not taken.
+  pub waiting() flag {
+    _ = self.shared.lock.lock();
+    flag any = self.shared.done.len() > 0;
+    _ = self.shared.lock.unlock();
+    ret any;
+  }
+
+  // One that's been read into `out`; false when there's none yet.
+  pub take(ImageRead* out) flag {
+    _ = self.shared.lock.lock();
+    flag any = self.shared.done.len() > 0;
+    if any {
+      *out = self.shared.done.pop();
+      self.ahead -= 1;
+    }
+    _ = self.shared.lock.unlock();
+    ret any;
+  }
+
+  pub free() {
+    for self.shared.pending.left.load() > 0 {
+      sleep_ms(1);
+    }
+    self.threads.free();
+    ImageRead left;
+    for self.take(&left) {
+      left.free();
+    }
+    self.shared.done.free();
+    _ = self.shared.lock.destroy();
+    free(self.shared);
+    free(self);
+  }
+}
+
+test "an image is read again from the middle of a file, smaller, and not once the file's changed" {
+  Vec<u8> px;
+  px.init(0);
+  defer px.free();
+  num side = LEAST_TEXTURE * 2;
+  px.resize(side * side * 4, 200);
+  Vec<u8> encoded = png_encode(px.data, side, side);
+  defer encoded.free();
+  Vec<u8> file;
+  file.init(0);
+  defer file.free();
+  file.resize(5, 0);
+  file.push_many(encoded.data, encoded.len());
+  str path = "fun-out/image-again.bin";
+  assert write_binary(path, file.data, file.len()).is_ok(), "expected it written";
+  SharedImage s = SharedImage{
+    key    = bytes_key(encoded.data, encoded.len()),
+    length = encoded.len(),
+    format = VK_FORMAT_R8G8B8A8_SRGB,
+    users  = 1,
+    width  = side,
+    height = side,
+    less   = 0,
+    file   = path,
+    from   = 5
+  };
+  assert s.misfits(1) && !s.misfits(0) && s.wants(2) == 1, "expected it halved once at most";
+  ImageReader* r = image_reader_new();
+  r.ask(&s, 3, 1);
+  ImageRead read;
+  for !r.take(&read) {
+    sleep_ms(1);
+  }
+  assert read.ok && read.at == 3 && read.pixels.width == LEAST_TEXTURE, "expected it at half its size";
+  read.free();
+  s.key += 1;
+  r.ask(&s, 3, 0);
+  for !r.take(&read) {
+    sleep_ms(1);
+  }
+  assert !read.ok, "expected another file's image refused";
+  r.free();
+  _ = remove_file(path);
+}

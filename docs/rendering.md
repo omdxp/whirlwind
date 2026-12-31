@@ -19,6 +19,10 @@ r.draw(cube, mat4_translation(vec3(0, 1, 0)), vec3(0.8, 0.3, 0.2));
 r.draw_model(lantern, placed);
 ```
 
+- `upload_models` uploads many at once, their images read many models' at a
+  time, a good deal quicker than one by one. `ui/loading` shows a line
+  drawing itself, or a bar, while that goes on, and keeps the window
+  answering.
 - `draw` and `draw_surface` draw a mesh in one colour, matte or with a
   metalness and roughness; `draw_glow` draws one glowing; `draw_model`
   draws every part of a model with its materials; `draw_skinned` poses a
@@ -48,6 +52,7 @@ line as it starts.
 | `mesh-shaders` | Mesh shaders | Each picked cluster of virtual geometry drawn whole by one workgroup | Picked clusters expanded into one index list, drawn indexed |
 | `visibility-buffer` | 64-bit atomics | Virtual geometry drawn into a visibility buffer and shaded once a pixel | Drawn and shaded as it rasterizes |
 | `compute-raster` | 64-bit atomics | Clusters a few pixels across rasterized by a compute shader | The hardware rasterizer |
+| `packed-textures` | BC7 images | Models' images packed into blocks as they load, a quarter the memory | Images kept as they are |
 | `draw-count` | Draw-indirect count | Set aside: no faster on the GPUs measured | One indirect draw |
 
 Any command takes `-paths` to force paths, to compare them:
@@ -68,10 +73,12 @@ paths and again with every fallback, and checks the frames agree.
   and kept as spherical harmonics. Where rays are traced, probes gather
   light along 256 rays each, a ray meeting a surface seeing it lit by the
   sun and by the probes' last bounce, so light bounces on and on, and
-  each pixel sends a ray of its own. Elsewhere probes are captured as six
-  small cube faces, a few a frame.
+  each pixel sends a ray of its own, more where something moving shades it.
+  Elsewhere probes are captured as six small cube faces, a few a frame.
 - **Reflections**: traced where rays are, one ray a pixel drawn from the
-  surface's roughness, blended over frames into the blur it gives.
+  surface's roughness, blended over frames into the blur it gives. Dull
+  surfaces, as a dry road or a wall, take the probes' light instead: what
+  they reflect is too blurred and too faint to be worth a ray.
   Elsewhere, screen-space reflections from last frame's picture, and
   reflection probes, `reflection_box`, for what's off screen.
 - **Point lights**: a compute pass lists the lights reaching each cluster
@@ -79,6 +86,7 @@ paths and again with every fallback, and checks the frames agree.
 
 ## Sky and weather
 
+- `stars(shown)`: the stars in that sky, `light` being the moon's by night.
 - `atmosphere(on, land)`: the sky from Earth's air, haze and ozone, worked
   into tables after Hillaire's method, blue by day and reddening round a
   low sun, the sun's light at the ground what the air lets through.
@@ -91,6 +99,18 @@ paths and again with every fallback, and checks the frames agree.
   GPU every frame after Tessendorf, foaming where they break.
 - `draw_water(mesh, world, width, speed, seconds)`: a river along a ribbon
   `river_mesh` lays, rippling downstream with foam along its banks.
+- `river(&bed)`, then `draw_river(beyond, seconds)` a frame: a river that's
+  simulated. A `RiverBed` (river.fn) is the ground under it on a grid, with
+  whatever stands in the water raised out of it: piers (`stand_by`), stones
+  (`stone`), and the way it runs (`run_along`). The current heaps up before
+  them, parts, eddies and foams behind, throws spray where the bed says it
+  does (`sprays`), carries ripples along, takes rain's rings and whatever
+  `splash` drops in, and is clear where it's shallow. With the camera under
+  its surface, the world is seen through the water: light in shafts and
+  moving lines, bubbles, and the sky in a round window overhead. `beyond` is
+  the ribbon drawn past the simulated stretch.
+- `Shoal` (shoal.fn): fish holding their places against the current, bent as
+  they swim.
 - `fog(density, falloff)`: height fog coloured by the sky; with the sun,
   it's lit through a grid of froxels, so light through a gap shows as
   shafts.
@@ -103,7 +123,12 @@ The world is drawn in linear light into an HDR image, then:
   each frame, each frame blended into the ones before it, found again
   through depth and motion vectors.
 - **Upscaling**: `render_scale(s)` draws the world at that share of the
-  window's size, anti-aliasing building the full picture back up.
+  window's size, anti-aliasing building the full picture back up. On
+  Windows, `upscaling(.Fsr, sharpness)` has AMD FidelityFX Super
+  Resolution 3.1 do that instead, on any maker's GPU, once
+  `scripts/fetch-fsr.sh` has put it in `vendor/fsr`; it says whether it
+  can, the engine's own standing in where it can't. Rain and snow are
+  drawn over the full picture either way.
 - **Bloom and exposure**: a six-level bloom chain, and an exposure that
   follows how bright the frame is.
 - **A physical camera**: `physical_camera(f_number, shutter, iso, focus)`
