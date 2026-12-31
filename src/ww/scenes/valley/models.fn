@@ -20,22 +20,28 @@ use std.result;
 use std.string;
 use std.toml;
 use std.vec;
+use std.zlib;
 
-const str        PEOPLE_DIR = "assets/models/valley/people/";
+const str        PEOPLE_DIR   = "assets/models/valley/people/";
 // What people have when it rains, as scripts/blender/rainwear.py makes it:
 // umbrellas, so many of them, and for some of the people a raincoat.
-const str        RAIN_DIR   = "assets/models/valley/rain/";
-const num        UMBRELLAS  = 8;
+const str        RAIN_DIR     = "assets/models/valley/rain/";
+const num        UMBRELLAS    = 8;
 // How many models go up between two looks at the window.
 const num        UPLOADED_AT_ONCE = 6;
 // Where a packed valley keeps its models, all of them cooked, so it needs
 // none of the files they were made from.
-const str        PACKED_DIR = "cooked/valley/";
+const str        PACKED_DIR   = "cooked/valley/";
+// How long a packed model's name may be. Windows' own unzip takes no path
+// past 260 letters, the folder it's unzipped into counted.
+const num        LONGEST_NAME = 60;
+// How much of a longer one is kept, before a number told from all of it.
+const num        NAME_KEPT    = 40;
 // Why there's no valley once its window's closed while it loads.
-pub const str    GIVEN_UP   = "closed while loading";
-const str        CARS_DIR   = "assets/models/valley/cars/";
+pub const str    GIVEN_UP     = "closed while loading";
+const str        CARS_DIR     = "assets/models/valley/cars/";
 // What the valley's ground is made of, each drawn where it was built.
-pub const str[6] GROUNDS    = ["land", "mountains", "town", "quay", "bridge", "track"];
+pub const str[6] GROUNDS      = ["land", "mountains", "town", "quay", "bridge", "track"];
 // What grows low and thick.
 pub const str[11] UNDERGROWTH = [
   "long_grass",
@@ -62,7 +68,7 @@ pub fun names_any(str path, str[] parts, num count) flag {
 }
 
 // Where a packed valley keeps the model at `path`: under one name, what
-// can't be in a file's name left out.
+// can't be in a file's name left out and a long one cut short.
 fun packed_file(str path) str {
   str name = copied(path);
   defer free(name);
@@ -73,7 +79,50 @@ fun packed_file(str path) str {
       name[i] = '_';
     }
   }
+  if len(name) > LONGEST_NAME {
+    u32 all = crc32(0, name as u8*, len(name));
+    name[NAME_KEPT] = '\0';
+    ret format("{str}{str}_{num}.wwm", PACKED_DIR, name, all as num);
+  }
   ret format("{str}{str}.wwm", PACKED_DIR, name);
+}
+
+// Renames what's in the valley packed under `dir` with names too long, as
+// one packed before they were cut short has; why it couldn't, or "".
+pub fun shorten_packed(str dir) str {
+  str folder = path_join(dir, PACKED_DIR);
+  defer free(folder);
+  let listed = list_dir(folder);
+  if listed.is_err() {
+    ret format("could not read {str}", folder);
+  }
+  Vec<str> names = listed.unwrap();
+  defer names.free();
+  for name : names {
+    num stem = len(name) - len(".wwm");
+    if !ends_with(name, ".wwm") || stem <= LONGEST_NAME {
+      continue;
+    }
+    str whole = substr(name, 0, stem);
+    defer free(whole);
+    str from = path_join(folder, name);
+    defer free(from);
+    str to = path_join(dir, packed_file(whole));
+    defer free(to);
+    if rename_file(from, to).is_err() {
+      ret format("could not rename {str} to {str}", from, to);
+    }
+  }
+  ret "";
+}
+
+test "a packed model's name is short, and its own" {
+  str bench = "fun-out/polyhaven/modular_street_seating/modular_street_seating_1k.gltf#legs,seat,back,arm";
+  str one = packed_file(format("{str}_01", bench));
+  str two = packed_file(format("{str}_02", bench));
+  assert len(one) <= len(PACKED_DIR) + LONGEST_NAME + 4, one;
+  assert !equals(one, two), "expected models apart only at the end to stay apart";
+  assert equals(packed_file("land.glb"), "cooked/valley/land_glb.wwm"), "expected a short one whole";
 }
 
 // Whether there's a model at `path`, packed or as it was made.
