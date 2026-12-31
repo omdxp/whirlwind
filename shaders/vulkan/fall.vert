@@ -45,6 +45,9 @@ const int SPLASH_DROPS = 5;
 const float SPLASH_LASTS = 0.26;
 // How far over its ground a leaf falls from, metres.
 const float LEAVES_UNDER = 13.0;
+// A petal's colour on its own, thinner and dimmer than massed in blossom.
+const vec3 PETAL_DEEP = vec3(0.36, 0.17, 0.21);
+const vec3 PETAL_PALE = vec3(0.48, 0.32, 0.35);
 // Half the lens's opening, and how far off it's focused, metres.
 const float LENS_WIDE = 0.0045;
 const float LENS_FOCUS = 9.0;
@@ -290,7 +293,7 @@ void main() {
     vec3 placed = local * ca + cross(axis, local) * sa + axis * dot(axis, local) * (1.0 - ca);
     vec3 n = flat_n * ca + cross(axis, flat_n) * sa + axis * dot(axis, flat_n) * (1.0 - ca);
     // Curled a little across.
-    vec3 color = kind == FALLS_LEAF ? mix(mix(LEAF_GOLD, LEAF_ORANGE, smoothstep(0.2, 0.6, r.x)), mix(LEAF_RED, LEAF_BROWN, r.z), smoothstep(0.62, 0.85, r.x)) : mix(BLOSSOM, vec3(0.8, 0.74, 0.74), r.x);
+    vec3 color = kind == FALLS_LEAF ? mix(mix(LEAF_GOLD, LEAF_ORANGE, smoothstep(0.2, 0.6, r.x)), mix(LEAF_RED, LEAF_BROWN, r.z), smoothstep(0.62, 0.85, r.x)) : mix(PETAL_DEEP, PETAL_PALE, r.x);
     // Less of it than a pixel shows as less of it.
     float drawn = max(big, away * pixel * 0.8);
     placed *= drawn / big;

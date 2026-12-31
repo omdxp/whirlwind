@@ -20,6 +20,10 @@ layout(location = 3) flat in vec4 v_facing;
 
 layout(location = 0) out vec4 frag;
 
+// How much of the sky's light reaches a leaf or a petal, falling as it does
+// from under a tree's crown.
+const float UNDER_TREES = 0.45;
+
 // The light of the lamps by `v_at`, more of it the more it goes on toward
 // the eye along `toward` by `forward`.
 vec3 lamps(vec3 toward, float forward) {
@@ -55,15 +59,16 @@ void main() {
     // A leaf, or a petal: pointed at both ends.
     float along = v_across.x;
     float wide = kind == 5 ? 0.86 * (1.0 - along * along) : sqrt(max(1.0 - along * along, 0.0)) * (0.7 + 0.3 * along);
-    if (abs(v_across.y) > wide) {
-      discard;
-    }
+    // Its edge covers part of a pixel, softly, or against something dark
+    // it's a hard white speck.
+    float over = wide - abs(v_across.y);
+    hides *= smoothstep(-0.5, 0.5, over / max(fwidth(over), 1e-4));
     vec3 n = normalize(v_facing.xyz);
     vec3 face = dot(n, toward) < 0.0 ? -n : n;
     float nl = dot(face, sun);
     float lit = max(nl, 0.0) + 0.75 * max(-nl, 0.0);
     vec3 color = v_color.rgb * (abs(v_across.y) < 0.06 ? 0.75 : 1.0);
-    light = color * (frame.light_color.rgb * lit * sun_reaches(v_at) / 3.14159265 + sky_irradiance(face) + lamps(toward, 0.6));
+    light = color * (frame.light_color.rgb * lit * sun_reaches(v_at) / 3.14159265 + sky_irradiance(face) * UNDER_TREES + lamps(toward, 0.6));
   } else if (kind >= 3) {
     // Snow: a loose clump of crystals tumbling as it falls, no two alike,
     // a disc where the lens has it out of focus, and a stroke where it went
