@@ -18,6 +18,9 @@ pub compound VkGraphImage {
   u64        view;
   u32        width;
   u32        height;
+  // The memory it takes, in bytes, and the frame it was last asked for.
+  u64        taken;
+  num        asked;
   GpuTexture texture;
 }
 ```
@@ -36,6 +39,7 @@ pub compound VkRenderGraph {
   Vec<VkGraphImage>   targets;
   // One per pass this frame, by the same index.
   Vec<closure() void> records;
+  num                 frame;
   // When profiling: each frame slot's timestamps, two a pass, and the
   // names of the passes it timed; and the time each pass has taken, in
   // total, by name.

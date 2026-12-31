@@ -11,6 +11,7 @@ use ..texture;
 use vk;
 use std.result;
 use std.vec;
+use std.range;
 
 // An image the graph owns, sized to the frame, and the texture the batch
 // samples it through; or, for a buffer resource, the buffer it names.
@@ -21,6 +22,9 @@ pub compound VkGraphImage {
   u64        view;
   u32        width;
   u32        height;
+  // The memory it takes, in bytes, and the frame it was last asked for.
+  u64        taken;
+  num        asked;
   GpuTexture texture;
 }
 
@@ -32,6 +36,7 @@ pub compound VkRenderGraph {
   Vec<VkGraphImage>   targets;
   // One per pass this frame, by the same index.
   Vec<closure() void> records;
+  num                 frame;
   // When profiling: each frame slot's timestamps, two a pass, and the
   // names of the passes it timed; and the time each pass has taken, in
   // total, by name.
@@ -50,6 +55,10 @@ pub compound PassTime {
   f64 total_ms;
   num frames;
 }
+
+// Frames an image goes unasked for before its memory's given back: an effect
+// turned off, not one that comes and goes.
+const num UNASKED_FOR = 30;
 
 // Passes a frame can time.
 const num MAX_TIMED_PASSES = 64;
@@ -204,6 +213,7 @@ impl VkRenderGraph {
     u32 w = width > 0 ? width : c.extent.width;
     u32 h = height > 0 ? height : c.extent.height;
     u32 color = format != 0 ? format : c.format;
+    t.asked = self.frame;
     if t.image != 0 && t.width == w && t.height == h {
       ret .Ok(i);
     }
@@ -228,6 +238,7 @@ impl VkRenderGraph {
     t.image = img.image;
     t.memory = img.memory;
     t.view = img.view;
+    t.taken = img.taken;
     t.width = w;
     t.height = h;
     t.texture = GpuTexture{id = 0};
@@ -250,11 +261,25 @@ impl VkRenderGraph {
     self.quads.unload(t.texture.id);
     VkGraphImage gone = *t;
     c.later(fun() {
-      c.vk.DestroyImageView(c.device, gone.view, nil);
-      c.vk.DestroyImage(c.device, gone.image, nil);
-      c.vk.FreeMemory(c.device, gone.memory, nil);
+      GpuImage was = GpuImage{
+        image  = gone.image,
+        memory = gone.memory,
+        view   = gone.view,
+        taken  = gone.taken
+      };
+      c.free_image(&was);
     });
     t.image = 0;
+  }
+
+  // Frees the images nothing's asked for in a while.
+  free_unasked() {
+    for i : 0..self.targets.len() {
+      VkGraphImage* t = self.targets.get_ptr(i);
+      if t.image != 0 && self.frame - t.asked > UNASKED_FOR {
+        self.free_target(t);
+      }
+    }
   }
 
   // The buffer named `name`, which the caller owns and keeps alive, as a
@@ -554,6 +579,8 @@ impl VkRenderGraph {
     }
     self.records.clear();
     self.graph.next_frame();
+    self.frame += 1;
+    self.free_unasked();
   }
 
   pub free() {
