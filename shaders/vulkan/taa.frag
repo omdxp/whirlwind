@@ -106,11 +106,26 @@ void main() {
   // that met it only now and then: counted over its neighbours, the
   // patch reflecting it clears evenly rather than in specks.
   float reacting = 0.0;
+  // What's still goes only by what's still round it: something driving by is
+  // no part of the wall it uncovers, whose last frame it was, and counted
+  // it'd leave its edge behind on it, line after line.
+  vec4 moved = texelFetch(motion, p, 0);
+  bool still = moved.a < 0.5;
+  float counted = 0.0;
+  float nearest = 1e9;
+  float farthest = 0.0;
   for (int y = -1; y <= 1; y++) {
     for (int x = -1; x <= 1; x++) {
       ivec2 q = clamp(p + ivec2(x, y), ivec2(0), size - 1);
       vec4 raw = texelFetch(current, q, 0);
       reacting += raw.a > 1.5 ? 1.0 : 0.0;
+      if (still && texelFetch(motion, q, 0).a >= 0.5) {
+        continue;
+      }
+      float around = distance_at(texelFetch(depth, q, 0).r);
+      nearest = min(nearest, around);
+      farthest = max(farthest, around);
+      counted += 1.0;
       vec3 c = to_ycocg(max(raw.rgb, vec3(0.0)));
       lo = min(lo, c);
       hi = max(hi, c);
@@ -118,18 +133,19 @@ void main() {
       sum2 += c * c;
     }
   }
-  vec3 mean = sum / 9.0;
-  vec3 spread = sqrt(max(sum2 / 9.0 - mean * mean, vec3(0.0))) * 1.25;
+  vec3 mean = sum / counted;
+  vec3 spread = sqrt(max(sum2 / counted - mean * mean, vec3(0.0))) * 1.25;
   // A lone sample far brighter than those round it, a ray that happened
   // on a highlight, is brought down to them, so it doesn't flash.
   // They're judged without it: one bright enough would raise the mean and
-  // the spread of all nine so far that it passed.
+  // the spread of them all so far that it passed.
   float bright = to_ycocg(now).x;
   float own = to_ycocg(max(texelFetch(current, p, 0).rgb, vec3(0.0))).x;
-  float round_mean = (sum.x - own) / 8.0;
-  float round_spread = sqrt(max((sum2.x - own * own) / 8.0 - round_mean * round_mean, 0.0));
+  float others = max(counted - 1.0, 1.0);
+  float round_mean = (sum.x - own) / others;
+  float round_spread = sqrt(max((sum2.x - own * own) / others - round_mean * round_mean, 0.0));
   float ceiling = round_mean + round_spread * 2.0;
-  if (bright > ceiling && bright > 0.0) {
+  if (counted > 2.5 && bright > ceiling && bright > 0.0) {
     now *= ceiling / bright;
   }
   lo = max(lo, mean - spread);
@@ -140,10 +156,9 @@ void main() {
   if (!upscaled) {
     uv = (vec2(p) + 0.5) / vec2(size);
   }
-  vec4 moved = texelFetch(motion, p, 0);
   vec2 was_uv = (vec2(p) + 0.5) / vec2(size) + moved.xy;
   float expected = -1.0;
-  if (moved.a < 0.5) {
+  if (still) {
     float d = texelFetch(depth, p, 0).r;
     vec4 then = pc.reproject * vec4(uv.x * 2.0 - 1.0, 1.0 - uv.y * 2.0, d, 1.0);
     vec2 was = then.xy / then.w;
@@ -164,16 +179,6 @@ void main() {
     // Judged against every depth round the pixel, so an edge the camera's
     // nudge moves across from frame to frame keeps its history.
     float then_far = distance_at(then_depth);
-    float nearest = 1e9;
-    float farthest = 0.0;
-    for (int y = -1; y <= 1; y++) {
-      for (int x = -1; x <= 1; x++) {
-        ivec2 q = clamp(p + ivec2(x, y), ivec2(0), size - 1);
-        float around = distance_at(texelFetch(depth, q, 0).r);
-        nearest = min(nearest, around);
-        farthest = max(farthest, around);
-      }
-    }
     float moved_by = abs(distance_at(expected) - distance_at(texelFetch(depth, p, 0).r));
     if (then_far < nearest * 0.97 - 0.02 - moved_by || then_far > farthest * 1.03 + 0.02 + moved_by) {
       // Its first frame is one ray a pixel: the mean of those round it
@@ -190,7 +195,7 @@ void main() {
   // What moved on its own leans a little more on this frame, its history
   // being of a pose a frame old; not so much that one ray a pixel shows
   // through as speckle, the clamp above keeping old poses from trailing.
-  float share = moved.a >= 0.5 ? max(pc.params.y, 0.15) : pc.params.y;
+  float share = !still ? max(pc.params.y, 0.15) : pc.params.y;
   // A still surface whose reflection shows something moving keeps little
   // of a history that shows it where it was.
   share = max(share, mix(0.0, 0.5, clamp(reacting / 2.0, 0.0, 1.0)));
