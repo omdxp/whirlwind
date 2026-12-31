@@ -30,8 +30,10 @@ pub compound Setting {
   str         label;
   str         help;
   SettingKind kind;
-  // A choice's names, its value being which.
+  // A choice's names, its value being which, and how many of the last only
+  // say how things are, there being no choosing them.
   Vec<str>    choices;
+  num         only_said;
   // A slider's ends, how far one press moves it, and what's written after
   // its number, which is shown times `shown_as`.
   f32         least;
@@ -41,6 +43,8 @@ pub compound Setting {
   str         unit;
   f32         value;
   f32         usual;
+  // Whether the player chose it, rather than it being so to begin with.
+  flag        chosen;
 }
 
 // Something saved with the settings that isn't one: a key an action's
@@ -136,6 +140,20 @@ impl Settings {
     self.add(s);
   }
 
+  // Has the last `count` of choice `id`'s names only say how things are.
+  pub only_say(str id, num count) {
+    num i = self.place(id);
+    if i >= 0 {
+      self.all.get_ptr(i).only_said = count;
+    }
+  }
+
+  // Whether the player chose what `id` is, now or before.
+  pub was_chosen(str id) flag {
+    num i = self.place(id);
+    ret i >= 0 && self.all.get(i).chosen;
+  }
+
   // Which setting is `id`, or -1.
   pub place(str id) num {
     for i, s :: self.all {
@@ -201,20 +219,24 @@ impl Settings {
   // first after its last, a slider to its end.
   pub move_by(num i, num by) {
     Setting* s = self.all.get_ptr(i);
+    self.changes += s.chosen ? 0 : 1;
+    s.chosen = true;
     fit s.kind {
       .Choice -> {
-        num n = max(s.choices.len(), 1);
-        self.put_at(i, ((s.value as num + by + n) % n) as f32);
+        num n = max(self.steps(i), 1);
+        // One that's only said stands past the last.
+        num at = s.value as num >= n && by > 0 ? -1 : s.value as num;
+        self.put_at(i, ((at + by + n) % n) as f32);
       }
       .Switch -> { self.put_at(i, 1 - s.value); }
       .Slider -> { self.put_at(i, round_f32(s.value / s.step + (by as f32)) * s.step); }
     }
   }
 
-  // How many values setting `i` has, 0 for a slider.
+  // How many values setting `i` can be moved to, 0 for a slider.
   pub steps(num i) num {
     Setting* s = self.all.get_ptr(i);
-    ret s.kind == .Choice ? s.choices.len() : (s.kind == .Switch ? 2 : 0);
+    ret s.kind == .Choice ? s.choices.len() - s.only_said : (s.kind == .Switch ? 2 : 0);
   }
 
   // What setting `i` is, as it's written beside it; the caller's to free.
@@ -245,6 +267,8 @@ impl Settings {
     for i : 0..self.all.len() {
       Setting* s = self.all.get_ptr(i);
       if equals(s.page, page) {
+        self.changes += s.chosen ? 1 : 0;
+        s.chosen = false;
         self.put_at(i, s.usual);
       }
     }
@@ -307,6 +331,7 @@ impl Settings {
         continue;
       }
       TomlValue v = kept.unwrap();
+      self.all.get_ptr(i).chosen = true;
       fit self.all.get(i).kind {
         .Choice -> {
           str name = v.as_str().unwrap_or("");
@@ -345,8 +370,9 @@ impl Settings {
     TomlDoc doc = toml_doc_init();
     defer doc.free();
     for s : self.all {
-      // What's as usual follows what's usual, on another machine too.
-      if s.value == s.usual {
+      // What's as usual, and wasn't chosen, follows what's usual, on another
+      // machine too.
+      if s.value == s.usual && !s.chosen {
         continue;
       }
       str key = format("{str}", s.id);
@@ -421,6 +447,25 @@ test "settings are held to what they may be, and move round or to their end" {
   assert equals(music, "80%"), music;
   s.as_usual("Camera");
   assert s.number("fov") == 60 && !s.on("bloom"), "expected only that page put back";
+}
+
+test "what a player chose is kept as theirs, though it's as usual" {
+  str path = path_join(exe_dir(), "settings-chosen/settings.toml");
+  Settings s = some_settings(path);
+  defer s.free();
+  s.move_by(0, 1);
+  s.move_by(0, -1);
+  assert s.was_chosen("shadows") && !s.was_chosen("bloom"), "expected the one chosen";
+  str why = s.save();
+  assert len(why) == 0, why;
+  Settings again = some_settings(path);
+  defer again.free();
+  again.begin_at("shadows", 0);
+  again.load();
+  assert again.was_chosen("shadows") && again.picked("shadows") == 2, "expected it kept";
+  assert !again.was_chosen("bloom"), "expected the rest not theirs";
+  _ = remove_file(path);
+  _ = remove_dir(dirname(path));
 }
 
 test "settings are read back as they were saved, and what isn't known is left" {

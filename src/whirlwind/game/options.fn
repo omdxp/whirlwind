@@ -46,7 +46,8 @@ const str[LEVELS]  LEVEL_NAMES  = ["Off", "Low", "Medium", "High"];
 const num          DETAILS      = 3;
 const str[DETAILS] DETAIL_NAMES = ["Low", "Medium", "High"];
 
-// Whole pictures by name, the last being anything else.
+// Whole pictures by name, the last being anything else, which isn't chosen
+// but comes of changing what they cover.
 const num          PRESETS      = 5;
 const num          CUSTOM       = PRESETS - 1;
 const str[PRESETS] PRESET_NAMES = ["Low", "Medium", "High", "Ultra", "Custom"];
@@ -231,11 +232,12 @@ impl Options {
       "Graphics",
       "preset",
       "Quality",
-      "Sets everything below but upscaling at once. It begins at what suits this machine, and Reset puts that back.",
+      "Sets everything below but upscaling at once, and is Custom once any of that's changed. It begins at what suits this machine.",
       &PRESET_NAMES[0],
       PRESETS,
       PRESETS - 2
     );
+    s.only_say("preset", 1);
     s.choice(
       "Graphics",
       "upscaling",
@@ -501,7 +503,7 @@ impl Options {
     num suits = self.preset;
     self.settings.load();
     self.preset = self.settings.picked("preset");
-    self.unchosen = self.unchosen && self.preset == suits;
+    self.unchosen = self.unchosen && self.preset == suits && !self.settings.was_chosen("preset");
     // Only what's not as the machine suits was saved of what it covers.
     if self.preset != suits && self.preset != CUSTOM {
       self.cover(self.preset);
@@ -521,7 +523,7 @@ impl Options {
   settle_preset() {
     Settings* s = &self.settings;
     num chosen = s.picked("preset");
-    self.unchosen = self.unchosen && chosen == self.preset;
+    self.unchosen = self.unchosen && chosen == self.preset && !s.was_chosen("preset");
     if chosen != self.preset && chosen != CUSTOM {
       self.cover(chosen);
     }
@@ -697,6 +699,32 @@ test "a preset sets all it covers, and changing any of that makes it a custom on
   s.put("reflections", 0);
   o.settle_preset();
   assert s.picked("preset") == 0, "expected the first again";
+}
+
+test "every preset can be gone to, and a custom one only said" {
+  Options o = options_for_tests();
+  defer o.free();
+  Settings* s = &o.settings;
+  num preset = s.place("preset");
+  assert s.steps(preset) == CUSTOM, "expected a place for each preset alone";
+  assert s.picked("preset") == CUSTOM - 1, "expected the best to begin with";
+  s.move_by(preset, 1);
+  o.settle_preset();
+  assert s.picked("preset") == 0, "expected it round to the least";
+  s.move_by(preset, -1);
+  o.settle_preset();
+  assert s.picked("preset") == CUSTOM - 1, "expected it back round to the best";
+  s.put("bloom", 0);
+  o.settle_preset();
+  assert s.picked("preset") == CUSTOM, "expected it said";
+  s.move_by(preset, -1);
+  o.settle_preset();
+  assert s.picked("preset") == CUSTOM - 1 && s.on("bloom"), "expected the best from there";
+  s.put("bloom", 0);
+  o.settle_preset();
+  s.move_by(preset, 1);
+  o.settle_preset();
+  assert s.picked("preset") == 0, "expected the least from there";
 }
 
 test "a very large window is drawn with fewer rows, and one that isn't with all" {

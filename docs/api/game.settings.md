@@ -28,8 +28,10 @@ pub compound Setting {
   str         label;
   str         help;
   SettingKind kind;
-  // A choice's names, its value being which.
+  // A choice's names, its value being which, and how many of the last only
+  // say how things are, there being no choosing them.
   Vec<str>    choices;
+  num         only_said;
   // A slider's ends, how far one press moves it, and what's written after
   // its number, which is shown times `shown_as`.
   f32         least;
@@ -39,6 +41,8 @@ pub compound Setting {
   str         unit;
   f32         value;
   f32         usual;
+  // Whether the player chose it, rather than it being so to begin with.
+  flag        chosen;
 }
 ```
 
@@ -92,6 +96,22 @@ pub slider(
 
 A number from `least` to `most` in steps of `step`, shown times
 `shown_as` with `unit` after it.
+
+### Settings.only_say
+
+```fun
+pub only_say(str id, num count)
+```
+
+Has the last `count` of choice `id`'s names only say how things are.
+
+### Settings.was_chosen
+
+```fun
+pub was_chosen(str id) flag
+```
+
+Whether the player chose what `id` is, now or before.
 
 ### Settings.place
 
@@ -159,7 +179,7 @@ first after its last, a slider to its end.
 pub steps(num i) num
 ```
 
-How many values setting `i` has, 0 for a slider.
+How many values setting `i` can be moved to, 0 for a slider.
 
 ### Settings.written
 

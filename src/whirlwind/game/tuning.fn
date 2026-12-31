@@ -24,10 +24,12 @@ const num ULTRA_FROM  = 11500;
 const num         SHARES     = 8;
 const f32[SHARES] SHARE      = [1, 0.9, 0.8, 0.72, 0.65, 0.58, 0.5, 0.42];
 // The fewest rows drawn where the window has more. And how many times
-// running frames have to come late with so few for it to be more than
-// drawing less can mend.
+// running frames have to come late with so few, and how many seconds each
+// takes, for it to be more than drawing less can mend: a good picture a
+// little late is better than a poorer one.
 const f32         LEAST_ROWS = 540;
-const num         STRAINS    = 4;
+const num         STRAINS    = 6;
+const f32         TOO_SLOW   = 1.0 / 40;
 // Seconds frames are timed over before anything's changed, those let go by
 // after it is, and those a world that's just opened takes to come to rest.
 const f32         TIMED      = 0.7;
@@ -147,7 +149,7 @@ impl Governor {
     self.start_over();
     // Late for the GPU's sake: drawing less wouldn't help a processor.
     flag late = worked > 0 ? took > due * 1.08 && worked > due * 0.9 : took > due * 1.2;
-    self.strains = late && self.at >= self.last() ? self.strains + 1 : 0;
+    self.strains = late && took > TOO_SLOW && self.at >= self.last() ? self.strains + 1 : 0;
     if late {
       f32 took_up = worked > 0 ? worked : took;
       num to = self.at + 1;
@@ -211,6 +213,12 @@ test "only frames late for seconds on end, the picture coarse already, are a str
   assert !g.strained(), "expected a couple of seconds let go by";
   played(&g, 0.05, 0.03, 14);
   assert g.strained(), "expected a strain";
+}
+
+test "a picture that's only a little late is no strain" {
+  Governor g = governor(2160, 1080);
+  played(&g, 0.03, 0.019, 30);
+  assert !g.strained(), "expected it left as good as it is";
 }
 
 test "a very large window begins with only so many rows" {
