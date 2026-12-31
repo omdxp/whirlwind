@@ -8,9 +8,9 @@ and then the other, and cars that keep to the right-hand lane, follow
 the car ahead by the Intelligent Driver Model (Treiber, Hennecke and
 Helbing, 2000), stop at red lights and turn at crossings. Cars near a
 viewer are stepped every step and watch the car ahead, the light and
-whatever stands in their lane; further out they step less often, and far
-out they only roll along, so thousands cost little. The same seed and
-the same steps move them the same on every machine.
+whatever stands in their lane; further out they step less often, so
+thousands cost little. The same seed and the same steps move them the
+same on every machine.
 
 ## RoadNet
 
@@ -179,11 +179,13 @@ pub compound RoadLane {
   num       to;
   Vec<Vec3> points;
   Vec<f32>  along;
+  Vec<f32>  paces;
 }
 ```
 
 A lane laid along a curve: the crossings it runs from and to, numbered
-as whoever laid it likes, its points in order, and how far along each is.
+as whoever laid it likes, its points in order, how far along each is, and
+how fast its bends let a car go there.
 
 ### RoadLane.length
 
@@ -198,6 +200,14 @@ pub at(f32 s, Vec3* at, Vec3* facing)
 ```
 
 The point `s` metres along, and the way the lane heads there.
+
+### RoadLane.pace
+
+```fun
+pub pace(f32 s) f32
+```
+
+How fast a car can go `s` metres along, for the bends there.
 
 ### RoadLane.free
 

@@ -6,6 +6,7 @@ use layout;
 use models;
 use deps.whirlwind.assets.model;
 use deps.whirlwind.city.drivers;
+use deps.whirlwind.city.passing;
 use deps.whirlwind.city.traffic;
 use deps.whirlwind.geometry.mesh;
 use deps.whirlwind.geometry.movers;
@@ -64,10 +65,22 @@ pub compound Cars {
   Vec<Vec3>         viewers;
 }
 
+// The cars on the lanes of `layout`, bent round those parked on them.
+fun traffic_laid(Layout* layout) Traffic {
+  Vec<Kerbside> standing;
+  standing.init(layout.parked.len());
+  defer standing.free();
+  for p : layout.parked {
+    standing.push(
+      Kerbside{at = p.at, facing = p.facing, long_by = PASS_LONG, wide = PASS_WIDE}
+    );
+  }
+  pass_by(&layout.lanes, &standing);
+  ret traffic_of(road_net_laid(layout.lanes), CARS_ON_ROAD, 17);
+}
+
 pub fun cars(Layout* layout, Models* models) Cars {
-  Cars c = Cars{
-    traffic = traffic_of(road_net_laid(layout.lanes), CARS_ON_ROAD, 17)
-  };
+  Cars c = Cars{traffic = traffic_laid(layout)};
   c.shapes.init(models.kinds.len());
   c.looks.init(models.kinds.len());
   for i : 0..models.kinds.len() {
@@ -259,5 +272,79 @@ impl Cars {
     self.ground.free();
     self.in_road.free();
     self.viewers.free();
+  }
+}
+
+// Drives the valley's traffic for `minutes` with the viewer at `from`:
+// how many times a frame any two cars touched, or one touched a parked one,
+// and the least any of them drove.
+fun driven(Layout* l, Vec3 from, num minutes) DriveCheck {
+  Traffic t = traffic_laid(l);
+  defer t.free();
+  Vec<Vec3> viewers;
+  viewers.init(1);
+  defer viewers.free();
+  viewers.push(from);
+  Vec<Obstacle> none;
+  none.init(0);
+  defer none.free();
+  Vec<Kerbside> now;
+  now.init(t.cars.len());
+  defer now.free();
+  Vec<f32> went;
+  went.init(t.cars.len());
+  defer went.free();
+  went.resize(t.cars.len(), 0);
+  DriveCheck seen = DriveCheck{met = 0, scraped = 0, least = 0};
+  for _ : 0..60 * 60 * minutes {
+    t.step(1.0 / 60, &viewers, &none);
+    now.clear();
+    for i : 0..t.cars.len() {
+      Kerbside k = Kerbside{long_by = PASS_LONG, wide = PASS_WIDE};
+      t.pose(t.cars.get_ptr(i), &k.at, &k.facing);
+      went.set(i, went.get(i) + t.cars.get_ptr(i).v / 60);
+      for p : l.parked {
+        Kerbside q = Kerbside{at = p.at, facing = p.facing, long_by = PASS_LONG, wide = PASS_WIDE};
+        if (p.at - k.at).length() < TOUCH_REACH && room_between(&k, &q) < 0 {
+          seen.scraped += 1;
+        }
+      }
+      for other : now {
+        if (other.at - k.at).length() < TOUCH_REACH && room_between(&k, &other) < 0 {
+          seen.met += 1;
+        }
+      }
+      now.push(k);
+    }
+  }
+  seen.least = went.get(0);
+  for w : went {
+    seen.least = min(seen.least, w);
+  }
+  ret seen;
+}
+
+// How near two cars' middles are for them to be able to touch, in metres.
+const f32 TOUCH_REACH = 6;
+
+compound DriveCheck {
+  num met;
+  num scraped;
+  f32 least;
+}
+
+test "the valley's cars drive through nothing, near or far" {
+  for from : [vec3(49, 0, -14), vec3(900, 0, 0)] {
+    // One each, whose lanes the traffic keeps.
+    let read = layout_read();
+    if read.is_err() {
+      ret;
+    }
+    Layout l = read.unwrap();
+    defer l.free();
+    DriveCheck seen = driven(&l, from, 5);
+    assert seen.met == 0, "expected no car to touch another";
+    assert seen.scraped == 0, "expected no car to touch a parked one";
+    assert seen.least > 100, "expected every car to keep going";
   }
 }

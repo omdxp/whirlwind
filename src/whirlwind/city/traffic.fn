@@ -4,9 +4,9 @@
 // the car ahead by the Intelligent Driver Model (Treiber, Hennecke and
 // Helbing, 2000), stop at red lights and turn at crossings. Cars near a
 // viewer are stepped every step and watch the car ahead, the light and
-// whatever stands in their lane; further out they step less often, and far
-// out they only roll along, so thousands cost little. The same seed and
-// the same steps move them the same on every machine.
+// whatever stands in their lane; further out they step less often, so
+// thousands cost little. The same seed and the same steps move them the
+// same on every machine.
 
 use ..math.vmath;
 use citygen;
@@ -27,8 +27,12 @@ const f32 CAR_LENGTH  = 4.4;
 const f32 CROSSWALK   = 3;
 const f32 GREEN       = 20;
 const f32 AMBER       = 3;
+// How hard a car leans on its tyres round a bend (m/s²), and the slowest it
+// takes one, in metres a second.
+const f32 BEND_ACCEL  = 2.4;
+const f32 BEND_LEAST  = 2.5;
 // Within these distances of a viewer a car steps every step, then every
-// fourth; beyond, every sixteenth with no car ahead to watch.
+// fourth; beyond, every sixteenth.
 const f32 NEAR        = 160;
 const f32 MIDDLE      = 420;
 
@@ -65,12 +69,14 @@ pub compound RoadNet {
 }
 
 // A lane laid along a curve: the crossings it runs from and to, numbered
-// as whoever laid it likes, its points in order, and how far along each is.
+// as whoever laid it likes, its points in order, how far along each is, and
+// how fast its bends let a car go there.
 pub compound RoadLane {
   num       from;
   num       to;
   Vec<Vec3> points;
   Vec<f32>  along;
+  Vec<f32>  paces;
 }
 
 // A lane from crossing `from` to crossing `to` through `points`, two or
@@ -91,7 +97,31 @@ pub fun road_lane(num from, num to, Vec<Vec3>* points) RoadLane {
     l.along.push(gone);
     i += 1;
   }
+  l.paces.init(points.len());
+  i = 0;
+  for i < points.len() {
+    f32 pace = 1000;
+    if i > 0 && i + 1 < points.len() {
+      Vec3 a = points.get(i) - points.get(i - 1);
+      Vec3 b = points.get(i + 1) - points.get(i);
+      pace = bend_pace(a, b, (a.length() + b.length()) / 2);
+    }
+    l.paces.push(pace);
+    i += 1;
+  }
+  // Slowed for in good time.
+  i = points.len() - 2;
+  for i >= 0 {
+    l.slow(i, l.paces.get(i + 1));
+    i -= 1;
+  }
   ret l;
+}
+
+// How fast a car going way `a` turns to way `b` over `long_by` metres.
+fun bend_pace(Vec3 a, Vec3 b, f32 long_by) f32 {
+  f32 turned = abs(atan2_f32(a.x() * b.z() - a.z() * b.x(), a.x() * b.x() + a.z() * b.z()));
+  ret max(sqrt_f32(BEND_ACCEL * long_by / max(turned, 0.0001)), BEND_LEAST);
 }
 
 impl RoadLane {
@@ -123,9 +153,31 @@ impl RoadLane {
     *facing = way.length() > 0.0001 ? way.normalize() : (b - a).normalize();
   }
 
+  // Holds the pace at point `i` to what brakes to `then` by the next.
+  slow(num i, f32 then) {
+    f32 ds = self.along.get(i + 1) - self.along.get(i);
+    self.paces.set(i, min(self.paces.get(i), sqrt_f32(then * then + 2 * IDM_ACCEL * ds)));
+  }
+
+  // How fast a car can go `s` metres along, for the bends there.
+  pub pace(f32 s) f32 {
+    num lo = 0;
+    num hi = self.points.len() - 1;
+    for hi - lo > 1 {
+      num mid = (lo + hi) / 2;
+      if self.along.get(mid) <= s {
+        lo = mid;
+      } else {
+        hi = mid;
+      }
+    }
+    ret min(self.paces.get(lo), self.paces.get(hi));
+  }
+
   pub free() {
     self.points.free();
     self.along.free();
+    self.paces.free();
   }
 }
 
@@ -855,6 +907,27 @@ impl Traffic {
     }
   }
 
+  // How fast car `c` wants to go: what it likes, less for a bend, and less
+  // coming to a turn and through it.
+  pace(Car* c) f32 {
+    if self.net.laid.len() == 0 {
+      ret c.v0;
+    }
+    Vec3 a = vec3_splat(0);
+    Vec3 m = vec3_splat(0);
+    Vec3 b = vec3_splat(0);
+    f32 len = self.turn(c.lane, c.next, &a, &m, &b);
+    f32 round = bend_pace(m - a, b - m, len);
+    if c.turning {
+      ret min(c.v0, round);
+    }
+    f32 left = self.net.lane_length(c.lane) - c.s;
+    ret min(
+      min(c.v0, self.net.laid.get_ptr(c.lane).pace(c.s)),
+      sqrt_f32(round * round + 2 * IDM_ACCEL * max(left, 0))
+    );
+  }
+
   // Whether car `id`, at the end of its lane, has to wait there: it's at a
   // stop where traffic both ways meets and another car is turning through.
   held_at_stop(num id) flag {
@@ -907,20 +980,15 @@ impl Traffic {
       }
       f32 h = c.owed;
       c.owed = 0;
-      f32 accel = IDM_ACCEL;
-      if every < 16 {
-        f32 gap = 0;
-        f32 closing = 0;
-        self.leader(k, obstacles, &gap, &closing);
-        f32 want = IDM_GAP +
-          max(0, c.v * IDM_HEADWAY + c.v * closing / (2 * sqrt_f32(IDM_ACCEL * IDM_BRAKE)));
-        f32 free = c.v / c.v0;
-        accel = IDM_ACCEL * (1 - free * free * free * free) -
-          IDM_ACCEL * (want / max(gap, 0.1)) * (want / max(gap, 0.1));
-        accel = max(accel, -9);
-      } else {
-        accel = c.v < c.v0 ? IDM_ACCEL : 0;
-      }
+      f32 pace = self.pace(c);
+      f32 gap = 0;
+      f32 closing = 0;
+      self.leader(k, obstacles, &gap, &closing);
+      f32 want = IDM_GAP +
+        max(0, c.v * IDM_HEADWAY + c.v * closing / (2 * sqrt_f32(IDM_ACCEL * IDM_BRAKE)));
+      f32 free = c.v / pace;
+      f32 near = want / max(gap, 0.1);
+      f32 accel = max(IDM_ACCEL * (1 - free * free * free * free - near * near), -9);
       c.v = clamp(c.v + accel * h, 0, c.v0 * 1.1);
       f32 moved = c.v * h;
       if !c.turning {
@@ -1198,9 +1266,9 @@ test "cars drive lanes laid along curves, one through a junction at a time, and 
   }
   for way : [1.0, -1.0] {
     pts.clear();
-    pts.push(vec3(50 * (way as f32), 0, -1.7 * (way as f32)));
+    pts.push(vec3(47 * (way as f32), 0, -1.7 * (way as f32)));
     pts.push(vec3(0, 0, -1.7 * (way as f32)));
-    pts.push(vec3(-50 * (way as f32), 0, -1.7 * (way as f32)));
+    pts.push(vec3(-47 * (way as f32), 0, -1.7 * (way as f32)));
     lanes.push(road_lane(way > 0 ? 0 : 1, way > 0 ? 1 : 0, &pts));
   }
   Traffic t = traffic_of(road_net_laid(lanes), 8, 5);
