@@ -20,15 +20,24 @@ unpack() {
   fi
 }
 
+# Windows' own unzip takes no path past 260 letters, and a folder in
+# somebody's downloads, named as the zip is, takes a good 100 of them.
+short() {
+  long="$(cd "$temp" && find . -type f | awk 'length($0) > 142')"
+  [ -z "$long" ] || { echo "too long to unzip on Windows: $long"; exit 1; }
+}
+
 for zip in "$dist"/whirlwind-[0-9]*.zip; do
   unpack "$zip"
 done
+short
 (cd "$temp" && ./whirlwind/ww version && ./whirlwind/ww new hop && [ -f hop/fun.toml ])
 echo "ok: the released ww makes a game"
 
 for zip in "$dist"/whirlwind-valley-*.zip; do
   [ -f "$zip" ] || continue
   unpack "$zip"
+  short
   game="$temp/Whirlwind Valley/Whirlwind Valley"
   # Nothing of the player's is read or written.
   (cd "$temp" && APPDATA="$temp" XDG_CONFIG_HOME="$temp" WW="$game" \
