@@ -356,10 +356,6 @@ float surface_cutoff(vec4 params) {
   return mod(floor(params.w * 0.5), 256.0) / 255.0;
 }
 
-bool surface_moved(vec4 params) {
-  return mod(floor(params.w / 1024.0), 2.0) > 0.5;
-}
-
 bool surface_roams(vec4 params) {
   return params.w >= 2047.5;
 }
@@ -437,7 +433,7 @@ vec4 shade_surface(Surface s) {
     n = mapped_normal(s, n);
   }
   float kind = s.emissive.w;
-  bool fresh = !surface_moved(s.params) && !look_is(kind, LOOK_LEAF) && just_uncovered(s.world);
+  bool fresh = !surface_roams(s.params) && !look_is(kind, LOOK_LEAF) && just_uncovered(s.world);
   if (look_is(kind, LOOK_LEAF)) {
     base.rgb = leaf_season(base.rgb, s.look, s.uv, s.world);
   }
@@ -539,7 +535,7 @@ vec4 shade_surface(Surface s) {
     }
     if (laid) {
       bool paved = (int(0.5 - s.params.x) & 8) != 0;
-      float trodden = weather_noise(s.world.xz * 0.9 + 77.0) * 0.6 + weather_noise(s.world.xz * 4.3) * 0.4;
+      float trodden = weather_noise(TURN * s.world.xz * 0.9 + 77.0) * 0.6 + weather_noise(TURN * s.world.xz * 4.3) * 0.4;
       clings = mix(paved ? 0.62 : 0.34, 1.0, clamp(s.uv.y * 1.1, 0.0, 1.0)) * (0.7 + 0.5 * trodden);
     } else if (look_is(kind, LOOK_CLOTH)) {
       clings = 0.3;
@@ -578,7 +574,7 @@ vec4 shade_surface(Surface s) {
   // A wheel's spokes turn by more than a mirror's width within a pixel and
   // a frame: as rough as the normals it spans are spread, they don't
   // sparkle, and brushed metal, turning, smears what it reflects.
-  if (surface_moved(s.params) && metallic > 0.9) {
+  if (surface_roams(s.params) && metallic > 0.9) {
     if (dry_rough > MIRROR_NOT) {
       rough = max(rough, SPUN_ROUGH);
     } else {
@@ -640,7 +636,7 @@ vec4 shade_surface(Surface s) {
     // shows it as a sparkle: it takes several, spread evenly.
     // So does what's pale, whose light is mostly this.
     bool pale = dot(base.rgb, vec3(0.2126, 0.7152, 0.0722)) > 0.42;
-    int rays = surface_moved(s.params) ? MOVED_RAYS : (pale ? PALE_RAYS : 1);
+    int rays = surface_roams(s.params) ? MOVED_RAYS : (pale ? PALE_RAYS : 1);
     // Fewer the less light is asked for.
     rays = frame.quality.w < 1.5 ? 1 : (frame.quality.w < 2.5 ? (rays + 1) / 2 : rays);
     vec2 u = pixel_noise(s.pixel, frame.trace.y, 0);
@@ -669,7 +665,7 @@ vec4 shade_surface(Surface s) {
     }
     around = rays > 0 ? around / float(rays) : sheltered;
     vec3 evened = beside_mean(around, n);
-    around = near_moving && !surface_moved(s.params) ? evened : around;
+    around = near_moving && !surface_roams(s.params) ? evened : around;
     // The leaves round a leaf shade what it reflects as they do the rest,
     // and so does what's close to a dull surface.
     closed = min(dot(around, vec3(0.2126, 0.7152, 0.0722)) / max(open_light, 1e-6), 1.0);
@@ -683,7 +679,7 @@ vec4 shade_surface(Surface s) {
   float shares = max(reflected_share.r, max(reflected_share.g, reflected_share.b));
   float dullness = smoothstep(DULL_FROM, DULL_TO, rough) * (1.0 - smoothstep(DULL_SHARE, BRIGHT_SHARE, shares));
   bool dull = frame.gi_grid.w != 0 && frame.quality.w > 0.5 && dullness > pixel_noise(s.pixel, frame.trace.y, 1).y;
-  bool moved = surface_moved(s.params);
+  bool moved = surface_roams(s.params);
   bool untraced = rough > frame.quality.y || ((moved || look_is(kind, LOOK_LEAF)) && rough > 0.2);
   dull = dull && !untraced;
   // Wet paint going by would show every gap between leaves with a light

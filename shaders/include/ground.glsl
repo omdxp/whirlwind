@@ -46,6 +46,11 @@ struct Laid {
   vec3 bend;
 };
 
+// Where in its surface patch `one` is taken from.
+vec2 patch_from(float one) {
+  return vec2(weather_hash(vec2(one, 3.0)), weather_hash(vec2(one, 8.0)));
+}
+
 // Surface `layer` at `at`, repeats over it, changing by `dx` and `dy` a
 // pixel; `far`, from 0 to 1, how much of it is taken a second time larger
 // and turned, so from a distance no repeat shows. Near by it's made of
@@ -60,8 +65,8 @@ Laid ground_layer(float layer, vec2 at, vec2 dx, vec2 dy, float far, float patch
   vec2 over = ASKEW * at + 0.45 * vec2(weather_noise(at * 2.1 + 5.0), weather_noise(at * 2.1 + 41.0));
   float which = weather_noise(over * 0.118 * patches + 19.1) * patches;
   float one = floor(which);
-  vec2 here = at + fract(sin(one * vec2(12.9898, 78.233)) * 43758.5453);
-  vec2 there = at + fract(sin((one + 1.0) * vec2(12.9898, 78.233)) * 43758.5453);
+  vec2 here = at + patch_from(one);
+  vec2 there = at + patch_from(one + 1.0);
   vec4 a = textureGrad(base_tex, vec3(here, layer), dx, dy);
   vec4 b = textureGrad(base_tex, vec3(there, layer), dx, dy);
   float w = smoothstep(-0.12, 0.12, (which - one - 0.5) * 1.6 + (b.a - a.a) * 0.7);
@@ -204,8 +209,8 @@ vec4 cliff_relief(float layer, Surface s, vec3 geometric) {
       vec2 dy = (k == 0 ? s.world_dy.zy : s.world_dy.xy) * vec2(1.0, -1.0) / metres;
       float which = weather_noise(at * 0.9 + 7.0 * float(o) + 3.7 * float(k)) * 6.0;
       float one = floor(which);
-      vec2 a = at + fract(sin(one * vec2(12.9898, 78.233)) * 43758.5453);
-      vec2 b = at + fract(sin((one + 1.0) * vec2(12.9898, 78.233)) * 43758.5453);
+      vec2 a = at + patch_from(one);
+      vec2 b = at + patch_from(one + 1.0);
       float t = smoothstep(0.3, 0.7, which - one);
       here += side[k] * dot(mix(textureGrad(base_tex, vec3(a, layer), dx, dy).rgb, textureGrad(base_tex, vec3(b, layer), dx, dy).rgb, t), LUMA) / mean;
       vec2 tilt = mix(textureGrad(normal_tex, vec3(a, layer), dx, dy).xy, textureGrad(normal_tex, vec3(b, layer), dx, dy).xy, t) * 2.0 - 1.0;

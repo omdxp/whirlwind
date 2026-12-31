@@ -8,8 +8,16 @@
 #ifndef WEATHER_GLSL
 #define WEATHER_GLSL
 
+// A number from 0 to 1 for `p`, to its nearest twentieth, taken as whole
+// numbers. By a sine blown up, a corner reached from the cells either side
+// of it came out as two, a float's last place apart, and cut the noise
+// along straight lines.
 float weather_hash(vec2 p) {
-  return fract(sin(dot(p, vec2(127.1, 311.7))) * 43758.5453);
+  ivec2 at = ivec2(round(p * 20.0));
+  uint h = uint(at.x) * 0x9E3779B1u ^ uint(at.y) * 0x85EBCA77u;
+  h = (h ^ (h >> 15)) * 0x2C1B3C6Du;
+  h = (h ^ (h >> 12)) * 0x297A2D39u;
+  return float((h ^ (h >> 15)) >> 8) / 16777216.0;
 }
 
 // Value noise, smooth between whole numbers.
@@ -23,6 +31,9 @@ float weather_noise(vec2 p) {
     u.y
   );
 }
+
+// Turns one layer of noise from the next, and from streets laid square.
+const mat2 TURN = mat2(0.8, 0.6, -0.6, 0.8);
 
 // The slope rings where drops land make on a puddle at `p`, `t` seconds
 // in: each cell of a 30 cm grid has a drop land somewhere in it once a
@@ -49,7 +60,6 @@ vec2 ripples(vec2 p, float t) {
 // finds it: broad shallow hollows, turned a little at each finer size and
 // drawn out of true by one another, so no pool is square or like the next.
 float ground_dips(vec2 p) {
-  const mat2 TURN = mat2(0.8, 0.6, -0.6, 0.8);
   vec2 bent = p + 1.6 * vec2(weather_noise(p * 0.45 + 17.0), weather_noise(p * 0.45 + 43.0));
   vec2 q = TURN * bent * 0.21;
   float sum = 0.0;

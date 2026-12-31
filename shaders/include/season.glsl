@@ -203,8 +203,11 @@ float snow_surface(vec3 world, vec3 geometric, float up, float open, float cling
   }
   vec2 p = world.xz;
   float away = length(world - frame.eye.xyz);
-  float grain = 0.26 * weather_noise(p * 0.09 + 3.0) + 0.24 * weather_noise(p * 0.37 + 5.0) + 0.22 * weather_noise(p * 1.3 + 9.0) +
-    0.16 * weather_noise(p * 4.1) + 0.12 * weather_noise(p * 11.3);
+  // Each finer than the last and turned from it, so none line up.
+  vec2 q = TURN * p;
+  vec2 r = TURN * q;
+  float grain = 0.26 * weather_noise(q * 0.09 + 3.0) + 0.24 * weather_noise(r * 0.37 + 5.0) + 0.22 * weather_noise(q * 1.3 + 9.0) +
+    0.16 * weather_noise(r * 4.1) + 0.12 * weather_noise(q * 11.3);
   // Steeper things hold it the more there is.
   float holds = mix(0.95, 0.46, lies);
   float cover = smoothstep(holds - 0.11, holds + 0.11, up + (grain - 0.5) * 0.4);
