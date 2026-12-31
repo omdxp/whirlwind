@@ -66,6 +66,8 @@ pub compound TraceSurface {
   f32[4] look;
   f32[4] albedo;
   f32[4] glow;
+  // Whether it goes about, as a car or somebody does.
+  flag   roams;
 }
 
 // A copy's surface and where its triangles are, as rays read it from the
@@ -102,6 +104,9 @@ fun trace_instance(TraceSurface surface, BlasInput input) TraceInstance {
 // anything pass both.
 const u32 SOLID   = 0x01;
 const u32 GLOWING = 0x02;
+// Added for what stands where it is, not driven or walked about: what falls
+// from the sky is kept off by that alone.
+const u32 STANDS  = 0x04;
 
 // An acceleration structure and the buffer holding it.
 compound Accel {
@@ -527,10 +532,10 @@ impl SceneAccel {
         ret;
       }
     }
-    self.push_instance(b.accel.address, model, trace_instance(surface, b.input));
+    self.push_instance(b.accel.address, model, trace_instance(surface, b.input), surface.roams);
   }
 
-  push_instance(u64 address, f32* model, TraceInstance surface) {
+  push_instance(u64 address, f32* model, TraceInstance surface, flag roams) {
     VkAccelerationStructureInstanceKHR inst;
     instance_transform(model, &inst.transform[0]);
     // Rays find what they meet by the instance's place in the list, so its
@@ -539,7 +544,7 @@ impl SceneAccel {
     // One whose material alpha cuts, its cutoff in `glow`'s w, is weighed
     // by the rays that test alpha rather than taken as opaque.
     flag glows = surface.emissive[0] > 0 || surface.emissive[1] > 0 || surface.emissive[2] > 0;
-    inst.custom_index_mask = (glows ? GLOWING : SOLID) << 24;
+    inst.custom_index_mask = ((glows ? GLOWING : SOLID) | (roams ? 0 : STANDS)) << 24;
     u32 opacity = surface.glow[3] > 0 ? VK_GEOMETRY_INSTANCE_FORCE_NO_OPAQUE_BIT_KHR : VK_GEOMETRY_INSTANCE_FORCE_OPAQUE_BIT_KHR;
     u32 flags = VK_GEOMETRY_INSTANCE_TRIANGLE_FACING_CULL_DISABLE_BIT_KHR | opacity;
     inst.offset_flags = flags << 24;
@@ -687,7 +692,7 @@ impl SceneAccel {
     self.jobs.push(SkinnedJob{slot = slot, source = fits ? source : -1 - source, input = input});
     s.vertex_count = input.vertex_count;
     s.triangle_count = input.triangle_count;
-    self.push_instance(s.accel.address, model, trace_instance(surface, input));
+    self.push_instance(s.accel.address, model, trace_instance(surface, input), surface.roams);
   }
 
   // How many copies this frame's top level holds so far.

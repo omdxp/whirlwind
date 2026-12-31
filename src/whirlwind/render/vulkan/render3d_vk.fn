@@ -99,6 +99,8 @@ const f64     TAKES_FOR         = 0.006;
 // Added to a copy's `params.w` when it moved since last frame, above its
 // cutoff and whether it has a normal texture.
 const f32     MOVED_FLAG        = 1024.0;
+// And when it has moved since it was first drawn.
+const f32     ROAMS_FLAG        = 2048.0;
 // The fewest pixels across a mesh's bounds may cover and still be drawn.
 const f32     SMALLEST_DRAWN    = 2.0;
 // The rows a virtual mesh's clusters are chosen to a pixel's error for.
@@ -290,6 +292,8 @@ pub compound GpuMesh {
 compound MotionEntry {
   f32[16] model;
   num     bent;
+  // Whether it has moved since it was first drawn.
+  flag    roams;
 }
 
 // A mesh's copies as drawn last frame and so far this frame, in the order
@@ -329,6 +333,11 @@ fun motion_history_free(MotionHistory* h) {
 }
 
 impl MotionHistory {
+  // Has the copy noted last be one that goes about.
+  goes_about() {
+    self.now.get_ptr(self.now.len() - 1).roams = true;
+  }
+
   // Notes a copy drawn in frame `frame` with `model` and, if skinned, its
   // bent vertices at `bent`; returns where it was last frame, itself when
   // it wasn't drawn then.
@@ -348,6 +357,7 @@ impl MotionHistory {
     MotionEntry e;
     memcpy(&e.model[0], model, 64);
     e.bent = bent;
+    e.roams = bent >= 0;
     self.now.push(e);
     num at = self.next;
     if bent >= 0 {
@@ -1384,8 +1394,9 @@ fun trace_surface(InstanceData* data, f32[4] textures, f32[4] mean, f32[4] glow_
       flowing ? 0 : data.emissive[2] * (textured ? glow_mean[2] : 1),
       // 2 more for a copy that moved, so what reflects it knows its
       // history is stale.
-      cutoff_of(data.params[3]) / 255 + (data.params[3] >= MOVED_FLAG - 0.5 ? 2 : 0)
+      cutoff_of(data.params[3]) / 255 + ((data.params[3] / MOVED_FLAG) as num % 2 == 1 ? 2 : 0)
     ],
+    roams = data.params[3] >= ROAMS_FLAG - 0.5,
   };
 }
 
@@ -4094,6 +4105,10 @@ impl Render3D {
     q.moved = was.bent >= 0 || memcmp(&q.prev_model[0], &q.data.model[0], 64) != 0;
     if q.moved {
       q.data.params[3] += MOVED_FLAG;
+    }
+    if q.moved || was.roams {
+      mesh.motion.goes_about();
+      q.data.params[3] += ROAMS_FLAG;
     }
     q.center = middle;
     q.radius = radius;

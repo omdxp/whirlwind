@@ -52,6 +52,8 @@ pub compound TraceSurface {
   f32[4] look;
   f32[4] albedo;
   f32[4] glow;
+  // Whether it goes about, as a car or somebody does.
+  flag   roams;
 }
 ```
 

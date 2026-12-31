@@ -168,6 +168,14 @@ vec3 traced_light(vec3 origin, vec3 dir) {
   return hit_light(hit, p, nrm, dir, dist, uv, texels, probes_around(p, nrm));
 }
 
+// `c` brought down to no brighter than `most`: one ray a pixel that
+// happens on a lamp or a bright patch of sky would otherwise leave a
+// lone white dot no blend of frames can average out.
+vec3 ray_clamped(vec3 c, float most) {
+  float bright = max(c.r, max(c.g, c.b));
+  return bright > most ? c * (most / bright) : c;
+}
+
 // As `traced_light`, but what the ray meets is lit from all round by a
 // ray of its own, drawn by the cosine at `pixel` this frame, the probes
 // lighting what that one meets: what's close by and in shade stays as
@@ -187,15 +195,13 @@ vec3 traced_light_twice(vec3 origin, vec3 dir, vec2 pixel) {
   vec2 u = pixel_noise(pixel, frame.trace.y, 1);
   vec3 around = traced_light(p + nrm * max(1e-3, dist * 1e-4), cosine_dir(nrm, u.x, u.y));
   traced_moved = moved;
+  if (moved) {
+    // Its reflection starts afresh every frame: a ray that happened on a
+    // lamp would be a white dot there, and gone again the next.
+    vec3 usual = probes_around(p, nrm);
+    around = ray_clamped(around, 1.5 * max(usual.r, max(usual.g, usual.b)));
+  }
   return hit_light(hit, p, nrm, dir, dist, uv, texels, around);
-}
-
-// `c` brought down to no brighter than `most`: one ray a pixel that
-// happens on a lamp or a bright patch of sky would otherwise leave a
-// lone white dot no blend of frames can average out.
-vec3 ray_clamped(vec3 c, float most) {
-  float bright = max(c.r, max(c.g, c.b));
-  return bright > most ? c * (most / bright) : c;
 }
 
 // The light reflected toward the eye along `v` from `world`, with shading

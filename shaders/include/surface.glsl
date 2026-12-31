@@ -26,14 +26,45 @@
 #include "weather.glsl"
 #include "season.glsl"
 #include "water_flow.glsl"
+// How rough what moves is up to where it mirrors what's round it, and
+// from where it no longer does.
+const float MIRROR_TO = 0.05;
+const float MIRROR_NOT = 0.15;
+// How rough brushed metal looks turning, as a wheel does.
+const float SPUN_ROUGH = 0.6;
+
 #ifdef RAY_QUERY
 #include "reflections.glsl"
 // Rays a pixel of what moves sends out each frame for the light round it.
 const int MOVED_RAYS = 6;
 // And those what's pale and still does.
 const int PALE_RAYS = 4;
-// And what something moving stands over, whose shade is new each frame.
+// And what something moving stands over, whose shade is new each frame,
+// or what has only now come into view and has no frames before to settle it.
 const int SHADED_RAYS = 3;
+// Or that many where it's pale, as snow, which shows every one missed.
+const int PALE_SHADED_RAYS = 6;
+// And a glossy one takes for its reflection, where that's of what moves.
+const int REFLECTED_RAYS = 5;
+
+// Whether a ray of either pixel sharing this one's quad beside it `met`
+// something. Called where every pixel is, never within a branch.
+bool beside_met(bool met) {
+  float own = met ? 1.0 : 0.0;
+  vec2 beside = own + vec2(dFdxFine(own), dFdyFine(own)) * (1.0 - 2.0 * vec2(ivec2(gl_FragCoord.xy) & 1));
+  return max(beside.x, beside.y) > 0.5;
+}
+
+// The mean of `c` over this pixel and the two sharing its quad beside it
+// that face as `n` does. Called where every pixel is, as `beside_met`.
+vec3 beside_mean(vec3 c, vec3 n) {
+  vec2 toward = 1.0 - 2.0 * vec2(ivec2(gl_FragCoord.xy) & 1);
+  vec3 across = dFdxFine(c) * toward.x;
+  vec3 down = dFdyFine(c) * toward.y;
+  vec3 bent = fwidthFine(n);
+  return dot(bent, bent) < 0.1 ? c + (across + down) / 3.0 : c;
+}
+
 // How rough a surface is from where what it reflects is too blurred and too
 // little to need a ray, to where none gets one, and how much of the light
 // it reflects at most then, to where it always gets one.
@@ -53,10 +84,11 @@ const float LEAF_SHELTER = 0.7;
 #ifndef MIRROR_RAYS
 #define MIRROR_RAYS 1
 #endif
-#else
+#endif
 // Last frame as anti-aliasing kept it: its colour, and in alpha one less
 // its depth.
 layout(set = 0, binding = 15) uniform sampler2D last_frame;
+#ifndef RAY_QUERY
 // The reflection probes' captures: six faces a probe across, a probe a
 // row, each face `REFLECTION_FACE` texels square.
 layout(set = 0, binding = 16) uniform sampler2D reflection_faces;
@@ -194,6 +226,26 @@ vec3 point_light(PointLight light, vec3 world, vec3 n, vec3 v, Material m) {
   return material_light(m, n, v, l) * light.color.rgb * falloff;
 }
 
+// Whether what's at `world` wasn't in view last frame, something nearer
+// having stood before it or it lying off the screen's edge.
+bool just_uncovered(vec3 world) {
+  if (frame.trace.w < 0.5) {
+    return false;
+  }
+  float near = frame.screen.z;
+  float far = frame.screen.w;
+  vec4 clip = frame.prev_view_proj * vec4(world, 1.0);
+  vec2 uv = vec2(clip.x / clip.w * 0.5 + 0.5, 0.5 - clip.y / clip.w * 0.5);
+  if (clip.w <= near || any(lessThan(uv, vec2(0.0))) || any(greaterThan(uv, vec2(1.0)))) {
+    return true;
+  }
+  // The farthest round it, or the edge of every leaf would count.
+  vec4 there = textureGather(last_frame, uv, 3);
+  float d = 1.0 - min(min(there.x, there.y), min(there.z, there.w));
+  float drawn = near * far / max(far - d * (far - near), 1e-6);
+  return drawn < clip.w * 0.97 - 0.05;
+}
+
 #ifndef RAY_QUERY
 // Each captured face's forward and up, as the light probes' faces have
 // them.
@@ -295,7 +347,7 @@ vec4 screen_reflection(vec3 world, vec3 dir) {
 // A copy's `params.w` holds whether it has a normal texture, 0 or 1,
 // twice the cutoff below which its base colour's alpha leaves no surface,
 // in 255ths, 0 where alpha cuts nothing, and 1024 more when it moved
-// since last frame.
+// since last frame, and 2048 more when it goes about, moving or not.
 bool surface_has_normal(vec4 params) {
   return mod(params.w, 2.0) > 0.5;
 }
@@ -305,7 +357,11 @@ float surface_cutoff(vec4 params) {
 }
 
 bool surface_moved(vec4 params) {
-  return params.w >= 1023.5;
+  return mod(floor(params.w / 1024.0), 2.0) > 0.5;
+}
+
+bool surface_roams(vec4 params) {
+  return params.w >= 2047.5;
 }
 
 // What a surface at `world` reflects along `reflected` with roughness
@@ -327,13 +383,22 @@ vec3 probed_reflection(vec3 world, vec3 reflected, float rough, float nv) {
   return env;
 }
 
+// Rays up a pixel sends to tell how much of what falls reaches it: one
+// alone would have snow there or not by turns, in specks. And how many
+// where those don't agree, as under eaves and boughs.
+const int SKY_RAYS = 3;
+const int SKY_RAYS_PARTED = 8;
+
 // Whether what falls from the sky reaches `world`, on a surface facing
 // `face`, 0 or 1 this frame: a ray up, within what wind drives snow and
 // rain aslant, a different one each frame and pixel. Always where no rays
-// are traced.
-float under_sky(vec3 world, vec3 face, vec2 pixel) {
+// are traced. What goes about keeps nothing off what stands, being gone
+// before it could: only what `roams` itself is under its own roof.
+// `ray` tells apart those of a pixel that sends several.
+float under_sky(vec3 world, vec3 face, vec2 pixel, bool roams, int ray) {
 #ifdef RAY_QUERY
-  vec2 u = pixel_noise(pixel, frame.trace.y, 1);
+  const uint STANDS = 0x04u;
+  vec2 u = fract(pixel_noise(pixel, frame.trace.y, 1) + float(ray) * vec2(0.7548777, 0.5698403));
   float turn = 6.2831853 * u.x;
   float lean = 0.42 * sqrt(u.y);
   vec3 way = normalize(vec3(cos(turn) * lean, 1.0, sin(turn) * lean));
@@ -342,7 +407,7 @@ float under_sky(vec3 world, vec3 face, vec2 pixel) {
   // Seen from afar it may be drawn a little under the full detail traced:
   // the ray leaves from over that, or ground would shelter itself.
   vec3 from = off_surface(world, face) + vec3(0.0, clear_of_detail(world), 0.0);
-  rayQueryInitializeEXT(q, scene, gl_RayFlagsTerminateOnFirstHitEXT | gl_RayFlagsCullNoOpaqueEXT, 0xFF, from, 0.02, way, 60.0);
+  rayQueryInitializeEXT(q, scene, gl_RayFlagsTerminateOnFirstHitEXT | gl_RayFlagsCullNoOpaqueEXT, roams ? 0xFFu : STANDS, from, 0.02, way, 60.0);
   while (rayQueryProceedEXT(q)) {
   }
   return rayQueryGetIntersectionTypeEXT(q, true) == gl_RayQueryCommittedIntersectionNoneEXT ? 1.0 : 0.0;
@@ -358,6 +423,8 @@ vec4 shade_surface(Surface s) {
   vec3 mr = SURFACE_SAMPLE(metal_rough_tex, s).rgb;
   float metallic = clamp(s.params.x * mr.b, 0.0, 1.0);
   float rough = clamp(s.params.y * mr.g, 0.04, 1.0);
+  // Before any rain on it.
+  float dry_rough = rough;
   vec3 geometric = normalize(s.normal);
   // The triangle's own facing, on the smooth normal's side: rays leave
   // from its plane, and one drawn above the smooth normal but under the
@@ -370,6 +437,7 @@ vec4 shade_surface(Surface s) {
     n = mapped_normal(s, n);
   }
   float kind = s.emissive.w;
+  bool fresh = !surface_moved(s.params) && !look_is(kind, LOOK_LEAF) && just_uncovered(s.world);
   if (look_is(kind, LOOK_LEAF)) {
     base.rgb = leaf_season(base.rgb, s.look, s.uv, s.world);
   }
@@ -427,7 +495,21 @@ vec4 shade_surface(Surface s) {
       up += 0.55 * max(-dot(geometric.xz, normalize(frame.wind.xy + vec2(1e-4))), 0.0) * weather_noise(vec2(s.world.x + s.world.z, s.world.y) * 1.3);
     }
     // Nothing falls on what's under a roof or a bridge.
-    float open = !leafy && up > 0.4 && (frame.weather.y > 0.0 || snow_lies(s.world) > 0.0) ? under_sky(s.world, face, s.pixel) : 1.0;
+    // What drives about in the rain is as wet under a tree as it came.
+    float open = 1.0;
+    bool roams = surface_roams(s.params);
+    bool snowy = snow_lies(s.world) > 0.0;
+    if (!leafy && up > 0.4 && (snowy || (frame.weather.y > 0.0 && !roams))) {
+      int rays = snowy ? (roams ? SKY_RAYS_PARTED : SKY_RAYS) : 1;
+      open = 0.0;
+      for (int i = 0; i < rays; i++) {
+        if (rays == SKY_RAYS && i == SKY_RAYS - 1 && open > 0.5 && open < float(i) - 0.5) {
+          rays = SKY_RAYS_PARTED;
+        }
+        open += under_sky(s.world, face, s.pixel, roams, i);
+      }
+      open /= float(rays);
+    }
     // Ground laid over the world holds how much has gathered on it in its
     // second coordinate, at the edges of roads.
     bool laid = look_is(kind, LOOK_WORN) && (int(0.5 - s.params.x) & 4) != 0;
@@ -443,7 +525,7 @@ vec4 shade_surface(Surface s) {
       }
     }
     vec3 wetted = base.rgb;
-    wet_surface(s.world, geometric, n, wetted, rough, metallic, (bark ? 0.3 : rain_film(kind)) * mix(0.45, 1.0, open));
+    wet_surface(s.world, geometric, n, wetted, rough, metallic, (bark ? 0.3 : rain_film(kind)) * (roams ? 1.0 : mix(0.45, 1.0, open)));
     base.rgb = wetted;
     // Wheels and feet leave little of it on roads and paving, but at their
     // edges; it slides off glass, and nobody stands still long enough.
@@ -493,6 +575,21 @@ vec4 shade_surface(Surface s) {
   float nl = max(dot(n, l), 0.0);
   float nv = max(dot(n, v), 1e-4);
   vec3 f0 = mix(vec3(0.04), base.rgb, metallic);
+  // A wheel's spokes turn by more than a mirror's width within a pixel and
+  // a frame: as rough as the normals it spans are spread, they don't
+  // sparkle, and brushed metal, turning, smears what it reflects.
+  if (surface_moved(s.params) && metallic > 0.9) {
+    if (dry_rough > MIRROR_NOT) {
+      rough = max(rough, SPUN_ROUGH);
+    } else {
+      vec3 across = dFdxFine(n);
+      vec3 down = dFdyFine(n);
+      float spread = min(0.5 * (dot(across, across) + dot(down, down)), 0.18);
+      float alpha = rough * rough;
+      // No rougher than what still sends rays, or it'd flash between the two.
+      rough = max(rough, min(sqrt(sqrt(alpha * alpha + spread)), 0.2));
+    }
+  }
   Material m = Material(kind, base.rgb, metallic, rough, f0, sheen, s.look, geometric, strand);
   // Hair, skin and leaves pass light through where a plain surface turns
   // away;
@@ -531,44 +628,19 @@ vec4 shade_surface(Surface s) {
   // full detail traced: rays leave from that far out, as the sun's do, or
   // those from a wall drawn just behind itself would all meet its back.
   vec3 leaves = s.world + face * clear_of_detail(s.world);
-  vec3 env;
-  traced_moved = false;
-  // A dull surface, as a dry wall or road, reflects a few hundredths of
-  // what's round it, blurred past telling apart: the probes' light along a
-  // way its lobe goes does for that, shaded as the rest of it is. Between
-  // the two each pixel takes one or the other, more often the nearer.
-  float shares = max(reflected_share.r, max(reflected_share.g, reflected_share.b));
-  float dullness = smoothstep(DULL_FROM, DULL_TO, rough) * (1.0 - smoothstep(DULL_SHARE, BRIGHT_SHARE, shares));
-  bool dull = frame.gi_grid.w != 0 && frame.quality.w > 0.5 && dullness > pixel_noise(s.pixel, frame.trace.y, 1).y;
-  if (rough > frame.quality.y || ((surface_moved(s.params) || look_is(kind, LOOK_LEAF)) && rough > 0.2)) {
-    env = probed_reflection(s.world, reflected, rough, nv);
-    dull = false;
-  } else if (dull) {
-    vec3 way = reflect(-v, ggx_visible_half(n, v, rough, pixel_noise(s.pixel, frame.trace.y, 0)));
-    env = lobes_along(lobes_of(held), dot(way, face) > 0.0 ? way : reflected);
-  } else {
-    env = vec3(0.0);
-    // And what's near a mirror takes several rays where it moves.
-    int mirror_rays = surface_moved(s.params) ? max(MIRROR_RAYS, MOVED_RAYS) : MIRROR_RAYS;
-    for (int i = 0; i < mirror_rays; i++) {
-      env += ray_clamped(traced_reflection(leaves, face, n, v, rough, s.pixel, MIRROR_RAYS > 1 || surface_moved(s.params) || frame.quality.z < 0.5, i),
-        typical * mix(40.0, 3.0, smoothstep(0.05, 0.4, rough)));
-    }
-    env /= float(mirror_rays);
-  }
-  // A still surface reflecting something that moved: its history, found
-  // by its own depth, shows that thing where it was.
-  // A rough one shows it only as a blur, which its history, held to the
-  // colours round it, follows well enough: started afresh, it would be
-  // one ray a pixel again, a sparkle all round whatever drives by.
-  bool reflects_moving = traced_moved && !surface_moved(s.params) && rough < 0.2;
+  // Whether something that moves is close round here, or it's only now come
+  // into view, and how much of what's round is left by what's close.
+  bool near_moving = false;
+  float closed = 1.0;
+  Lobes lobes = lobes_of(held);
   if (frame.gi_grid.w != 0 && frame.quality.w > 0.5) {
     // What's really close round this pixel: a ray a frame, the probes
     // lighting what it meets; beyond a few metres, the probes alone.
     // What moves has too little history to settle one ray a frame, and
     // shows it as a sparkle: it takes several, spread evenly.
     // So does what's pale, whose light is mostly this.
-    int rays = surface_moved(s.params) ? MOVED_RAYS : (dot(base.rgb, vec3(0.2126, 0.7152, 0.0722)) > 0.42 ? PALE_RAYS : 1);
+    bool pale = dot(base.rgb, vec3(0.2126, 0.7152, 0.0722)) > 0.42;
+    int rays = surface_moved(s.params) ? MOVED_RAYS : (pale ? PALE_RAYS : 1);
     // Fewer the less light is asked for.
     rays = frame.quality.w < 1.5 ? 1 : (frame.quality.w < 2.5 ? (rays + 1) / 2 : rays);
     vec2 u = pixel_noise(s.pixel, frame.trace.y, 0);
@@ -579,7 +651,6 @@ vec4 shade_surface(Surface s) {
     float far_off = leafy ? smoothstep(LEAF_RAYS_NEAR, LEAF_RAYS_FAR, length(s.world - frame.eye.xyz)) : 0.0;
     rays = far_off > 0.0 && pixel_noise(s.pixel, frame.trace.y, 1).x < far_off ? 0 : rays;
     vec3 sheltered = around * LEAF_SHELTER;
-    Lobes lobes = lobes_of(held);
     around = vec3(0.0);
     traced_moved = false;
     if (rays > 0) {
@@ -587,21 +658,77 @@ vec4 shade_surface(Surface s) {
     }
     // More where a ray of the pixels beside it met something moving. Its
     // own can't say: asked for more only when dark, it'd come out too light.
-    float met = traced_moved ? 1.0 : 0.0;
-    vec2 beside = met + vec2(dFdxFine(met), dFdyFine(met)) * (1.0 - 2.0 * vec2(ivec2(gl_FragCoord.xy) & 1));
-    if (rays > 0 && max(beside.x, beside.y) > 0.5 && frame.quality.w > 1.5) {
-      rays = max(rays, SHADED_RAYS);
+    near_moving = (beside_met(traced_moved) || fresh) && rays > 0;
+    float most = near_moving ? 1.5 : 4.0;
+    if (near_moving && frame.quality.w > 1.5) {
+      rays = max(rays, pale ? PALE_SHADED_RAYS : SHADED_RAYS);
     }
     for (int i = 1; i < rays; i++) {
       vec2 at = fract(u + float(i) * vec2(0.7548777, 0.5698403));
-      around += ray_clamped(traced_diffuse_near(leaves, face, n, at, lobes), typical * 4.0);
+      around += ray_clamped(traced_diffuse_near(leaves, face, n, at, lobes), typical * most);
     }
     around = rays > 0 ? around / float(rays) : sheltered;
+    vec3 evened = beside_mean(around, n);
+    around = near_moving && !surface_moved(s.params) ? evened : around;
     // The leaves round a leaf shade what it reflects as they do the rest,
     // and so does what's close to a dull surface.
-    if (leafy || dull) {
-      env *= min(dot(around, vec3(0.2126, 0.7152, 0.0722)) / max(open_light, 1e-6), 1.0);
+    closed = min(dot(around, vec3(0.2126, 0.7152, 0.0722)) / max(open_light, 1e-6), 1.0);
+  }
+  vec3 env;
+  traced_moved = false;
+  // A dull surface, as a dry wall or road, reflects a few hundredths of
+  // what's round it, blurred past telling apart: the probes' light along a
+  // way its lobe goes does for that, shaded as the rest of it is. Between
+  // the two each pixel takes one or the other, more often the nearer.
+  float shares = max(reflected_share.r, max(reflected_share.g, reflected_share.b));
+  float dullness = smoothstep(DULL_FROM, DULL_TO, rough) * (1.0 - smoothstep(DULL_SHARE, BRIGHT_SHARE, shares));
+  bool dull = frame.gi_grid.w != 0 && frame.quality.w > 0.5 && dullness > pixel_noise(s.pixel, frame.trace.y, 1).y;
+  bool moved = surface_moved(s.params);
+  bool untraced = rough > frame.quality.y || ((moved || look_is(kind, LOOK_LEAF)) && rough > 0.2);
+  dull = dull && !untraced;
+  // Wet paint going by would show every gap between leaves with a light
+  // behind it as a dot flashing past: what isn't quite a mirror is given
+  // its reflection untraced, the more the less it is one.
+  float smeared = moved && !untraced ? smoothstep(MIRROR_TO, MIRROR_NOT, rough) : 0.0;
+  bool metal = moved && metallic > 0.5 && frame.gi_grid.w != 0;
+  vec3 below = vec3(0.0);
+  if (dull || metal) {
+    vec3 way = dull ? reflect(-v, ggx_visible_half(n, v, rough, pixel_noise(s.pixel, frame.trace.y, 0))) : reflected;
+    below = lobes_along(lobes, dot(way, face) > 0.0 ? way : reflected);
+  }
+  vec3 smooth_env = vec3(0.0);
+  if (untraced || smeared > 0.0) {
+    smooth_env = probed_reflection(s.world, reflected, rough, nv);
+    // That has nothing toward the ground, which paint shows most of all:
+    // there it's what the probes see that way.
+    smooth_env = metal ? mix(below, smooth_env, smoothstep(0.0, 0.5, reflected.y)) : smooth_env;
+  }
+  if (untraced || smeared >= 1.0) {
+    env = smooth_env;
+  } else if (dull) {
+    env = below;
+  } else {
+    env = vec3(0.0);
+    // And what's near a mirror takes several rays where it moves.
+    // So does a wet road where something moving stands: seen afresh each
+    // frame, it'd be a sparkle.
+    bool glossy = near_moving && rough > 0.03 && rough < 0.2 && frame.quality.z > 0.5;
+    int mirror_rays = moved ? max(MIRROR_RAYS, MOVED_RAYS) : (glossy ? max(MIRROR_RAYS, REFLECTED_RAYS) : MIRROR_RAYS);
+    for (int i = 0; i < mirror_rays; i++) {
+      env += ray_clamped(traced_reflection(leaves, face, n, v, rough, s.pixel, mirror_rays > 1 || frame.quality.z < 0.5, i),
+        typical * (glossy ? 2.0 : mix(40.0, 3.0, smoothstep(0.05, 0.4, rough))));
     }
+    env /= float(mirror_rays);
+    env = mix(env, smooth_env, smeared);
+  }
+  // A still surface reflecting something that moved: its history, found
+  // by its own depth, shows that thing where it was.
+  // A rough one shows it only as a blur, which its history, held to the
+  // colours round it, follows well enough: started afresh, it would be
+  // one ray a pixel again, a sparkle all round whatever drives by.
+  bool reflects_moving = traced_moved && !moved && rough < 0.2;
+  if (dull || look_is(kind, LOOK_LEAF)) {
+    env *= closed;
   }
 #else
   vec3 env = probed_reflection(s.world, reflected, rough, nv);

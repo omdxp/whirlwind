@@ -69,12 +69,17 @@ void wet_surface(vec3 world, vec3 geometric, inout vec3 n, inout vec3 base, inou
   if (wet <= 0.0) {
     return;
   }
-  float porous = 1.0 - metallic;
+  // Paint, glass and anything else smooth sheds it: it's no darker for it,
+  // and none stands there, or pools would slide over a car as it drove.
+  float soaks = smoothstep(0.35, 0.6, rough);
+  float porous = (1.0 - metallic) * soaks;
   base *= mix(1.0, 0.45, wet * porous);
-  rough = mix(rough, min(rough, 0.15), wet * film);
+  // It runs off a wall, whose stone keeps a duller skin of it than a road.
+  float stays = mix(1.0, smoothstep(-0.2, 0.7, geometric.y) * 0.75 + 0.25, soaks);
+  rough = mix(rough, min(rough, 0.15), wet * film * stays);
   // Puddles on what faces up, deepest where the noise dips, spreading as
   // it gets wetter.
-  float up = smoothstep(0.85, 0.97, geometric.y);
+  float up = smoothstep(0.94, 0.985, geometric.y) * soaks;
   float dip = ground_dips(world.xz);
   // A wide damp margin, where water's thin, then standing water with an
   // edge of its own.
