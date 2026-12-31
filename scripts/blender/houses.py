@@ -597,9 +597,7 @@ def town_hall(b, own, down=0.6):
             a = math.tau * k / 12
             beam(b, w.at(half + math.cos(a) * r * 0.78, 0.115, face + math.sin(a) * r * 0.78),
                  w.at(half + math.cos(a) * r * 0.93, 0.115, face + math.sin(a) * r * 0.93), 0.022, M["paint"][3], 4)
-        # Just gone ten to six, as the light says.
-        for a, long, fat in ((math.radians(90 - 175), 0.42, 0.035), (math.radians(90 - 300), 0.68, 0.025)):
-            beam(b, w.at(half, 0.125, face), w.at(half + math.cos(a) * long, 0.125, face + math.sin(a) * long), fat, M["paint"][3], 4)
+        # Its hands are the scene's, telling its own time.
     mid = (c, 1.2 + half)
     s = b.add([(mid[0] - half - 0.35, mid[1] - half - 0.35, up), (mid[0] + half + 0.35, mid[1] - half - 0.35, up),
                (mid[0] + half + 0.35, mid[1] + half + 0.35, up), (mid[0] - half - 0.35, mid[1] + half + 0.35, up),
