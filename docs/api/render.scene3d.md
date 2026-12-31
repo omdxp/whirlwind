@@ -231,6 +231,12 @@ pub shape Scene3D {
   // left as it is, to 1, where it can. False when `how` isn't on this
   // machine, which leaves all as it was.
   upscaling(Upscaling how, f32 crisper) flag;
+  // Keeps textures of what's uploaded from here on as large as `level`
+  // says: all of them, High, to begin with, half as wide and tall for
+  // Medium and a quarter for Low, but for those already small.
+  texture_detail(Level level);
+  // The megabytes the textures uploaded would take kept at `level`.
+  texture_memory(Level level) f32;
   // Gives the picture as much as `q` says from the next frame on, all
   // there is to begin with.
   quality(Quality q);

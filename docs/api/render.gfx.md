@@ -98,6 +98,9 @@ pub shape Gfx {
   gpu_time() f32;
   // The GPU it draws with.
   gpu() Gpu;
+  // What that's memory is given to just now, its `whole` 0 where the driver
+  // doesn't say.
+  gpu_memory() MemoryUse;
   // Saves the frame being drawn as a PNG once `end_frame` finishes it.
   screenshot(str path);
   // Which backend this is, for messages.

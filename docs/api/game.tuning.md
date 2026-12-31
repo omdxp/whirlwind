@@ -27,6 +27,15 @@ pub fun preset_for(Gpu g) Preset
 
 The preset a machine with `g` starts from.
 
+## textures_for
+
+```fun
+pub fun textures_for(Gpu g) num
+```
+
+How large a machine with `g` begins with its textures: by their place
+among those `options` offers, the largest last.
+
 ## Governor
 
 ```fun

@@ -56,6 +56,7 @@
 - [geometry.cluster](geometry.cluster.md): Cutting a mesh into clusters: patches of at most `CLUSTER_TRIANGLES` triangles over at most `CLUSTER_VERTICES` vertices, each with a bounding sphere and a cone of its normals.
 - [geometry.fracture](geometry.fracture.md): Something solid cut into the pieces it breaks into: a box split into Voronoi cells around points scattered inside it, the same points for the same seed, so every program cuts it alike.
 - [geometry.mesh](geometry.mesh.md): Triangle meshes on the CPU: positions, normals and texture coordinates, eight floats per vertex, and triangles as index triples wound counter-clockwise seen from outside.
+- [geometry.movers](geometry.movers.md): What's solid and on the move: cars, people, boats, each a box with its edges rounded off, at any turn, put in afresh as they go.
 - [geometry.simplify](geometry.simplify.md): Simplifying a mesh: taking out vertices one edge at a time, each folded into a neighbour, choosing the folds that change the surface least, until few enough triangles are left.
 - [geometry.solids](geometry.solids.md): What a small round thing bumps into: the triangles of any meshes, and upright pillars such as trunks and posts, in a grid seen from above so that only those near it are looked at.
 - [geometry.triangle_set](geometry.triangle_set.md): Some of a mesh's triangles, renumbered over just the vertices they use, with which triangles use each vertex: what working on part of a mesh (cutting it into clusters, simplifying it) needs, sized to the part and not to the whole mesh.
@@ -107,6 +108,7 @@
 - [platform.icon](platform.icon.md): The icon a window shows on its title bar and the taskbar: the game's own, a picture at `ICON_FILE` or wherever `set_icon` says, else Whirlwind's emblem, which is built in.
 - [platform.input](platform.input.md): Input actions: game code asks about "jump" or "move_x", and bindings map those names to keys, mouse buttons and gamepad controls.
 - [platform.keys](platform.keys.md): Keys and mouse buttons, numbered as GLFW numbers them.
+- [platform.memory](platform.memory.md): How much memory the machine has, what this program holds of it and what everything else does.
 - [platform.pads](platform.pads.md): Gamepads, whatever reads them: `pads_sdl` where SDL is there, which knows every maker's and can shake, stiffen and light them, else `pads_glfw`, which only reads.
 - [platform.pads_glfw](platform.pads_glfw.md): Gamepads read through GLFW, where SDL isn't there: every button and stick, but nothing it can do back.
 - [platform.pads_host](platform.pads_host.md): Picks what reads gamepads: SDL where it's there, else GLFW.
@@ -168,6 +170,7 @@
 - [ui.gizmo](ui.gizmo.md): What a tool needs to work on a 3D world through a 2D screen: a view that takes world points to the screen and the mouse back into the world as a ray, rays tested against boxes and spheres, lines drawn over the frame, and a gizmo that moves, turns and sizes a thing by handles dragged with the mouse.
 - [ui.hud](ui.hud.md): The panel in a scene's top-left corner: a title line, then smaller lines under it, on a dark backing sized to fit them.
 - [ui.loading](ui.loading.md): What a window shows while what it's for loads: a line drawing itself as more is ready, the game's own if it has one, and what's being loaded under it.
+- [ui.memory_meter](ui.memory_meter.md): Bars for how full the GPU's memory and the machine's are: what the game holds, what everything else does and what's left, looked at again a few times a second, so changing how a game's drawn shows what it takes.
 - [ui.menu](ui.menu.md): A full-screen menu, played with a gamepad, the keyboard or the mouse alike: rows down the screen, one of them chosen, each something to do, a value to change or a control to bind.
 - [ui.profile_overlay](ui.profile_overlay.md): The profiler drawn over a frame: a graph of the frames kept, how long they took against the time a frame has at 60 and at 30 a second, the slowest zones on the CPU, the slowest passes on the GPU, and what the network carries.
 - [ui.prompts](ui.prompts.md): The controls as the player has them in their hands, drawn as pictures in a line of text: a gamepad's own buttons, the mouse, or a key with its name on it.

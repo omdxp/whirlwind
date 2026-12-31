@@ -370,6 +370,18 @@ pub const u32 VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_MESH_SHADER_PROPERTIES_EXT = 100
 pub const u32 VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_PROPERTIES_2 = 1000059001;
 ```
 
+## VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_MEMORY_PROPERTIES_2
+
+```fun
+pub const u32 VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_MEMORY_PROPERTIES_2 = 1000059006;
+```
+
+## VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_MEMORY_BUDGET_PROPERTIES_EXT
+
+```fun
+pub const u32 VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_MEMORY_BUDGET_PROPERTIES_EXT = 1000237000;
+```
+
 ## VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_SUBGROUP_SIZE_CONTROL_FEATURES
 
 ```fun
@@ -1445,6 +1457,27 @@ pub compound VkPhysicalDeviceMemoryProperties {
   VkMemoryType[32] memoryTypes;
   u32              memoryHeapCount;
   VkMemoryHeap[16] memoryHeaps;
+}
+```
+
+## VkPhysicalDeviceMemoryProperties2
+
+```fun
+pub compound VkPhysicalDeviceMemoryProperties2 {
+  u32  sType;
+  raw* pNext;
+  VkPhysicalDeviceMemoryProperties memoryProperties;
+}
+```
+
+## VkPhysicalDeviceMemoryBudgetPropertiesEXT
+
+```fun
+pub compound VkPhysicalDeviceMemoryBudgetPropertiesEXT {
+  u32     sType;
+  raw*    pNext;
+  u64[16] heapBudget;
+  u64[16] heapUsage;
 }
 ```
 
@@ -2930,6 +2963,7 @@ pub compound Vk {
   fun(raw*, u64, u32*, u32*) i32  GetPhysicalDeviceSurfacePresentModesKHR;
   fun(raw*, VkPhysicalDeviceFeatures2*) void GetPhysicalDeviceFeatures2;
   fun(raw*, VkPhysicalDeviceProperties2*) void GetPhysicalDeviceProperties2;
+  fun(raw*, VkPhysicalDeviceMemoryProperties2*) void GetPhysicalDeviceMemoryProperties2;
   // Device functions.
   fun(raw*, raw*) void            DestroyDevice;
   fun(raw*, u32, u32, raw**) void GetDeviceQueue;

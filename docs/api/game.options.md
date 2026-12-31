@@ -48,6 +48,10 @@ pub compound Options {
   flag            lowered;
   // Pictures a second the screen shows, 0 when that isn't known.
   f32             refresh;
+  // How textures were kept as they were uploaded, and the megabytes more, or
+  // less, those chosen since will take once they are again.
+  num             textures;
+  f32             textures_add;
 }
 ```
 
@@ -61,6 +65,15 @@ Begins from what suits this machine, `g`'s screen and GPU: all of the
 screen, as good a picture as the GPU should manage, and as much of it
 drawn as keeps frames coming, which it goes on finding out. What the
 player chose before still comes first; call it before `load`.
+
+### Options.prepare
+
+```fun
+pub prepare(SceneRenderer* r)
+```
+
+Has what's uploaded to `r` from here on be as the settings say: call it
+once they're loaded, before anything is.
 
 ### Options.load
 

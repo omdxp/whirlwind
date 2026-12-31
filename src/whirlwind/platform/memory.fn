@@ -1,0 +1,168 @@
+// How much memory the machine has, what this program holds of it and what
+// everything else does. What a GPU has is told the same way, by its driver.
+
+use ..core.files;
+use std.dynlib;
+use std.fs;
+use std.math;
+use std.option;
+use std.range;
+use std.result;
+use std.string;
+
+// In megabytes; `whole` is 0 where the machine won't say.
+pub compound MemoryUse {
+  f32 used;
+  f32 others;
+  f32 whole;
+}
+
+const f64 MEGABYTE    = 1048576;
+// Windows' MEMORYSTATUSEX and PROCESS_MEMORY_COUNTERS, as numbers of 8
+// bytes, and where in them what's wanted is.
+const num STATUS      = 8;
+const num STATUS_ALL  = 1;
+const num STATUS_FREE = 2;
+const num COUNTERS    = 9;
+const num WORKING_SET = 2;
+// The same of macOS's rusage_info_v2, and which that is.
+const num RUSAGE      = 24;
+const num RESIDENT    = 8;
+const i32 RUSAGE_V2   = 2;
+// More than Linux says of either the machine's memory or the program's.
+const num SAID        = 8192;
+
+// What the machine's memory is given to just now.
+pub fun machine_memory() MemoryUse {
+  if equals(TARGET_OS, "windows") {
+    ret on_windows();
+  }
+  if equals(TARGET_OS, "macos") {
+    ret on_macos();
+  }
+  str machine = read_bytes("/proc/meminfo", SAID);
+  str own = read_bytes("/proc/self/status", SAID);
+  MemoryUse m = memory_told(machine, own);
+  free(machine);
+  free(own);
+  ret m;
+}
+
+// The number of kilobytes after `name` in `text`, or 0.
+fun kilobytes_after(str text, str name) f32 {
+  num at = text == nil ? -1 : index_of_str(text, name);
+  if at < 0 {
+    ret 0;
+  }
+  f32 n = 0;
+  num i = at + len(name);
+  for i < len(text) && (text[i] == ' ' || text[i] == '\t') {
+    i += 1;
+  }
+  for i < len(text) && text[i] >= '0' && text[i] <= '9' {
+    n = n * 10 + ((text[i] as num) - ('0' as num)) as f32;
+    i += 1;
+  }
+  ret n;
+}
+
+// What Linux's /proc/meminfo and /proc/self/status say, put together.
+fun memory_told(str machine, str own) MemoryUse {
+  f32 all = kilobytes_after(machine, "MemTotal:");
+  f32 left = kilobytes_after(machine, "MemAvailable:");
+  f32 used = kilobytes_after(own, "VmRSS:");
+  ret shared_out(all / 1024, left / 1024, used / 1024);
+}
+
+fun shared_out(f32 whole, f32 left, f32 used) MemoryUse {
+  ret MemoryUse{used = used, others = max(whole - left - used, 0), whole = whole};
+}
+
+fun on_windows() MemoryUse {
+  MemoryUse none = MemoryUse{used = 0, others = 0, whole = 0};
+  let opened = library_open("kernel32.dll");
+  if opened.is_err() {
+    ret none;
+  }
+  Library os = opened.unwrap();
+  defer os.close();
+  let ask_all = os.symbol("GlobalMemoryStatusEx");
+  let ask_own = os.symbol("K32GetProcessMemoryInfo");
+  let own = os.symbol("GetCurrentProcess");
+  if ask_all.is_none() || ask_own.is_none() || own.is_none() {
+    ret none;
+  }
+  u64[STATUS] all = [0, 0, 0, 0, 0, 0, 0, 0];
+  // How long each is, said in its first 4 bytes.
+  all[0] = STATUS as u64 * 8;
+  u64[COUNTERS] counted = [0, 0, 0, 0, 0, 0, 0, 0, 0];
+  counted[0] = COUNTERS as u64 * 8;
+  let status = ask_all.unwrap() as fun(raw*) i32;
+  let counters = ask_own.unwrap() as fun(raw*, raw*, u32) i32;
+  let current = own.unwrap() as fun() raw*;
+  if status(&all[0] as raw*) == 0 ||
+    counters(current(), &counted[0] as raw*, (COUNTERS * 8) as u32) == 0 {
+    ret none;
+  }
+  ret shared_out(
+    (all[STATUS_ALL] as f64 / MEGABYTE) as f32,
+    (all[STATUS_FREE] as f64 / MEGABYTE) as f32,
+    (counted[WORKING_SET] as f64 / MEGABYTE) as f32
+  );
+}
+
+fun on_macos() MemoryUse {
+  MemoryUse none = MemoryUse{used = 0, others = 0, whole = 0};
+  let opened = library_open("/usr/lib/libSystem.B.dylib");
+  if opened.is_err() {
+    ret none;
+  }
+  Library os = opened.unwrap();
+  defer os.close();
+  let ask = os.symbol("sysctlbyname");
+  let ask_own = os.symbol("proc_pid_rusage");
+  let own = os.symbol("getpid");
+  if ask.is_none() || ask_own.is_none() || own.is_none() {
+    ret none;
+  }
+  let told = ask.unwrap() as fun(str, raw*, raw*, raw*, u64) i32;
+  let usage = ask_own.unwrap() as fun(i32, i32, raw*) i32;
+  let current = own.unwrap() as fun() i32;
+  u64 all = 0;
+  u64 all_size = 8;
+  // How much of it there is to be had, in hundredths.
+  i32 left = 0;
+  u64 left_size = 4;
+  u64[RUSAGE] used;
+  for i : 0..RUSAGE {
+    used[i] = 0;
+  }
+  if told("hw.memsize", &all as raw*, &all_size as raw*, nil, 0) != 0 ||
+    told("kern.memorystatus_level", &left as raw*, &left_size as raw*, nil, 0) != 0 ||
+    usage(current(), RUSAGE_V2, &used[0] as raw*) != 0 {
+    ret none;
+  }
+  f32 whole = (all as f64 / MEGABYTE) as f32;
+  ret shared_out(
+    whole,
+    whole * (left as f32) / 100,
+    (used[RESIDENT] as f64 / MEGABYTE) as f32
+  );
+}
+
+test "this machine says how much memory it has, and what this program holds is in it" {
+  MemoryUse m = machine_memory();
+  assert m.whole > 256, "expected the machine's memory";
+  assert m.used > 0.2 && m.used < m.whole, "expected this program's";
+  assert m.others > 0 && m.used + m.others <= m.whole * 1.01, "expected everything else's";
+}
+
+test "memory is read out of what Linux says of it" {
+  MemoryUse m = memory_told(
+    "MemTotal:       16384000 kB\nMemFree:  100 kB\nMemAvailable:   8192000 kB\n",
+    "Name:\tgame\nVmRSS:\t 1024000 kB\n"
+  );
+  assert m.whole == 16000 && m.used == 1000 && m.others == 7000, "expected each part";
+  m = memory_told("", nil);
+  assert m.whole == 0 && m.used == 0 && m.others == 0, "expected nothing where it isn't said";
+}

@@ -308,6 +308,12 @@ pub gpu_time() f32
 pub gpu() Gpu
 ```
 
+### VkGfx.gpu_memory
+
+```fun
+pub gpu_memory() MemoryUse
+```
+
 ### VkGfx.screenshot
 
 ```fun

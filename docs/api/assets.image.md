@@ -33,6 +33,16 @@ The whole picture made to fit a square `size` across, in the middle
 of it with nothing round it where it isn't square itself: each pixel
 the average of what it covers, or the nearest where it's made larger.
 
+## halved
+
+```fun
+pub fun halved(Image* img, flag seen) Image
+```
+
+`img` at half its width and height, each pixel the average of the four it
+covers: of their light where it's `seen`, a colour, and of the numbers
+themselves where they're anything else.
+
 ## level_count
 
 ```fun

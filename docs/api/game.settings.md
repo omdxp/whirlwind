@@ -28,10 +28,8 @@ pub compound Setting {
   str         label;
   str         help;
   SettingKind kind;
-  // A choice's names, its value being which, and how many of the last only
-  // say how things are, there being no choosing them.
+  // A choice's names, its value being which.
   Vec<str>    choices;
-  num         only_said;
   // A slider's ends, how far one press moves it, and what's written after
   // its number, which is shown times `shown_as`.
   f32         least;
@@ -96,14 +94,6 @@ pub slider(
 
 A number from `least` to `most` in steps of `step`, shown times
 `shown_as` with `unit` after it.
-
-### Settings.only_say
-
-```fun
-pub only_say(str id, num count)
-```
-
-Has the last `count` of choice `id`'s names only say how things are.
 
 ### Settings.was_chosen
 

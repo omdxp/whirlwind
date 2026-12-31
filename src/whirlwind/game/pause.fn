@@ -14,6 +14,7 @@ use ..platform.input;
 use ..platform.pads;
 use ..render.gfx;
 use ..render.gfx_dry;
+use ..ui.memory_meter;
 use ..ui.menu;
 use ..ui.prompts;
 use std.io;
@@ -29,6 +30,10 @@ const f32 WORDS     = 0.024;
 const f32 EDGE      = 0.09;
 const f32 ROWS_WIDE = 0.27;
 const f32 PAGE_WIDE = 0.56;
+// How wide the bars of what memory's used are beside that, in window
+// heights, and how far from the window's edge.
+const f32 BARS_WIDE = 0.5;
+const f32 BARS_EDGE = 0.05;
 // Seconds it takes to come up, and those a new way of showing the window
 // has to be agreed to in before it's put back: the player may see nothing.
 const f32 COMES_UP  = 0.16;
@@ -94,6 +99,7 @@ pub compound PauseMenu {
   // agree to, and what it was before.
   f32            unsure;
   Showing        agreed;
+  MemoryMeter    memory;
   // Whether the mouse was held when it came up.
   flag           held_mouse;
 }
@@ -112,7 +118,8 @@ pub fun pause_menu(Gfx g, Options* options, Input* input) PauseMenu {
     tab      = 0,
     choosing = -1,
     unsure   = 0,
-    agreed   = options.shown
+    agreed   = options.shown,
+    memory   = memory_meter()
   };
   p.added.init(2);
   p.credits.init(0);
@@ -160,6 +167,7 @@ impl PauseMenu {
       str page = to_lower(PAGE_NAMES[i]);
       if equals(page, name) {
         self.tab = i;
+        self.memory.open(g);
         self.go(.Options);
       }
       free(page);
@@ -261,6 +269,7 @@ impl PauseMenu {
       ask = self.close(g);
     }
     if m.item("Options", "Display, graphics, camera, sound and how the controls feel.") {
+      self.memory.open(g);
       self.go(.Options);
     }
     if m.item("Controls", "What every key and button does, and changing them.") {
@@ -343,6 +352,22 @@ impl PauseMenu {
       free(written);
     }
     m.end();
+    // What the picture's given takes memory, so that shows beside it.
+    if equals(page, "Graphics") || equals(page, "Display") {
+      f32 h = g.height();
+      Rectangle rows = self.rows_area(g, PAGE_WIDE);
+      f32 wide = min(h * BARS_WIDE, g.width() - rows.x - rows.width - h * BARS_EDGE * 2);
+      _ = self.memory.draw(
+        g,
+        g.width() - wide - h * BARS_EDGE,
+        rows.y,
+        wide,
+        h * WORDS * 0.85,
+        m.accent,
+        self.options.textures_add,
+        dt
+      );
+    }
     self.told(g, m.help);
     self.prompts(g, [["accept", "Change"], ["back", "Back"], ["reset", "Reset page"]]);
   }

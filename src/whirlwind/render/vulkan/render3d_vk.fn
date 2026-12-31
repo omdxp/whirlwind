@@ -570,6 +570,9 @@ compound SharedImage {
   GpuImage image;
   f32[3]   mean;
   num      users;
+  // The size its file has it.
+  num      width;
+  num      height;
 }
 
 // One of a model's images as pixels, when it could be read, and what its
@@ -577,13 +580,46 @@ compound SharedImage {
 compound DecodedImage {
   Image  pixels;
   flag   ok;
+  // The size its file has it.
+  num    width;
+  num    height;
   f32[3] srgb_mean;
   f32[3] plain_mean;
 }
 
+// Textures this small are never kept smaller.
+const num LEAST_TEXTURE = 256;
+
+// How many of `asked` halvings a `width` by `height` texture's put through.
+fun halvings_of(num width, num height, num asked) num {
+  num side = max(width, height);
+  num n = 0;
+  for n < asked && side > LEAST_TEXTURE {
+    side = side / 2;
+    n += 1;
+  }
+  ret n;
+}
+
+// Whether image `at` of `m` is a colour that's seen, by what reads it.
+fun is_seen(Model* m, num at) flag {
+  for mm : m.materials {
+    if mm.base_texture == at || mm.emissive_texture == at || mm.sheen_texture == at {
+      ret true;
+    }
+  }
+  ret false;
+}
+
+// How many times textures are halved kept as `level` says.
+fun halvings_at(Level level) num {
+  ret clamp((Level.High as num) - (level as num), 0, 2);
+}
+
 impl DecodedImage {
-  // Reads `file` into it, unless it's been read.
-  read(ModelImage* file) {
+  // Reads `file` into it, unless it's been read, halved `halvings` times as
+  // a colour that's `seen` or as numbers.
+  read(ModelImage* file, num halvings, flag seen) {
     if self.ok {
       ret;
     }
@@ -591,7 +627,14 @@ impl DecodedImage {
     if pixels.is_ok() {
       self.pixels = pixels.unwrap();
       self.ok = true;
+      self.width = self.pixels.width;
+      self.height = self.pixels.height;
       fill_clear(&self.pixels);
+      for _ : 0..halvings_of(self.width, self.height, halvings) {
+        Image less = halved(&self.pixels, seen);
+        self.pixels.free();
+        self.pixels = less;
+      }
       self.find_means();
     }
   }
@@ -801,6 +844,8 @@ pub compound Render3D {
   // The share of the window's width and height the world is drawn at,
   // anti-aliasing filling in the rest over frames.
   f32                     render_scale;
+  // How much of textures is kept.
+  Level                   textures;
   // What builds the picture up, how crisp it's made, and, unless that's
   // the engine's own anti-aliasing, the library that does.
   Upscaling               upscaling;
@@ -1668,6 +1713,7 @@ pub fun render3d_new(VkContext* c) Result<Render3D*, str> {
   r.ctx = c;
   r.taa = true;
   r.render_scale = 1;
+  r.textures = .High;
   r.upscaling = .Own;
   r.crisper = 0;
   r.cut = false;
@@ -2239,7 +2285,12 @@ impl Render3D {
     }
     // Not made ready where a model just before it brought it in another
     // format.
-    decoded.get_ptr(index).read(m.images.get_ptr(index));
+    decoded.get_ptr(index)
+      .read(
+      m.images.get_ptr(index),
+      halvings_at(self.textures),
+      is_seen(m, index)
+    );
     if !decoded.get(index).ok {
       ret fallback;
     }
@@ -2268,6 +2319,8 @@ impl Render3D {
       image  = self.packer != nil ? self.packer.pack(made.unwrap(), format) : made.unwrap(),
       mean   = [means.get(index * 3), means.get(index * 3 + 1), means.get(index * 3 + 2)],
       users  = 1,
+      width  = decoded.get(index).width,
+      height = decoded.get(index).height,
     };
     // Into the place of one no longer held, if there is one.
     num at = 0;
@@ -2389,9 +2442,17 @@ impl Render3D {
     ReadyModel* into = ready.data;
     num* of = models.data;
     num* which = images.data;
+    num halvings = halvings_at(self.textures);
     let decode = fun(num start, num end) {
       for i : start..end {
-        into[of[i]].decoded.get_ptr(which[i]).read(first[of[i]].images.get_ptr(which[i]));
+        Model* m = &first[of[i]];
+        into[of[i]]
+          .decoded.get_ptr(which[i])
+          .read(
+          m.images.get_ptr(which[i]),
+          halvings,
+          is_seen(m, which[i])
+        );
       }
     };
     self.decoders.parallel_for(images.len(), 1, decode);
@@ -5361,6 +5422,24 @@ impl Render3D as Scene3D {
 
   pub render_scale(f32 scale) {
     self.render_scale = clamp(scale, 0.25, 1);
+  }
+
+  pub texture_detail(Level level) {
+    self.textures = level;
+  }
+
+  pub texture_memory(Level level) f32 {
+    f64 bytes = 0;
+    for i : 0..self.shared.len() {
+      SharedImage* s = self.shared.get_ptr(i);
+      if s.users > 0 {
+        num less = 1 << halvings_of(s.width, s.height, halvings_at(level));
+        f64 pixels = ((s.width / less) * (s.height / less)) as f64;
+        // Its smaller levels are a third as much again.
+        bytes += pixels * (s.image.packed ? 1 : 4) * 4 / 3;
+      }
+    }
+    ret (bytes / 1048576) as f32;
   }
 
   pub upscaling(Upscaling how, f32 crisper) flag {

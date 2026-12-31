@@ -73,10 +73,10 @@ the engine.
 | Folder | What's in it |
 |---|---|
 | `core` | `app` (the fixed-timestep frame loop), `clock`, `jobs` (work-stealing threads), `files` (where shipped files are), `logs`, `profiler`, `hotlib` and `watch` (hot reloading), `ecs`, `types`, `color`, `ranges` |
-| `platform` | `platform` (windows), `input`, `keys`, `glfw` |
+| `platform` | `platform` (windows), `input`, `keys`, `memory` (what's used of it), `glfw` |
 | `math` | `vmath` (vectors, matrices, quaternions), `math`, `noise`, `frustum` |
 | `assets` | `gltf`, `model`, `image`, `png`, `jpeg` |
-| `geometry` | `mesh`, `simplify`, `fracture`, `solids` (what small things bump into); `cluster`, `virtual_mesh` and `virtual_pages` for virtual geometry |
+| `geometry` | `mesh`, `simplify`, `fracture`, `solids` and `movers` (what small things bump into); `cluster`, `virtual_mesh` and `virtual_pages` for virtual geometry |
 | `text` | `ttf`, `font`, `raster`, `lettering` |
 | `render` | 2D: `gfx`, `sprite`, `tilemap`, `camera`. 3D: `scene3d`, `camera3d`, `shadow`, `probes`, `atmosphere`. The backends are in `gl` and `vulkan` |
 | `physics` | `physics`, `character`, `vehicle`, `destruction`, and `physics_jolt` behind them |
@@ -85,7 +85,7 @@ the engine.
 | `world` | `scene`, `level`, `props`, `cells`, `terrain`, `ground`, `river`, `regions`, `heights` |
 | `city` | `citygen` and what draws and runs a city: `traffic`, `crowd`, `drivers` |
 | `life` | `walkers` and what they do in `acting`, `birds`, `shoal`, `clearance` |
-| `ui` | `ui` (immediate-mode widgets), `hud`, `loading`, `gizmo`, `profile_overlay` |
+| `ui` | `ui` (immediate-mode widgets), `hud`, `loading`, `gizmo`, `profile_overlay`, `memory_meter` |
 | `net` | `transport`, `connection`, `replication`, `netsync`, `lagcomp`, `rollback`, `matchmaking` |
 | `game` | `game`, `netgame`, `avatar`, `drone`, `play_area` |
 | `edit` | `editor` |

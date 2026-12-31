@@ -41,16 +41,21 @@ const f32           AUTO_ROWS  = 1080;
 // The frames a second it draws as much as keeps.
 const f32           KEEPS_RATE = 60;
 
-const num          LEVELS       = 4;
-const str[LEVELS]  LEVEL_NAMES  = ["Off", "Low", "Medium", "High"];
-const num          DETAILS      = 3;
-const str[DETAILS] DETAIL_NAMES = ["Low", "Medium", "High"];
+const num           LEVELS      = 4;
+const str[LEVELS]   LEVEL_NAMES = ["Off", "Low", "Medium", "High"];
+const num           DETAILS     = 3;
+const str[DETAILS]  DETAIL_NAMES = ["Low", "Medium", "High"];
+// How large textures are kept, from a quarter of their size up.
+const num           TEXTURES    = 3;
+const str[TEXTURES] TEXTURE_NAMES = ["Low", "Medium", "High"];
 
-// Whole pictures by name, the last being anything else, which isn't chosen
-// but comes of changing what they cover.
+// Whole pictures by name, the last being whatever mix the player's made of
+// what they cover, saved as `MIX`.
 const num          PRESETS      = 5;
 const num          CUSTOM       = PRESETS - 1;
 const str[PRESETS] PRESET_NAMES = ["Low", "Medium", "High", "Ultra", "Custom"];
+
+const str MIX = "custom_mix";
 
 // What each preset has every setting it covers at.
 const num COVERED = 10;
@@ -94,6 +99,10 @@ pub compound Options {
   flag            lowered;
   // Pictures a second the screen shows, 0 when that isn't known.
   f32             refresh;
+  // How textures were kept as they were uploaded, and the megabytes more, or
+  // less, those chosen since will take once they are again.
+  num             textures;
+  f32             textures_add;
 }
 
 // The options of the game called `game`, whose window `g` is, `fov`
@@ -113,7 +122,8 @@ pub fun options_new(str game, Gfx g, f32 fov) Options {
     tunes    = false,
     unchosen = false,
     refresh  = 0,
-    lowered  = false
+    lowered  = false,
+    textures = TEXTURES - 1
   };
   o.sizes.init(16);
   o.names.init(16);
@@ -232,12 +242,11 @@ impl Options {
       "Graphics",
       "preset",
       "Quality",
-      "Sets everything below but upscaling at once, and is Custom once any of that's changed. It begins at what suits this machine.",
+      "Sets everything below but upscaling and textures at once, and Custom is your own mix of it. It begins at what suits this machine.",
       &PRESET_NAMES[0],
       PRESETS,
       PRESETS - 2
     );
-    s.only_say("preset", 1);
     s.choice(
       "Graphics",
       "upscaling",
@@ -274,6 +283,15 @@ impl Options {
         "%"
       );
     }
+    s.choice(
+      "Graphics",
+      "textures",
+      "Textures",
+      "How fine surfaces are up close, and how much memory they take. It counts from the next start.",
+      &TEXTURE_NAMES[0],
+      TEXTURES,
+      TEXTURES - 1
+    );
     s.choice(
       "Graphics",
       "shadows",
@@ -467,8 +485,16 @@ impl Options {
     if g.gpu().kind == .Discrete {
       s.begin_at("upscaler", (Upscaling.Fsr as num) as f32);
     }
+    s.begin_at("textures", textures_for(g.gpu()) as f32);
     self.tunes = true;
     self.unchosen = true;
+  }
+
+  // Has what's uploaded to `r` from here on be as the settings say: call it
+  // once they're loaded, before anything is.
+  pub prepare(SceneRenderer* r) {
+    self.textures = self.settings.picked("textures");
+    r.texture_detail(texture_level(self.textures));
   }
 
   // Has `preset` and all it covers be what they're put back to.
@@ -505,7 +531,9 @@ impl Options {
     self.preset = self.settings.picked("preset");
     self.unchosen = self.unchosen && self.preset == suits && !self.settings.was_chosen("preset");
     // Only what's not as the machine suits was saved of what it covers.
-    if self.preset != suits && self.preset != CUSTOM {
+    if self.preset == CUSTOM {
+      self.settings.put_all(self.settings.text(MIX));
+    } elif self.preset != suits {
       self.cover(self.preset);
     }
     self.settle_preset();
@@ -518,27 +546,47 @@ impl Options {
     }
   }
 
-  // Sets what a preset just chosen covers, or, when any of that was
-  // changed instead, says which preset it now is.
+  // Sets what a preset just chosen covers, Custom to how the player last had
+  // it; or, when any of what one covers was changed instead, says it's
+  // Custom.
   settle_preset() {
     Settings* s = &self.settings;
     num chosen = s.picked("preset");
     self.unchosen = self.unchosen && chosen == self.preset && !s.was_chosen("preset");
-    if chosen != self.preset && chosen != CUSTOM {
-      self.cover(chosen);
-    }
-    num is = CUSTOM;
-    for p : 0..CUSTOM {
-      flag same = true;
+    if chosen != self.preset {
+      if chosen == CUSTOM {
+        s.put_all(s.text(MIX));
+      } else {
+        self.cover(chosen);
+      }
+    } elif chosen != CUSTOM {
       for k : 0..COVERED {
-        same = same && abs(s.number(COVERS[k]) - AT[p * COVERED + k]) < 0.01;
+        if abs(s.number(COVERS[k]) - AT[chosen * COVERED + k]) > 0.01 {
+          chosen = CUSTOM;
+        }
       }
-      if same {
-        is = p;
-      }
+      s.put("preset", chosen as f32);
     }
-    s.put("preset", is as f32);
-    self.preset = is;
+    self.preset = chosen;
+    if chosen == CUSTOM {
+      self.keep_mix();
+    }
+  }
+
+  // Remembers all that presets cover as it is now, for Custom to go back to.
+  keep_mix() {
+    Vec<str> each;
+    each.init(COVERED);
+    for id : COVERS {
+      each.push(format("{str}={num}", id, self.settings.picked(id)));
+    }
+    str mix = join(&each, ",");
+    self.settings.put_text(MIX, mix);
+    free(mix);
+    for one : each {
+      free(one);
+    }
+    each.free();
   }
 
   // How much the picture's given.
@@ -631,6 +679,9 @@ impl Options {
     }
     if r != nil {
       r.quality(self.quality());
+      num picked = s.picked("textures");
+      self.textures_add = picked == self.textures ? 0 : r.texture_memory(texture_level(picked)) -
+        r.texture_memory(texture_level(self.textures));
       if s.place("upscaler") >= 0 &&
         !r.upscaling(s.picked("upscaler") as Upscaling, s.number("sharpness")) {
         s.put("upscaler", 0);
@@ -661,6 +712,10 @@ impl Options {
   }
 }
 
+fun texture_level(num picked) Level {
+  ret (picked + 1) as Level;
+}
+
 fun same_showing(Showing a, Showing b) flag {
   ret a.mode == b.mode && a.screen == b.screen && same_size(a.size, b.size) &&
     a.vsync == b.vsync && a.limit == b.limit;
@@ -676,7 +731,8 @@ fun options_for_tests() Options {
     tunes    = false,
     unchosen = false,
     refresh  = 0,
-    lowered  = false
+    lowered  = false,
+    textures = TEXTURES - 1
   };
   o.sizes.init(1);
   o.names.init(1);
@@ -696,35 +752,39 @@ test "a preset sets all it covers, and changing any of that makes it a custom on
   o.settle_preset();
   assert s.picked("preset") == CUSTOM, "expected none of them";
   assert s.picked("shadows") == 1, "expected the rest left alone";
-  s.put("reflections", 0);
+  s.put("preset", 0);
   o.settle_preset();
-  assert s.picked("preset") == 0, "expected the first again";
+  assert s.picked("reflections") == 0, "expected the first again";
 }
 
-test "every preset can be gone to, and a custom one only said" {
+test "Custom is a preset like the others, which brings back the player's own mix" {
   Options o = options_for_tests();
   defer o.free();
   Settings* s = &o.settings;
   num preset = s.place("preset");
-  assert s.steps(preset) == CUSTOM, "expected a place for each preset alone";
-  assert s.picked("preset") == CUSTOM - 1, "expected the best to begin with";
+  assert s.steps(preset) == PRESETS, "expected a place for each preset";
+  // With no mix made yet, it's as the preset before it left things.
   s.move_by(preset, 1);
   o.settle_preset();
-  assert s.picked("preset") == 0, "expected it round to the least";
+  assert s.picked("preset") == CUSTOM && s.on("bloom"), "expected it gone to";
+  o.settle_preset();
+  assert s.picked("preset") == CUSTOM, "expected it to stay there";
+  s.put("bloom", 0);
+  s.put("shadows", 1);
+  o.settle_preset();
   s.move_by(preset, -1);
   o.settle_preset();
-  assert s.picked("preset") == CUSTOM - 1, "expected it back round to the best";
-  s.put("bloom", 0);
-  o.settle_preset();
-  assert s.picked("preset") == CUSTOM, "expected it said";
-  s.move_by(preset, -1);
-  o.settle_preset();
-  assert s.picked("preset") == CUSTOM - 1 && s.on("bloom"), "expected the best from there";
-  s.put("bloom", 0);
-  o.settle_preset();
+  assert s.picked("preset") == CUSTOM - 1 && s.on("bloom"), "expected the best";
   s.move_by(preset, 1);
   o.settle_preset();
-  assert s.picked("preset") == 0, "expected the least from there";
+  assert !s.on("bloom") && s.picked("shadows") == 1, "expected the mix back";
+  s.move_by(preset, 1);
+  o.settle_preset();
+  assert s.picked("preset") == 0 && s.on("bloom"), "expected it round to the least";
+  // Changing something of any preset makes a new mix.
+  s.put("lens", 1);
+  o.settle_preset();
+  assert s.picked("preset") == CUSTOM && s.picked("shadows") == 1, "expected it Custom";
 }
 
 test "a very large window is drawn with fewer rows, and one that isn't with all" {

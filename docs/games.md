@@ -101,14 +101,20 @@ in.bind_look("tilt", true, .RightY);
 
 `game/drone` flies a drone by those: it gathers speed, slides to a stop,
 leans, and carries a camera on a gimbal. It bumps off what `geometry/solids`
-holds, which takes any model's triangles, boxes and pillars:
+holds, which takes any model's triangles, boxes and pillars, and off what
+moves, put afresh in `geometry/movers` each step:
 
 ```fun
 Solids solids = solids_new(2);
 solids.add_model(&town, mat4_identity());
 solids.ready();
+Movers movers = movers_new();
 Drone drone = drone_new(vec3(0, 10, 0), 0, 0);
-drone.step(DroneInput{forward = 1, turn = in.axis("turn")}, dt, &solids, ground);
+
+// Each step.
+movers.clear();
+movers.add(upright(walker.at, 0.3, 1.8, walker.velocity));
+drone.step(DroneInput{forward = 1, turn = in.axis("turn")}, dt, &solids, &movers, ground);
 ```
 
 `game/play_area` is the part of a world that's played in, with a ceiling
@@ -131,6 +137,7 @@ Options options = options_new("My game", gfx, 60);
 options.suit(gfx);
 options.load();
 load_bindings(&input, &options.settings);
+options.prepare(renderer); // before any model's uploaded
 PauseMenu menu = pause_menu(gfx, &options, &input);
 
 // Each frame, the menu last. The world stands still while `menu.open`.
@@ -141,6 +148,9 @@ fit menu.step(gfx, gfx.frame_time()) {
   _     -> {}
 }
 ```
+
+Beside the graphics settings the menu shows how full the GPU's memory and the
+machine's are, and how much of each the game holds.
 
 A game's own settings go in `options.settings` with `choice`, `switch_on` or
 `slider`, before `load`. `input.tell("jump", "Jump")` puts an action among

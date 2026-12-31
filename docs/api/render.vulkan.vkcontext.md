@@ -77,6 +77,8 @@ pub compound VkContext {
   num                           storage_range;
   // What the GPU offers beyond the baseline, and so which paths it takes.
   GpuCaps                       caps;
+  // Whether the driver says how much memory's being used.
+  flag                          tells_memory;
   // How many invocations the GPU prefers a mesh shader's workgroup to
   // have, 0 when it doesn't say.
   u32                           mesh_preferred_threads;
@@ -229,6 +231,15 @@ pub wait_for_screen(flag on)
 ```
 
 Whether frames wait for the screen, from the next on.
+
+### VkContext.gpu_memory
+
+```fun
+pub gpu_memory() MemoryUse
+```
+
+What the GPU's memory is given to just now: this program's share, and
+what the driver keeps from it for everything else.
 
 ### VkContext.gpu
 

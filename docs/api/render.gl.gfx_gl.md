@@ -245,6 +245,12 @@ pub fps() num
 pub gpu_time() f32
 ```
 
+### GlGfx.gpu_memory
+
+```fun
+pub gpu_memory() MemoryUse
+```
+
 ### GlGfx.gpu
 
 ```fun

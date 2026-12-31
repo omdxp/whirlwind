@@ -6,6 +6,7 @@
 use ..caps;
 use vk;
 use ....platform.glfw;
+use ....platform.memory;
 use ....assets.image;
 use ....assets.png;
 use ....core.files;
@@ -72,6 +73,8 @@ pub compound VkContext {
   num                           storage_range;
   // What the GPU offers beyond the baseline, and so which paths it takes.
   GpuCaps                       caps;
+  // Whether the driver says how much memory's being used.
+  flag                          tells_memory;
   // How many invocations the GPU prefers a mesh shader's workgroup to
   // have, 0 when it doesn't say.
   u32                           mesh_preferred_threads;
@@ -426,13 +429,18 @@ fun create_device(VkContext* c) Result<flag, str> {
   VkExtensionProperties* avail = malloc((ext_count as num) * sizeof(VkExtensionProperties));
   defer free(avail);
   _ = c.vk.EnumerateDeviceExtensionProperties(c.physical, nil, &ext_count, avail);
-  str[6] exts = ["VK_KHR_swapchain", "", "", "", "", ""];
+  str[7] exts = ["VK_KHR_swapchain", "", "", "", "", "", ""];
   u32 n = 1;
   // A layered driver such as MoltenVK must be told the program knows it
   // isn't a full Vulkan implementation.
   if has_extension(avail, ext_count, "VK_KHR_portability_subset") {
     exts[n] = "VK_KHR_portability_subset";
     n += 1;
+  }
+  if has_extension(avail, ext_count, "VK_EXT_memory_budget") {
+    exts[n] = "VK_EXT_memory_budget";
+    n += 1;
+    c.tells_memory = true;
   }
   flag ray = c.caps.path(.RayQuery).fast;
   flag meshes = c.caps.path(.MeshShaders).fast;
@@ -981,15 +989,50 @@ impl VkContext {
     );
   }
 
-  // The GPU's name, sort and memory.
-  pub gpu() Gpu {
-    u64 most = 0;
+  // The largest heap of the GPU's own memory, or -1.
+  own_heap() num {
+    num found = -1;
     for i : 0..(self.memory.memoryHeapCount as num) {
       VkMemoryHeap h = self.memory.memoryHeaps[i];
-      if (h.flags & VK_MEMORY_HEAP_DEVICE_LOCAL_BIT) != 0 && h.size > most {
-        most = h.size;
+      if (h.flags & VK_MEMORY_HEAP_DEVICE_LOCAL_BIT) != 0 &&
+        (found < 0 || h.size > self.memory.memoryHeaps[found].size) {
+        found = i;
       }
     }
+    ret found;
+  }
+
+  // What the GPU's memory is given to just now: this program's share, and
+  // what the driver keeps from it for everything else.
+  pub gpu_memory() MemoryUse {
+    MemoryUse m = MemoryUse{used = 0, others = 0, whole = 0};
+    num heap = self.own_heap();
+    if heap < 0 || !self.tells_memory {
+      ret m;
+    }
+    VkPhysicalDeviceMemoryBudgetPropertiesEXT now = VkPhysicalDeviceMemoryBudgetPropertiesEXT{
+      sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_MEMORY_BUDGET_PROPERTIES_EXT,
+    };
+    VkPhysicalDeviceMemoryProperties2 all = VkPhysicalDeviceMemoryProperties2{
+      sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_MEMORY_PROPERTIES_2,
+      pNext = &now,
+    };
+    self.vk.GetPhysicalDeviceMemoryProperties2(self.physical, &all);
+    f64 megabyte = 1048576;
+    m.whole = (self.memory.memoryHeaps[heap].size as f64 / megabyte) as f32;
+    m.used = (now.heapUsage[heap] as f64 / megabyte) as f32;
+    m.others = clamp(
+      m.whole - (now.heapBudget[heap] as f64 / megabyte) as f32,
+      0,
+      max(m.whole - m.used, 0)
+    );
+    ret m;
+  }
+
+  // The GPU's name, sort and memory.
+  pub gpu() Gpu {
+    num heap = self.own_heap();
+    u64 most = heap >= 0 ? self.memory.memoryHeaps[heap].size : 0;
     ret Gpu{
       name        = self.device_name,
       kind        = self.kind,

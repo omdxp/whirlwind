@@ -307,6 +307,8 @@ pub compound Render3D {
   // The share of the window's width and height the world is drawn at,
   // anti-aliasing filling in the rest over frames.
   f32                     render_scale;
+  // How much of textures is kept.
+  Level                   textures;
   // What builds the picture up, how crisp it's made, and, unless that's
   // the engine's own anti-aliasing, the library that does.
   Upscaling               upscaling;
@@ -1265,6 +1267,18 @@ pub quality(Quality q)
 
 ```fun
 pub render_scale(f32 scale)
+```
+
+### Render3D.texture_detail
+
+```fun
+pub texture_detail(Level level)
+```
+
+### Render3D.texture_memory
+
+```fun
+pub texture_memory(Level level) f32
 ```
 
 ### Render3D.upscaling

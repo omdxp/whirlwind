@@ -19,6 +19,10 @@ const num MEDIUM_FROM = 3500;
 const num HIGH_FROM   = 7500;
 const num ULTRA_FROM  = 11500;
 
+// The same from which its textures are kept at half their size, and whole.
+const num HALVES_FROM = 3500;
+const num WHOLE_FROM  = 5500;
+
 // The shares of the window's width and height there are to draw, the
 // largest first.
 const num         SHARES     = 8;
@@ -54,6 +58,15 @@ pub fun preset_for(Gpu g) Preset {
     ret .Medium;
   }
   ret g.megabytes < ULTRA_FROM ? .High : .Ultra;
+}
+
+// How large a machine with `g` begins with its textures: by their place
+// among those `options` offers, the largest last.
+pub fun textures_for(Gpu g) num {
+  if g.megabytes < HALVES_FROM {
+    ret 0;
+  }
+  ret g.megabytes < WHOLE_FROM ? 1 : 2;
 }
 
 // Keeps a frame rate by drawing more or less of the window.
@@ -179,6 +192,12 @@ test "a machine starts from a picture its GPU has the memory and the means for" 
   assert preset_for(some_gpu(.Discrete, 12000, false)) == .Medium, "no rays";
   assert preset_for(some_gpu(.Discrete, 8000, true)) == .High, "8 GB";
   assert preset_for(some_gpu(.Discrete, 16000, true)) == .Ultra, "16 GB";
+}
+
+test "textures begin as large as a GPU has the memory for" {
+  assert textures_for(some_gpu(.Discrete, 2000, true)) == 0, "2 GB";
+  assert textures_for(some_gpu(.Discrete, 4000, true)) == 1, "4 GB";
+  assert textures_for(some_gpu(.Discrete, 8000, true)) == 2, "8 GB";
 }
 
 // Runs `g` for `seconds` on a machine whose GPU needs `whole` seconds for

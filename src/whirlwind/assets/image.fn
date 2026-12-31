@@ -58,6 +58,42 @@ impl Image {
   }
 }
 
+// `img` at half its width and height, each pixel the average of the four it
+// covers: of their light where it's `seen`, a colour, and of the numbers
+// themselves where they're anything else.
+pub fun halved(Image* img, flag seen) Image {
+  Image out = Image{width = max(img.width / 2, 1), height = max(img.height / 2, 1)};
+  out.rgba.init(out.width * out.height * 4);
+  out.rgba.resize(out.width * out.height * 4, 0);
+  // Near enough to what sRGB's values stand for is their square.
+  f32[256] stands;
+  for v : 0..256 {
+    stands[v] = seen ? (v * v) as f32 : v as f32;
+  }
+  u8* from = img.rgba.data;
+  u8* to = out.rgba.data;
+  num right = min(img.width - 1, 1) * 4;
+  num under = min(img.height - 1, 1) * img.width * 4;
+  for y : 0..out.height {
+    for x : 0..out.width {
+      num a = (y * 2 * img.width + x * 2) * 4;
+      num at = (y * out.width + x) * 4;
+      for c : 0..4 {
+        num p = a + c;
+        if c == 3 || !seen {
+          to[at + c] = ((from[p] as num + from[p + right] as num + from[p + under] as num +
+            from[p + under + right] as num + 2) / 4) as u8;
+        } else {
+          f32 sum = stands[from[p]] + stands[from[p + right]] + stands[from[p + under]] +
+            stands[from[p + under + right]];
+          to[at + c] = (sqrt_f32(sum / 4) + 0.5) as u8;
+        }
+      }
+    }
+  }
+  ret out;
+}
+
 fun from_srgb(f32 v) f32 {
   ret v <= 0.04045 ? v / 12.92 : pow_f32((v + 0.055) / 1.055, 2.4);
 }
@@ -269,4 +305,28 @@ test "a picture made to fit a square is averaged, and centred with nothing round
   assert small.rgba.len() == 4 * 4 * 4 && small.rgba.get(3) == 0, "expected nothing over it";
   u8* middle = &small.rgba.data[(1 * 4 + 1) * 4];
   assert middle[0] == 150 && middle[1] == 40 && middle[3] == 255, "expected its pixels averaged";
+}
+
+test "an image is halved by what its colours look like, or by its numbers" {
+  Image img = Image{width = 4, height = 2};
+  img.rgba.init(32);
+  defer img.free();
+  // Black beside white, then all of one grey.
+  for y : 0..2 {
+    for x : 0..4 {
+      u8 v = x == 0 ? 0 : (x == 1 ? 255 : 100);
+      for _ : 0..3 {
+        img.rgba.push(v);
+      }
+      img.rgba.push(255);
+    }
+  }
+  Image looks = halved(&img, true);
+  defer looks.free();
+  assert looks.width == 2 && looks.height == 1, "expected half of it each way";
+  assert looks.rgba.get(0) == 180 && looks.rgba.get(4) == 100, "expected the light averaged";
+  assert looks.rgba.get(3) == 255, "expected it as solid";
+  Image numbers = halved(&img, false);
+  defer numbers.free();
+  assert numbers.rgba.get(0) == 128 && numbers.rgba.get(4) == 100, "expected the numbers averaged";
 }

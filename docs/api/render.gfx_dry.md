@@ -353,6 +353,12 @@ pub fps() num
 pub gpu_time() f32
 ```
 
+### DryGfx.gpu_memory
+
+```fun
+pub gpu_memory() MemoryUse
+```
+
 ### DryGfx.gpu
 
 ```fun

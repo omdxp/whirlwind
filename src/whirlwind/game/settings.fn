@@ -30,10 +30,8 @@ pub compound Setting {
   str         label;
   str         help;
   SettingKind kind;
-  // A choice's names, its value being which, and how many of the last only
-  // say how things are, there being no choosing them.
+  // A choice's names, its value being which.
   Vec<str>    choices;
-  num         only_said;
   // A slider's ends, how far one press moves it, and what's written after
   // its number, which is shown times `shown_as`.
   f32         least;
@@ -140,14 +138,6 @@ impl Settings {
     self.add(s);
   }
 
-  // Has the last `count` of choice `id`'s names only say how things are.
-  pub only_say(str id, num count) {
-    num i = self.place(id);
-    if i >= 0 {
-      self.all.get_ptr(i).only_said = count;
-    }
-  }
-
   // Whether the player chose what `id` is, now or before.
   pub was_chosen(str id) flag {
     num i = self.place(id);
@@ -224,9 +214,7 @@ impl Settings {
     fit s.kind {
       .Choice -> {
         num n = max(self.steps(i), 1);
-        // One that's only said stands past the last.
-        num at = s.value as num >= n && by > 0 ? -1 : s.value as num;
-        self.put_at(i, ((at + by + n) % n) as f32);
+        self.put_at(i, ((s.value as num + by + n) % n) as f32);
       }
       .Switch -> { self.put_at(i, 1 - s.value); }
       .Slider -> { self.put_at(i, round_f32(s.value / s.step + (by as f32)) * s.step); }
@@ -236,7 +224,7 @@ impl Settings {
   // How many values setting `i` can be moved to, 0 for a slider.
   pub steps(num i) num {
     Setting* s = self.all.get_ptr(i);
-    ret s.kind == .Choice ? s.choices.len() - s.only_said : (s.kind == .Switch ? 2 : 0);
+    ret s.kind == .Choice ? s.choices.len() : (s.kind == .Switch ? 2 : 0);
   }
 
   // What setting `i` is, as it's written beside it; the caller's to free.

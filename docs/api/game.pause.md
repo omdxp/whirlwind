@@ -52,6 +52,7 @@ pub compound PauseMenu {
   // agree to, and what it was before.
   f32            unsure;
   Showing        agreed;
+  MemoryMeter    memory;
   // Whether the mouse was held when it came up.
   flag           held_mouse;
 }

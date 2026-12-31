@@ -1,0 +1,200 @@
+// Bars for how full the GPU's memory and the machine's are: what the game
+// holds, what everything else does and what's left, looked at again a few
+// times a second, so changing how a game's drawn shows what it takes.
+
+use ..core.color;
+use ..core.types;
+use ..platform.memory;
+use ..render.gfx;
+use ..render.gfx_dry;
+use std.io;
+use std.math;
+use std.string;
+
+// Seconds between looks, and how quickly a bar goes to what's found, a
+// second.
+const f32   LOOKS_EVERY = 0.4;
+const f32   GOES        = 6;
+// How full memory may be before the bar warns of it.
+const f32   TOO_FULL    = 0.92;
+const Color WARNS = Color{r = 235, g = 80, b = 50, a = 255};
+// A bar's height, and each part's from the one before, in writing heights.
+const f32   THICK = 0.6;
+const f32   LINE  = 1.55;
+const f32   APART = 3.5;
+
+pub compound MemoryMeter {
+  // As they're shown, and as they were last found.
+  MemoryUse gpu;
+  MemoryUse machine;
+  MemoryUse gpu_now;
+  MemoryUse machine_now;
+  // What the game held of each when it was opened.
+  f32       gpu_was;
+  f32       machine_was;
+  f32       looks_in;
+}
+
+pub fun memory_meter() MemoryMeter {
+  MemoryUse none = MemoryUse{used = 0, others = 0, whole = 0};
+  ret MemoryMeter{
+    gpu         = none,
+    machine     = none,
+    gpu_now     = none,
+    machine_now = none,
+    gpu_was     = 0,
+    machine_was = 0,
+    looks_in    = 0
+  };
+}
+
+fun toward(MemoryUse* shown, MemoryUse now, f32 share) {
+  shown.used += (now.used - shown.used) * share;
+  shown.others += (now.others - shown.others) * share;
+  shown.whole = now.whole;
+}
+
+// `megabytes` in gigabytes, as "3.2".
+fun gigabytes(f32 megabytes) str {
+  num tenths = round_f32(megabytes / 102.4) as num;
+  ret format("{num}.{num}", tenths / 10, tenths % 10);
+}
+
+impl MemoryMeter {
+  // Looks afresh, what's held from here on told apart from what was.
+  pub open(Gfx g) {
+    self.gpu_now = g.gpu_memory();
+    self.machine_now = machine_memory();
+    self.gpu = self.gpu_now;
+    self.machine = self.machine_now;
+    self.gpu_was = self.gpu.used;
+    self.machine_was = self.machine.used;
+    self.looks_in = LOOKS_EVERY;
+  }
+
+  // Draws them from (`x`, `y`) `wide` across, written `size` tall and filled
+  // with `accent`, `dt` seconds on, the GPU's as it'll be with `add` more
+  // megabytes held, or less, from the next start. Returns how tall that is.
+  pub draw(Gfx g, f32 x, f32 y, f32 wide, f32 size, Color accent, f32 add, f32 dt) f32 {
+    self.looks_in -= dt;
+    if self.looks_in <= 0 {
+      self.looks_in = LOOKS_EVERY;
+      self.gpu_now = g.gpu_memory();
+      self.machine_now = machine_memory();
+    }
+    f32 share = 1 - exp_f32(0 - dt * GOES);
+    MemoryUse gpu = self.gpu_now;
+    gpu.used = max(gpu.used + add, 0);
+    toward(&self.gpu, gpu, share);
+    toward(&self.machine, self.machine_now, share);
+    flag gpu_says = self.gpu.whole > 0;
+    num bars = (gpu_says ? 1 : 0) + (self.machine.whole > 0 ? 1 : 0);
+    if bars == 0 {
+      ret 0;
+    }
+    f32 edge = size * 1.1;
+    f32 tall = edge * 2 + size * (APART * bars as f32 + LINE * 1.7);
+    g.rect(Rectangle{x = x, y = y, width = wide, height = tall}, rgba(6, 7, 10, 165));
+    f32 left = x + edge;
+    f32 across = wide - edge * 2;
+    f32 at = y + edge;
+    g.text(g.gpu().name, left, at, size * 0.9, rgba(255, 255, 255, 150));
+    at += size * LINE;
+    if gpu_says {
+      bar(
+        g,
+        abs(add) < 1 ? "Graphics memory" : "Graphics memory, next start",
+        self.gpu,
+        self.gpu_was,
+        left,
+        at,
+        across,
+        size,
+        accent
+      );
+      at += size * APART;
+    }
+    if self.machine.whole > 0 {
+      bar(g, "System memory", self.machine, self.machine_was, left, at, across, size, accent);
+      at += size * APART;
+    }
+    f32 small = size * 0.8;
+    f32 next = key_to(g, "This game", accent, left, at - size * 0.4, small);
+    _ = key_to(
+      g,
+      "Everything else",
+      others(),
+      next + small * 1.4,
+      at - size * 0.4,
+      small
+    );
+    ret tall;
+  }
+}
+
+fun others() Color {
+  ret rgba(255, 255, 255, 120);
+}
+
+// One bar under its name, `was` marked where the game's part once ended.
+fun bar(
+  Gfx       g,
+  str       name,
+  MemoryUse m,
+  f32       was,
+  f32       x,
+  f32       y,
+  f32       wide,
+  f32       size,
+  Color     accent
+) {
+  g.text(name, x, y, size, rgba(255, 255, 255, 225));
+  str used = gigabytes(m.used);
+  str whole = gigabytes(m.whole);
+  str told = format("{str} of {str} GB", used, whole);
+  g.text(told, x + wide - g.text_width(told, size), y, size, rgba(255, 255, 255, 225));
+  free(told);
+  free(whole);
+  free(used);
+  f32 top = y + size * LINE;
+  f32 thick = max(size * THICK, 4);
+  g.rect(Rectangle{x = x, y = top, width = wide, height = thick}, rgba(255, 255, 255, 40));
+  f32 own = wide * clamp(m.used / m.whole, 0, 1);
+  f32 rest = wide * clamp(m.others / m.whole, 0, 1 - own / wide);
+  flag full = m.used + m.others > m.whole * TOO_FULL;
+  g.rect(Rectangle{x = x, y = top, width = own, height = thick}, full ? WARNS : accent);
+  g.rect(Rectangle{x = x + own, y = top, width = rest, height = thick}, others());
+  f32 mark = wide * clamp(was / m.whole, 0, 1);
+  if abs(mark - own) > 1.5 {
+    g.rect(
+      Rectangle{
+        x      = x + mark - 1,
+        y      = top - thick * 0.35,
+        width  = 2,
+        height = thick * 1.7
+      },
+      rgba(255, 255, 255, 230)
+    );
+  }
+}
+
+// What a colour in the bars stands for; returns where it ends.
+fun key_to(Gfx g, str name, Color shown, f32 x, f32 y, f32 size) f32 {
+  f32 box = size * 0.75;
+  g.rect(
+    Rectangle{x = x, y = y + (size - box) / 2, width = box, height = box},
+    shown
+  );
+  g.text(name, x + box + size * 0.5, y, size, rgba(255, 255, 255, 170));
+  ret x + box + size * 0.5 + g.text_width(name, size);
+}
+
+test "a bar goes to what's found, a little at a time, and gigabytes are told in tenths" {
+  MemoryUse shown = MemoryUse{used = 0, others = 0, whole = 0};
+  MemoryUse now = MemoryUse{used = 1000, others = 500, whole = 16000};
+  toward(&shown, now, 0.5);
+  assert shown.used == 500 && shown.others == 250 && shown.whole == 16000, "expected it half way";
+  str told = gigabytes(3277);
+  defer free(told);
+  assert equals(told, "3.2"), told;
+}
