@@ -131,6 +131,11 @@ const num     PROBE_RAYS        = 256;
 const f32     TRACED_PROBE_KEEP = 0.7;
 // The same for a far one, gathered half as often: as long to settle.
 const f32     TRACED_FAR_KEEP   = 0.4;
+// How many times as many are gathered while the probes settle somewhere new,
+// and how much of what they held stays then.
+const num     HURRIED           = 8;
+const f32     HURRIED_KEEP      = 0.4;
+const num     PROBES_TRACED_MOST = HURRIED * PROBES_TRACED_PER_FRAME;
 pub const num PROBE_FACE        = 16;
 // Faces drawn a frame for the light probes, and after them a reflection
 // probe's six.
@@ -1365,7 +1370,7 @@ fun trace_probe_descriptors(VkContext* c, Render3D* r) flag {
   }
   // Four ints a probe picked; four vec4s of light a probe gathered.
   let gathered = c.device_buffer(
-    (PROBES_TRACED_PER_FRAME * 64) as u64,
+    (PROBES_TRACED_MOST * 64) as u64,
     VK_BUFFER_USAGE_STORAGE_BUFFER_BIT
   );
   if gathered.is_err() {
@@ -1375,7 +1380,7 @@ fun trace_probe_descriptors(VkContext* c, Render3D* r) flag {
   num f = 0;
   for f < FRAMES_IN_FLIGHT {
     let picked = c.host_buffer(
-      (PROBES_TRACED_PER_FRAME * 16) as u64,
+      (PROBES_TRACED_MOST * 16) as u64,
       VK_BUFFER_USAGE_STORAGE_BUFFER_BIT
     );
     if picked.is_err() {
@@ -1987,7 +1992,7 @@ pub fun render3d_new(VkContext* c) Result<Render3D*, str> {
     ret .Err("could not set up the light probes");
   }
   r.place_probes(4);
-  r.picked.init(PROBES_TRACED_PER_FRAME);
+  r.picked.init(PROBES_TRACED_MOST);
   // Reads depths as they are; the shader compares them.
   VkSamplerCreateInfo shadow_info = VkSamplerCreateInfo{
     sType         = VK_STRUCTURE_TYPE_SAMPLER_CREATE_INFO,
@@ -2838,12 +2843,13 @@ impl Render3D {
     num all = traced ? PROBES_TRACED_PER_FRAME : PROBES_PER_FRAME;
     num far = traced ? PROBES_FAR_TRACED_PER_FRAME : PROBES_FAR_PER_FRAME;
     Vec<num> at;
-    at.init(all * 3);
+    at.init(all * (traced ? HURRIED : 1) * 3);
     defer at.free();
     for level : [0, 1] {
       ProbeGrid* grid = level == 0 ? &self.probe_grid : &self.far_probes;
       grid.follow(eye);
-      grid.pick(eye, forward, level == 0 ? all - far : far, &at);
+      num count = level == 0 ? all - far : far;
+      grid.pick(eye, forward, traced && grid.settling > 0 ? count * HURRIED : count, &at);
       num i = 0;
       for i < at.len() / 3 {
         num x = at.get(i * 3);
@@ -3039,7 +3045,7 @@ impl Render3D {
   pub record_probe_rays() {
     VkContext* c = self.ctx;
     num slot = c.slot();
-    num count = min(self.picked.len(), PROBES_TRACED_PER_FRAME);
+    num count = min(self.picked.len(), PROBES_TRACED_MOST);
     if count == 0 {
       ret;
     }
@@ -3163,7 +3169,12 @@ impl Render3D {
     StoreProbePush store_push = StoreProbePush{
       info = [count as i32, 0, 0, 0],
       dims = [PROBES_X as i32, PROBES_Y as i32, PROBES_Z as i32, 0],
-      keep = [TRACED_PROBE_KEEP, TRACED_FAR_KEEP, 0, 0],
+      keep = [
+        self.probe_grid.settling > 0 ? HURRIED_KEEP : TRACED_PROBE_KEEP,
+        self.far_probes.settling > 0 ? HURRIED_KEEP : TRACED_FAR_KEEP,
+        0,
+        0
+      ],
     };
     self.store_probe_pipe.bind(c);
     self.store_probe_pipe.bind_set(c, store_set);

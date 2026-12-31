@@ -11,6 +11,10 @@ use std.vec;
 use std.math;
 use std.c.mem;
 
+// Frames a box most of whose probes hold nothing is hurried for: enough to
+// fill it, and for light to bounce about it a few times.
+const num SETTLES_IN = 16;
+
 pub compound ProbeGrid {
   // Probes along x, y and z, and how far apart they are.
   num  nx;
@@ -29,6 +33,8 @@ pub compound ProbeGrid {
   num* held_z;
   num* captured;
   num  frame;
+  // Frames left to hurry for, having been put somewhere new.
+  num  settling;
 }
 
 pub fun probe_grid(num nx, num ny, num nz, f32 spacing) ProbeGrid {
@@ -52,6 +58,7 @@ pub fun probe_grid(num nx, num ny, num nz, f32 spacing) ProbeGrid {
     i += 1;
   }
   g.frame = 0;
+  g.settling = 0;
   ret g;
 }
 
@@ -142,6 +149,7 @@ impl ProbeGrid {
   pub pick(Vec3 eye, Vec3 forward, num count, Vec<num>* out) {
     out.clear();
     self.frame += 1;
+    self.settling = max(self.settling - 1, 0);
     if !self.placed {
       ret;
     }
@@ -151,6 +159,7 @@ impl ProbeGrid {
     Vec<Want> best;
     best.init(count);
     defer best.free();
+    num empty = 0;
     num z = self.oz;
     for z < self.oz + self.nz {
       num y = self.oy;
@@ -160,6 +169,7 @@ impl ProbeGrid {
           num s = self.slot(x, y, z);
           f64 score = 0;
           if !self.holds(x, y, z) {
+            empty += 1;
             // Never captured here: far ahead of anything that merely
             // aged, the nearest first, what the camera sees before what's
             // behind it.
@@ -184,6 +194,9 @@ impl ProbeGrid {
         y += 1;
       }
       z += 1;
+    }
+    if empty > self.count() / 2 {
+      self.settling = SETTLES_IN;
     }
     best.sort_by(most_wanted);
     for w : best {
@@ -287,6 +300,35 @@ test "the nearest uncaptured probes go first, then the oldest" {
     zz += 1;
   }
   assert kept == 24, "expected one slice of 8 probes to need capturing again";
+}
+
+test "a box put somewhere new is hurried until it has settled" {
+  ProbeGrid g = probe_grid(4, 2, 4, 2);
+  defer g.free();
+  Vec<num> picked;
+  picked.init(96);
+  defer picked.free();
+  Vec3 ahead = vec3(0, 0, -1);
+  for at : [vec3(0, 0, 0), vec3(100, 0, 0)] {
+    g.follow(at);
+    g.pick(at, ahead, 32, &picked);
+    assert g.settling > 0, "expected it hurried";
+    num k = 0;
+    for k < picked.len() {
+      g.captured_at(picked.get(k), picked.get(k + 1), picked.get(k + 2));
+      k += 3;
+    }
+    num i = 0;
+    for i < SETTLES_IN {
+      g.pick(at, ahead, 32, &picked);
+      i += 1;
+    }
+    assert g.settling == 0, "expected it settled";
+  }
+  // A step along, most of it still holds.
+  g.follow(vec3(102, 0, 0));
+  g.pick(vec3(102, 0, 0), ahead, 32, &picked);
+  assert g.settling == 0, "expected a step not to hurry it";
 }
 
 test "probes ahead of the camera go before nearer ones behind it" {

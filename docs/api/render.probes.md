@@ -31,6 +31,8 @@ pub compound ProbeGrid {
   num* held_z;
   num* captured;
   num  frame;
+  // Frames left to hurry for, having been put somewhere new.
+  num  settling;
 }
 ```
 
