@@ -1,6 +1,6 @@
 // The menu a game shows when it's paused, by Escape or a gamepad's Options
 // or Menu button: going on, the options, the controls, whatever the game
-// adds, and quitting. It draws itself over the picture and works what it
+// adds, who's to thank, and quitting. It draws itself over the picture and works what it
 // changes; the game only stops while it's open.
 
 use bindings;
@@ -43,6 +43,7 @@ enum PausePage {
   Main,
   Options,
   Controls,
+  Credits,
 }
 
 // What the player asked of the game from the menu.
@@ -60,6 +61,12 @@ compound AddedItem {
   str help;
 }
 
+compound Credit {
+  str what;
+  str who;
+  str terms;
+}
+
 pub compound PauseMenu {
   Options*       options;
   Input*         input;
@@ -75,6 +82,7 @@ pub compound PauseMenu {
   PausePage      page;
   num            tab;
   Vec<AddedItem> added;
+  Vec<Credit>    credits;
   // The action a control's being chosen for, by its place among those
   // told, or -1; whether that's one on a gamepad; whether everything's
   // been let go since it was asked for; and the seconds left to.
@@ -107,6 +115,7 @@ pub fun pause_menu(Gfx g, Options* options, Input* input) PauseMenu {
     agreed   = options.shown
   };
   p.added.init(2);
+  p.credits.init(0);
   ret p;
 }
 
@@ -122,6 +131,12 @@ impl PauseMenu {
     self.added.push(AddedItem{label = label, help = help});
   }
 
+  // Thanks `who` for `what` on a page of credits, which there is once
+  // anybody's thanked, `terms` along its foot while it's chosen.
+  pub credit(str what, str who, str terms) {
+    self.credits.push(Credit{what = what, who = who, terms = terms});
+  }
+
   pub show(Gfx g) {
     self.open = true;
     self.page = .Main;
@@ -130,13 +145,16 @@ impl PauseMenu {
     g.hold_mouse(false);
   }
 
-  // Opens on the page called `name`: "main", "bindings", or one of the
-  // options' in small letters.
+  // Opens on the page called `name`: "main", "bindings", "credits", or one
+  // of the options' in small letters.
   pub show_page(Gfx g, str name) {
     self.show(g);
     self.up = 1;
     if equals(name, "bindings") {
       self.go(.Controls);
+    }
+    if equals(name, "credits") {
+      self.go(.Credits);
     }
     for i : 0..PAGES {
       str page = to_lower(PAGE_NAMES[i]);
@@ -196,6 +214,7 @@ impl PauseMenu {
         .Main     -> { ask = self.main_page(g, keys, dt); }
         .Options  -> { self.options_page(g, keys, dt); }
         .Controls -> { self.controls_page(g, keys, dt); }
+        .Credits  -> { self.credits_page(g, keys, dt); }
       }
     }
     if self.unsure > 0 {
@@ -252,6 +271,9 @@ impl PauseMenu {
         _ = self.close(g);
         ask = .Added(i);
       }
+    }
+    if self.credits.len() > 0 && m.item("Credits", "Whose work this is made with.") {
+      self.go(.Credits);
     }
     if m.item("Quit", "") {
       self.keep();
@@ -406,6 +428,22 @@ impl PauseMenu {
     self.prompts(g, [["accept", "Change"], ["back", "Back"], ["reset", "Reset all"]]);
   }
 
+  credits_page(Gfx g, MenuKeys keys, f32 dt) {
+    if keys.back {
+      self.back_to_main();
+      ret;
+    }
+    self.title(g, "CREDITS", "");
+    Menu* m = &self.menu;
+    m.begin(keys, self.rows_area(g, PAGE_WIDE), g.height() * WORDS, dt);
+    for c : self.credits {
+      m.line(c.what, c.who, c.terms);
+    }
+    m.end();
+    self.told(g, m.help);
+    self.prompts(g, [["back", "Back"], ["", ""], ["", ""]]);
+  }
+
   // Waits for the control that's to do what was chosen.
   choose(Gfx g, f32 dt) {
     ToldAction t = self.input.told.get(self.choosing);
@@ -518,7 +556,7 @@ impl PauseMenu {
       rgba(6, 7, 10, ((self.page == .Options ? 0 : 110) * there) as u8)
     );
     // Darkest at the left, going over to none at all.
-    f32 reach = w * (self.page == .Controls ? 0.95 : 0.75);
+    f32 reach = w * (self.page == .Controls || self.page == .Credits ? 0.95 : 0.75);
     f32 most = (self.page == .Options ? 205 : 140) * there;
     for i : 0..SHADES {
       f32 from = i as f32 / (SHADES as f32);
@@ -572,6 +610,7 @@ impl PauseMenu {
   pub free() {
     self.pilot.free();
     self.added.free();
+    self.credits.free();
   }
 }
 
@@ -617,6 +656,37 @@ test "it pauses, goes back on, and says what of the game's own was asked for" {
     _ -> {}
   }
   assert asked && !menu.open, "expected the map asked for";
+}
+
+test "who's thanked has a page of their own" {
+  DryGfx dry = dry_gfx(1280, 720);
+  defer dry.free();
+  Gfx g = &dry;
+  Options options = options_new("Whirlwind tests", g, 60);
+  defer options.free();
+  Input input = input_new();
+  defer input.free();
+  PauseMenu menu = pause_menu(g, &options, &input);
+  defer menu.free();
+  menu.credit("Music", "Somebody", "CC BY 4.0");
+  menu.show(g);
+  _ = menu.step(g, 0.1);
+  // Past Resume, the options and the controls.
+  for _ : 0..3 {
+    dry.hold(.Down);
+    _ = menu.step(g, 0.1);
+    dry.let_go();
+    _ = menu.step(g, 0.1);
+  }
+  dry.hold(.Enter);
+  _ = menu.step(g, 0.1);
+  dry.let_go();
+  _ = menu.step(g, 0.1);
+  assert menu.open && menu.page == .Credits, "expected the credits";
+  assert equals(menu.menu.help, "CC BY 4.0"), "expected the first's terms told";
+  dry.hold(.Escape);
+  _ = menu.step(g, 0.1);
+  assert menu.open && menu.page == .Main, "expected back to go to the menu";
 }
 
 test "what closes another of the game's pages isn't asked of the menu" {

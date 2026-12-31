@@ -121,6 +121,15 @@ pub item(str label, str help) flag
 
 Something to do; true once it's chosen and asked for.
 
+### Menu.line
+
+```fun
+pub line(str label, str value, str help)
+```
+
+Something only to read, `value` at its end, smaller where there's too
+little room beside the label.
+
 ### Menu.value
 
 ```fun

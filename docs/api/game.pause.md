@@ -4,7 +4,7 @@
 
 The menu a game shows when it's paused, by Escape or a gamepad's Options
 or Menu button: going on, the options, the controls, whatever the game
-adds, and quitting. It draws itself over the picture and works what it
+adds, who's to thank, and quitting. It draws itself over the picture and works what it
 changes; the game only stops while it's open.
 
 ## PauseAsk
@@ -40,6 +40,7 @@ pub compound PauseMenu {
   PausePage      page;
   num            tab;
   Vec<AddedItem> added;
+  Vec<Credit>    credits;
   // The action a control's being chosen for, by its place among those
   // told, or -1; whether that's one on a gamepad; whether everything's
   // been let go since it was asked for; and the seconds left to.
@@ -64,6 +65,15 @@ pub add(str label, str help)
 
 Adds something of the game's own to do, over quitting.
 
+### PauseMenu.credit
+
+```fun
+pub credit(str what, str who, str terms)
+```
+
+Thanks `who` for `what` on a page of credits, which there is once
+anybody's thanked, `terms` along its foot while it's chosen.
+
 ### PauseMenu.show
 
 ```fun
@@ -76,8 +86,8 @@ pub show(Gfx g)
 pub show_page(Gfx g, str name)
 ```
 
-Opens on the page called `name`: "main", "bindings", or one of the
-options' in small letters.
+Opens on the page called `name`: "main", "bindings", "credits", or one
+of the options' in small letters.
 
 ### PauseMenu.step
 

@@ -49,7 +49,7 @@
 - [game.map](game.map.md): A game's map, a model of its world in relief: small in a corner of the screen, turning with whoever's playing, and a page of its own to look round, where places are named and one can be marked to head for.
 - [game.netgame](game.netgame.md): Games played together over a network: an authoritative server owns the physics, every player's body and every crate, and each player's client sends what it wants to do and mirrors the world from the server's snapshots.
 - [game.options](game.options.md): The settings every game made with the engine has, and what each does: how it's shown, how much the picture's given, how it sounds, and how its controls feel.
-- [game.pause](game.pause.md): The menu a game shows when it's paused, by Escape or a gamepad's Options or Menu button: going on, the options, the controls, whatever the game adds, and quitting.
+- [game.pause](game.pause.md): The menu a game shows when it's paused, by Escape or a gamepad's Options or Menu button: going on, the options, the controls, whatever the game adds, who's to thank, and quitting.
 - [game.play_area](game.play_area.md): The part of a world a game is played in: a rounded rectangle on the ground and a ceiling over it.
 - [game.settings](game.settings.md): A game's settings: what a player may choose, each said once with what it's called, what it does and what it is to begin with, so one menu shows them all and one file keeps them.
 - [game.tuning](game.tuning.md): What a machine's given to draw before its player says: how good a picture for the GPU it has, and how much of the window is drawn, less where frames come late and more where there's time to spare.

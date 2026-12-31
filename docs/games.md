@@ -120,7 +120,7 @@ up by it.
 ## Pausing, options and controls
 
 `game/pause` is a whole pause menu: going on, the options, the controls and
-changing them, whatever the game adds, and quitting. `game/options` is what
+changing them, whatever the game adds, who's to thank, and quitting. `game/options` is what
 it changes. It begins at what suits the machine: the screen's own size, a
 picture as good as the GPU has the memory and the means for, and as much of
 it drawn as keeps 60 frames a second. Only what the player changed is saved,
@@ -146,6 +146,9 @@ A game's own settings go in `options.settings` with `choice`, `switch_on` or
 `slider`, before `load`. `input.tell("jump", "Jump")` puts an action among
 those a player can bind, and `input.keep_as_usual()` keeps what's bound as
 what Reset goes back to.
+
+`menu.credit("Music", "Her Name", "CC BY 4.0")` thanks somebody, and gives the
+menu a page of credits. It's a good place for what asks to be named.
 
 `ui/prompts` says what the controls do, by the keys, or by the buttons of the
 gamepad in the player's hands, going over as they touch one or the other. Its
