@@ -63,6 +63,8 @@ pub compound SpriteBatch {
   // Draw calls and quads since `begin`.
   num           draw_calls;
   num           quads;
+  // Frames begun.
+  num           frame;
   // The TrueType face text is drawn in, or nil for the built-in 8 by 8
   // glyphs, and the sizes it has been baked at so far.
   TtfFont*      face;
