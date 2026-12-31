@@ -36,6 +36,12 @@ const f32 LOOKS_AHEAD    = 1.5;
 const f32 PERSONAL_SPACE = 0.45;
 // How close to a wall or a step a body comes, in metres.
 const f32 BODY           = 0.26;
+// How near someone ahead has it slow down, how near is as slow as it gets,
+// and the radius anyone takes up at most, by which people are told from
+// things.
+const f32 SLOWS_WITHIN   = 0.85;
+const f32 SLOWEST_AT     = 0.4;
+const f32 PERSON_ROUND   = 0.35;
 // How high a foot's lowest joint stands over the sole of its shoe.
 const f32 SOLE           = 0.045;
 
@@ -496,7 +502,7 @@ impl RouteWalker {
         heading = atan2_f32(toward.x(), toward.z());
         f32 turn = turn_between(self.facing, heading);
         // Slower through a sharp turn, as people are.
-        want = pace * clamp(1 - abs(turn) / 2.4, 0.35, 1);
+        want = pace * clamp(1 - abs(turn) / 2.4, 0.35, 1) * self.behind(avoid, toward);
       }
     }
     f32 change = SPEED_RATE * dt;
@@ -546,7 +552,9 @@ impl RouteWalker {
     if self.route.len() > 1 {
       self.keep_to_line(dt);
       if self.ground != nil {
-        self.at = self.ground.keep_out(self.at, BODY);
+        // Where its line itself has less room, it squeezes through.
+        f32 room = min(BODY, self.ground.at(self.further(0)) - 0.02);
+        self.at = self.ground.keep_out(self.at, room);
       }
     } elif self.route.len() == 1 {
       // Standing, it shifts its weight about its spot and never off it;
@@ -575,6 +583,21 @@ impl RouteWalker {
     pose_skin(&look.model.skeleton, pose, self.joints);
   }
 
+  // How much of its pace is left it going `toward` with somebody among
+  // `avoid` just ahead: never none, so two who meet get past each other.
+  behind(Vec<Vec3>* avoid, Vec3 toward) f32 {
+    f32 left = 1;
+    for o : *avoid {
+      Vec3 to = vec3(o.x() - self.at.x(), 0, o.z() - self.at.z());
+      f32 d = to.length();
+      if o.y() > PERSON_ROUND || d < 0.001 || d > SLOWS_WITHIN || to.dot(toward) < 0.6 * d {
+        continue;
+      }
+      left = min(left, clamp((d - SLOWEST_AT) / (SLOWS_WITHIN - SLOWEST_AT), 0.25, 1));
+    }
+    ret left;
+  }
+
   // Which way to lean off `toward` to keep clear of what's in `avoid`
   // close ahead: away from each, harder the nearer it is.
   keep_clear(Vec<Vec3>* avoid, Vec3 toward) Vec3 {
@@ -584,7 +607,7 @@ impl RouteWalker {
       f32 d = off.length();
       f32 reach = o.y() + PERSONAL_SPACE;
       // Itself, or something behind it, it leaves be.
-      if d < 0.05 || d > reach + 1.2 || off.dot(toward) > 0.3 * d {
+      if d < 0.001 || d > reach + 1.2 || off.dot(toward) > 0.3 * d {
         continue;
       }
       f32 near = clamp(1 - (d - o.y()) / (reach + 1.2 - o.y()), 0, 1);

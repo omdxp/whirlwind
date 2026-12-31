@@ -2,6 +2,7 @@
 // it down: valley.toml for the land and what grows on it, town.toml for
 // the town.
 
+use deps.whirlwind.city.passing;
 use deps.whirlwind.city.traffic;
 use deps.whirlwind.core.files;
 use deps.whirlwind.life.acting;
@@ -22,6 +23,11 @@ use std.vec;
 pub const str VALLEY_DIR = "assets/models/valley/";
 // How far from the middle of a lane nothing stands, for cars to pass.
 const f32     LANE_CLEAR = 1.6;
+// How much room a walking line has round it wherever there's that much, how
+// far off a parked car it goes, and how far apart its points are at most.
+const f32     WALK_ROOM  = 0.36;
+const f32     CAR_ROOM   = 0.5;
+const f32     WALK_EVERY = 0.5;
 
 // A line people walk along the pavements: its points, round and back to
 // the first, how long it is, and which of them a road's crossed from.
@@ -113,6 +119,50 @@ impl Layout {
     free(self.clear);
   }
 
+  // Bends the lines people walk clear of walls between their points, as
+  // well as at them, and round the cars parked by them.
+  clear_walks() {
+    for i : 0..self.walks.len() {
+      WalkLine* w = self.walks.get_ptr(i);
+      num n = w.points.len();
+      Vec<Vec3> points;
+      points.init(n * 3);
+      Vec<num> crosses;
+      crosses.init(w.crosses.len());
+      for k : 0..n {
+        for c : w.crosses {
+          if c == k {
+            crosses.push(points.len());
+          }
+        }
+        Vec3 a = w.points.get(k);
+        Vec3 step = w.points.get((k + 1) % n) - a;
+        num parts = max(ceil_f32(step.length() / WALK_EVERY) as num, 1);
+        for part : 0..parts {
+          points.push(self.walkable(a + step.scale(part as f32 / parts as f32)));
+        }
+      }
+      w.points.free();
+      w.crosses.free();
+      w.points = points;
+      w.crosses = crosses;
+    }
+  }
+
+  // The nearest to `at` there's room to walk.
+  walkable(Vec3 at) Vec3 {
+    Vec3 out = at;
+    for _ : 0..4 {
+      for p : self.parked {
+        out = beside(&p, out);
+      }
+      if self.mapped {
+        out = self.clear.keep_out(out, WALK_ROOM);
+      }
+    }
+    ret out;
+  }
+
   // Takes out what stands in the way of the cars.
   clear_lanes() {
     Vec<SceneProp>* props = &self.scene.props;
@@ -186,6 +236,7 @@ pub fun layout_read() Result<Layout, str> {
     placed.free();
   }
   l.clear_lanes();
+  l.clear_walks();
   for pr : l.scene.props {
     f32 room = room_taken(pr.model);
     if room > 0 {
@@ -193,6 +244,19 @@ pub fun layout_read() Result<Layout, str> {
     }
   }
   ret .Ok(l);
+}
+
+// `at`, moved out to the side of the car parked at `p` if it's too near it.
+fun beside(Standing* p, Vec3 at) Vec3 {
+  Vec3 way = vec3(p.facing.x(), 0, p.facing.z()).normalize();
+  Vec3 side = vec3(0 - way.z(), 0, way.x());
+  Vec3 to = vec3(at.x() - p.at.x(), 0, at.z() - p.at.z());
+  f32 room = PASS_WIDE / 2 + CAR_ROOM;
+  f32 off = to.dot(side);
+  // Eased round its ends.
+  f32 past = clamp((abs(to.dot(way)) - PASS_LONG / 2 - CAR_ROOM) / 1.5, 0, 1);
+  f32 out = (room - abs(off)) * (1 - past * past * (3 - 2 * past));
+  ret out > 0 ? at + side.scale(off < 0 ? 0 - out : out) : at;
 }
 
 // Whether (`x`, `z`) is within `reach` of one of `lanes`' points, which
