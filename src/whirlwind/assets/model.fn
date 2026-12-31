@@ -99,12 +99,47 @@ pub fun look_from(num n) Look {
   ret .Plain;
 }
 
-// An image a material reads, as its file held it: PNG or JPEG bytes.
+// An image a material reads, as its file held it: PNG or JPEG bytes; and
+// where those came from, `at` bytes into `file`, to be read from again, or
+// nil where that isn't known.
 pub compound ModelImage {
   Vec<u8> encoded;
+  str     file;
+  num     at;
+}
+
+// The image whose bytes are `encoded`, from `at` bytes into the file at
+// `path`, or from nowhere to be read again when that's "".
+pub fun model_image(Vec<u8> encoded, str path, num at) ModelImage {
+  ret ModelImage{
+    encoded = encoded,
+    file    = len(path) > 0 ? format("{str}", path) : nil,
+    at      = at
+  };
 }
 
 impl ModelImage {
+  // Says its bytes are `at` bytes into the file at `path`.
+  came_from(str path, num at) {
+    if self.file != nil {
+      free(self.file);
+    }
+    self.file = format("{str}", path);
+    self.at = at;
+  }
+
+  // The file its bytes came from, the caller's own copy, or nil.
+  pub source() str {
+    ret self.file != nil ? format("{str}", self.file) : nil;
+  }
+
+  pub free() {
+    self.encoded.free();
+    if self.file != nil {
+      free(self.file);
+    }
+  }
+
   // The image's pixels, or why they can't be read.
   pub decode() Result<Image, str> {
     u8* data = self.encoded.data;
@@ -334,7 +369,7 @@ impl Model {
       if read.is_err() {
         ret .Err(path);
       }
-      self.images.push(ModelImage{encoded = read.unwrap()});
+      self.images.push(model_image(read.unwrap(), path, 0));
       i += 1;
     }
     // Roughness into green, nothing metallic in blue, as a
@@ -353,8 +388,12 @@ impl Model {
       px[2] = 0;
       p += 1;
     }
-    rough_file.encoded.free();
-    rough_file.encoded = png_encode(rough.rgba.data, rough.width, rough.height);
+    rough_file.free();
+    *rough_file = model_image(
+      png_encode(rough.rgba.data, rough.width, rough.height),
+      "",
+      0
+    );
     ModelMaterial m = default_material();
     m.color = [1, 1, 1, 1];
     m.metallic = 1;
@@ -630,8 +669,13 @@ impl Model {
         w.put_bytes(m.morphs.data as raw*, m.morphs.len() * 4);
       }
     }
+    // Where each image's bytes go in the file.
+    Vec<num> places;
+    places.init(self.images.len());
+    defer places.free();
     for img : self.images {
       w.put_u32(img.encoded.len());
+      places.push(w.len());
       if img.encoded.len() > 0 {
         w.put_bytes(img.encoded.data as raw*, img.encoded.len());
       }
@@ -724,7 +768,13 @@ impl Model {
       w.put_u64(block.len());
       w.put_bytes(block.ptr() as raw*, block.len());
     }
-    ret write_binary(path, w.ptr(), w.len());
+    let written = write_binary(path, w.ptr(), w.len());
+    if written.is_ok() {
+      for i, at :: places {
+        self.images.get_ptr(i).came_from(path, at);
+      }
+    }
+    ret written;
   }
 
   pub free() {
@@ -734,7 +784,7 @@ impl Model {
     self.meshes.free();
     self.lighter.free();
     for img : self.images {
-      img.encoded.free();
+      img.free();
     }
     self.images.free();
     self.materials.free();
@@ -879,10 +929,12 @@ pub fun model_load(str path) Result<Model, Error> {
   }
   i = 0;
   for i < images && c.ok() {
-    ModelImage img;
-    img.encoded.init(0);
-    get_into(&c, &img.encoded, c.get_u32());
-    m.images.push(img);
+    Vec<u8> encoded;
+    encoded.init(0);
+    num size = c.get_u32();
+    num at = bytes.len() - c.remaining();
+    get_into(&c, &encoded, size);
+    m.images.push(model_image(encoded, path, at));
     i += 1;
   }
   i = 0;
@@ -1073,11 +1125,11 @@ pub fun model_load(str path) Result<Model, Error> {
 test "a model cooks and loads back the same" {
   Model m = model_new();
   m.meshes.push(mesh_cube(2));
-  ModelImage img;
-  img.encoded.init(4);
+  Vec<u8> encoded;
+  encoded.init(4);
   u8[3] fake = [1, 2, 3];
-  img.encoded.push_many(&fake[0], 3);
-  m.images.push(img);
+  encoded.push_many(&fake[0], 3);
+  m.images.push(model_image(encoded, "", 0));
   ModelMaterial mat = default_material();
   mat.color = [1, 0.5, 0.25, 1];
   mat.metallic = 0.5;
@@ -1114,6 +1166,13 @@ test "a model cooks and loads back the same" {
     b.materials.get(0).double_sided && b.materials.get(0).detail == 6, "expected the alpha cut, both sides and detail kept";
   assert b.find_joint("head") == 0 && b.find_joint("tail") == -1, "expected the joint's name kept";
   assert b.images.len() == 1 && b.images.get(0).encoded.len() == 3, "expected the image's bytes kept";
+  for img : [m.images.get(0), b.images.get(0)] {
+    u8[3] again = [0, 0, 0];
+    File f = open_read(img.file);
+    assert equals(img.file, path) && f.read_at(img.at, &again[0], 3) == 3, "expected where its bytes are known";
+    f.close();
+    assert again[0] == 1 && again[2] == 3, "expected its bytes there";
+  }
   assert b.parts.get(1).material == -1, "expected the default material kept";
   Vec3 lo = vec3_splat(0);
   Vec3 hi = vec3_splat(0);

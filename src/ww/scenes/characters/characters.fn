@@ -81,11 +81,12 @@ const f32[3] SKIN_SCATTER = [0.0036, 0.0014, 0.0007];
 // The bytes of the file at `rel` among the engine's files, as a model's
 // image.
 fun image_file(str rel) Result<ModelImage, str> {
-  let read = read_binary(shipped_file(rel));
+  str path = shipped_file(rel);
+  let read = read_binary(path);
   if read.is_err() {
     ret .Err(format("could not read {str}; run scripts/fetch-assets.sh", rel));
   }
-  ret .Ok(ModelImage{encoded = read.unwrap()});
+  ret .Ok(model_image(read.unwrap(), path, 0));
 }
 
 // The scanned face with its expressions, as skin of one colour: the scan
@@ -128,7 +129,7 @@ fun load_head() Result<Model, str> {
   }
   ModelImage spec_file = spec.unwrap();
   let decoded = spec_file.decode();
-  spec_file.encoded.free();
+  spec_file.free();
   if decoded.is_err() {
     m.free();
     ret .Err("could not decode the head's specular map");
@@ -149,7 +150,7 @@ fun load_head() Result<Model, str> {
   num first = m.images.len();
   m.images.push(color.unwrap());
   m.images.push(normal.unwrap());
-  m.images.push(ModelImage{encoded = rough});
+  m.images.push(model_image(rough, "", 0));
   ModelMaterial skin = default_material();
   skin.color = [1, 1, 1, 1];
   skin.metallic = 1;
@@ -247,8 +248,12 @@ fun paint_scalp(Model* head, u8[3] color) {
     }
     t += 3;
   }
-  file.encoded.free();
-  file.encoded = png_encode(img.rgba.data, img.width, img.height);
+  file.free();
+  *file = model_image(
+    png_encode(img.rgba.data, img.width, img.height),
+    "",
+    0
+  );
 }
 
 // Short dark hair over the head's scalp, in the head's own units: `count`

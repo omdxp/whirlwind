@@ -32,6 +32,9 @@ const u32 GLB_BIN   = 0x004E4942;
 compound Gltf {
   JsonValue    doc;
   Vec<Vec<u8>> buffers;
+  // The file each buffer's bytes are in, "" for none, and how far in.
+  Vec<str>     buffer_files;
+  Vec<num>     buffer_starts;
   // For each glTF mesh, where its primitives start in the model's
   // meshes, and how many there are.
   Vec<num>     mesh_first;
@@ -159,9 +162,10 @@ impl Gltf {
     }
   }
 
-  // Loads every buffer: from the glb's binary chunk, an inline base64
-  // `data:` URI, or a file beside the glTF in `dir`.
-  load_buffers(str dir, Vec<u8>* glb_bin) {
+  // Loads every buffer: from the glb's binary chunk, `glb_at` bytes into the
+  // file at `glb`, an inline base64 `data:` URI, or a file beside the glTF
+  // in `dir`.
+  load_buffers(str dir, Vec<u8>* glb_bin, str glb, num glb_at) {
     JsonValue list = list_of(self.doc, "buffers");
     num i = 0;
     for i < list.len() {
@@ -181,6 +185,9 @@ impl Gltf {
         self.fail("a buffer is shorter than it says");
       }
       self.buffers.push(bytes);
+      flag inside = b.get("uri").is_none();
+      self.buffer_files.push(inside ? format("{str}", glb) : self.file_of(b, dir));
+      self.buffer_starts.push(inside ? glb_at : 0);
       i += 1;
     }
   }
@@ -671,6 +678,15 @@ impl Gltf {
     }
   }
 
+  // The file beside the glTF in `dir` that `v` names, "" for none.
+  file_of(JsonValue v, str dir) str {
+    str uri = list_of(v, "uri").as_str().unwrap_or("");
+    if len(uri) == 0 || starts_with(uri, "data:") {
+      ret format("");
+    }
+    ret path_join(dir, uri);
+  }
+
   // The bytes of a `data:` URI, a file beside the glTF in `dir`, or a
   // buffer view, for `what` (a buffer or an image) described by `v`.
   bytes_of(JsonValue v, str dir, str what) Vec<u8> {
@@ -720,9 +736,21 @@ impl Gltf {
     JsonValue list = list_of(self.doc, "images");
     num i = 0;
     for i < list.len() {
-      ModelImage img;
-      img.encoded = self.bytes_of(item(list, i), dir, "an image");
-      m.images.push(img);
+      JsonValue v = item(list, i);
+      Vec<u8> encoded = self.bytes_of(v, dir, "an image");
+      str beside = self.file_of(v, dir);
+      JsonValue view = item(
+        list_of(self.doc, "bufferViews"),
+        num_of(v, "bufferView", -1) as num
+      );
+      num buffer = num_of(view, "buffer", -1) as num;
+      if buffer >= 0 && buffer < self.buffer_files.len() {
+        num at = self.buffer_starts.get(buffer) + num_of(view, "byteOffset", 0) as num;
+        m.images.push(model_image(encoded, self.buffer_files.get(buffer), at));
+      } else {
+        m.images.push(model_image(encoded, beside, 0));
+      }
+      free(beside);
       i += 1;
     }
   }
@@ -1159,8 +1187,8 @@ impl Gltf {
 }
 
 // Reads the glb container in `bytes`: its JSON chunk into `json` and its
-// binary chunk, when it has one, into `bin`.
-fun split_glb(Vec<u8>* bytes, str* json, Vec<u8>* bin) str {
+// binary chunk, when it has one, into `bin`, `bin_at` bytes into the file.
+fun split_glb(Vec<u8>* bytes, str* json, Vec<u8>* bin, num* bin_at) str {
   if bytes.len() < 20 {
     ret "a glb file shorter than its header";
   }
@@ -1186,6 +1214,7 @@ fun split_glb(Vec<u8>* bytes, str* json, Vec<u8>* bin) str {
       *json = text;
     } elif chunk[1] == GLB_BIN && bin.len() == 0 {
       bin.push_many(&bytes.data[at], size);
+      *bin_at = at;
     }
     at += size;
   }
@@ -1212,13 +1241,14 @@ pub fun gltf_load(str named) Result<Model, Error> {
   Vec<u8> bin;
   bin.init(0);
   defer bin.free();
+  num bin_at = 0;
   if equals(extname(path), ".glb") {
     let read = read_binary(path);
     if read.is_err() {
       ret .Err(read.unwrap_err());
     }
     Vec<u8> bytes = read.unwrap();
-    str bad = split_glb(&bytes, &json, &bin);
+    str bad = split_glb(&bytes, &json, &bin, &bin_at);
     bytes.free();
     if !equals(bad, "") {
       ret err_kind(.Parse, bad, m);
@@ -1236,11 +1266,13 @@ pub fun gltf_load(str named) Result<Model, Error> {
   }
   Gltf g = Gltf{doc = parsed.unwrap(), error = ""};
   g.buffers.init(2);
+  g.buffer_files.init(2);
+  g.buffer_starts.init(2);
   g.mesh_first.init(4);
   g.mesh_count.init(4);
   g.mesh_material_slots.init(4);
   defer g.doc.free();
-  g.load_buffers(dirname(path), bin.len() > 0 ? &bin : nil);
+  g.load_buffers(dirname(path), bin.len() > 0 ? &bin : nil, path, bin_at);
   if equals(g.error, "") {
     g.load_images(&m, dirname(path));
     g.load_materials(&m);
@@ -1264,6 +1296,11 @@ pub fun gltf_load(str named) Result<Model, Error> {
     b.free();
   }
   g.buffers.free();
+  for file : g.buffer_files {
+    free(file);
+  }
+  g.buffer_files.free();
+  g.buffer_starts.free();
   g.mesh_first.free();
   g.mesh_count.free();
   g.mesh_material_slots.free();
@@ -1338,6 +1375,9 @@ test "a textured glTF keeps its image and the material reading it" {
   assert m.images.len() == 1, "expected its one image";
   ModelImage img = m.images.get(0);
   assert img.encoded.len() == 7284 && img.encoded.get(1) == 80, "expected the PNG's bytes";
+  Vec<u8> again = read_binary(img.file).unwrap();
+  defer again.free();
+  assert img.at == 0 && again.len() == 7284, "expected the file they're in known";
   flag reads = false;
   for mat : m.materials {
     if mat.base_texture == 0 {

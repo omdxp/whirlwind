@@ -106,10 +106,28 @@ The look shaders know by `n`, or plain for a number none has.
 ```fun
 pub compound ModelImage {
   Vec<u8> encoded;
+  str     file;
+  num     at;
 }
 ```
 
-An image a material reads, as its file held it: PNG or JPEG bytes.
+An image a material reads, as its file held it: PNG or JPEG bytes; and
+where those came from, `at` bytes into `file`, to be read from again, or
+nil where that isn't known.
+
+### ModelImage.source
+
+```fun
+pub source() str
+```
+
+The file its bytes came from, the caller's own copy, or nil.
+
+### ModelImage.free
+
+```fun
+pub free()
+```
 
 ### ModelImage.decode
 
@@ -118,6 +136,15 @@ pub decode() Result<Image, str>
 ```
 
 The image's pixels, or why they can't be read.
+
+## model_image
+
+```fun
+pub fun model_image(Vec<u8> encoded, str path, num at) ModelImage
+```
+
+The image whose bytes are `encoded`, from `at` bytes into the file at
+`path`, or from nowhere to be read again when that's "".
 
 ## ModelMaterial
 
