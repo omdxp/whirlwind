@@ -385,7 +385,7 @@ def patch(b, surface, centre, size, axis, mat, offset, rounding=0.35, slant=0.0,
             if any(p is None for p in q):
                 continue
             s = b.add(q)
-            b.face([s, s + 1, s + 2, s + 3] if axis.y < 0 or axis.x > 0 else [s, s + 3, s + 2, s + 1],
+            b.face([s, s + 3, s + 2, s + 1],
                    [(i / n, j / n), ((i + 1) / n, j / n), ((i + 1) / n, (j + 1) / n), (i / n, (j + 1) / n)], mat)
 
 
@@ -578,7 +578,7 @@ def materials():
         "calliper": common.material("car_calliper", base=(0.05, 0.05, 0.05, 1), roughness=0.5),
         "head": lamp("car_headlamp", (1.0, 0.96, 0.88), 18.0),
         "drl": lamp("car_running_light", (0.9, 0.94, 1.0), 10.0),
-        "tail": lamp("car_tail_lamp", (0.75, 0.01, 0.01), 6.0),
+        "tail": lamp("car_tail_lamp", (0.75, 0.01, 0.01), 1.2),
         "indicator": lamp("car_indicator", (0.9, 0.35, 0.02), 1.0),
     }
     glass = common.material("car_glass", base=(0.06, 0.07, 0.08, 1), roughness=0.03)
