@@ -42,6 +42,37 @@ vec3 color_of(ivec2 c) {
   return pow(texelFetch(tex, inside(c), 0).rgb, vec3(2.2));
 }
 
+// What the ground or a roof is at `p`, `y` up: its colour and 1, or 0s for turf. It's
+// whatever there's most of just round there, so the edge between two runs
+// straight on through the corners of the cells it goes by.
+vec4 paving_at(vec2 p, float y) {
+  ivec2 c = ivec2(floor(p));
+  vec4 of[9];
+  float near[9];
+  for (int k = 0; k < 9; k++) {
+    ivec2 at = c + ivec2(k % 3, k / 3) - 1;
+    vec2 off = vec2(at) + 0.5 - p;
+    int kind = kind_of(at);
+    vec2 h = heights(at);
+    bool level = kind == BUILT && abs(h.x + h.y - y) < 1.2;
+    of[k] = kind == PAVED || level ? vec4(color_of(at), 1.0) : vec4(0.0);
+    near[k] = kind == PAVED || kind == 0 || level ? exp(-1.1 * dot(off, off)) : 0.0;
+  }
+  vec4 sum = vec4(0.0);
+  float all = 1e-20;
+  for (int k = 0; k < 9; k++) {
+    float like = 0.0;
+    for (int j = 0; j < 9; j++) {
+      vec4 d = of[j] - of[k];
+      like += near[j] * exp(-60.0 * dot(d, d));
+    }
+    float w = near[k] * pow(like, 14.0);
+    sum += of[k] * w;
+    all += w;
+  }
+  return sum / all;
+}
+
 float highest(ivec2 c) {
   return height_16(texelFetch(tex, ivec2(c.x / SQUARE, size.y + c.y / SQUARE), 0).xy) + push.sizes.z;
 }
@@ -74,6 +105,42 @@ vec2 top_slope(ivec2 c, float top) {
     s[k] = ahead && behind ? (up + down) * 0.5 : (ahead ? up : (behind ? down : 0.0));
   }
   return s;
+}
+
+// The top of what stands in cell `c` at `p`, going straight between the
+// middles of the cells round there that are part of the same, so a roof's one
+// slope and not a step to a cell.
+float top_at(vec2 p, ivec2 c, float top, vec2 slope) {
+  const float SAME = 2.6;
+  vec2 q = p - 0.5;
+  ivec2 b = ivec2(floor(q));
+  vec2 f = q - vec2(b);
+  float own = top + dot(slope, p - vec2(c) - 0.5);
+  float h[4];
+  for (int k = 0; k < 4; k++) {
+    vec2 a = heights(b + ivec2(k & 1, k >> 1));
+    h[k] = a.y > 0.0 && abs(a.x + a.y - top) < SAME ? a.x + a.y : own;
+  }
+  return mix(mix(h[0], h[1], f.x), mix(h[2], h[3], f.x), f.y);
+}
+
+// Which way the wall round cell `c` faces at height `y`: away from what's as
+// high round it, the way it runs and not the steps its cells make.
+vec3 wall_way(ivec2 c, float y, vec3 stepped) {
+  vec2 sum = vec2(0.0);
+  for (int j = -3; j <= 3; j++) {
+    for (int i = -3; i <= 3; i++) {
+      vec2 h = heights(c + ivec2(i, j));
+      if (h.y > 0.0 && h.x + h.y > y) {
+        sum -= vec2(i, j) * exp(-0.18 * float(i * i + j * j));
+      }
+    }
+  }
+  float far = length(sum);
+  if (far < 0.5) {
+    return stepped;
+  }
+  return normalize(vec3(sum.x, 0.0, sum.y) / far + stepped * 0.15);
 }
 
 struct Hit {
@@ -138,9 +205,18 @@ Hit follow(vec3 from, vec3 dir, float far, int most) {
     if (now.y > 0.0) {
       float top = now.x + now.y;
       vec2 slope = top_slope(c, top);
-      vec2 mid = vec2(c) + 0.5;
-      float over0 = p.y - (top + dot(slope, p.xz - mid));
-      float over1 = q.y - (top + dot(slope, q.xz - mid));
+      float over0 = p.y - top_at(p.xz, c, top, slope);
+      float over1 = q.y - top_at(q.xz, c, top, slope);
+      // A step no higher than this is only where one of its cells meets the
+      // next.
+      const float LIP = 0.45;
+      if (over0 <= 0.0 && over0 > -LIP && last.y == 0.0) {
+        h.found = true;
+        h.t = t;
+        h.cell = c;
+        h.way = normalize(vec3(-slope.x, push.world.z, -slope.y));
+        return h;
+      }
       if (over0 <= 0.0) {
         h.found = true;
         h.t = t;
@@ -226,26 +302,23 @@ vec3 made_of(Hit h, vec3 p, float wide, inout vec3 glows) {
   float snow = smoothstep(push.look.x - 12.0, push.look.x + 25.0, p.y + (noise(at * 0.05) - 0.5) * 24.0) *
     smoothstep(0.45, 0.75, h.way.y);
   vec3 c = vec3(0.0);
+  vec4 paving = vec4(0.0);
+  if (kind == PAVED || kind == 0) {
+    paving = paving_at(p.xz, p.y);
+    kind = paving.a > 0.5 ? PAVED : 0;
+  }
   if (kind == WATER) {
     c = vec3(0.012, 0.075, 0.10);
     snow = 0.0;
   } else if (kind == BUILT) {
-    c = color_of(h.cell);
+    paving = h.wall ? vec4(0.0) : paving_at(p.xz, p.y);
+    c = paving.a > 0.5 ? paving.rgb / paving.a : color_of(h.cell);
     if (h.wall) {
-      // Plaster, each house its own, and at night its lit windows.
-      vec2 house = floor(at / 9.0);
-      c = mix(c, mix(vec3(0.42, 0.34, 0.25), vec3(0.34, 0.33, 0.33), hash(house)), 0.65);
-      float along = abs(h.way.x) > 0.5 ? at.y : at.x;
-      float up = p.y - heights(h.cell).x;
-      vec2 pane = vec2(along / 2.4, up / 3.1);
-      vec2 in_pane = fract(pane);
-      float window = step(0.3, in_pane.x) * step(in_pane.x, 0.72) * step(0.32, in_pane.y) * step(in_pane.y, 0.8);
-      window *= 1.0 - smoothstep(0.6, 1.6, wide);
-      float lit = step(0.45, hash(floor(pane) + house * 7.0));
-      c = mix(c, vec3(0.02, 0.025, 0.03), window * 0.8);
-      glows += vec3(1.0, 0.58, 0.2) * window * lit * night * 1.6;
-      // From further off, what they come to.
-      glows += vec3(1.0, 0.55, 0.2) * smoothstep(0.6, 1.6, wide) * night * 0.12;
+      // Plain, as a model's walls are, going darker to its foot; at night
+      // the lamps in the streets light that instead.
+      float up = clamp((p.y - heights(h.cell).x) / 9.0, 0.0, 1.0);
+      c = mix(c, vec3(0.40, 0.355, 0.295), 0.75) * mix(0.8, 1.0, up);
+      glows += vec3(1.0, 0.55, 0.2) * night * 0.3 * (1.0 - up) * (1.0 - up);
     }
   } else if (kind == NEEDLES) {
     c = mix(vec3(0.012, 0.034, 0.014), vec3(0.03, 0.062, 0.022), hash(vec2(h.cell / 3)));
@@ -258,7 +331,7 @@ vec3 made_of(Hit h, vec3 p, float wide, inout vec3 glows) {
     c = mix(mix(green, gold, turned), vec3(0.085, 0.066, 0.052), smoothstep(20.0, -20.0, push.look.x));
     snow *= 0.6;
   } else if (kind == PAVED) {
-    c = color_of(h.cell) * 0.9;
+    c = paving.rgb / paving.a * 0.9;
     // Cleared, so a map still shows the way.
     snow *= 0.35;
   } else {
@@ -305,7 +378,7 @@ vec4 seen(vec2 at, float tall) {
   int kind = h.edge ? 0 : kind_of(h.cell);
   float night = push.sun.w;
   vec3 sun = normalize(push.sun.xyz);
-  vec3 way_out = h.way;
+  vec3 way_out = h.wall ? wall_way(h.cell, p.y, h.way) : h.way;
   if (kind == WATER && !h.edge) {
     vec2 q = p.xz * cell;
     float t = push.world.w;
@@ -313,12 +386,12 @@ vec4 seen(vec2 at, float tall) {
       noise(q * 0.35 + vec2(t * 0.5, t * 0.2)) - noise(q * 0.35 + vec2(7.0 - t * 0.3, t * 0.4)),
       noise(q * 0.35 + vec2(3.0, t * 0.5)) - noise(q * 0.35 + vec2(t * 0.4, 9.0))
     );
-    way_out = normalize(vec3(ripple.x * 0.28, 1.0, ripple.y * 0.28));
+    way_out = normalize(vec3(ripple.x * 0.16, 1.0, ripple.y * 0.16));
   }
   float faces = max(dot(way_out, sun), 0.0);
   float lit = 0.0;
   if (faces > 0.0) {
-    vec3 out_of = p + vec3(h.way.x / cell, h.way.y, h.way.z / cell) * 0.12 + vec3(0.0, 0.05, 0.0);
+    vec3 out_of = p + vec3(h.way.x / cell, h.way.y, h.way.z / cell) * 0.3 + vec3(0.0, h.wall ? 0.05 : 0.3, 0.0);
     lit = follow(out_of, vec3(sun.x / cell, sun.y, sun.z / cell), 1e6, 160).found ? 0.0 : 1.0;
   }
   float sky_seen = h.edge ? 0.5 : open_to_sky(p + vec3(0.0, 0.2, 0.0));
@@ -332,7 +405,7 @@ vec4 seen(vec2 at, float tall) {
     vec3 back = reflect(way, way_out);
     float grazing = 0.03 + 0.97 * pow(1.0 - max(dot(-way, way_out), 0.0), 5.0);
     out_color += skylight * (0.35 + 0.65 * grazing) * 0.3;
-    out_color += sunlight * lit * pow(max(dot(back, sun), 0.0), 90.0) * 1.4;
+    out_color += sunlight * lit * pow(max(dot(back, sun), 0.0), 220.0) * 0.6;
   }
   // Tones kept as on paper, and out as it's shown.
   out_color = out_color * 1.2;
