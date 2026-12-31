@@ -32,6 +32,15 @@
 const int MOVED_RAYS = 6;
 // And those what's pale and still does.
 const int PALE_RAYS = 4;
+// And what something moving stands over, whose shade is new each frame.
+const int SHADED_RAYS = 3;
+// How rough a surface is from where what it reflects is too blurred and too
+// little to need a ray, to where none gets one, and how much of the light
+// it reflects at most then, to where it always gets one.
+const float DULL_FROM = 0.42;
+const float DULL_TO = 0.6;
+const float DULL_SHARE = 0.07;
+const float BRIGHT_SHARE = 0.16;
 // How far off leaves stop sending a ray out for the light close round
 // them, in metres, from where they begin to, and how much of that light
 // the leaves round them leave.
@@ -489,11 +498,15 @@ vec4 shade_surface(Surface s) {
   // away;
   // their shadows are looked up as though they faced the sun.
   float shadow_nl = look_is(kind, LOOK_HAIR) || look_is(kind, LOOK_SKIN) || look_is(kind, LOOK_LEAF) ? 1.0 : nl;
-  vec3 direct = material_light(m, n, v, l) * frame.light_color.rgb * sunlight(s.world, geometric, shadow_nl);
+  // One facing away from the sun gets none of it, whatever's in the way.
+  vec3 direct = shadow_nl > 0.0 ? material_light(m, n, v, l) * frame.light_color.rgb * sunlight(s.world, geometric, shadow_nl) : vec3(0.0);
   // Karis's fit of the split-sum environment BRDF.
   vec4 rr = rough * vec4(-1.0, -0.0275, -0.572, 0.022) + vec4(1.0, 0.0425, 1.04, -0.04);
   float a004 = min(rr.x * rr.x, exp2(-9.28 * nv)) * rr.x + rr.y;
   vec2 env_brdf = vec2(-1.04, 1.04) * a004 + rr.zw;
+  // What the surface reflects of its surroundings is taken off what it
+  // scatters diffusely, as the sun's light has it.
+  vec3 reflected_share = f0 * env_brdf.x + env_brdf.y;
   vec3 reflected = reflect(-v, n);
   // Light from all round: the probes' where they're on and captured, the
   // sky's otherwise.
@@ -520,8 +533,19 @@ vec4 shade_surface(Surface s) {
   vec3 leaves = s.world + face * clear_of_detail(s.world);
   vec3 env;
   traced_moved = false;
+  // A dull surface, as a dry wall or road, reflects a few hundredths of
+  // what's round it, blurred past telling apart: the probes' light along a
+  // way its lobe goes does for that, shaded as the rest of it is. Between
+  // the two each pixel takes one or the other, more often the nearer.
+  float shares = max(reflected_share.r, max(reflected_share.g, reflected_share.b));
+  float dullness = smoothstep(DULL_FROM, DULL_TO, rough) * (1.0 - smoothstep(DULL_SHARE, BRIGHT_SHARE, shares));
+  bool dull = frame.gi_grid.w != 0 && frame.quality.w > 0.5 && dullness > pixel_noise(s.pixel, frame.trace.y, 1).y;
   if (rough > frame.quality.y || ((surface_moved(s.params) || look_is(kind, LOOK_LEAF)) && rough > 0.2)) {
     env = probed_reflection(s.world, reflected, rough, nv);
+    dull = false;
+  } else if (dull) {
+    vec3 way = reflect(-v, ggx_visible_half(n, v, rough, pixel_noise(s.pixel, frame.trace.y, 0)));
+    env = lobes_along(lobes_of(held), dot(way, face) > 0.0 ? way : reflected);
   } else {
     env = vec3(0.0);
     // And what's near a mirror takes several rays where it moves.
@@ -557,13 +581,25 @@ vec4 shade_surface(Surface s) {
     vec3 sheltered = around * LEAF_SHELTER;
     Lobes lobes = lobes_of(held);
     around = vec3(0.0);
-    for (int i = 0; i < rays; i++) {
+    traced_moved = false;
+    if (rays > 0) {
+      around = ray_clamped(traced_diffuse_near(leaves, face, n, u, lobes), typical * 4.0);
+    }
+    // More where a ray of the pixels beside it met something moving. Its
+    // own can't say: asked for more only when dark, it'd come out too light.
+    float met = traced_moved ? 1.0 : 0.0;
+    vec2 beside = met + vec2(dFdxFine(met), dFdyFine(met)) * (1.0 - 2.0 * vec2(ivec2(gl_FragCoord.xy) & 1));
+    if (rays > 0 && max(beside.x, beside.y) > 0.5 && frame.quality.w > 1.5) {
+      rays = max(rays, SHADED_RAYS);
+    }
+    for (int i = 1; i < rays; i++) {
       vec2 at = fract(u + float(i) * vec2(0.7548777, 0.5698403));
       around += ray_clamped(traced_diffuse_near(leaves, face, n, at, lobes), typical * 4.0);
     }
     around = rays > 0 ? around / float(rays) : sheltered;
-    // The leaves round a leaf shade what it reflects as they do the rest.
-    if (leafy) {
+    // The leaves round a leaf shade what it reflects as they do the rest,
+    // and so does what's close to a dull surface.
+    if (leafy || dull) {
       env *= min(dot(around, vec3(0.2126, 0.7152, 0.0722)) / max(open_light, 1e-6), 1.0);
     }
   }
@@ -584,9 +620,6 @@ vec4 shade_surface(Surface s) {
 #endif
   // The sheen's own share of the light from all round, broad as its lobe
   // is, over what it leaves of the layer beneath.
-  // What the surface reflects of its surroundings is taken off what it
-  // scatters diffusely, as the sun's light has it.
-  vec3 reflected_share = f0 * env_brdf.x + env_brdf.y;
   if (frame.light_info.y != 0u) {
     env = vec3(0.0);
   }

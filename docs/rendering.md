@@ -73,10 +73,12 @@ paths and again with every fallback, and checks the frames agree.
   and kept as spherical harmonics. Where rays are traced, probes gather
   light along 256 rays each, a ray meeting a surface seeing it lit by the
   sun and by the probes' last bounce, so light bounces on and on, and
-  each pixel sends a ray of its own. Elsewhere probes are captured as six
-  small cube faces, a few a frame.
+  each pixel sends a ray of its own, more where something moving shades it.
+  Elsewhere probes are captured as six small cube faces, a few a frame.
 - **Reflections**: traced where rays are, one ray a pixel drawn from the
-  surface's roughness, blended over frames into the blur it gives.
+  surface's roughness, blended over frames into the blur it gives. Dull
+  surfaces, as a dry road or a wall, take the probes' light instead: what
+  they reflect is too blurred and too faint to be worth a ray.
   Elsewhere, screen-space reflections from last frame's picture, and
   reflection probes, `reflection_box`, for what's off screen.
 - **Point lights**: a compute pass lists the lights reaching each cluster
