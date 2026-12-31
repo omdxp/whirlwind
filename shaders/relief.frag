@@ -143,6 +143,27 @@ vec3 wall_way(ivec2 c, float y, vec3 stepped) {
   return normalize(vec3(sum.x, 0.0, sum.y) / far + stepped * 0.15);
 }
 
+// The tops of the trees in cell `c` and the eight round it, for `crown_at`
+// to go between: where there's no tree, as far under the ground as this one
+// comes over it, so its crown comes down round to the ground at its edge.
+void crowns(ivec2 c, vec2 own, out float v[9]) {
+  for (int k = 0; k < 9; k++) {
+    ivec2 at = c + ivec2(k % 3, k / 3) - 1;
+    vec2 h = heights(at);
+    int kind = kind_of(at);
+    v[k] = kind == NEEDLES || kind == LEAVES ? h.x + h.y : (kind == BUILT ? own.x + own.y : h.x - own.y);
+  }
+}
+
+// How high the crown is at `f` of the way across its cell.
+float crown_at(vec2 f, float v[9]) {
+  vec2 q = f + 0.5;
+  ivec2 b = ivec2(floor(q));
+  vec2 s = q - vec2(b);
+  int k = b.y * 3 + b.x;
+  return mix(mix(v[k], v[min(k + 1, 8)], s.x), mix(v[min(k + 3, 8)], v[min(k + 4, 8)], s.x), s.y);
+}
+
 struct Hit {
   bool found;
   float t;
@@ -202,7 +223,34 @@ Hit follow(vec3 from, vec3 dir, float far, int most) {
     float t1 = min(min(next.x, next.y), end);
     vec3 q = from + dir * t1;
     vec2 now = heights(c);
-    if (now.y > 0.0) {
+    int kind = now.y > 0.0 ? kind_of(c) : 0;
+    if (kind == NEEDLES || kind == LEAVES) {
+      float v[9];
+      crowns(c, now, v);
+      const int STEPS = 5;
+      float before = 1.0;
+      for (int s = 0; s <= STEPS; s++) {
+        float at = mix(t, t1, float(s) / float(STEPS));
+        vec3 r = from + dir * at;
+        vec2 f = clamp(r.xz - vec2(c), 0.001, 0.999);
+        float over = r.y - max(crown_at(f, v), now.x - 0.2);
+        if (over <= 0.0) {
+          h.found = true;
+          h.t = s == 0 ? t : mix(at - (t1 - t) / float(STEPS), at, before / (before - over));
+          h.cell = c;
+          vec2 e = clamp((from + dir * h.t).xz - vec2(c), 0.101, 0.899);
+          vec2 slope = vec2(
+            crown_at(e + vec2(0.1, 0.0), v) - crown_at(e - vec2(0.1, 0.0), v),
+            crown_at(e + vec2(0.0, 0.1), v) - crown_at(e - vec2(0.0, 0.1), v)
+          ) / 0.2;
+          // Rounder than its cells have it.
+          slope = mix(slope, vec2(v[5] - v[3], v[7] - v[1]) * 0.5, 0.65);
+          h.way = normalize(vec3(-slope.x, push.world.z, -slope.y));
+          return h;
+        }
+        before = over;
+      }
+    } else if (now.y > 0.0) {
       float top = now.x + now.y;
       vec2 slope = top_slope(c, top);
       float over0 = p.y - top_at(p.xz, c, top, slope);
@@ -321,10 +369,10 @@ vec3 made_of(Hit h, vec3 p, float wide, inout vec3 glows) {
       glows += vec3(1.0, 0.55, 0.2) * night * 0.3 * (1.0 - up) * (1.0 - up);
     }
   } else if (kind == NEEDLES) {
-    c = mix(vec3(0.012, 0.034, 0.014), vec3(0.03, 0.062, 0.022), hash(vec2(h.cell / 3)));
+    c = mix(vec3(0.012, 0.034, 0.014), vec3(0.03, 0.062, 0.022), noise(at * 0.3));
     snow *= 0.75;
   } else if (kind == LEAVES) {
-    float which = hash(vec2(h.cell / 5));
+    float which = noise(at * 0.17);
     vec3 green = mix(vec3(0.05, 0.10, 0.02), vec3(0.08, 0.13, 0.03), which);
     vec3 gold = mix(vec3(0.42, 0.17, 0.03), vec3(0.34, 0.07, 0.03), which);
     // Bare where there's snow down in the valley.
