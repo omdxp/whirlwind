@@ -59,6 +59,12 @@ const f32    SAVING_TO    = 32.25;
 // at each setting of the detail there is.
 const f32    PAUSED_SOUND = 0.25;
 const f32[3] NEARER       = [0.55, 0.78, 1];
+// The rows a picture's drawn with from which trees are at their finest as
+// far as they ever are, how much nearer they're lighter with the fewest,
+// and how quickly that changes, a second.
+const f32    FINE_ROWS    = 2160;
+const f32    COARSE_NEAR  = 0.5;
+const f32    NEARS        = 0.4;
 
 // The valley, and everything in it.
 compound Valley {
@@ -86,6 +92,9 @@ compound Valley {
   // The flight as it was left, and what shows that it's being kept.
   Autosave       kept;
   SavingMark     saving;
+  // How near lighter trees come for how many rows are drawn, 1 for the
+  // furthest.
+  f32            fine;
   // Whether the map was opened from the menu, which it then goes back to.
   flag           from_menu;
   // Whether it stood still the frame before.
@@ -178,6 +187,7 @@ impl Valley {
     _ = screen.step(0.97, "Drawing the map");
     self.map = valley_map(self.gfx, &self.layout, &self.models, &self.land, AREA);
     self.from_menu = false;
+    self.fine = 1;
     self.pause.add("Map", "The whole valley in relief, to look round and mark where to go.");
     self.pause.add("Start afresh", "The drone back where it began.");
     self.pause.add("Watch the trailer", "The valley in one take, from its start.");
@@ -263,6 +273,19 @@ impl Valley {
     } elif fresh && shows {
       self.saving.show();
     }
+  }
+
+  // How near lighter trees come with as many rows drawn as there are now,
+  // eased so none's seen to change; what's recorded has them all.
+  fineness() f32 {
+    if recorder().on {
+      ret 1;
+    }
+    f32 rows = self.gfx.height();
+    f32 now = clamp(rows * self.options.drawn_scale(rows) / FINE_ROWS, COARSE_NEAR, 1);
+    f32 most = NEARS * self.gfx.frame_time();
+    self.fine += clamp(now - self.fine, 0 - most, most);
+    ret self.fine;
   }
 
   // Whether the world stands still behind the menu or the map.
@@ -360,7 +383,12 @@ impl Valley {
     f32 clock = self.view.clock;
     self.title.draw(r, into);
     self.models.draw_ground(r);
-    self.scenery.draw(r, &self.models, eye, NEARER[self.options.settings.picked("detail")]);
+    self.scenery.draw(
+      r,
+      &self.models,
+      eye,
+      NEARER[self.options.settings.picked("detail")] * self.fineness()
+    );
     self.weather.draw(r, into, clock);
     self.water.draw(r, clock);
     for l : self.layout.lamps {
