@@ -33,12 +33,11 @@ Looks afresh, what's held from here on told apart from what was.
 ### MemoryMeter.draw
 
 ```fun
-pub draw(Gfx g, f32 x, f32 y, f32 wide, f32 size, Color accent, f32 add, f32 dt) f32
+pub draw(Gfx g, f32 x, f32 y, f32 wide, f32 size, Color accent, f32 dt) f32
 ```
 
 Draws them from (`x`, `y`) `wide` across, written `size` tall and filled
-with `accent`, `dt` seconds on, the GPU's as it'll be with `add` more
-megabytes held, or less, from the next start. Returns how tall that is.
+with `accent`, `dt` seconds on. Returns how tall that is.
 
 ## memory_meter
 

@@ -373,6 +373,10 @@ pub compound Render3D {
   JobSystem*              decoders;
   // The images models hold, whichever of them read each.
   Vec<SharedImage>        shared;
+  // What reads them again at another size, once any is; and whether they're
+  // all the size asked for.
+  ImageReader*            reader;
+  flag                    images_fit;
   u64                     shadow_sampler;
   // The shadow maps each frame slot's descriptor set samples: the one
   // drawn every frame, and the one kept.
@@ -1273,12 +1277,6 @@ pub render_scale(f32 scale)
 
 ```fun
 pub texture_detail(Level level)
-```
-
-### Render3D.texture_memory
-
-```fun
-pub texture_memory(Level level) f32
 ```
 
 ### Render3D.upscaling

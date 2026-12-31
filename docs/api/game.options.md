@@ -48,10 +48,6 @@ pub compound Options {
   flag            lowered;
   // Pictures a second the screen shows, 0 when that isn't known.
   f32             refresh;
-  // How textures were kept as they were uploaded, and the megabytes more, or
-  // less, those chosen since will take once they are again.
-  num             textures;
-  f32             textures_add;
 }
 ```
 

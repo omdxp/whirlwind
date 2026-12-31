@@ -467,6 +467,25 @@ pub upload_levels(Vec<u8> chain, num width, num height, u32 format) Result<GpuIm
 A `width` by `height` image like `upload_image`'s, with every level
 given: `chain` holds them one after another, each half the one above.
 
+### VkContext.copy_levels
+
+```fun
+pub copy_levels(
+  raw*      cmd,
+  GpuImage* from,
+  u32       skip,
+  GpuImage* to,
+  u32       first  = 0,
+  u32       at     = 0,
+  u32       layers = 1
+)
+```
+
+Copies `layers` layers of `from`, from layer `first` on, every level of
+them below its first `skip`, into the levels of `to` from layer `at`
+on, which are that size, recorded into `cmd`: `from` as shaders read
+it, before and after, and `to`, whatever it held, after.
+
 ### VkContext.free_image
 
 ```fun

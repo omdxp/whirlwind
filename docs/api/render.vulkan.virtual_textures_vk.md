@@ -4,8 +4,8 @@
 
 Virtual meshes' textures: base colour, metal and roughness, and normal,
 each a layer of an array every virtual mesh shares, since one indirect
-draw draws them all. A layer is `VIRTUAL_TEXTURE_SIZE` square with
-every mip level, blitted from a material's own images, packed into
+draw draws them all. A layer is `VIRTUAL_TEXTURE_SIZE` square, or less
+where textures are kept smaller, with every mip level, blitted from a material's own images, packed into
 blocks where the GPU reads them, and the arrays grow, copied over, as
 more layers are wanted.
 
@@ -27,6 +27,8 @@ pub compound VirtualTextures {
   ImagePacker*  packer;
   GpuImage[2]   bench;
   num           capacity;
+  // A layer's texels across.
+  u32           side;
   // What each layer holds and how many materials read it.
   Vec<LayerUse> used;
 }
@@ -39,6 +41,26 @@ pub view(num k) u64
 ```
 
 The view of array `k`: base colour, metal-roughness or normal.
+
+### VirtualTextures.resize
+
+```fun
+pub resize(u32 side, closure(u64) GpuImage* held) flag
+```
+
+Makes every layer `side` across instead: a smaller one of the levels it
+has, a larger one afresh from the images it was laid from, as `held`
+finds them. Nothing the GPU has yet to do may read the arrays, whose
+views change. False, and all as it was, when there's no memory for it.
+
+### VirtualTextures.renamed
+
+```fun
+pub renamed(u64 was, u64 now)
+```
+
+Knows the layers laid from `was` by `now`, the same image at another
+size.
 
 ### VirtualTextures.add
 

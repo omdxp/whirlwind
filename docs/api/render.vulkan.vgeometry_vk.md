@@ -166,6 +166,19 @@ pub compound GpuVirtualGeometry {
   num               cluster_room;
   num               corner_room;
   num               vertex_room;
+  // The most corners and vertices it may have room for, how many times that's
+  // halved and is to be, for coarser geometry to take less, and the bytes of
+  // pages its game keeps loaded at most.
+  num               most_corners;
+  num               most_vertices;
+  num               halved;
+  num               asked;
+  // Frames spent so far making way for less.
+  num               made_way;
+  num               asked_budget;
+  // How many times it's been moved, what pages dropped before then took
+  // being nobody's.
+  num               moves;
   // The clusters picked this frame, each phase's in its own part, and
   // the draws drawing them, written by the culling passes; the draws are
   // host-visible so the counts can be read.
@@ -269,13 +282,14 @@ pub compound GpuVirtualGeometry {
 }
 ```
 
-### GpuVirtualGeometry.coarser
+### GpuVirtualGeometry.halve_room
 
 ```fun
-pub coarser(f32 times)
+pub halve_room(num times)
 ```
 
-Draws clusters `times` coarser than the usual from the next frame on.
+Has room for as many pages as there can be, halved `times` over, once
+those loaded fit: it's moved there with them.
 
 ### GpuVirtualGeometry.upload
 

@@ -1737,7 +1737,7 @@ impl VkContext {
       height as u32,
       format,
       levels,
-      VK_IMAGE_USAGE_TRANSFER_DST_BIT | VK_IMAGE_USAGE_SAMPLED_BIT,
+      VK_IMAGE_USAGE_TRANSFER_SRC_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT | VK_IMAGE_USAGE_SAMPLED_BIT,
       VK_IMAGE_ASPECT_COLOR_BIT
     );
     if made.is_err() {
@@ -1807,6 +1807,105 @@ impl VkContext {
     self.run_once_end(cmd);
     self.free_buffer(&staging);
     ret .Ok(g);
+  }
+
+  // Copies `layers` layers of `from`, from layer `first` on, every level of
+  // them below its first `skip`, into the levels of `to` from layer `at`
+  // on, which are that size, recorded into `cmd`: `from` as shaders read
+  // it, before and after, and `to`, whatever it held, after.
+  pub copy_levels(
+    raw*      cmd,
+    GpuImage* from,
+    u32       skip,
+    GpuImage* to,
+    u32       first  = 0,
+    u32       at     = 0,
+    u32       layers = 1
+  ) {
+    VkImageSubresourceRange read = color_range();
+    read.levelCount = from.levels;
+    read.baseArrayLayer = first;
+    read.layerCount = layers;
+    VkImageSubresourceRange written = color_range();
+    written.levelCount = to.levels;
+    written.baseArrayLayer = at;
+    written.layerCount = layers;
+    self.image_barrier(
+      cmd,
+      from.image,
+      read,
+      VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL,
+      VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL,
+      VK_ACCESS_SHADER_READ_BIT,
+      VK_ACCESS_TRANSFER_READ_BIT,
+      VK_PIPELINE_STAGE_ALL_COMMANDS_BIT,
+      VK_PIPELINE_STAGE_TRANSFER_BIT
+    );
+    self.image_barrier(
+      cmd,
+      to.image,
+      written,
+      VK_IMAGE_LAYOUT_UNDEFINED,
+      VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,
+      VK_ACCESS_SHADER_READ_BIT,
+      VK_ACCESS_TRANSFER_WRITE_BIT,
+      VK_PIPELINE_STAGE_ALL_COMMANDS_BIT,
+      VK_PIPELINE_STAGE_TRANSFER_BIT
+    );
+    u32 level = 0;
+    for level < to.levels && level + skip < from.levels {
+      VkImageCopy same = VkImageCopy{
+        srcSubresource = VkImageSubresourceLayers{
+          aspectMask     = VK_IMAGE_ASPECT_COLOR_BIT,
+          mipLevel       = level + skip,
+          baseArrayLayer = first,
+          layerCount     = layers,
+        },
+        dstSubresource = VkImageSubresourceLayers{
+          aspectMask     = VK_IMAGE_ASPECT_COLOR_BIT,
+          mipLevel       = level,
+          baseArrayLayer = at,
+          layerCount     = layers,
+        },
+        extent = VkExtent3D{
+          width  = max(to.width >> level, 1),
+          height = max(to.height >> level, 1),
+          depth  = 1
+        },
+      };
+      self.vk.CmdCopyImage(
+        cmd,
+        from.image,
+        VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL,
+        to.image,
+        VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,
+        1,
+        &same
+      );
+      level += 1;
+    }
+    self.image_barrier(
+      cmd,
+      from.image,
+      read,
+      VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL,
+      VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL,
+      VK_ACCESS_TRANSFER_READ_BIT,
+      VK_ACCESS_SHADER_READ_BIT,
+      VK_PIPELINE_STAGE_TRANSFER_BIT,
+      VK_PIPELINE_STAGE_ALL_COMMANDS_BIT
+    );
+    self.image_barrier(
+      cmd,
+      to.image,
+      written,
+      VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,
+      VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL,
+      VK_ACCESS_TRANSFER_WRITE_BIT,
+      VK_ACCESS_SHADER_READ_BIT,
+      VK_PIPELINE_STAGE_TRANSFER_BIT,
+      VK_PIPELINE_STAGE_ALL_COMMANDS_BIT
+    );
   }
 
   // Destroys `g` now; the caller makes sure no frame still reads it.

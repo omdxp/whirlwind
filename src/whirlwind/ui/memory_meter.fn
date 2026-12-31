@@ -54,10 +54,11 @@ fun toward(MemoryUse* shown, MemoryUse now, f32 share) {
   shown.whole = now.whole;
 }
 
-// `megabytes` in gigabytes, as "3.2".
+// `megabytes` in gigabytes, as "3.25": to a hundredth, what the smaller
+// settings come to.
 fun gigabytes(f32 megabytes) str {
-  num tenths = round_f32(megabytes / 102.4) as num;
-  ret format("{num}.{num}", tenths / 10, tenths % 10);
+  num hundredths = round_f32(megabytes / 10.24) as num;
+  ret format("{num}.{num}{num}", hundredths / 100, hundredths / 10 % 10, hundredths % 10);
 }
 
 impl MemoryMeter {
@@ -73,9 +74,8 @@ impl MemoryMeter {
   }
 
   // Draws them from (`x`, `y`) `wide` across, written `size` tall and filled
-  // with `accent`, `dt` seconds on, the GPU's as it'll be with `add` more
-  // megabytes held, or less, from the next start. Returns how tall that is.
-  pub draw(Gfx g, f32 x, f32 y, f32 wide, f32 size, Color accent, f32 add, f32 dt) f32 {
+  // with `accent`, `dt` seconds on. Returns how tall that is.
+  pub draw(Gfx g, f32 x, f32 y, f32 wide, f32 size, Color accent, f32 dt) f32 {
     self.looks_in -= dt;
     if self.looks_in <= 0 {
       self.looks_in = LOOKS_EVERY;
@@ -83,9 +83,7 @@ impl MemoryMeter {
       self.machine_now = machine_memory();
     }
     f32 share = 1 - exp_f32(0 - dt * GOES);
-    MemoryUse gpu = self.gpu_now;
-    gpu.used = max(gpu.used + add, 0);
-    toward(&self.gpu, gpu, share);
+    toward(&self.gpu, self.gpu_now, share);
     toward(&self.machine, self.machine_now, share);
     flag gpu_says = self.gpu.whole > 0;
     num bars = (gpu_says ? 1 : 0) + (self.machine.whole > 0 ? 1 : 0);
@@ -103,7 +101,7 @@ impl MemoryMeter {
     if gpu_says {
       bar(
         g,
-        abs(add) < 1 ? "Graphics memory" : "Graphics memory, next start",
+        "Graphics memory",
         self.gpu,
         self.gpu_was,
         left,
@@ -150,7 +148,7 @@ fun bar(
 ) {
   g.text(name, x, y, size, rgba(255, 255, 255, 225));
   str used = gigabytes(m.used);
-  str whole = gigabytes(m.whole);
+  str whole = format("{num}", round_f32(m.whole / 1024) as num);
   str told = format("{str} of {str} GB", used, whole);
   g.text(told, x + wide - g.text_width(told, size), y, size, rgba(255, 255, 255, 225));
   free(told);
@@ -189,12 +187,12 @@ fun key_to(Gfx g, str name, Color shown, f32 x, f32 y, f32 size) f32 {
   ret x + box + size * 0.5 + g.text_width(name, size);
 }
 
-test "a bar goes to what's found, a little at a time, and gigabytes are told in tenths" {
+test "a bar goes to what's found, a little at a time, and gigabytes are told in hundredths" {
   MemoryUse shown = MemoryUse{used = 0, others = 0, whole = 0};
   MemoryUse now = MemoryUse{used = 1000, others = 500, whole = 16000};
   toward(&shown, now, 0.5);
   assert shown.used == 500 && shown.others == 250 && shown.whole == 16000, "expected it half way";
   str told = gigabytes(3277);
   defer free(told);
-  assert equals(told, "3.2"), told;
+  assert equals(told, "3.20"), told;
 }

@@ -66,6 +66,8 @@ use std.vec;
 use std.result;
 use std.c.mem;
 
+// Where descriptor sets have the corners, and the vertices after them.
+const u32     CORNERS_AT        = 1;
 // What the pool holds at most, in clusters, triangle corners and
 // vertices, across every virtual mesh uploaded.
 pub const num MAX_VIRTUAL_CLUSTERS = 1 << 21;
@@ -98,6 +100,8 @@ const num     STAGING_BYTES     = 16 << 20;
 const num     MAX_LOADS         = 256;
 // Pages dropped a frame while one read has nowhere to go.
 const num     MAKE_WAY          = 16;
+// Frames pages are dropped for at most to fit less room.
+const num     MAKES_WAY_FOR     = 120;
 // Staging kept free for a frame's page table changes, 24 bytes at most
 // each.
 const num     TABLE_ROOM        = 256 << 10;
@@ -296,6 +300,19 @@ pub compound GpuVirtualGeometry {
   num               cluster_room;
   num               corner_room;
   num               vertex_room;
+  // The most corners and vertices it may have room for, how many times that's
+  // halved and is to be, for coarser geometry to take less, and the bytes of
+  // pages its game keeps loaded at most.
+  num               most_corners;
+  num               most_vertices;
+  num               halved;
+  num               asked;
+  // Frames spent so far making way for less.
+  num               made_way;
+  num               asked_budget;
+  // How many times it's been moved, what pages dropped before then took
+  // being nobody's.
+  num               moves;
   // The clusters picked this frame, each phase's in its own part, and
   // the draws drawing them, written by the culling passes; the draws are
   // host-visible so the counts can be read.
@@ -485,14 +502,19 @@ fun geometry_descriptors(VkContext* c, GpuVirtualGeometry* g) flag {
   ret true;
 }
 
+// What the pool's corners and vertices are used for: read, and copied into
+// and, when the pool's moved, out of.
+const u32 STREAMED = VK_BUFFER_USAGE_STORAGE_BUFFER_BIT | VK_BUFFER_USAGE_TRANSFER_DST_BIT |
+  VK_BUFFER_USAGE_TRANSFER_SRC_BIT;
+
 fun geometry_buffers(VkContext* c, GpuVirtualGeometry* g) flag {
   u32 pooled = VK_BUFFER_USAGE_STORAGE_BUFFER_BIT | VK_BUFFER_USAGE_TRANSFER_DST_BIT;
   let clusters = c.device_buffer(
     (g.cluster_room * sizeof(GpuCluster)) as u64,
     pooled
   );
-  let corners = c.device_buffer((g.corner_room * 4) as u64, pooled);
-  let vertices = c.device_buffer((g.vertex_room * VERTEX_BYTES) as u64, pooled);
+  let corners = c.device_buffer((g.corner_room * 4) as u64, STREAMED);
+  let vertices = c.device_buffer((g.vertex_room * VERTEX_BYTES) as u64, STREAMED);
   let picked = c.device_buffer(
     // Each phase's picked clusters, each's left-over ones, and the
     // camera's two phases' lists for the compute rasterizer.
@@ -628,6 +650,9 @@ pub fun gpu_virtual_geometry_new(
   g.cluster_slots = ranges(g.cluster_room);
   g.corner_room = c.storage_fits(MAX_VIRTUAL_CORNERS, 4);
   g.vertex_room = c.storage_fits(MAX_VIRTUAL_VERTICES, VERTEX_BYTES);
+  g.most_corners = g.corner_room;
+  g.most_vertices = g.vertex_room;
+  g.asked_budget = g.corner_room * 4 + g.vertex_room * VERTEX_BYTES;
   g.corner_slots = ranges(g.corner_room);
   g.vertex_slots = ranges(g.vertex_room);
   g.page_slots = ranges(MAX_VIRTUAL_PAGES);
@@ -881,9 +906,183 @@ fun visibility_pipelines(VkContext* c, GpuVirtualGeometry* g, PipelineDesc* lit)
 }
 
 impl GpuVirtualGeometry {
-  // Draws clusters `times` coarser than the usual from the next frame on.
-  pub coarser(f32 times) {
-    self.threshold = times;
+  // Has room for as many pages as there can be, halved `times` over, once
+  // those loaded fit: it's moved there with them.
+  pub halve_room(num times) {
+    self.asked = times;
+    self.keep_budget();
+  }
+
+  // Keeps to what the game asked for, and what there's to be room for.
+  keep_budget() {
+    self.residency.budget = self.budget_for(self.asked);
+  }
+
+  // What may be loaded at once with room halved `times` over.
+  budget_for(num times) num {
+    num room = (self.most_corners >> times) * 4 + (self.most_vertices >> times) * VERTEX_BYTES;
+    ret min(self.asked_budget, room);
+  }
+
+  // Moves the pool to the room asked for, or as near it as what's loaded
+  // fits, dropping into `evictions` those pages unused longest that are in
+  // the way of going further, until nothing more can go. Call it with
+  // nothing of this frame's staged yet.
+  fit_room(num frame, Vec<num>* evictions) {
+    num to = self.asked;
+    for to > self.halved && !self.fits(to) {
+      to -= 1;
+    }
+    if to != self.halved {
+      if self.move_pool(self.most_corners >> to, self.most_vertices >> to) {
+        self.halved = to;
+      } else {
+        // No memory for both at once: it stays as it is.
+        self.asked = self.halved;
+        self.keep_budget();
+      }
+      self.made_way = 0;
+      ret;
+    }
+    num before = evictions.len();
+    self.residency.make_way(frame, MAKE_WAY * 4, evictions);
+    self.made_way += 1;
+    if evictions.len() == before || self.made_way > MAKES_WAY_FOR {
+      self.asked = self.halved;
+      self.made_way = 0;
+      self.keep_budget();
+    }
+  }
+
+  // Whether what's loaded fits the room there is halved `times` over.
+  fits(num times) flag {
+    num corners = 0;
+    num vertices = 0;
+    for page : self.pages {
+      corners += page.corner_first >= 0 ? page.corner_count : 0;
+      vertices += page.corner_first >= 0 ? page.vertex_count : 0;
+    }
+    ret corners <= self.most_corners >> times && vertices <= self.most_vertices >> times &&
+      self.residency.used <= self.budget_for(times);
+  }
+
+  // Moves every page loaded into buffers with room for `corner_room`
+  // corners and `vertex_room` vertices, which they fit, one after another.
+  // False when there's no memory for them.
+  move_pool(num corner_room, num vertex_room) flag {
+    VkContext* c = self.ctx;
+    let corners_made = c.device_buffer((corner_room * 4) as u64, STREAMED);
+    if corners_made.is_err() {
+      ret false;
+    }
+    GpuBuffer corners = corners_made.unwrap();
+    let vertices_made = c.device_buffer((vertex_room * VERTEX_BYTES) as u64, STREAMED);
+    if vertices_made.is_err() {
+      c.free_buffer(&corners);
+      ret false;
+    }
+    GpuBuffer vertices = vertices_made.unwrap();
+    self.corner_slots.free();
+    self.vertex_slots.free();
+    self.corner_slots = ranges(corner_room);
+    self.vertex_slots = ranges(vertex_room);
+    self.corner_room = corner_room;
+    self.vertex_room = vertex_room;
+    self.moves += 1;
+    Vec<VkBufferCopy> corner_runs;
+    corner_runs.init(self.pages.len());
+    defer corner_runs.free();
+    Vec<VkBufferCopy> vertex_runs;
+    vertex_runs.init(self.pages.len());
+    defer vertex_runs.free();
+    Vec<u32> table;
+    table.init(self.pages.len() * 2);
+    defer table.free();
+    for i : 0..self.pages.len() {
+      PageData* page = self.pages.get_ptr(i);
+      if page.corner_first < 0 {
+        table.push(NO_PAGE);
+        table.push(NO_PAGE);
+        continue;
+      }
+      num corner = self.corner_slots.take(page.corner_count);
+      num vertex = self.vertex_slots.take(page.vertex_count);
+      corner_runs.push(
+        VkBufferCopy{
+          srcOffset = (page.corner_first * 4) as u64,
+          dstOffset = (corner * 4) as u64,
+          size      = (page.corner_count * 4) as u64
+        }
+      );
+      vertex_runs.push(
+        VkBufferCopy{
+          srcOffset = (page.vertex_first * VERTEX_BYTES) as u64,
+          dstOffset = (vertex * VERTEX_BYTES) as u64,
+          size      = (page.vertex_count * VERTEX_BYTES) as u64
+        }
+      );
+      page.corner_first = corner;
+      page.vertex_first = vertex;
+      table.push(corner as u32);
+      table.push(vertex as u32);
+    }
+    if corner_runs.len() > 0 {
+      raw* cmd = c.run_once_begin();
+      c.memory_barrier(
+        cmd,
+        VK_ACCESS_TRANSFER_WRITE_BIT,
+        VK_ACCESS_TRANSFER_READ_BIT,
+        VK_PIPELINE_STAGE_ALL_COMMANDS_BIT,
+        VK_PIPELINE_STAGE_TRANSFER_BIT
+      );
+      c.vk.CmdCopyBuffer(
+        cmd,
+        self.corners.buffer,
+        corners.buffer,
+        corner_runs.len() as u32,
+        corner_runs.data
+      );
+      c.vk.CmdCopyBuffer(
+        cmd,
+        self.vertices.buffer,
+        vertices.buffer,
+        vertex_runs.len() as u32,
+        vertex_runs.data
+      );
+      c.memory_barrier(
+        cmd,
+        VK_ACCESS_TRANSFER_WRITE_BIT,
+        VK_ACCESS_SHADER_READ_BIT,
+        VK_PIPELINE_STAGE_TRANSFER_BIT,
+        VK_PIPELINE_STAGE_ALL_COMMANDS_BIT
+      );
+      c.run_once_end(cmd);
+    }
+    // Nothing the GPU was given reads the old ones once this returns.
+    c.drain();
+    if table.len() > 0 {
+      _ = c.upload_into(&self.page_table, 0, table.data as raw*, (table.len() * 4) as u64);
+    }
+    c.free_buffer(&self.corners);
+    c.free_buffer(&self.vertices);
+    self.corners = corners;
+    self.vertices = vertices;
+    VkDescriptorBufferInfo[2] infos = [
+      VkDescriptorBufferInfo{buffer = corners.buffer, offset = 0, range = VK_WHOLE_SIZE},
+      VkDescriptorBufferInfo{buffer = vertices.buffer, offset = 0, range = VK_WHOLE_SIZE}
+    ];
+    for f : 0..FRAMES_IN_FLIGHT {
+      VkWriteDescriptorSet write = VkWriteDescriptorSet{
+        sType           = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET,
+        dstSet          = self.sets[f],
+        dstBinding      = CORNERS_AT,
+        descriptorCount = 2,
+        descriptorType  = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER,
+        pBufferInfo     = &infos[0],
+      };
+      c.vk.UpdateDescriptorSets(c.device, 1, &write, 0, nil);
+    }
+    ret true;
   }
 
   // Places the virtual mesh cut into `source` in the pool: its clusters
@@ -1042,7 +1241,8 @@ impl GpuVirtualGeometry {
 
   // The most bytes of pages kept loaded.
   pub set_budget(num bytes) {
-    self.residency.budget = bytes;
+    self.asked_budget = bytes;
+    self.keep_budget();
   }
 
   // Bytes of pages loaded now.
@@ -1074,9 +1274,12 @@ impl GpuVirtualGeometry {
     page.corner_first = -1;
     page.vertex_first = -1;
     GpuVirtualGeometry* me = self;
+    num moves = self.moves;
     self.ctx.later(fun() {
-      me.corner_slots.give(corners, corner_count);
-      me.vertex_slots.give(vertices, vertex_count);
+      if me.moves == moves {
+        me.corner_slots.give(corners, corner_count);
+        me.vertex_slots.give(vertices, vertex_count);
+      }
     });
   }
 
@@ -1248,6 +1451,9 @@ impl GpuVirtualGeometry {
     Vec<num> evictions;
     evictions.init(16);
     defer evictions.free();
+    if self.halved != self.asked {
+      self.fit_room(self.frame, &evictions);
+    }
     self.place_reads();
     if self.cramped {
       self.residency.make_way(self.frame, MAKE_WAY, &evictions);

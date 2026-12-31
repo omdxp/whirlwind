@@ -150,7 +150,10 @@ fit menu.step(gfx, gfx.frame_time()) {
 ```
 
 Beside the graphics settings the menu shows how full the GPU's memory and the
-machine's are, and how much of each the game holds.
+machine's are, and how much of each the game holds. It moves as they're
+changed, with nothing to restart: Textures are most of it, then Upscaling and
+Detail, and Quality sets Textures and Detail with the rest. What costs speed
+and not memory says so.
 
 A game's own settings go in `options.settings` with `choice`, `switch_on` or
 `slider`, before `load`. `input.tell("jump", "Jump")` puts an action among

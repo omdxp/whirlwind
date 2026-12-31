@@ -1,7 +1,7 @@
 // Virtual meshes' textures: base colour, metal and roughness, and normal,
 // each a layer of an array every virtual mesh shares, since one indirect
-// draw draws them all. A layer is `VIRTUAL_TEXTURE_SIZE` square with
-// every mip level, blitted from a material's own images, packed into
+// draw draws them all. A layer is `VIRTUAL_TEXTURE_SIZE` square, or less
+// where textures are kept smaller, with every mip level, blitted from a material's own images, packed into
 // blocks where the GPU reads them, and the arrays grow, copied over, as
 // more layers are wanted.
 
@@ -34,6 +34,8 @@ pub compound VirtualTextures {
   ImagePacker*  packer;
   GpuImage[2]   bench;
   num           capacity;
+  // A layer's texels across.
+  u32           side;
   // What each layer holds and how many materials read it.
   Vec<LayerUse> used;
 }
@@ -46,38 +48,32 @@ fun layer_format(num k) u32 {
 const u32 LAYER_USAGE = VK_IMAGE_USAGE_TRANSFER_SRC_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT |
   VK_IMAGE_USAGE_SAMPLED_BIT;
 
-// Mip levels of a layer, down to one texel.
-fun layer_levels() u32 {
-  u32 levels = 1;
-  u32 side = VIRTUAL_TEXTURE_SIZE;
-  for side > 1 {
-    side = side / 2;
-    levels += 1;
-  }
-  ret levels;
+// Mip levels of a layer `side` across, down to one texel.
+fun layer_levels(u32 side) u32 {
+  ret level_count(side as num, side as num) as u32;
 }
 
-// Layers `first` up to `first + count` of every level.
-fun layer_range(num first, num count) VkImageSubresourceRange {
+// Layers `first` up to `first + count` of every level, each `side` across.
+fun layer_range(u32 side, num first, num count) VkImageSubresourceRange {
   VkImageSubresourceRange r = color_range();
-  r.levelCount = layer_levels();
+  r.levelCount = layer_levels(side);
   r.baseArrayLayer = first as u32;
   r.layerCount = count as u32;
   ret r;
 }
 
-// Three arrays of `capacity` layers into `out`, `packed` or not, every layer
-// ready for shaders, holding nothing yet; false when there's no memory for
+// Three arrays of `capacity` layers, each `side` across, into `out`, `packed`
+// or not, every layer ready for shaders, holding nothing yet; false when there's no memory for
 // them.
-fun make_arrays(VkContext* c, num capacity, flag packed, GpuImage* out) flag {
+fun make_arrays(VkContext* c, u32 side, num capacity, flag packed, GpuImage* out) flag {
   num k = 0;
   for k < 3 {
     let made = c.create_layers(
-      VIRTUAL_TEXTURE_SIZE,
-      VIRTUAL_TEXTURE_SIZE,
+      side,
+      side,
       capacity as u32,
       packed ? packed_format(layer_format(k)) : layer_format(k),
-      layer_levels(),
+      layer_levels(side),
       LAYER_USAGE
     );
     if made.is_err() {
@@ -97,7 +93,7 @@ fun make_arrays(VkContext* c, num capacity, flag packed, GpuImage* out) flag {
     c.image_barrier(
       cmd,
       out[k].image,
-      layer_range(0, capacity),
+      layer_range(side, 0, capacity),
       VK_IMAGE_LAYOUT_UNDEFINED,
       VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL,
       0,
@@ -111,91 +107,6 @@ fun make_arrays(VkContext* c, num capacity, flag packed, GpuImage* out) flag {
   ret true;
 }
 
-// Copies `count` layers of `from` starting at `first` into `to` from `at`
-// on, every level of them, recorded into `cmd`: both of a layer's size, in
-// one format, and in the layout shaders read before and after.
-fun copy_layers(
-  VkContext* c,
-  raw*       cmd,
-  GpuImage*  from,
-  num        first,
-  GpuImage*  to,
-  num        at,
-  num        count
-) {
-  c.image_barrier(
-    cmd,
-    from.image,
-    layer_range(first, count),
-    VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL,
-    VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL,
-    VK_ACCESS_SHADER_READ_BIT,
-    VK_ACCESS_TRANSFER_READ_BIT,
-    VK_PIPELINE_STAGE_ALL_COMMANDS_BIT,
-    VK_PIPELINE_STAGE_TRANSFER_BIT
-  );
-  c.image_barrier(
-    cmd,
-    to.image,
-    layer_range(at, count),
-    VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL,
-    VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,
-    VK_ACCESS_SHADER_READ_BIT,
-    VK_ACCESS_TRANSFER_WRITE_BIT,
-    VK_PIPELINE_STAGE_ALL_COMMANDS_BIT,
-    VK_PIPELINE_STAGE_TRANSFER_BIT
-  );
-  for level : 0..layer_levels() {
-    u32 side = VIRTUAL_TEXTURE_SIZE >> level;
-    VkImageCopy same = VkImageCopy{
-      srcSubresource = VkImageSubresourceLayers{
-        aspectMask     = VK_IMAGE_ASPECT_COLOR_BIT,
-        mipLevel       = level,
-        baseArrayLayer = first as u32,
-        layerCount     = count as u32,
-      },
-      dstSubresource = VkImageSubresourceLayers{
-        aspectMask     = VK_IMAGE_ASPECT_COLOR_BIT,
-        mipLevel       = level,
-        baseArrayLayer = at as u32,
-        layerCount     = count as u32,
-      },
-      extent = VkExtent3D{width = side, height = side, depth = 1},
-    };
-    c.vk.CmdCopyImage(
-      cmd,
-      from.image,
-      VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL,
-      to.image,
-      VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,
-      1,
-      &same
-    );
-  }
-  c.image_barrier(
-    cmd,
-    from.image,
-    layer_range(first, count),
-    VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL,
-    VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL,
-    VK_ACCESS_TRANSFER_READ_BIT,
-    VK_ACCESS_SHADER_READ_BIT,
-    VK_PIPELINE_STAGE_TRANSFER_BIT,
-    VK_PIPELINE_STAGE_ALL_COMMANDS_BIT
-  );
-  c.image_barrier(
-    cmd,
-    to.image,
-    layer_range(at, count),
-    VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,
-    VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL,
-    VK_ACCESS_TRANSFER_WRITE_BIT,
-    VK_ACCESS_SHADER_READ_BIT,
-    VK_PIPELINE_STAGE_TRANSFER_BIT,
-    VK_PIPELINE_STAGE_ALL_COMMANDS_BIT
-  );
-}
-
 // Sets up arrays of one layer on `c`, packed by `packer` where that isn't
 // nil.
 pub fun virtual_textures_new(VkContext* c, ImagePacker* packer) Result<VirtualTextures*, str> {
@@ -204,9 +115,10 @@ pub fun virtual_textures_new(VkContext* c, ImagePacker* packer) Result<VirtualTe
   t.ctx = c;
   t.packer = packer;
   t.capacity = 1;
+  t.side = VIRTUAL_TEXTURE_SIZE;
   t.used.init(1);
   t.used.push(LayerUse{users = 0});
-  if !t.make_benches() || !make_arrays(c, 1, packer != nil, &t.arrays[0]) {
+  if !t.make_benches() || !make_arrays(c, t.side, 1, packer != nil, &t.arrays[0]) {
     t.free();
     free(t);
     ret .Err("no GPU memory for virtual meshes' textures");
@@ -228,16 +140,17 @@ impl VirtualTextures {
     }
     for k : 0..len(self.bench) {
       let made = self.ctx.create_image(
-        VIRTUAL_TEXTURE_SIZE,
-        VIRTUAL_TEXTURE_SIZE,
+        self.side,
+        self.side,
         layer_format(k),
-        layer_levels(),
+        layer_levels(self.side),
         LAYER_USAGE,
         VK_IMAGE_ASPECT_COLOR_BIT
       );
       if made.is_err() {
         ret false;
       }
+      self.ctx.free_image(&self.bench[k]);
       self.bench[k] = made.unwrap();
     }
     ret true;
@@ -247,16 +160,15 @@ impl VirtualTextures {
   // array `k` as it is.
   copy_layer(GpuImage* from, num k, num layer) {
     raw* cmd = self.ctx.run_once_begin();
-    copy_layers(self.ctx, cmd, from, 0, &self.arrays[k], layer, 1);
+    self.ctx.copy_levels(cmd, from, 0, &self.arrays[k], 0, layer as u32);
     self.ctx.run_once_end(cmd);
   }
 
   // Puts `from`, in the layout shaders read, into layer `layer` of array
   // `k`.
   lay(GpuImage* from, num k, num layer) {
-    if self.packer != nil && from.packed && from.width == VIRTUAL_TEXTURE_SIZE &&
-      from.height == VIRTUAL_TEXTURE_SIZE &&
-      from.levels == layer_levels() {
+    if self.packer != nil && from.packed && from.width == self.side && from.height == self.side &&
+      from.levels == layer_levels(self.side) {
       self.copy_layer(from, k, layer);
       ret;
     }
@@ -293,7 +205,7 @@ impl VirtualTextures {
     c.image_barrier(
       cmd,
       to.image,
-      layer_range(layer, 1),
+      layer_range(self.side, layer, 1),
       VK_IMAGE_LAYOUT_UNDEFINED,
       VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,
       0,
@@ -301,7 +213,7 @@ impl VirtualTextures {
       VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT,
       VK_PIPELINE_STAGE_TRANSFER_BIT
     );
-    i32 side = VIRTUAL_TEXTURE_SIZE as i32;
+    i32 side = self.side as i32;
     VkImageBlit blit = VkImageBlit{
       srcSubresource = VkImageSubresourceLayers{
         aspectMask     = VK_IMAGE_ASPECT_COLOR_BIT,
@@ -341,7 +253,7 @@ impl VirtualTextures {
     );
     // Each level is read once the one above is written, then handed to
     // shaders once the one below is made from it.
-    u32 levels = layer_levels();
+    u32 levels = layer_levels(self.side);
     u32 level = 1;
     for level < levels {
       VkImageSubresourceRange above = color_range();
@@ -422,13 +334,21 @@ impl VirtualTextures {
     VkContext* c = self.ctx;
     num bigger = self.capacity + max(self.capacity / 2, 1);
     GpuImage[3] made;
-    if !make_arrays(c, bigger, self.packer != nil, &made[0]) {
+    if !make_arrays(c, self.side, bigger, self.packer != nil, &made[0]) {
       ret false;
     }
     raw* cmd = c.run_once_begin();
     num k = 0;
     for k < 3 {
-      copy_layers(c, cmd, &self.arrays[k], 0, &made[k], 0, self.capacity);
+      c.copy_levels(
+        cmd,
+        &self.arrays[k],
+        0,
+        &made[k],
+        0,
+        0,
+        self.capacity as u32
+      );
       k += 1;
     }
     c.run_once_end(cmd);
@@ -452,6 +372,68 @@ impl VirtualTextures {
       c.drain();
     }
     ret true;
+  }
+
+  // Makes every layer `side` across instead: a smaller one of the levels it
+  // has, a larger one afresh from the images it was laid from, as `held`
+  // finds them. Nothing the GPU has yet to do may read the arrays, whose
+  // views change. False, and all as it was, when there's no memory for it.
+  pub resize(u32 side, closure(u64) GpuImage* held) flag {
+    VkContext* c = self.ctx;
+    GpuImage[3] made;
+    if !make_arrays(c, side, self.capacity, self.packer != nil, &made[0]) {
+      ret false;
+    }
+    GpuImage[3] old = self.arrays;
+    u32 was = self.side;
+    self.side = side;
+    if !self.make_benches() {
+      self.side = was;
+      for k : 0..3 {
+        c.free_image(&made[k]);
+      }
+      ret false;
+    }
+    self.arrays = made;
+    if side < was {
+      raw* cmd = c.run_once_begin();
+      for k : 0..3 {
+        c.copy_levels(
+          cmd,
+          &old[k],
+          old[k].levels - made[k].levels,
+          &self.arrays[k],
+          0,
+          0,
+          self.capacity as u32
+        );
+      }
+      c.run_once_end(cmd);
+    } else {
+      for l : 0..self.capacity {
+        LayerUse u = self.used.get(l);
+        if u.users > 0 {
+          self.lay(held(u.base), 0, l);
+          self.lay(held(u.metal_rough), 1, l);
+          self.lay(held(u.normal), 2, l);
+        }
+      }
+    }
+    for k : 0..3 {
+      c.free_image(&old[k]);
+    }
+    ret true;
+  }
+
+  // Knows the layers laid from `was` by `now`, the same image at another
+  // size.
+  pub renamed(u64 was, u64 now) {
+    for l : 0..self.used.len() {
+      LayerUse* u = self.used.get_ptr(l);
+      u.base = u.base == was ? now : u.base;
+      u.metal_rough = u.metal_rough == was ? now : u.metal_rough;
+      u.normal = u.normal == was ? now : u.normal;
+    }
   }
 
   // Puts the top levels of `base`, `metal_rough` and `normal`, each in
