@@ -55,6 +55,43 @@ pub fun probe_grid(num nx, num ny, num nz, f32 spacing) ProbeGrid {
   ret g;
 }
 
+// A probe that could be captured, and how much it wants to be.
+compound Want {
+  f64 score;
+  num x;
+  num y;
+  num z;
+}
+
+fun most_wanted(Want a, Want b) num {
+  ret a.score > b.score ? -1 : (a.score < b.score ? 1 : 0);
+}
+
+// Moves the `i`th of heap `h` up to where nothing above it scores more.
+fun rise(Vec<Want>* h, num i) {
+  num at = i;
+  for at > 0 && h.get(at).score < h.get((at - 1) / 2).score {
+    h.swap(at, (at - 1) / 2);
+    at = (at - 1) / 2;
+  }
+}
+
+// Moves the `i`th of heap `h` down to where nothing below it scores less.
+fun sink(Vec<Want>* h, num i) {
+  num at = i;
+  for at * 2 + 1 < h.len() {
+    num least = at * 2 + 1;
+    if least + 1 < h.len() && h.get(least + 1).score < h.get(least).score {
+      least += 1;
+    }
+    if h.get(at).score <= h.get(least).score {
+      ret;
+    }
+    h.swap(at, least);
+    at = least;
+  }
+}
+
 // `a` modulo `m`, never negative.
 fun wrap(num a, num m) num {
   num r = a % m;
@@ -108,10 +145,12 @@ impl ProbeGrid {
     if !self.placed {
       ret;
     }
-    // The best few found so far, by how much each wants capturing.
-    Vec<f64> scores;
-    scores.init(count + 1);
-    defer scores.free();
+    // The best few found so far, as a heap whose first is the one that wants
+    // capturing the least: most of the box is told to be no better by one
+    // look at it.
+    Vec<Want> best;
+    best.init(count);
+    defer best.free();
     num z = self.oz;
     for z < self.oz + self.nz {
       num y = self.oy;
@@ -133,26 +172,24 @@ impl ProbeGrid {
           } else {
             score = (self.frame - self.captured[s]) as f64;
           }
-          // Insert, keeping the best `count`, highest first.
-          num at = scores.len();
-          for at > 0 && scores.get(at - 1) < score {
-            at -= 1;
-          }
-          if at < count {
-            scores.insert(at, score);
-            out.insert(at * 3, z);
-            out.insert(at * 3, y);
-            out.insert(at * 3, x);
-            if scores.len() > count {
-              _ = scores.pop();
-              out.resize(count * 3, 0);
-            }
+          if best.len() < count {
+            best.push(Want{score = score, x = x, y = y, z = z});
+            rise(&best, best.len() - 1);
+          } elif count > 0 && best.get(0).score < score {
+            best.set(0, Want{score = score, x = x, y = y, z = z});
+            sink(&best, 0);
           }
           x += 1;
         }
         y += 1;
       }
       z += 1;
+    }
+    best.sort_by(most_wanted);
+    for w : best {
+      out.push(w.x);
+      out.push(w.y);
+      out.push(w.z);
     }
   }
 
