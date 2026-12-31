@@ -18,6 +18,10 @@ part="${1:-all}"
 
 ww="./fun-out/bin/ww"
 [ -x "$ww.exe" ] && ww="$ww.exe"
+# The frames drawn, none left from the last run.
+frames=fun-out/frames
+rm -rf $frames
+mkdir -p $frames
 scene() { bash scripts/run-scene.sh "$@" -size 320x180 -no-hud; }
 fallbacks="-paths draw-count=fallback,visibility-buffer=fallback,compute-raster=fallback,ray-query=fallback,mesh-shaders=fallback,packed-textures=fallback"
 
@@ -34,48 +38,48 @@ same() {
 # What the GPU offers past the baseline and the path each feature takes;
 # then the 2D scenes, on OpenGL and Vulkan.
 bash scripts/run-scene.sh caps
-bash scripts/run-scene.sh demo -frames 10 -shot demo.png
-bash scripts/run-scene.sh swarm -gpu vulkan -count 10000 -zoom 0.19 -frames 20 -shot swarm.png
-bash scripts/run-scene.sh particles -count 200000 -frames 20 -shot particles.png
+bash scripts/run-scene.sh demo -frames 10 -shot $frames/demo.png
+bash scripts/run-scene.sh swarm -gpu vulkan -count 10000 -zoom 0.19 -frames 20 -shot $frames/swarm.png
+bash scripts/run-scene.sh particles -count 200000 -frames 20 -shot $frames/particles.png
 
 if [ "$part" = "systems" ]; then
-  scene city -still -frames 8 -cars 2000 -people 4000 -shot city.png
+  scene city -still -frames 8 -cars 2000 -people 4000 -shot $frames/city.png
 else
 # The world: the cooked lantern at golden hour under cloud and rain, a
 # scanned boulder before it drawn through virtualized geometry, a river
 # through it, 300 point lights, through an 85 mm lens at f/1.8.
 world="-model fun-out/lantern.wwm -scan assets/models/coast-rocks/coast_rocks_05.gltf -time 19.3 -clouds 0.7 -rain 0.7 -river -lights 300 -aperture 1.8 -shutter 0.0002 -focus 10 -focal 85"
-scene world $world -still -frames 16 -shot world.png
-scene world $world -still -frames 16 $fallbacks -shot world-fallback.png
-scene world $world -reference -frames 32 -shot world-reference.png
+scene world $world -still -frames 16 -shot $frames/world.png
+scene world $world -still -frames 16 $fallbacks -shot $frames/world-fallback.png
+scene world $world -reference -frames 32 -shot $frames/world-reference.png
 
 # The city: textured streets and buildings streamed in cells, parks and
 # trees, cars and people held still, lit by traced light or the probes
 # and reflection probes.
-scene city -still -frames 16 -cars 2000 -people 4000 -shot city.png
-scene city -still -frames 16 -cars 2000 -people 4000 $fallbacks -shot city-fallback.png
-scene city -still -cars 2000 -people 4000 -reference -frames 256 -shot city-reference.png
+scene city -still -frames 16 -cars 2000 -people 4000 -shot $frames/city.png
+scene city -still -frames 16 -cars 2000 -people 4000 $fallbacks -shot $frames/city-fallback.png
+scene city -still -cars 2000 -people 4000 -reference -frames 256 -shot $frames/city-reference.png
 
 # A room lit by bounced light through fog, its probes traced or drawn as
 # cube faces.
-scene gi -fog -frames 60 -shot gi.png
-scene gi -fog -frames 60 $fallbacks -shot gi-fallback.png
-scene gi -fog -reference -frames 32 -shot gi-reference.png
+scene gi -fog -frames 60 -shot $frames/gi.png
+scene gi -fog -frames 60 $fallbacks -shot $frames/gi-fallback.png
+scene gi -fog -reference -frames 32 -shot $frames/gi-reference.png
 
 # Virtual geometry streamed within a 1 MB budget, given frames enough for
 # its pages to arrive, then the sea, then skin, hair, eyes, cloth and a
 # face held at two moments of its performance.
 dense="-side 12 -rings 96 -budget 1 -cooked fun-out/boulder.wwv -frames 32"
-scene dense $dense -shot dense.png
-scene dense $dense $fallbacks -shot dense-fallback.png
-scene ocean -still -frames 8 -shot ocean.png
-scene ocean -still -reference -frames 16 -shot ocean-reference.png
-scene characters -strands 6000 -moment 11 -frames 4 -shot characters.png
-scene characters -strands 6000 -moment 4.5 -frames 4 -shot characters-smile.png
-scene characters -strands 6000 -moment 11 -reference -frames 16 -shot characters-reference.png
+scene dense $dense -shot $frames/dense.png
+scene dense $dense $fallbacks -shot $frames/dense-fallback.png
+scene ocean -still -frames 8 -shot $frames/ocean.png
+scene ocean -still -reference -frames 16 -shot $frames/ocean-reference.png
+scene characters -strands 6000 -moment 11 -frames 4 -shot $frames/characters.png
+scene characters -strands 6000 -moment 4.5 -frames 4 -shot $frames/characters-smile.png
+scene characters -strands 6000 -moment 11 -reference -frames 16 -shot $frames/characters-reference.png
 
 # Streamed ground walked on through the physics world.
-scene openworld -walk -cooked fun-out/boulder.wwv -speed 60 -frames 60 -shot openworld.png
+scene openworld -walk -cooked fun-out/boulder.wwv -speed 60 -frames 60 -shot $frames/openworld.png
 fi
 
 # The world recorded: numbered pictures, the last of them what a frame
@@ -89,32 +93,32 @@ if [ -f fun-out/recorded-shot.png ]; then
   "$ww" check same fun-out/recorded-shot.png fun-out/recorded/world-00016.png -within 0.01
 fi
 bash scripts/run-scene.sh demo -frames 10 -record fun-out/recorded/demo.gif
-if [ -d fun-out/recorded ] && [ -f demo.png ]; then
+if [ -d fun-out/recorded ] && [ -f $frames/demo.png ]; then
   head -c 6 fun-out/recorded/demo.gif | grep -q GIF89a
 fi
 
-"$ww" check picture *.png
+"$ww" check picture $frames/*.png
 # Fast paths against fallbacks: shadow maps for traced shadows, the index
 # expansion for the visibility buffer and mesh shaders, probes drawn as
 # cube faces for traced ones, reflection probes and what was on screen for
 # traced reflections.
-same world.png world-fallback.png 0.03
-same city.png city-fallback.png 0.16
-same gi.png gi-fallback.png 0.08
-same dense.png dense-fallback.png 0.01
+same $frames/world.png $frames/world-fallback.png 0.03
+same $frames/city.png $frames/city-fallback.png 0.16
+same $frames/gi.png $frames/gi-fallback.png 0.08
+same $frames/dense.png $frames/dense-fallback.png 0.01
 # Drawn frames against the path-traced reference.
-same world.png world-reference.png 0.1
-same city.png city-reference.png 0.1
-same gi.png gi-reference.png 0.1
-same ocean.png ocean-reference.png 0.1
-same characters.png characters-reference.png 0.05
+same $frames/world.png $frames/world-reference.png 0.1
+same $frames/city.png $frames/city-reference.png 0.1
+same $frames/gi.png $frames/gi-reference.png 0.1
+same $frames/ocean.png $frames/ocean-reference.png 0.1
+same $frames/characters.png $frames/characters-reference.png 0.05
 # And different pictures told apart: the world from the city, and the
 # face open-mouthed from the face smiling.
-if [ -f world.png ] && "$ww" check same world.png city.png -within 0.1 > /dev/null; then
+if [ -f $frames/world.png ] && "$ww" check same $frames/world.png $frames/city.png -within 0.1 > /dev/null; then
   echo "the world and the city passed for the same picture"
   exit 1
 fi
-if [ -f characters.png ] && "$ww" check same characters.png characters-smile.png -within 0.0001 > /dev/null; then
+if [ -f $frames/characters.png ] && "$ww" check same $frames/characters.png $frames/characters-smile.png -within 0.0001 > /dev/null; then
   echo "the face looked the same at two moments of its performance"
   exit 1
 fi
@@ -125,7 +129,7 @@ fi
 # the beacon is heard, and the rogue is kept from the scene's file and
 # stopped for looping forever while the game drives on.
 "$ww" mods
-scene walk -scene assets/scenes/city.toml -drive -mods fun-out/mods -frames 90 -profile -trace fun-out/walk-trace.json -shot walk.png | tee fun-out/walk.txt
+scene walk -scene assets/scenes/city.toml -drive -mods fun-out/mods -frames 90 -profile -trace fun-out/walk-trace.json -shot $frames/walk.png | tee fun-out/walk.txt
 if grep -q "ended at" fun-out/walk.txt; then
   grep -q "lit at .* mod=beacon" fun-out/walk.txt
   grep -q "can't read the scene mod=rogue" fun-out/walk.txt
@@ -137,7 +141,7 @@ if grep -q "ended at" fun-out/walk.txt; then
 fi
 
 # The editor on the city, a tower edited by hand selected.
-scene edit -scene assets/scenes/city.toml -select lot:30,20 -frames 8 -shot edit.png
+scene edit -scene assets/scenes/city.toml -select lot:30,20 -frames 8 -shot $frames/edit.png
 
 # A new game made as docs/tutorial.md makes it, its code the tutorial's,
 # packaged, unzipped somewhere else by the system's own tools, its
@@ -176,11 +180,11 @@ for i in $(seq 1 60); do grep -q "serving" server.log && break; sleep 1; done
 grep -q "serving" server.log
 if [ "${RUNNER_OS:-}" != "macOS" ]; then
   cd elsewhere
-  WW="$exe" bash "$root/scripts/run-scene.sh" -join 127.0.0.1:4071 -frames 60 -size 320x180 -shot "$root/hop.png" | tee ../game.log
+  WW="$exe" bash "$root/scripts/run-scene.sh" -join 127.0.0.1:4071 -frames 60 -size 320x180 -shot "$root/$frames/hop.png" | tee ../game.log
   cd ..
   grep -q "players joined=1" server.log
   grep -q "lit at .* mod=beacon" game.log
-  "$root/$ww" check picture "$root/hop.png" "$root/walk.png" "$root/edit.png"
+  "$root/$ww" check picture "$root/$frames/hop.png" "$root/$frames/walk.png" "$root/$frames/edit.png"
 fi
 kill "$server" 2> /dev/null || true
 cat server.log
