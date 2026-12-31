@@ -35,6 +35,7 @@ use ....assets.model;
 use ....assets.image;
 use ....core.jobs;
 use ..shadow;
+use ..motion_history;
 use ....math.frustum;
 use ..quality;
 use ..upscaling;
@@ -44,6 +45,7 @@ use ..scene3d;
 use ....geometry.virtual_pages;
 use ..probes;
 use ....core.types;
+use ....platform.platform;
 use ..atmosphere;
 use std.math;
 use std.range;
@@ -284,125 +286,6 @@ pub compound GpuMesh {
   // Its bottom level in the scene's acceleration structures, -1 where
   // rays aren't traced.
   num            blas;
-}
-
-// Where one copy of a mesh was drawn in a frame: its model matrix and, for
-// a skinned one, where its bent vertices were in that frame's buffer, or
-// -1.
-compound MotionEntry {
-  f32[16] model;
-  num     bent;
-  // Whether it has moved since it was first drawn.
-  flag    roams;
-}
-
-// A mesh's copies as drawn last frame and so far this frame, in the order
-// they were drawn: a copy is taken to be the one drawn in the same place
-// in that order last frame. Scenes draw their objects in a steady order,
-// so it holds; where copies between were left out or added, as trees are
-// coming into view and going out of it, one that stands still is found
-// again by standing exactly where it did.
-compound MotionHistory {
-  num              frame;
-  Vec<MotionEntry> last;
-  Vec<MotionEntry> now;
-  // Where in `last` the next copy noted is looked for first.
-  num              next;
-}
-
-// How many places on in last frame's copies one standing still is looked
-// for, past others no longer drawn.
-const num MOTION_SEARCH = 24;
-// How far a copy may go in a frame, in metres, and still be taken for the
-// one drawn then.
-const f32 MOTION_REACH  = 4.0;
-
-fun motion_history_new() MotionHistory* {
-  MotionHistory* h = malloc(sizeof(MotionHistory));
-  h.frame = -1;
-  h.next = 0;
-  h.last.init(4);
-  h.now.init(4);
-  ret h;
-}
-
-fun motion_history_free(MotionHistory* h) {
-  h.last.free();
-  h.now.free();
-  free(h);
-}
-
-impl MotionHistory {
-  // Has the copy noted last be one that goes about.
-  goes_about() {
-    self.now.get_ptr(self.now.len() - 1).roams = true;
-  }
-
-  // Notes a copy drawn in frame `frame` with `model` and, if skinned, its
-  // bent vertices at `bent`; returns where it was last frame, itself when
-  // it wasn't drawn then.
-  note(num frame, f32* model, num bent) MotionEntry {
-    if self.frame != frame {
-      Vec<MotionEntry> old = self.last;
-      self.last = self.now;
-      self.now = old;
-      self.now.clear();
-      // Last frame's copies count only if it was the frame just before.
-      if self.frame != frame - 1 {
-        self.last.clear();
-      }
-      self.frame = frame;
-      self.next = 0;
-    }
-    MotionEntry e;
-    memcpy(&e.model[0], model, 64);
-    e.bent = bent;
-    e.roams = bent >= 0;
-    self.now.push(e);
-    num at = self.next;
-    if bent >= 0 {
-      // Someone moving: whoever stood nearest, near by in the order, past
-      // others who've left or come.
-      num best = -1;
-      f32 nearest = MOTION_REACH * MOTION_REACH;
-      num k = at;
-      for k < self.last.len() && k < at + MOTION_SEARCH {
-        f32* was = &self.last.get_ptr(k).model[0];
-        Vec3 went = vec3(model[12] - was[12], model[13] - was[13], model[14] - was[14]);
-        if went.dot(went) < nearest {
-          nearest = went.dot(went);
-          best = k;
-        }
-        k += 1;
-      }
-      if best >= 0 {
-        self.next = best + 1;
-        ret self.last.get(best);
-      }
-    } else {
-      num k = at;
-      for k < self.last.len() && k < at + MOTION_SEARCH {
-        if memcmp(&self.last.get_ptr(k).model[0], model, 64) == 0 {
-          self.next = k + 1;
-          ret self.last.get(k);
-        }
-        k += 1;
-      }
-    }
-    // It moved, or wasn't drawn last frame: the next in order is it when
-    // that stood no farther off than anything goes in a frame.
-    if at < self.last.len() {
-      f32* was = &self.last.get_ptr(at).model[0];
-      Vec3 went = vec3(model[12] - was[12], model[13] - was[13], model[14] - was[14]);
-      if bent < 0 && went.dot(went) < MOTION_REACH * MOTION_REACH {
-        self.next = at + 1;
-        ret self.last.get(at);
-      }
-    }
-    MotionEntry same = e;
-    same.bent = -1;
-    ret same;
-  }
 }
 
 // The motion pipeline's push constants: a copy's model matrix this frame
@@ -4083,6 +3966,17 @@ impl Render3D {
       !self.view.sees_sphere(middle, radius);
   }
 
+  // Notes where a copy left out stands, if its mesh's copies go about, for
+  // the ones after it to be told apart and for when it's next drawn.
+  note_unseen(GpuMesh* mesh, Mat4 model) {
+    if !mesh.motion.travels {
+      ret;
+    }
+    f32[16] at;
+    model.store(&at[0]);
+    _ = mesh.motion.note(self.motion_frame, &at[0], -1);
+  }
+
   // Queues `d`, `mesh` placed by `model`, with the sphere holding it in
   // the world.
   queue(MeshDraw d, GpuMesh* mesh, Mat4 model) {
@@ -4093,6 +3987,7 @@ impl Render3D {
     // Bent copies are always queued, their order being their slot in what
     // rays trace.
     if !bent && self.left_out(middle, radius, d.masked) {
+      self.note_unseen(mesh, model);
       ret;
     }
     MeshDraw q = d;
@@ -4106,8 +4001,7 @@ impl Render3D {
     if q.moved {
       q.data.params[3] += MOVED_FLAG;
     }
-    if q.moved || was.roams {
-      mesh.motion.goes_about();
+    if was.roams {
       q.data.params[3] += ROAMS_FLAG;
     }
     q.center = middle;
@@ -4325,6 +4219,9 @@ impl Render3D {
       f32 radius = g.radius * world.max_scale();
       f32 away = (middle - vec3(self.block.eye[0], self.block.eye[1], self.block.eye[2])).length();
       if radius < 15 && away - radius > FAR_UNSEEN && !self.view.sees_sphere(middle, radius) {
+        for part : g.parts {
+          self.note_unseen(g.meshes.get_ptr(part.mesh), world * part.world);
+        }
         ret;
       }
     }
@@ -4348,6 +4245,8 @@ impl Render3D {
           d.data.look[3] = give;
         }
         self.queue(d, mesh, placed);
+      } else {
+        self.note_unseen(mesh, placed);
       }
     }
     num v = 0;

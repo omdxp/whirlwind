@@ -127,6 +127,7 @@
 - [render.gl.gfx_gl](render.gl.gfx_gl.md): Whirlwind's own backend for `Gfx`: a GLFW window and the OpenGL sprite batcher.
 - [render.gl.gl](render.gl.gl.md): The OpenGL 3.3 core functions Whirlwind uses, loaded at run time.
 - [render.gl.shader](render.gl.shader.md): Compiling and linking GLSL programs, with the driver's own error text when one fails.
+- [render.motion_history](render.motion_history.md): Tells each thing drawn where it was last frame, for its motion and for how it's shaded.
 - [render.probes](render.probes.md): Where the light probes are, and which to capture next: a box of probes `spacing` apart following the camera, snapped to its spacing.
 - [render.quality](render.quality.md): How much the picture is given: what a player's graphics settings turn up and down, whatever scene is drawn.
 - [render.relief](render.relief.md): How a map in relief is seen: the picture `world/relief` made of a world, up on the GPU, and the view of it a frame's drawn with.
