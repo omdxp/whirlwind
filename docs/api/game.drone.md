@@ -68,11 +68,18 @@ Its camera.
 ### Drone.step
 
 ```fun
-pub step(DroneInput input, f32 dt, Solids* solids, closure(f32, f32) f32 ground)
+pub step(
+  DroneInput            input,
+  f32                   dt,
+  Solids*               solids,
+  Movers*               movers,
+  closure(f32, f32) f32 ground
+)
 ```
 
-Flies it `dt` seconds by `input`, clear of what's in `solids` and over
-the ground, whose height `ground` gives at an x and z.
+Flies it `dt` seconds by `input`, clear of what's in `solids` and what
+moves in `movers`, and over the ground, whose height `ground` gives at
+an x and z.
 
 ## drone_new
 

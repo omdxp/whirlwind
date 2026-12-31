@@ -7,14 +7,20 @@ behind the car ahead, brakes to a stop for people in its way and
 pulls off again, turns its wheels by the ground they cover, and pitches
 on its springs as it speeds up and brakes, nose dipping and lifting.
 
+## WHEELS
+
+```fun
+pub const num WHEELS = 4;
+```
+
 ## LaneCarLook
 
 ```fun
 pub compound LaneCarLook {
-  ModelId body;
-  ModelId wheel;
-  Vec3[4] corners;
-  f32     radius;
+  ModelId      body;
+  ModelId      wheel;
+  Vec3[WHEELS] corners;
+  f32          radius;
 }
 ```
 
@@ -74,24 +80,37 @@ Moves a car body's `pitch` and how fast it's changing, `rate`, `dt`
 seconds on its springs while it speeds up by `pull` metres a second
 each second: braking dips the nose, pulling away lifts it.
 
-## car_place
+## Stance
 
 ```fun
-pub fun car_place(LaneCar car, Vec<Lane>* lanes) Mat4
+pub compound Stance {
+  Vec3        at;
+  Quat        turned;
+  f32[WHEELS] lifts;
+}
 ```
 
-Where car `car` is and which way it faces, on lane `lanes[car.lane]`:
-bodies face +z as built, turned to face along the lane, pitched on
-their springs.
+How a car stands on the ground: where, tipped with it, and how far each
+wheel's moved up on its spring to stay on it.
 
-## car_on_road
+### Stance.place
 
 ```fun
-pub fun car_on_road(Vec3 at, Vec3 facing, f32 pitch) Mat4
+pub place(f32 pitch = 0) Mat4
 ```
 
-Where a car at `at` heading along `facing` stands, tipped as the road
-climbs or falls and by `pitch` on its springs.
+Where its wheels are placed from, and with `pitch` its body, which
+alone dips and lifts on its springs.
+
+## stand_on
+
+```fun
+pub fun stand_on(LaneCarLook* look, Vec3 at, Vec3 facing, closure(Vec3) f32 ground) Stance
+```
+
+How a car drawn as `look` stands at `at` heading along `facing`, each
+wheel on the ground, whose height straight down from a place `ground`
+gives; or at `at`'s own height where that's nowhere near.
 
 ## draw_car
 
@@ -105,8 +124,15 @@ ground covered, the right-hand pair turned round to face out.
 ## draw_car_at
 
 ```fun
-pub fun draw_car_at(SceneRenderer* r, LaneCarLook* look, Mat4 place, f32 covered)
+pub fun draw_car_at(
+  SceneRenderer* r,
+  LaneCarLook*   look,
+  Stance*        stands,
+  f32            pitch,
+  f32            covered
+)
 ```
 
-Queues a car drawn as `look` through `r`, placed by `place`, its wheels
-turned by the `covered` metres it's driven.
+Queues a car drawn as `look` through `r`, standing as `stands`, its body
+pitched on its springs and its wheels turned by the `covered` metres
+it's driven.
