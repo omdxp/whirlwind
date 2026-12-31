@@ -19,6 +19,7 @@ use std.map;
 use std.result;
 use std.c.mem;
 use std.math;
+use std.range;
 
 // Skinned copies a frame may bend, and trace: a part of someone each. The
 // sea's surface takes the slot after theirs, its vertices moving every
@@ -35,6 +36,10 @@ const num     MAX_BUILDS_A_FRAME = 256;
 // frame, so a world loading holds little more than it keeps.
 const u64     SCRATCH_AT_ONCE = 128 << 20;
 const u64     WAITING_AT_MOST = 256 << 20;
+
+// Frames a skinned copy's bottom level goes unused for before its memory's
+// given back.
+const num RESTS_FOR = 120;
 
 // Where a bottom level's triangles are: a vertex every `stride` bytes from
 // `vertices` with its position in three floats at its start, and 32-bit
@@ -138,9 +143,10 @@ compound SkinnedBlas {
   num   source;
   u32   vertex_count;
   u32   triangle_count;
-  // Whether it's been used this frame, and the next slot last used for the
-  // same mesh, -1 for none.
+  // Whether it's been used this frame, how many it's gone unused for, and
+  // the next slot last used for the same mesh, -1 for none.
   flag  used;
+  num   rested;
   num   next;
 }
 
@@ -164,8 +170,9 @@ pub compound SceneAccel {
   Vec<StaticBlas*>   statics;
   Vec<num>           waiting;
   SkinnedBlas[MAX_TRACED_BENT + 1] skinned;
-  // For this frame's copies, the first slot left holding each mesh, and
-  // the slots no copy used last frame.
+  // For this frame's copies, the first slot left holding each mesh, those
+  // used last frame before the rest, and the slots no copy used then, those
+  // holding nothing last.
   Map<num, num>      holding;
   Vec<num>           idle;
   // Whether those are this frame's yet.
@@ -543,8 +550,8 @@ impl SceneAccel {
 
   // Adds a skinned copy, bent this frame into `input`'s vertices from the
   // mesh whose rest vertices start at `source`, placed by `model`.
-  // Refitted when a copy of the same mesh was there last frame, built
-  // afresh otherwise.
+  // Refitted when a copy of the same mesh was there lately, built afresh
+  // otherwise.
   pub instance_skinned(num source, BlasInput input, f32* model, TraceSurface surface) {
     num slot = self.slot_for(source);
     if slot >= 0 {
@@ -552,37 +559,75 @@ impl SceneAccel {
     }
   }
 
-  // The slot a copy of the mesh at `source` goes in: one that held that
-  // mesh last frame, so that others coming and going leave it be, or one
-  // nothing used then; -1 when there are none.
+  // The slot a copy of the mesh at `source` goes in: one that still holds
+  // that mesh, so that others coming and going leave it be, or one nothing
+  // used last frame; -1 when there are none.
   slot_for(num source) num {
-    if !self.sorted {
-      self.sorted = true;
-      self.holding.clear();
-      self.idle.clear();
-      num k = MAX_TRACED_BENT;
-      for k > 0 {
-        k -= 1;
-        SkinnedBlas* s = &self.skinned[k];
-        if s.used && s.source >= 0 {
-          s.next = self.holding.get_or(s.source, -1);
-          self.holding.put(s.source, k);
-        } else {
-          self.idle.push(k);
-        }
-        s.used = false;
-      }
-    }
+    self.sort_slots();
     num slot = self.holding.get_or(source, -1);
+    // Passing over any taken since for another mesh.
+    for slot >= 0 && self.skinned[slot].used {
+      slot = self.skinned[slot].next;
+    }
     if slot >= 0 {
       self.holding.put(source, self.skinned[slot].next);
-    } elif self.idle.len() > 0 {
-      slot = self.idle.pop();
     } else {
-      ret -1;
+      for slot < 0 || self.skinned[slot].used {
+        if self.idle.len() == 0 {
+          ret -1;
+        }
+        slot = self.idle.pop();
+      }
     }
     self.skinned[slot].used = true;
     ret slot;
+  }
+
+  // Sorts the slots by what last frame left in them, once a frame, and
+  // frees what's gone unused for long.
+  sort_slots() {
+    if self.sorted {
+      ret;
+    }
+    self.sorted = true;
+    self.holding.clear();
+    self.idle.clear();
+    for k : 0..MAX_TRACED_BENT {
+      SkinnedBlas* s = &self.skinned[k];
+      if s.used {
+        s.rested = 0;
+        continue;
+      }
+      s.rested += 1;
+      if s.accel.handle != 0 && s.rested > RESTS_FOR {
+        free_accel_later(self.ctx, s.accel);
+        s.accel = Accel{handle = 0, storage = GpuBuffer{buffer = 0}, address = 0};
+        s.capacity = 0;
+        s.source = -1;
+      }
+      if s.accel.handle != 0 {
+        self.idle.push(k);
+        self.hold(k);
+      }
+    }
+    for k : 0..MAX_TRACED_BENT {
+      SkinnedBlas* s = &self.skinned[k];
+      if s.used {
+        self.hold(k);
+      } elif s.accel.handle == 0 {
+        self.idle.push(k);
+      }
+      s.used = false;
+    }
+  }
+
+  // Has slot `k` be the first found for the mesh it holds, if any.
+  hold(num k) {
+    SkinnedBlas* s = &self.skinned[k];
+    if s.source >= 0 {
+      s.next = self.holding.get_or(s.source, -1);
+      self.holding.put(s.source, k);
+    }
   }
 
   // Adds the sea's surface, its vertices moved this frame into `input`'s,
@@ -615,7 +660,10 @@ impl SceneAccel {
         &info,
         input.triangle_count
       );
-      if sizes.accelerationStructureSize > s.capacity {
+      // One far larger than it needs isn't kept for it, or every slot would
+      // end up as large as the largest mesh.
+      if sizes.accelerationStructureSize > s.capacity ||
+        sizes.accelerationStructureSize < s.capacity / 2 {
         free_accel_later(c, s.accel);
         let made = make_accel(
           c,
@@ -957,6 +1005,7 @@ impl SceneAccel {
   // left out.
   pub record() {
     VkContext* c = self.ctx;
+    self.sort_slots();
     raw* cmd = c.cmd();
     u32 build = VK_PIPELINE_STAGE_ACCELERATION_STRUCTURE_BUILD_BIT_KHR;
     u32 both = VK_ACCESS_ACCELERATION_STRUCTURE_READ_BIT_KHR | VK_ACCESS_ACCELERATION_STRUCTURE_WRITE_BIT_KHR;

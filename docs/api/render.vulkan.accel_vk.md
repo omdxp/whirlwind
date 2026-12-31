@@ -72,8 +72,9 @@ pub compound SceneAccel {
   Vec<StaticBlas*>   statics;
   Vec<num>           waiting;
   SkinnedBlas[MAX_TRACED_BENT + 1] skinned;
-  // For this frame's copies, the first slot left holding each mesh, and
-  // the slots no copy used last frame.
+  // For this frame's copies, the first slot left holding each mesh, those
+  // used last frame before the rest, and the slots no copy used then, those
+  // holding nothing last.
   Map<num, num>      holding;
   Vec<num>           idle;
   // Whether those are this frame's yet.
@@ -140,8 +141,8 @@ pub instance_skinned(num source, BlasInput input, f32* model, TraceSurface surfa
 
 Adds a skinned copy, bent this frame into `input`'s vertices from the
 mesh whose rest vertices start at `source`, placed by `model`.
-Refitted when a copy of the same mesh was there last frame, built
-afresh otherwise.
+Refitted when a copy of the same mesh was there lately, built afresh
+otherwise.
 
 ### SceneAccel.instance_sea
 
