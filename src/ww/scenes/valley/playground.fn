@@ -16,6 +16,7 @@ use deps.whirlwind.game.haptics;
 use deps.whirlwind.game.map;
 use deps.whirlwind.game.play_area;
 use deps.whirlwind.game.settings;
+use deps.whirlwind.geometry.movers;
 use deps.whirlwind.geometry.solids;
 use deps.whirlwind.math.vmath;
 use deps.whirlwind.movie.recorder;
@@ -101,6 +102,8 @@ pub compound Playground {
   Drone                 drone;
   Bounds                bounds;
   Solids                solids;
+  // What it bumps into that moves, put in afresh every step.
+  Movers                movers;
   // Whether what's solid has been gathered, which takes a moment.
   flag                  built;
   closure(f32, f32) f32 ground;
@@ -148,6 +151,7 @@ pub fun playground(ValleyOptions* o, LandHeights* land) Playground {
   Playground p = Playground{
     bounds = bounds_of(AREA),
     solids = solids_new(2),
+    movers = movers_new(),
     built  = false,
     ground = fun(f32 x, f32 z) f32 {
     ret max(clear_of(land, x, z), RIVER_LEVEL + OVER_WATER);
@@ -247,8 +251,8 @@ impl Playground {
     self.pushes = s.on("triggers");
   }
 
-  // Gathers what the drone bumps into: the town, the quay and the bridge
-  // as they're built, and round what stands about in them, a trunk or a
+  // Gathers what the drone bumps into: the town, the quay, the bridge
+  // and the track as they're built, and round what stands about in them, a trunk or a
   // post, or a box.
   pub build(Layout* layout, Models* models) {
     if self.built {
@@ -256,7 +260,7 @@ impl Playground {
     }
     self.built = true;
     for g : 0..len(GROUNDS) {
-      if equals(GROUNDS[g], "town") || equals(GROUNDS[g], "quay") || equals(GROUNDS[g], "bridge") {
+      if !equals(GROUNDS[g], "land") && !equals(GROUNDS[g], "mountains") {
         self.solids.add_model(models.model(models.first_ground + g), mat4_identity());
       }
     }
@@ -427,7 +431,7 @@ impl Playground {
       }
     }
     self.drone.shakes = self.shakes;
-    self.drone.step(input, dt, &self.solids, self.ground);
+    self.drone.step(input, dt, &self.solids, &self.movers, self.ground);
     self.feel(gfx, &input, dt);
     Vec3 at = self.drone.at;
     f32 over = at.y() - RIVER_LEVEL;
@@ -685,6 +689,7 @@ impl Playground {
 
   pub free() {
     self.solids.free();
+    self.movers.free();
     self.ground.free();
     self.input.free();
   }

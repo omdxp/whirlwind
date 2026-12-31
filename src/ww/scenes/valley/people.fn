@@ -13,6 +13,7 @@ use deps.whirlwind.city.traffic;
 use deps.whirlwind.core.files;
 use deps.whirlwind.core.jobs;
 use deps.whirlwind.geometry.mesh;
+use deps.whirlwind.geometry.movers;
 use deps.whirlwind.life.acting;
 use deps.whirlwind.life.clearance;
 use deps.whirlwind.life.walkers;
@@ -33,6 +34,10 @@ const num WALKERS     = 44;
 const f32 PUTS_UP     = 0.02;
 // Past this many metres from the camera what someone holds isn't drawn.
 const f32 HELD_WITHIN = 50;
+// How big someone is to bump into, in metres, and how tall sitting.
+const f32 ROUND_THEM  = 0.27;
+const f32 TALL        = 1.76;
+const f32 TALL_SAT    = 1.3;
 
 pub compound People {
   MotionDatabase*  motion;
@@ -271,6 +276,17 @@ impl People {
       RouteWalker* w = self.all.get_ptr(i);
       if w.crosses.len() > 0 {
         cars.in_road.push(Obstacle{at = w.at, radius = 0.4});
+      }
+    }
+  }
+
+  // Puts everyone out in `rain` in `movers`, for what flies about to bump
+  // into.
+  pub fill(Movers* movers, f32 rain) {
+    for i : 0..self.all.len() {
+      RouteWalker* w = self.all.get_ptr(i);
+      if !w.sits || rain <= PUTS_UP {
+        movers.add(upright(w.at, ROUND_THEM, w.sits ? TALL_SAT : TALL, w.velocity));
       }
     }
   }

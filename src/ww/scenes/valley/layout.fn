@@ -13,12 +13,15 @@ use std.c.mem;
 use std.fs;
 use std.io;
 use std.math;
+use std.range;
 use std.result;
 use std.string;
 use std.toml;
 use std.vec;
 
 pub const str VALLEY_DIR = "assets/models/valley/";
+// How far from the middle of a lane nothing stands, for cars to pass.
+const f32     LANE_CLEAR = 1.6;
 
 // A line people walk along the pavements: its points, round and back to
 // the first, how long it is, and which of them a road's crossed from.
@@ -109,6 +112,22 @@ impl Layout {
     self.clear.free();
     free(self.clear);
   }
+
+  // Takes out what stands in the way of the cars.
+  clear_lanes() {
+    Vec<SceneProp>* props = &self.scene.props;
+    num kept = 0;
+    for i : 0..props.len() {
+      SceneProp pr = props.get(i);
+      if !in_a_lane(&self.lanes, pr.at.x(), pr.at.z(), LANE_CLEAR) {
+        *props.get_ptr(kept) = pr;
+        kept += 1;
+      }
+    }
+    for props.len() > kept {
+      _ = props.pop();
+    }
+  }
 }
 
 // Reads the valley's layout, and the town's where it's been built.
@@ -166,6 +185,7 @@ pub fun layout_read() Result<Layout, str> {
     placed.props.init(0);
     placed.free();
   }
+  l.clear_lanes();
   for pr : l.scene.props {
     f32 room = room_taken(pr.model);
     if room > 0 {
@@ -173,6 +193,21 @@ pub fun layout_read() Result<Layout, str> {
     }
   }
   ret .Ok(l);
+}
+
+// Whether (`x`, `z`) is within `reach` of one of `lanes`' points, which
+// are nearer to each other than that.
+fun in_a_lane(Vec<RoadLane>* lanes, f32 x, f32 z, f32 reach) flag {
+  for i : 0..lanes.len() {
+    for p : lanes.get_ptr(i).points {
+      f32 dx = p.x() - x;
+      f32 dz = p.z() - z;
+      if dx * dx + dz * dz < reach * reach {
+        ret true;
+      }
+    }
+  }
+  ret false;
 }
 
 fun read_town(Layout* l, TomlDoc* doc) {

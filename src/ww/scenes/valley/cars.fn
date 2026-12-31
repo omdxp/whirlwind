@@ -4,11 +4,16 @@
 
 use layout;
 use models;
+use deps.whirlwind.assets.model;
 use deps.whirlwind.city.drivers;
 use deps.whirlwind.city.traffic;
+use deps.whirlwind.geometry.mesh;
+use deps.whirlwind.geometry.movers;
+use deps.whirlwind.geometry.solids;
 use deps.whirlwind.math.vmath;
 use deps.whirlwind.render.scene3d;
 use deps.whirlwind.render.scene3d_host;
+use deps.whirlwind.world.heights;
 use std.math;
 use std.range;
 use std.vec;
@@ -17,6 +22,12 @@ use std.vec;
 const num CARS_ON_ROAD = 22;
 // The hour their headlamps come on.
 const f32 LAMPS_ON     = 18.8;
+// How far up a car its glass begins, for its height, over which it's
+// narrower; and how rounded its edges are, in metres.
+const f32 BELTLINE     = 0.66;
+const f32 ROUNDED      = 0.12;
+// How low over the road something flying is in a car's way.
+const f32 IN_THE_WAY   = 1.8;
 
 // How a car on the road is moving.
 pub compound Going {
@@ -29,11 +40,24 @@ pub compound Going {
   f32 was;
 }
 
+// What of a car's solid: its body to under its windows, and its cabin.
+compound Shape {
+  Vec3 lo;
+  Vec3 hi;
+  Vec3 cabin_lo;
+  Vec3 cabin_hi;
+}
+
 pub compound Cars {
   Traffic          traffic;
   Vec<LaneCarLook> looks;
+  Vec<Shape>       shapes;
   Vec<Going>       going;
-  Vec<Standing>    parked;
+  // How each of those driving stands just now, and those parked for good.
+  Vec<Stance>      stands;
+  Vec<Stance>      parked;
+  // The height of what's straight down from a place, once it's told.
+  closure(Vec3) f32 ground;
   // Who's in the road, and where the cars are seen from, both filled in
   // every step.
   Vec<Obstacle>    in_road;
@@ -42,9 +66,9 @@ pub compound Cars {
 
 pub fun cars(Layout* layout, Models* models) Cars {
   Cars c = Cars{
-    traffic = traffic_of(road_net_laid(layout.lanes), CARS_ON_ROAD, 17),
-    parked  = layout.parked
+    traffic = traffic_of(road_net_laid(layout.lanes), CARS_ON_ROAD, 17)
   };
+  c.shapes.init(models.kinds.len());
   c.looks.init(models.kinds.len());
   for i : 0..models.kinds.len() {
     CarKind k = models.kinds.get(i);
@@ -56,6 +80,7 @@ pub fun cars(Layout* layout, Models* models) Cars {
         radius  = k.radius
       }
     );
+    c.shapes.push(shape_of(models.model(models.first_car + i * 2 + 1)));
   }
   c.going.init(c.traffic.cars.len());
   for car : c.traffic.cars {
@@ -64,6 +89,28 @@ pub fun cars(Layout* layout, Models* models) Cars {
   c.in_road.init(16);
   c.viewers.init(1);
   ret c;
+}
+
+// The boxes car body `m` fills.
+fun shape_of(Model* m) Shape {
+  Shape s = Shape{};
+  m.bounds(&s.lo, &s.hi);
+  f32 belt = s.lo.y() + (s.hi.y() - s.lo.y()) * BELTLINE;
+  s.cabin_lo = vec3(s.hi.x(), s.lo.y(), s.hi.z());
+  s.cabin_hi = vec3(s.lo.x(), s.hi.y(), s.lo.z());
+  for part : m.parts {
+    MeshData* mesh = m.meshes.get_ptr(part.mesh);
+    for i : 0..mesh.vertex_count() {
+      f32* v = &mesh.vertices.data[i * MESH_FLOATS];
+      Vec3 p = part.world.transform_point(vec3(v[0], v[1], v[2]));
+      if p.y() > belt {
+        s.cabin_lo = vec3(min(s.cabin_lo.x(), p.x()), s.lo.y(), min(s.cabin_lo.z(), p.z()));
+        s.cabin_hi = vec3(max(s.cabin_hi.x(), p.x()), s.hi.y(), max(s.cabin_hi.z(), p.z()));
+      }
+    }
+  }
+  s.hi = vec3(s.hi.x(), belt, s.hi.z());
+  ret s;
 }
 
 impl Cars {
@@ -78,10 +125,58 @@ impl Cars {
 
   // Where car `i` is and which way it faces, bodies facing +z as built.
   pub place(num i, f32 pitch = 0) Mat4 {
+    ret self.stands.get_ptr(i).place(pitch);
+  }
+
+  // Stands them all on what's built, `solids`, and the `land` round it,
+  // those in `parked` for good.
+  pub stand_all(Solids* solids, LandHeights* land, Vec<Standing>* parked) {
+    self.ground = fun(Vec3 from) f32 {
+      ret solids.below(from, land.sample(from.x(), from.z()));
+    };
+    self.parked.init(parked.len());
+    for i : 0..parked.len() {
+      Standing p = parked.get(i);
+      self.parked.push(stand_on(self.looks.get_ptr(self.parked_look(i)), p.at, p.facing, self.ground));
+    }
+    self.stands.init(self.count());
+    for i : 0..self.count() {
+      self.stands.push(self.stands_now(i));
+    }
+  }
+
+  // How car `i` stands where it's driven to.
+  stands_now(num i) Stance {
     Vec3 at = vec3_splat(0);
     Vec3 facing = vec3_splat(0);
     self.traffic.pose(self.traffic.cars.get_ptr(i), &at, &facing);
-    ret car_on_road(at, facing, pitch);
+    ret stand_on(self.looks.get_ptr(self.driven_look(i)), at, facing, self.ground);
+  }
+
+  // Which kind driving car `i` is, and parked one `i`.
+  driven_look(num i) num {
+    ret i % self.looks.len();
+  }
+
+  parked_look(num i) num {
+    ret (i * 5 + 2) % self.looks.len();
+  }
+
+  // Puts every car in `movers`, for what flies about to bump into.
+  pub fill(Movers* movers) {
+    for i : 0..self.count() {
+      Stance* s = self.stands.get_ptr(i);
+      self.fill_one(movers, self.driven_look(i), s, s.turned.rotate(vec3(0, 0, self.speed(i))));
+    }
+    for i : 0..self.parked.len() {
+      self.fill_one(movers, self.parked_look(i), self.parked.get_ptr(i), vec3_splat(0));
+    }
+  }
+
+  fill_one(Movers* movers, num look, Stance* s, Vec3 velocity) {
+    Shape* b = self.shapes.get_ptr(look);
+    movers.add(boxed(b.lo, b.hi, ROUNDED, s.at, s.turned, velocity));
+    movers.add(boxed(b.cabin_lo, b.cabin_hi, ROUNDED, s.at, s.turned, velocity));
   }
 
   // Whether one's coming to where someone's about to cross: near, moving
@@ -100,6 +195,14 @@ impl Cars {
     ret false;
   }
 
+  // Has them stop for something `radius` round at `at`, when it's low
+  // enough over the road ahead of one to be in its way.
+  pub mind(Vec3 at, f32 radius) {
+    if at.y() - radius - self.ground(at) < IN_THE_WAY {
+      self.in_road.push(Obstacle{at = at, radius = radius});
+    }
+  }
+
   // Drives on for `dt` seconds, stopping for whoever's `in_road`.
   pub step(f32 dt, Vec3 eye) {
     self.viewers.clear();
@@ -111,28 +214,34 @@ impl Cars {
       g.covered += speed * dt;
       spring_pitch(&g.pitch, &g.pitch_rate, (speed - g.was) / max(dt, 0.0001), dt);
       g.was = speed;
+      *self.stands.get_ptr(i) = self.stands_now(i);
     }
   }
 
   pub draw(SceneRenderer* r, f32 hour) {
     for i : 0..self.count() {
       Going* g = self.going.get_ptr(i);
-      Mat4 at = self.place(i, g.pitch);
-      draw_car_at(r, self.looks.get_ptr(i % self.looks.len()), at, g.covered);
+      draw_car_at(
+        r,
+        self.looks.get_ptr(self.driven_look(i)),
+        self.stands.get_ptr(i),
+        g.pitch,
+        g.covered
+      );
       if hour > LAMPS_ON {
         r.point_light(
-          at.transform_point(vec3(0, 0.6, 5.5)),
+          self.place(i, g.pitch).transform_point(vec3(0, 0.6, 5.5)),
           vec3(9, 8.4, 7.2),
           18
         );
       }
     }
     for i : 0..self.parked.len() {
-      Standing p = self.parked.get(i);
       draw_car_at(
         r,
-        self.looks.get_ptr((i * 5 + 2) % self.looks.len()),
-        car_on_road(p.at, p.facing, 0),
+        self.looks.get_ptr(self.parked_look(i)),
+        self.parked.get_ptr(i),
+        0,
         0
       );
     }
@@ -141,7 +250,11 @@ impl Cars {
   pub free() {
     self.traffic.free();
     self.looks.free();
+    self.shapes.free();
     self.going.free();
+    self.stands.free();
+    self.parked.free();
+    self.ground.free();
     self.in_road.free();
     self.viewers.free();
   }

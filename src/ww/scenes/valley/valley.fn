@@ -166,6 +166,7 @@ impl Valley {
     self.view = viewpoint(o);
     self.play = playground(o, &self.land);
     self.play.build(&self.layout, &self.models);
+    self.cars.stand_all(&self.play.solids, &self.land, &self.layout.parked);
     if self.played {
       load_bindings(&self.play.input, &self.options.settings);
     }
@@ -291,8 +292,18 @@ impl Valley {
     );
     walking.end();
     ProfZone driving = prof_zone("traffic");
+    if self.view.flying {
+      self.cars.mind(self.play.drone.at, self.play.drone.radius);
+    }
     self.cars.step(dt, eye);
     driving.end();
+    if self.view.flying {
+      Movers* movers = &self.play.movers;
+      movers.clear();
+      self.cars.fill(movers);
+      self.people.fill(movers, self.weather.rain);
+      self.water.fill(movers, &self.models, self.view.clock);
+    }
     ProfZone living = prof_zone("fish and birds");
     self.wildlife.step(dt, eye, &self.land, &self.water);
     living.end();
