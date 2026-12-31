@@ -87,9 +87,18 @@ void main() {
   } else {
     // Rain: what's seen through a drop is nearly all sky, brightest
     // against the light.
-    hides *= smoothstep(1.0, 0.2, abs(v_across.x)) * smoothstep(1.0, 0.7, abs(v_across.y));
+    if (kind == 2 && v_facing.x > 0.5) {
+      // The crown a drop throws up: a thin ragged ring, opening as it
+      // rises, seen mostly at its sides.
+      float high = v_across.y * 0.5 + 0.5;
+      float side = abs(v_across.x) / mix(0.55, 0.95, high * high);
+      float top = 0.72 + 0.2 * sin(v_across.x * 9.0 + v_facing.y * 40.0);
+      hides *= smoothstep(1.0, 0.85, side) * mix(0.2, 1.0, side * side * side) * smoothstep(top, top - 0.4, high);
+    } else {
+      hides *= smoothstep(1.0, 0.2, abs(v_across.x)) * smoothstep(1.0, 0.0, abs(v_across.y));
+    }
     vec3 around = 0.62 * sky_irradiance(vec3(0.0, 1.0, 0.0)) + 0.25 * sky_irradiance(-toward);
-    light = around * 1.25 + frame.light_color.rgb * sun_reaches(v_at) * (0.03 + 1.6 * pow(into, 24.0)) + lamps(toward, 5.0);
+    light = around * 1.25 + frame.light_color.rgb * sun_reaches(v_at) * (0.03 + 1.6 * pow(into, 24.0)) + lamps(toward, kind == 2 ? 1.0 : 5.0);
   }
   if (hides < 0.002) {
     discard;

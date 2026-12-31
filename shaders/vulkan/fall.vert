@@ -217,20 +217,22 @@ void main() {
     float strength = 1.0;
     vec3 to = (p - eye) / max(away, 1e-3);
     vec3 along = moved - to * dot(moved, to);
+    float crown = drop == 0 ? 1.0 : 0.0;
     if (drop == 0) {
       // Where it struck, a crown of water for a moment.
       wide = 0.012 + 0.11 * since;
       p = at + vec3(0.0, wide * 0.5, 0.0);
       along = vec3(0.0, 1e-4, 0.0);
-      strength = 0.16 * smoothstep(0.13, 0.0, since);
+      strength = 0.3 * smoothstep(0.13, 0.0, since);
     }
     float longest = length(along);
     vec3 dir = longest > 1e-5 ? along / longest : vec3(0.0, 1.0, 0.0);
     vec3 side = normalize(cross(dir, to));
-    float drawn = max(wide, away * pixel * 0.6);
-    strength *= wide / drawn;
+    // A droplet smaller than a pixel is as faint as it's small, both ways.
+    float drawn = max(wide, away * pixel * 0.75);
+    strength *= wide * (wide + 0.5 * longest) / (drawn * (drawn + 0.5 * longest));
     v_at = p;
-    v_facing = vec4(0.0, 0.0, 0.0, float(kind));
+    v_facing = vec4(crown, e.x, 0.0, float(kind));
     v_color = vec4(vec3(1.0), clamp(strength, 0.0, 1.0) * 0.7 * smoothstep(0.25, 0.7, away) * smoothstep(15.0, 9.0, away));
     gl_Position = frame.view_proj * vec4(p + side * c.x * drawn + dir * c.y * (drawn + 0.5 * longest), 1.0);
     return;
@@ -327,6 +329,8 @@ void main() {
   // A flake's how much out of focus, how far round it's turned and which it
   // is, for its shape.
   v_facing = vec4(rain ? dir : vec3(blurred / soft, t * (1.1 + 2.6 * r2.y) * (r.z < 0.5 ? -1.0 : 1.0) + 6.2831853 * r2.z, longest > 2.0 * drawn ? -1.0 : r.y), float(kind));
-  v_color = vec4(rain ? vec3(1.0) : SNOW, clamp(hides * thin, 0.0, 1.0) * smoothstep(0.2, 0.7, away));
+  // A drop at the end of one's nose is gone before it's seen.
+  float seen_from = rain ? smoothstep(0.8, 2.2, away) : smoothstep(0.2, 0.7, away);
+  v_color = vec4(rain ? vec3(1.0) : SNOW, clamp(hides * thin, 0.0, 1.0) * seen_from);
   gl_Position = frame.view_proj * vec4(p - stroke * 0.5 + side * c.x * drawn + dir * c.y * (drawn + 0.5 * longest), 1.0);
 }
