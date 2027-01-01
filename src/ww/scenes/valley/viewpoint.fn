@@ -26,6 +26,8 @@ const f32 SEEN_TO       = 18000;
 const f32 DRIES_IN      = 4.5;
 const f32 RAIN_ON_LENS  = 0.24;
 const f32 HUSHED_FOR    = 3;
+// How fast what it hears takes up a change in how it's moving, a second.
+const f32 HEARS_TURN    = 6;
 // Frames drawn before the first that's recorded, their light settling.
 const num SETTLES       = 48;
 // How long the shutter's open for each picture of the trailer, seconds.
@@ -139,7 +141,7 @@ impl Viewpoint {
     if self.flying {
       self.fov = play.fov;
     }
-    self.look(gfx, r);
+    self.look(gfx, r, play);
     ret self.playing() ? self.into() : -1;
   }
 
@@ -170,7 +172,7 @@ impl Viewpoint {
         self.follow_flight(r, into, weather);
       }
     }
-    self.look(gfx, r);
+    self.look(gfx, r, play);
     ret into;
   }
 
@@ -190,22 +192,27 @@ impl Viewpoint {
     r.wet_lens(self.sank ? 0 : self.wet, self.clock);
   }
 
-  look(Gfx gfx, SceneRenderer* r) {
+  look(Gfx gfx, SceneRenderer* r, Playground* play) {
     // High up, the near plane moves out with the far, keeping depth's
-    // precision for the land below.
+    // precision for the land below, but never into what's close by.
     f32 up = max(self.cam.position.y(), 0);
+    f32 aspect = gfx.width() / gfx.height();
+    f32 within = near_within(play.room(self.cam.position) * 0.9, self.fov, aspect);
     r.look(
       self.cam.view(),
       self.fov,
-      gfx.width() / gfx.height(),
-      clamp(up / 40, 0.05, 20),
+      aspect,
+      clamp(min(up / 40, within), 0.05, 20),
       SEEN_TO,
       self.cam.position
     );
-    self.moving = (self.cam.position - self.at).scale(1 / max(gfx.frame_time(), 0.001));
-    if self.moving.length() > 80 {
-      self.moving = vec3_splat(0);
-    }
+    f32 dt = max(gfx.frame_time(), 0.001);
+    Vec3 going = (self.cam.position - self.at).scale(1 / dt);
+    // Eased, so a bump doesn't bend the pitch of all that's heard.
+    self.moving = going.length() > 80 ? vec3_splat(0) : self.moving.lerp(
+      going,
+      1 - exp_f32(0 - dt * HEARS_TURN)
+    );
     self.at = self.cam.position;
   }
 

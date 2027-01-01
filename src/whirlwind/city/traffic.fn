@@ -10,6 +10,9 @@
 
 use ..math.vmath;
 use citygen;
+use std.range;
+use std.string;
+use std.io;
 use std.vec;
 use std.math;
 use std.rand;
@@ -25,6 +28,10 @@ const f32 IDM_GAP     = 2.0;
 const f32 IDM_HEADWAY = 1.3;
 const f32 CAR_LENGTH  = 4.4;
 const f32 CROSSWALK   = 3;
+// The room a car needs past a junction to clear it, and how long it waits
+// for some, in seconds, before it takes another way.
+const f32 ROOM_PAST   = CAR_LENGTH + IDM_GAP + 1;
+const f32 PATIENCE    = 6;
 const f32 GREEN       = 20;
 const f32 AMBER       = 3;
 // How hard a car leans on its tyres round a bend (m/s²), and the slowest it
@@ -510,8 +517,9 @@ impl RoadNet {
 
 // A car: the lane it's on and how far along, how fast it goes and would
 // like to; the lane it takes at the next crossing, and while it turns
-// there, how far through the turn; its colour; and the steps it has
-// missed far from any viewer, and the time they held. Where servers share
+// there, how far through the turn; its colour; the steps it has missed far
+// from any viewer, and the time they held; and how long it has waited for
+// room past the crossing. Where servers share
 // the city, a car another server moves is `away`, kept for the cars
 // behind it to follow, and `gone` once nothing's said of it lately.
 pub compound Car {
@@ -524,6 +532,7 @@ pub compound Car {
   f32  ts;
   Vec3 color;
   f32  owed;
+  f32  waited;
   flag away;
   flag gone;
 }
@@ -621,6 +630,7 @@ pub fun traffic_of(RoadNet net, num count, num seed) Traffic {
       ts      = 0,
       color   = paint(t.rng.range(0, 7) as num),
       owed    = 0,
+      waited  = 0,
       away    = false,
       gone    = false
     };
@@ -875,8 +885,9 @@ impl Traffic {
       f32 to_line = len - c.s - 0.5;
       // Amber is a red the car can still stop for.
       flag stops = light == 0 || light == 1 && to_line > c.v * c.v / (2 * IDM_BRAKE);
-      // At a stop, it waits while another car turns through.
-      if self.held_at_stop(id) {
+      // At a stop, it waits while another car turns through; anywhere, it
+      // keeps out of a junction it couldn't clear.
+      if self.held_at_stop(id) || self.full_past(c) && to_line > c.v * c.v / (2 * IDM_BRAKE) {
         stops = true;
       }
       if stops && to_line < *gap {
@@ -928,8 +939,31 @@ impl Traffic {
     );
   }
 
+  // Whether the lane car `c` takes past a junction has no room left for it.
+  // A car that went in all the same would stand where the rest have to
+  // pass, and a ring of those never moves again.
+  full_past(Car* c) flag {
+    if !self.net.meeting(self.net.reaches(c.lane)) {
+      ret false;
+    }
+    for other : self.turning {
+      // On its way there, or just arrived since the cars were sorted.
+      Car* o = self.cars.get_ptr(other);
+      if o != c && (o.turning ? o.next == c.next : o.lane == c.next) {
+        ret true;
+      }
+    }
+    num f = self.first.get(c.next);
+    if f >= self.order.len() {
+      ret false;
+    }
+    Car* last = self.cars.get_ptr(self.order.get(f));
+    ret last.lane == c.next && !last.turning && last.s < ROOM_PAST;
+  }
+
   // Whether car `id`, at the end of its lane, has to wait there: it's at a
-  // stop where traffic both ways meets and another car is turning through.
+  // stop where traffic both ways meets and another car is turning through,
+  // or there's no room for it past it.
   held_at_stop(num id) flag {
     if self.net.lights {
       ret false;
@@ -939,9 +973,12 @@ impl Traffic {
     if !self.net.meeting(node) {
       ret false;
     }
+    if self.full_past(c) {
+      ret true;
+    }
     for other : self.turning {
       Car* o = self.cars.get_ptr(other);
-      if other != id && self.net.reaches(o.lane) == node {
+      if other != id && o.turning && self.net.reaches(o.lane) == node {
         ret true;
       }
     }
@@ -991,6 +1028,14 @@ impl Traffic {
       f32 accel = max(IDM_ACCEL * (1 - free * free * free * free - near * near), -9);
       c.v = clamp(c.v + accel * h, 0, c.v0 * 1.1);
       f32 moved = c.v * h;
+      // Stood at the line with nowhere to go, it gives up on that way.
+      flag stuck = !c.turning && c.v < 0.2 && self.net.lane_length(c.lane) - c.s < ROOM_PAST &&
+        self.full_past(c);
+      c.waited = stuck ? c.waited + h : 0;
+      if c.waited > PATIENCE {
+        c.waited = 0;
+        c.next = self.choose(c.lane);
+      }
       if !c.turning {
         f32 len = self.net.lane_length(c.lane);
         c.s += moved;
@@ -1229,6 +1274,53 @@ test "on a town's streets, cars take turns through each stop, turn back at a str
   for d : driven {
     assert d > 300, "expected every car to keep driving";
   }
+}
+
+test "no car is stuck for good where the streets are full" {
+  // Blocks a couple of cars long, a car on every lane of them: cars that
+  // went into a junction with no room past it would soon ring it shut.
+  const num CARS = 48;
+  f32 end = 39;
+  Vec<RoadStreet> across;
+  across.init(4);
+  defer across.free();
+  Vec<RoadStreet> along;
+  along.init(4);
+  defer along.free();
+  for k : 0..4 {
+    RoadStreet street = RoadStreet{
+      at       = (k as f32) * 26 - end,
+      half     = 3.4,
+      pavement = 1.5,
+      from     = -end,
+      to       = end
+    };
+    across.push(street);
+    along.push(street);
+  }
+  Traffic t = traffic_of(road_net_of(&across, &along, false, 5), CARS, 4);
+  defer t.free();
+  assert t.cars.len() == CARS, "expected a car on every lane";
+  Vec<Vec3> viewers;
+  viewers.init(1);
+  defer viewers.free();
+  viewers.push(vec3(0, 0, 0));
+  Vec<Obstacle> none;
+  none.init(0);
+  defer none.free();
+  Vec<f32> stood;
+  stood.init(CARS);
+  defer stood.free();
+  stood.resize(CARS, 0);
+  f32 longest = 0;
+  for _ : 0..30 * 60 * 10 {
+    t.step(1.0 / 30, &viewers, &none);
+    for i, c :: t.cars {
+      stood.set(i, c.v < 0.2 ? stood.get(i) + 1.0 / 30 : 0);
+      longest = max(longest, stood.get(i));
+    }
+  }
+  assert longest < 150, format("a car stood still for {f32} s", longest);
 }
 
 test "cars drive lanes laid along curves, one through a junction at a time, and never leave them" {

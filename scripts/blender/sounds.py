@@ -306,13 +306,27 @@ def song(x, longest=7.0):
     return x
 
 
-def level(x, rms=None, peak=None):
-    """`x` scaled to a root-mean-square level, or to a peak, in dBFS."""
+def held_under(x, most):
+    """`x`, which loops, with whatever's louder than `most` turned down to it
+    from just before to just after, keeping its shape: cut off flat there
+    it would crackle."""
+    near = int(0.004 * RATE)
+    gain = np.minimum(1.0, most / np.maximum(np.abs(x), 1e-9))
+    if gain.min() == 1.0:
+        return x
+    wide = np.pad(gain, 2 * near, mode="wrap")
+    least = np.lib.stride_tricks.sliding_window_view(wide, 2 * near + 1).min(axis=1)
+    smooth = np.hanning(2 * near + 3)[1:-1]
+    return x * np.convolve(least, smooth / smooth.sum(), mode="valid")
+
+
+def level(x, rms=None, peak=None, over=18.0):
+    """`x` scaled to a root-mean-square level, nothing in it more than
+    `over` dB louder, or to a peak, in dBFS."""
     if rms is not None:
         x = x * (10 ** (rms / 20) / max(np.sqrt(np.mean(x * x)), 1e-9))
-    else:
-        x = x * (10 ** (peak / 20) / max(np.abs(x).max(), 1e-9))
-    return np.clip(x, -1.0, 1.0)
+        return held_under(x, 10 ** (min(rms + over, -2.0) / 20))
+    return x * (10 ** (peak / 20) / max(np.abs(x).max(), 1e-9))
 
 
 def write(out, name, x):
@@ -463,14 +477,14 @@ def main():
     # Beds heard all round, each a loop a few times longer than any one
     # gust or call in it, so its repeat isn't heard.
     write(out, "wind", level(loop(mono(source("wind")), 6.0, 40.0, 4.0), rms=-22))
-    write(out, "stream", level(loop(mono(source("stream")), 4.0, 30.0, 3.0), rms=-20))
+    write(out, "stream", level(loop(mono(source("stream")), 4.0, 30.0, 3.0), rms=-20, over=14.0))
     rain(out)
     x = mono(recorded("fountain")[0])
     write(out, "fountain", level(loop(x, steadiest(x, 16.0), min(14.0, len(x) / RATE - 3.0), 2.0), rms=-22))
     # The market's hum, and people talking: each a stretch laid over
     # another of the same people, so voices are heard but no words.
     x = mono(recorded("market")[0])
-    write(out, "market", level(band(loop(x, steadiest(x, 40.0), min(36.0, len(x) / RATE - 5.0), 4.0), low=120, high=5000), rms=-24))
+    write(out, "market", level(band(loop(x, steadiest(x, 40.0), min(36.0, len(x) / RATE - 5.0), 4.0), low=120, high=5000), rms=-24, over=12.0))
     for k, path in enumerate(recorded("talk")):
         x = band(mono(path), low=140, high=3400)
         long = min(18.0, len(x) / RATE / 2 - 2.5)

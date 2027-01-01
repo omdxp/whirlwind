@@ -70,6 +70,15 @@ Forgets them all, for where they are next to be put in.
 pub add(MovingBox m)
 ```
 
+### Movers.clear_of
+
+```fun
+pub clear_of(Vec3 at, f32 within) f32
+```
+
+How far `at` is from the nearest of them, 0 inside one, or `within`
+where none's as near as that.
+
 ### Movers.push_out
 
 ```fun

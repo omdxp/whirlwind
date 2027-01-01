@@ -243,41 +243,52 @@ impl Solids {
     ret (at - *on).length();
   }
 
+  // How far `at` is from the nearest thing and `on` where that's nearest,
+  // or `within` where nothing's as near as that.
+  nearest_to(Vec3 at, f32 within, Vec3* on) f32 {
+    if self.nx == 0 || at.x() + within < self.x0 || at.z() + within < self.z0 ||
+      at.x() - within > self.x0 + (self.nx as f32) * self.cell ||
+      at.z() - within > self.z0 + (self.nz as f32) * self.cell {
+      ret within;
+    }
+    Cells c = self.reach(at.x() - within, at.z() - within, at.x() + within, at.z() + within);
+    f32 nearest = within;
+    for z : c.z0..c.z1 + 1 {
+      for x : c.x0..c.x1 + 1 {
+        num cell = z * self.nx + x;
+        num k = self.starts.data[cell] as num;
+        num end = self.starts.data[cell + 1] as num;
+        for k < end {
+          Vec3 there = at;
+          f32 off = self.nearest_on(self.held.data[k] as num, at, nearest, &there);
+          if off < nearest {
+            nearest = off;
+            *on = there;
+          }
+          k += 1;
+        }
+      }
+    }
+    ret nearest;
+  }
+
+  // How far `at` is from the nearest thing, or `within` where nothing's as
+  // near as that.
+  pub clear_of(Vec3 at, f32 within) f32 {
+    Vec3 on = at;
+    ret self.nearest_to(at, within, &on);
+  }
+
   // Where something round, `radius` across its half, ends up for being at
   // `at`: moved out of whatever it's in, by the shortest way. `away` is
   // which way that was, of length 1, or nothing where it touched nothing.
   // What moves more than its radius at a time is to be moved in steps.
   pub push_out(Vec3 at, f32 radius, Vec3* away) Vec3 {
     *away = vec3_splat(0);
-    if self.nx == 0 {
-      ret at;
-    }
     Vec3 to = at;
     for _ : 0..SETTLES_IN {
-      if to.x() + radius < self.x0 || to.z() + radius < self.z0 ||
-        to.x() - radius > self.x0 + (self.nx as f32) * self.cell ||
-        to.z() - radius > self.z0 + (self.nz as f32) * self.cell {
-        break;
-      }
-      Cells c = self.reach(to.x() - radius, to.z() - radius, to.x() + radius, to.z() + radius);
-      f32 nearest = radius;
       Vec3 from = to;
-      for z : c.z0..c.z1 + 1 {
-        for x : c.x0..c.x1 + 1 {
-          num cell = z * self.nx + x;
-          num k = self.starts.data[cell] as num;
-          num end = self.starts.data[cell + 1] as num;
-          for k < end {
-            Vec3 on = to;
-            f32 off = self.nearest_on(self.held.data[k] as num, to, radius, &on);
-            if off < nearest {
-              nearest = off;
-              from = on;
-            }
-            k += 1;
-          }
-        }
-      }
+      f32 nearest = self.nearest_to(to, radius, &from);
       if nearest >= radius - 0.0005 {
         break;
       }
@@ -437,6 +448,15 @@ test "a ball in a wall is put against it on the side it came from" {
   assert abs(to.z() + 0.35) < 0.001, "expected the far side to hold too";
   to = s.push_out(vec3(0.3, 1.5, 0.5), 0.35, &away);
   assert to.z() == 0.5 && away.length() == 0, "expected nothing where it touches nothing";
+}
+
+test "what's clear of a wall is told how far off that is" {
+  Solids s = wall_only();
+  defer s.free();
+  assert abs(s.clear_of(vec3(0.3, 1.5, 0.7), 4) - 0.7) < 0.001, "expected the way straight to it";
+  assert abs(s.clear_of(vec3(0, 5, 0), 4) - 2) < 0.001, "expected the way to its top";
+  assert s.clear_of(vec3(0, 1.5, 5), 4) == 4, "expected nothing nearer than it looks";
+  assert s.clear_of(vec3(90, 1, -70), 4) == 4, "expected nothing far off";
 }
 
 test "a ball over a wall's top or past its end isn't stopped" {

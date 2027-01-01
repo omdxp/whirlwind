@@ -6,7 +6,8 @@
 # and valley.toml there placing the forest (Poly Haven's CC0 scanned
 # pines, ferns, shrubs, grass, rocks and fallen wood beside the trees
 # scripts/blender/trees.py grows) and the river's course. Run it as
-# `blender -b --python scripts/blender/valley.py -- OUTDIR`.
+# `blender -b --python scripts/blender/valley.py -- OUTDIR`. Then
+# scripts/blender/settle.py seats all it places on what was built.
 #
 # Blender's z is up; the engine's y is, so a point (x, y, z) here is
 # (x, z, -y) there.

@@ -64,6 +64,16 @@ pub fun cam3d(Vec3 position, f32 yaw, f32 pitch) Cam3D
 
 A camera at `position` facing `yaw` and `pitch`.
 
+## near_within
+
+```fun
+pub fun near_within(f32 clear, f32 fov, f32 aspect) f32
+```
+
+How far out the near plane may be, seen `fov` radians up and down and
+`aspect` times that across, for nothing as far as `clear` from the camera
+to be cut open: its corners are further off than its middle.
+
 ## Cam3DInput
 
 ```fun

@@ -145,13 +145,32 @@ if [ "$part" = "game" ]; then
   exit 0
 fi
 
-mkdir "$temp/empty"
-cd "$temp/empty"
 commands="$("$WW" help | tr -d '\r' | sed -n '/^commands:/,/^$/s/^  \([a-z][a-z]*\).*/\1/p')"
 [ "$(echo "$commands" | wc -l)" -gt 20 ] || fail "ww help lists no commands"
-for name in $commands; do
-  command_here "$name"
+# A software GPU compiles every shader anew for each of them on one core, so
+# CI's Windows runner, the slowest, goes through them in `lanes` at once,
+# each in a folder of its own. Anywhere else it's one at a time.
+lanes=1
+[ "${RUNNER_OS:-}" != "Windows" ] || lanes=4
+lane() {
+  mkdir "$temp/empty$1"
+  cd "$temp/empty$1"
+  local i=0
+  for name in $commands; do
+    [ $((i % lanes)) != "$1" ] || command_here "$name"
+    i=$((i + 1))
+  done
+}
+started=""
+for k in $(seq 0 $((lanes - 1))); do
+  lane "$k" &
+  started="$started $!"
 done
+failed=0
+for pid in $started; do
+  wait "$pid" || failed=1
+done
+[ "$failed" = 0 ] || fail "not every command works"
 
 for zip in "$dist"/whirlwind-valley-*.zip; do
   [ -f "$zip" ] || continue

@@ -58,6 +58,7 @@ const i32 ALC_FORMAT_CHANNELS_SOFT = 0x1990;
 const i32 ALC_FORMAT_TYPE_SOFT  = 0x1991;
 const i32 ALC_STEREO_SOFT       = 0x1501;
 const i32 ALC_SHORT_SOFT        = 0x1402;
+const i32 ALC_OUTPUT_LIMITER_SOFT = 0x199A;
 
 // What's left of a sound heard from inside water that was made outside it:
 // of all of it, and of its highs, which hardly cross the surface.
@@ -179,6 +180,17 @@ fun open_recorded(Audio* a) raw* {
   ret context;
 }
 
+// A context on `device` whose sounds, too loud all together, are turned
+// down for a moment rather than cut off flat, where OpenAL can do that.
+fun limited_context(Audio* a) raw* {
+  num missing = 0;
+  let has = al_proc(&a.lib, "alcIsExtensionPresent", &missing) as fun(raw*, str) u8;
+  i32[3] limits = [ALC_OUTPUT_LIMITER_SOFT, 1, 0];
+  flag can = missing == 0 && has(a.device, "ALC_SOFT_output_limiter") != 0;
+  i32* asks = can ? &limits[0] : nil;
+  ret a.alcCreateContext(a.device, asks as raw*);
+}
+
 // Opens the default audio device, or while recording one that's only heard
 // in the recording. Without OpenAL or a device, `ready` is
 // false and every sound plays as silence.
@@ -234,7 +246,7 @@ pub fun audio_open(Audio* a) {
       a.lib.close();
       ret;
     }
-    a.context = a.alcCreateContext(a.device, nil);
+    a.context = limited_context(a);
   }
   if a.context == nil {
     _ = a.alcCloseDevice(a.device);
