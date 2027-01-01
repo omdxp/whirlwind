@@ -12,8 +12,10 @@ terms.
 [glTF Sample Assets](https://github.com/KhronosGroup/glTF-Sample-Assets),
 each with its own `LICENSE.md` as published there. The four Lantern
 textures and the Sheen Cloth's buffer and textures are downloaded by
-`scripts/fetch-assets.sh` from the same repository rather than kept here. The models' metadata files, the
-`LICENSE.md` files among them, are © The Khronos Group Inc., under
+`scripts/fetch-assets.sh` from the same repository rather than kept here.
+The Lamp is the Lantern with its textures made 512 pixels across. The
+models' metadata files, the `LICENSE.md` files among them, are © The
+Khronos Group Inc., under
 [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/legalcode).
 
 The credits are as the Khronos Group's repository gives them.
