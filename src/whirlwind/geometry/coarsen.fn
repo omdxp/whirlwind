@@ -1,0 +1,138 @@
+// A mesh made coarser by drawing its vertices together: those in one cell
+// of a grid become one, at their middle, and triangles left with no area
+// go. Unlike simplifying edge by edge it takes on what's made of many
+// loose pieces, whose smallest then vanish, and opens no cracks; but it
+// keeps no outline finer than a cell, so it's for what's only seen small.
+
+use mesh;
+use ..math.vmath;
+use std.map;
+use std.math;
+use std.range;
+use std.vec;
+
+// Which ways a cell's vertices may face, one kept for each.
+const num WAYS      = 6;
+// Bits a cell's place along one axis takes, and a cell's own number.
+const num CELL_BITS = 21;
+const num CELL_HALF = 1 << (CELL_BITS - 1);
+
+// Where its vertices so far add up to, and how many they are.
+compound Cell {
+  Vec3 sum;
+  num  count;
+}
+
+// `m` with its vertices drawn together in cells `size` wide.
+pub fun mesh_coarsened(MeshData* m, f32 size) MeshData {
+  Map<num, num> places;
+  places.init(1024);
+  defer places.free();
+  Vec<Cell> cells;
+  cells.init(0);
+  defer cells.free();
+  // Each vertex's cell.
+  Vec<num> cell_of;
+  cell_of.init(m.vertex_count());
+  defer cell_of.free();
+  for v : 0..m.vertex_count() {
+    Vec3 p = m.position(v);
+    num place = (along(p.x(), size) << (CELL_BITS * 2)) | (along(p.y(), size) << CELL_BITS) |
+      along(p.z(), size);
+    num at = places.get_or(place, -1);
+    if at < 0 {
+      at = cells.len();
+      places.put(place, at);
+      cells.push(Cell{sum = vec3_splat(0), count = 0});
+    }
+    Cell* cell = cells.get_ptr(at);
+    cell.sum = cell.sum + p;
+    cell.count += 1;
+    cell_of.push(at);
+  }
+  MeshData out = mesh_new();
+  // The vertex kept for each cell and way.
+  Vec<num> kept;
+  kept.init(0);
+  defer kept.free();
+  kept.resize(cells.len() * WAYS, -1);
+  Map<num, flag> there;
+  there.init(1024);
+  defer there.free();
+  for t : 0..m.indices.len() / 3 {
+    num[3] corner;
+    for k : 0..3 {
+      corner[k] = cell_of.get(m.indices.get(t * 3 + k) as num);
+    }
+    if corner[0] == corner[1] || corner[1] == corner[2] || corner[2] == corner[0] {
+      continue;
+    }
+    // Pieces drawn to the same cells lie over each other: one's enough.
+    num least = min(corner[0], min(corner[1], corner[2]));
+    num most = max(corner[0], max(corner[1], corner[2]));
+    num middle = corner[0] + corner[1] + corner[2] - least - most;
+    if !there.put_if_absent((least << (CELL_BITS * 2)) | (middle << CELL_BITS) | most, true) {
+      continue;
+    }
+    for k : 0..3 {
+      num from = m.indices.get(t * 3 + k) as num * MESH_FLOATS;
+      f32* was = &m.vertices.data[from];
+      Vec3 n = vec3(was[3], was[4], was[5]);
+      num* at = kept.get_ptr(corner[k] * WAYS + way_of(n));
+      if *at < 0 {
+        Cell* cell = cells.get_ptr(corner[k]);
+        *at = out.vertex(cell.sum.scale(1 / (cell.count as f32)), n, was[6], was[7]) as num;
+      }
+      out.indices.push(*at as u32);
+    }
+  }
+  ret out;
+}
+
+// Which cell `at` is in along an axis, never negative.
+fun along(f32 at, f32 size) num {
+  ret clamp((floor_f32(at / size) as num) + CELL_HALF, 0, CELL_HALF * 2 - 1);
+}
+
+// Which of the ways along an axis `n` is nearest.
+fun way_of(Vec3 n) num {
+  f32 x = abs(n.x());
+  f32 y = abs(n.y());
+  f32 z = abs(n.z());
+  if x >= y && x >= z {
+    ret n.x() < 0 ? 0 : 1;
+  }
+  if y >= z {
+    ret n.y() < 0 ? 2 : 3;
+  }
+  ret n.z() < 0 ? 4 : 5;
+}
+
+test "a ball drawn together stays closed and about as large" {
+  MeshData ball = mesh_sphere(1, 64, 96);
+  defer ball.free();
+  MeshData few = mesh_coarsened(&ball, 0.2);
+  defer few.free();
+  assert few.indices.len() > 0 && few.indices.len() < ball.indices.len() / 4, "expected far fewer triangles";
+  f32 holds = 0;
+  for t : 0..few.indices.len() / 3 {
+    Vec3 a = few.position(few.indices.get(t * 3) as num);
+    Vec3 b = few.position(few.indices.get(t * 3 + 1) as num);
+    Vec3 c = few.position(few.indices.get(t * 3 + 2) as num);
+    holds += a.dot(b.cross(c)) / 6;
+  }
+  assert abs(holds - 4.0 / 3.0 * PI as f32) < 0.3, "expected it to hold what a ball does";
+}
+
+test "loose pieces smaller than a cell go, and larger ones stay" {
+  MeshData m = mesh_new();
+  defer m.free();
+  m.box(vec3(0.1, 0.1, 0.1), vec3(0.3, 0.3, 0.3), 1);
+  m.box(vec3(4.1, 0.1, 0.1), vec3(9.3, 5.3, 5.3), 1);
+  MeshData few = mesh_coarsened(&m, 1);
+  defer few.free();
+  assert few.indices.len() == 36, "expected the large box alone, whole";
+  for v : 0..few.vertex_count() {
+    assert few.position(v).x() > 4, "expected nothing of the small one";
+  }
+}
