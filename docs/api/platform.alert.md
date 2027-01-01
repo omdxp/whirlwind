@@ -12,4 +12,5 @@ pub fun alert(str title, str text) flag
 ```
 
 Shows `text` in a box titled `title` until it's dismissed; false where
-the system has nowhere to show one.
+the system has nowhere to show one, and for a program started from a
+terminal, which has said it there: the box would wait behind its window.
