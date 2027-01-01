@@ -56,7 +56,7 @@ draws() {
   if [ -f shot.png ]; then
     "$WW" check picture shot.png > /dev/null || fail "ww $* drew no picture"
   else
-    grep -q "could not open a window" said.txt || { cat said.txt; fail "ww $* drew nothing"; }
+    grep -qE "could not (open a window|start \(no window\))" said.txt || { cat said.txt; fail "ww $* drew nothing"; }
     grep "::notice::" said.txt
   fi
   echo "ok: ww $*"
