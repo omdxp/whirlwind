@@ -9,7 +9,8 @@
 # town.glb, quay.glb and town.toml, which places the props and says where cars
 # drive and people walk and stand, into the folder given. Run it as
 # `blender -b --python scripts/blender/town.py -- OUTDIR`, or with `quay`
-# after the folder for the quay alone.
+# after the folder for the quay alone. Then scripts/blender/settle.py seats
+# all it places on what was built.
 import bpy
 import math
 import os

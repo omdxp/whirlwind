@@ -7,10 +7,11 @@ import json
 import os
 
 
-def pick(src, dst, roots, extras=None, recentre=True, materials=None):
+def pick(src, dst, roots, extras=None, recentre=True, materials=None, spots=None):
     """Writes to `dst` the root nodes of glTF `src` named in `roots`,
-    recentred unless `recentre` is false, with `extras` ({material name:
-    {key: value}}) set."""
+    recentred unless `recentre` is false or moved to where `spots` ({name:
+    (x, y, z)}) has them, with `extras` ({material name: {key: value}})
+    set."""
     doc = json.load(open(src))
     nodes = doc["nodes"]
     keep_roots = [i for i in doc["scenes"][doc.get("scene", 0)]["nodes"] if nodes[i].get("name") in roots]
@@ -31,6 +32,8 @@ def pick(src, dst, roots, extras=None, recentre=True, materials=None):
         n = dict(nodes[old])
         if old in keep_roots and recentre:
             n.pop("translation", None)
+            if spots and n.get("name") in spots:
+                n["translation"] = list(spots[n["name"]])
         if "children" in n:
             n["children"] = [remap[c] for c in n["children"]]
         if "mesh" in n:
