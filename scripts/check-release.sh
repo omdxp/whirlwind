@@ -114,7 +114,8 @@ command_here() {
     walk)
       draws walk
       draws walk -scene assets/scenes/open.toml
-      says "$repository" walk -hot ;;
+      says "$repository" walk -hot
+      says "$repository" walk -scene assets/scenes/city.toml ;;
     netwalk)
       works netwalk -players 2 -frames 60
       draws netwalk -window -bots 1 ;;
