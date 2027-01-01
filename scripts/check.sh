@@ -6,11 +6,11 @@
 # (`ww check same`), every frame must be a picture (`ww check picture`).
 # Then a game is walked with mods, edited, made with a mod, packaged,
 # served and joined, and players walk together over a bad network, on
-# streamed ground and in a city shared by a server for each region; and
-# last Whirlwind itself is zipped for others and tried.
+# streamed ground and in a city shared by a server for each region.
 # `systems` leaves out the scenes but the city, for a runner whose
-# software GPU is slow. Run from the repository root after building,
-# cooking the lantern and the scan, fetching the sample models and
+# software GPU is slow, and `scenes` leaves out everything else, for
+# another to draw them meanwhile. Run from the repository root after
+# building, cooking the lantern and the scan, fetching the sample models and
 # wasi-sdk, with WASI_SDK_PATH pointing at it, and building WAMR.
 set -euo pipefail
 
@@ -85,6 +85,7 @@ scene characters -strands 6000 -moment 11 -reference -frames 16 -shot $frames/ch
 scene openworld -walk -cooked fun-out/boulder.wwv -speed 60 -frames 60 -shot $frames/openworld.png
 fi
 
+if [ "$part" != "scenes" ]; then
 # The world recorded: numbered pictures, the last of them what a frame
 # saved at the same moment is; then a GIF, which starts by saying it is one.
 # Wide enough for a window with a title bar, which Windows won't have
@@ -98,6 +99,7 @@ fi
 bash scripts/run-scene.sh demo -frames 10 -record fun-out/recorded/demo.gif
 if [ -d fun-out/recorded ] && [ -f $frames/demo.png ]; then
   head -c 6 fun-out/recorded/demo.gif | grep -q GIF89a
+fi
 fi
 
 "$ww" check picture $frames/*.png
@@ -124,6 +126,10 @@ fi
 if [ -f $frames/characters.png ] && "$ww" check same $frames/characters.png $frames/characters-smile.png -within 0.0001 > /dev/null; then
   echo "the face looked the same at two moments of its performance"
   exit 1
+fi
+
+if [ "$part" = "scenes" ]; then
+  exit 0
 fi
 
 # The city played, profiled as it goes, with the sample mods built to
@@ -205,8 +211,3 @@ cd "$root"
 # them. Exits nonzero unless players and the driven car were handed over
 # and every client agrees with the servers on the crates and the city.
 "$ww" netwalk -players 4 -frames 900 -latency 0.075 -loss 0.02 -drive -scene assets/scenes/city.toml
-
-# Whirlwind itself zipped as a release is, and what it zipped tried.
-rm -rf "$temp/release"
-"$ww" release -out "$temp/release"
-bash scripts/check-release.sh "$temp/release"

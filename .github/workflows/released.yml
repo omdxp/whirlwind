@@ -1,0 +1,42 @@
+name: released
+
+# Makes a game with the latest published release and the latest Fun, builds
+# it and runs it, as somebody starting today would: a new Fun can stop a
+# released engine building with nothing changed here.
+on:
+  schedule:
+    - cron: "17 5 * * 1"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  game:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-24.04, macos-latest, windows-latest]
+    runs-on: ${{ matrix.os }}
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: ./.github/actions/setup
+        with:
+          token: ${{ secrets.GITHUB_TOKEN }}
+          libraries: 'false'
+
+      - name: Download the latest release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          system=$(echo "$RUNNER_OS" | tr '[:upper:]' '[:lower:]')
+          gh release download --pattern "whirlwind-[0-9]*-$system-*.zip" --dir dist
+          ls dist
+
+      - name: Make a game with it
+        timeout-minutes: 15
+        run: bash scripts/check-release.sh dist tag game

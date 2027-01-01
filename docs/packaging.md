@@ -36,8 +36,10 @@ directory with nothing of the project's in it.
 ## Whirlwind itself
 
 `ww release`, in this repository, zips the engine's own tool as
-`whirlwind-VERSION-OS-ARCH.zip`: `ww`, the libraries it loads and the
-model a new game begins with. With `-valley DIR` it zips the valley to play
+`whirlwind-VERSION-OS-ARCH.zip`: `ww`, the libraries it loads, the scenes
+it opens with nothing fetched and the models they and a new game need.
+What's too large for it, as the city and the characters, says how to get
+it from the repository. With `-valley DIR` it zips the valley to play
 too, as `whirlwind-valley-VERSION-OS-ARCH.zip`, from where
 `ww valley -pack DIR` put its models, pictures and sounds;
 `scripts/fetch-valley.sh` downloads them ready packed.
@@ -47,3 +49,14 @@ runs `.github/workflows/release.yml`: it builds and zips on each system,
 unzips what it made somewhere else and tries it
 (`scripts/check-release.sh`), then attaches it to the release. macOS gets
 `ww` alone.
+
+`scripts/check-release.sh DIR` makes a game with the `ww` zipped in `DIR`,
+builds it, plays it and packages it, and runs every command `ww help`
+lists in an empty folder; a command it doesn't know fails it, so a new one
+is added there too. A game made by a released `ww` uses the engine at the
+version's tag. Before there's a release that tag may not exist, so the
+check builds the game with the checkout's engine and says so;
+`check-release.sh DIR tag` uses the tag, as the workflow does for a
+published release. Every week `.github/workflows/released.yml` makes a
+game with the latest published release and the latest Fun, which finds a
+release a new Fun has stopped building.
