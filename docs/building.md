@@ -46,6 +46,23 @@ fun build
 
 The scripts are safe to run again; they skip what's already there.
 
+## The valley
+
+The valley's models, pictures and sounds are a download of their own,
+1.29 GB, that nothing else needs:
+
+```sh
+bash scripts/fetch-valley.sh
+fun build
+./fun-out/bin/ww valley
+```
+
+`./fun-out/bin/valley` plays the same valley as its own program.
+`fetch-valley.sh` unpacks it, 1.5 GB, into `fun-out/valley`, and the valley
+is read from there unless `assets/models/valley` has the models it's made
+from. Windows and Linux can download it ready to play from the
+[releases](https://github.com/omdxp/whirlwind/releases) instead.
+
 ## Per platform
 
 - **macOS**: nothing else to install for OpenGL. Vulkan runs through
@@ -72,13 +89,22 @@ what CI runs after building and testing: a few scenes drawn on the GPU's
 fast paths, again with every fallback forced, and path traced, each frame
 checked to be a picture and to agree with the others; then the
 tutorial's game made, packaged, served and joined; and players walking
-together over a simulated bad network. Run it from the repository root
+together over a simulated bad network. `scripts/check.sh scenes` and
+`scripts/check.sh systems` are its halves. Run it from the repository root
 after `fun build`, `fun test .` and cooking the samples as CI does:
 
 ```sh
 ./fun-out/bin/ww cook assets/models/lantern/Lantern.gltf fun-out/lantern.wwm
 ./fun-out/bin/ww cook assets/models/coast-rocks/coast_rocks_05.gltf cooked/models/coast-rocks/coast_rocks_05.wwm
 bash scripts/check.sh
+```
+
+CI also zips `ww` as a release is and tries it with nothing else of the
+repository's at hand, as [Packaging](packaging.md#whirlwind-itself) says:
+
+```sh
+./fun-out/bin/ww release -out dist
+bash scripts/check-release.sh dist
 ```
 
 ## Shaders

@@ -33,7 +33,8 @@ fun build
 ./fun-out/bin/ww world
 ```
 
-[Building](docs/building.md) says what to install on each system.
+[Building](docs/building.md) says what to install on each system, and how
+to play [the valley](docs/building.md#the-valley), a 1.29 GB download.
 
 ## Making a game
 

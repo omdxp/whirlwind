@@ -1,0 +1,43 @@
+// Where the engine's own files are, for `ww` and the valley, which use them
+// from wherever they're run.
+
+use std.fs;
+use std.path;
+use std.process;
+use std.string;
+use deps.whirlwind.core.files;
+
+// The engine's default font and its licence, which every game ships.
+pub const str FONT         = "assets/fonts/whirlwind/Whirlwind-Regular.ttf";
+pub const str FONT_LICENCE = "assets/fonts/whirlwind/OFL.txt";
+
+// `path` with `/` between its parts, as TOML strings and Fun paths take it.
+pub fun forward_slashes(str path) str {
+  ret replace_char(path, '\\', '/');
+}
+
+// Whether `dir` holds the engine's own files: a checkout, or a released
+// `ww` with what it ships beside it.
+fun is_engine_root(str dir) flag {
+  ret exists(path_join(dir, FONT)) && is_dir(path_join(dir, "vendor"));
+}
+
+// Where the engine's own files are: `WW_HOME` when set, else beside this
+// `ww` or up from it, as a checkout builds it in fun-out/bin. "" when
+// neither holds them.
+pub fun engine_root() str {
+  str home = env_or("WW_HOME", "");
+  if len(home) > 0 && is_engine_root(home) {
+    ret forward_slashes(home);
+  }
+  str dir = exe_dir();
+  num up = 0;
+  for up < 3 && len(dir) > 0 {
+    if is_engine_root(dir) {
+      ret forward_slashes(dir);
+    }
+    dir = dirname(dir);
+    up += 1;
+  }
+  ret "";
+}

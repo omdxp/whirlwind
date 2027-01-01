@@ -3,7 +3,8 @@
 // a game run from its project, or the engine from its checkout, keeps them
 // under the directory it runs in, so both places are looked in, in that
 // order, under the same relative path; then the engine's own files, for a
-// tool of the engine's run from a game's directory.
+// tool of the engine's run from a game's directory. A program whose files are
+// all in some other folder has that looked in first.
 
 use std.process;
 use std.path;
@@ -25,9 +26,15 @@ pub fun exe_dir() str {
   ret dirname(exe);
 }
 
-// The engine's checkout, looked in last, when a tool of the engine's sets
-// it; "" for none.
+// The engine's repository.
+pub const str REPOSITORY = "https://github.com/omdxp/whirlwind";
+
+// The engine's checkout, looked in after a program's own places, when a tool
+// of the engine's sets it; "" for none.
 str engine_files = "";
+// The folder a program keeps its files in when it's none of those, looked in
+// before them; "" for none.
+str first_files = "";
 
 // Has `shipped_file` look in `root`, the engine's checkout, after the
 // places a program's own files are.
@@ -35,19 +42,26 @@ pub fun look_in_engine(str root) {
   engine_files = root;
 }
 
+// Has `shipped_file` look in `dir` before everywhere else, "" for nowhere.
+pub fun look_first_in(str dir) {
+  first_files = dir;
+}
+
 // Where the file at `rel`, a path relative to wherever the program's files
-// are, is: beside the executable if it's there, else `rel` itself from the
+// are, is: in the folder to look in first when there's one and it's there,
+// else beside the executable if it's there, else `rel` itself from the
 // working directory if it's there, else under the engine's checkout when
 // one was given; `rel` when it's nowhere.
 pub fun shipped_file(str rel) str {
   if is_abs(rel) {
     ret rel;
   }
-  str dir = exe_dir();
-  if len(dir) > 0 {
-    str beside = path_join(dir, rel);
-    if exists(beside) {
-      ret beside;
+  for root : [first_files, exe_dir()] {
+    if len(root) > 0 {
+      str there = path_join(root, rel);
+      if exists(there) {
+        ret there;
+      }
     }
   }
   if len(engine_files) > 0 && !exists(rel) {
@@ -57,6 +71,20 @@ pub fun shipped_file(str rel) str {
     }
   }
   ret rel;
+}
+
+// What to do for files `script`, one of the engine's under scripts/,
+// fetches: run it, in the engine's repository where this isn't that.
+pub fun how_to_fetch(str script) str {
+  str rel = format("scripts/{str}", script);
+  if exists(shipped_file(rel)) {
+    ret format("run {str}", rel);
+  }
+  ret format(
+    "{str} fetches it in Whirlwind's repository, {str}; its docs/building.md says how to build there",
+    rel,
+    REPOSITORY
+  );
 }
 
 // Where the player's own files of a game called `game` go, as their
@@ -132,6 +160,23 @@ pub fun model_file(str rel) str {
 test "a player's files have somewhere of the game's own to go" {
   str dir = player_dir("Hop");
   assert is_abs(dir) && ends_with(dir, "Hop"), dir;
+}
+
+test "the folder to look in first is, and everywhere else for what it hasn't" {
+  str dir = "fun-out/first_files_test";
+  assert make_dir_all(dir).is_ok() && write_string(path_join(dir, "fun.toml"), "x"), dir;
+  look_first_in(dir);
+  str found = shipped_file("fun.toml");
+  str own = shipped_file("no/such/file");
+  look_first_in("");
+  assert equals(found, path_join(dir, "fun.toml")), found;
+  assert equals(own, "no/such/file"), own;
+  assert equals(shipped_file("fun.toml"), "fun.toml"), "expected it looked in no more";
+}
+
+test "what a script fetches is fetched by running it, or from the repository" {
+  str nowhere = how_to_fetch("no-such.sh");
+  assert contains(nowhere, REPOSITORY) && contains(nowhere, "scripts/no-such.sh"), nowhere;
 }
 
 test "a source model's cooked form is the same path under cooked/" {
