@@ -71,6 +71,15 @@ pub compound Cluster {
 }
 ```
 
+### Cluster.stands_for
+
+```fun
+pub stands_for(f32 within) flag
+```
+
+Whether it's the one to stand for its part of the mesh where a surface
+may stray by `within`, the same for every part.
+
 ### Cluster.backfacing
 
 ```fun

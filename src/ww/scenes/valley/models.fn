@@ -283,6 +283,7 @@ impl Models {
       // worth drawing would otherwise all be left out.
       Model m = cooked.unwrap();
       _ = m.merge_parts();
+      _ = m.lighten();
       self.models.push(m);
     } else {
       // A large model that never moves is cut into virtual parts once and
@@ -294,7 +295,9 @@ impl Models {
       if made.is_ok() && kept.is_ok() && kept.unwrap() >= made.unwrap() && model_current(cooked) {
         let ready = model_load(cooked);
         if ready.is_ok() {
-          self.models.push(ready.unwrap());
+          Model m = ready.unwrap();
+          _ = m.lighten();
+          self.models.push(m);
           self.paths.push(path);
           free(cooked);
           ret self.models.len() - 1;
@@ -315,12 +318,14 @@ impl Models {
           }
         }
       }
-      // What keeps still is cut into virtual parts, people get lighter
-      // versions for further off, and the rest is drawn a material at a
-      // time, not a piece at a time.
-      if !(still ? m.virtualize() : m.lighten()) {
+      // What keeps still is cut into virtual parts, and the rest is drawn a
+      // material at a time, not a piece at a time; with lighter versions for
+      // further off.
+      flag cut = still && m.virtualize();
+      if !cut {
         _ = m.merge_parts();
-      } else {
+      }
+      if m.lighten() || cut {
         str folder = dirname(cooked);
         _ = make_dir_all(folder);
         free(folder);

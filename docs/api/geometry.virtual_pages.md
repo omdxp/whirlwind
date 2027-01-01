@@ -98,6 +98,17 @@ pub read_page(num page, Vec<u8>* out) flag
 Page `page`'s data, its corners then its vertices, into `out`: from
 memory, or read from the file it was opened from.
 
+### VirtualPages.at_most
+
+```fun
+pub at_most(num most, MeshData* out) flag
+```
+
+The mesh in at most about `most` triangles, into `out`: the finest
+whole surface whose clusters' errors are all within one size, or the
+coarsest there is when even that's more. False when a page can't be
+read.
+
 ### VirtualPages.full_detail
 
 ```fun

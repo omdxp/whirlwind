@@ -24,11 +24,16 @@ use std.fs;
 use std.error;
 use std.result;
 use std.c.mem;
+use std.math;
+use std.range;
 
 // "WWV5", the first four bytes of a cooked virtual mesh.
-const num WWV_MAGIC  = 0x35565757;
+const num WWV_MAGIC   = 0x35565757;
 // The magic, then the header's length.
-const num WWV_PREFIX = 12;
+const num WWV_PREFIX  = 12;
+// What share of a mesh's size it's first let stray by, read in fewer
+// triangles than it has.
+const f32 FIRST_STRAY = 4096.0;
 
 // One page: how many corners and vertices it has, the pages that must
 // be loaded before it, and where its data starts.
@@ -203,14 +208,61 @@ impl VirtualPages {
     ret self.file.read_at(self.data_start + info.offset, out.data, info.bytes()) == info.bytes();
   }
 
+  // The mesh in at most about `most` triangles, into `out`: the finest
+  // whole surface whose clusters' errors are all within one size, or the
+  // coarsest there is when even that's more. False when a page can't be
+  // read.
+  pub at_most(num most, MeshData* out) flag {
+    f32 finest = 0;
+    f32 within = self.radius / FIRST_STRAY;
+    num count = self.triangles_within(finest);
+    for count > most && within < self.radius * 2 {
+      finest = within;
+      count = self.triangles_within(finest);
+      within *= 2;
+    }
+    Vec<num> picked;
+    picked.init(0);
+    defer picked.free();
+    for i : 0..self.clusters.len() {
+      if self.clusters.get_ptr(i).stands_for(finest) {
+        picked.push(i);
+      }
+    }
+    ret self.gather(&picked, out);
+  }
+
+  // Triangles of the surface whose clusters' errors are within `finest`.
+  triangles_within(f32 finest) num {
+    num count = 0;
+    for i : 0..self.clusters.len() {
+      Cluster* c = self.clusters.get_ptr(i);
+      count += c.stands_for(finest) ? c.triangle_count as num : 0;
+    }
+    ret count;
+  }
+
   // The mesh at full detail, its clusters of level 0, into `out`: each
   // page holding any read once, all its vertices added, then those
   // clusters' triangles over them. Every triangle of the mesh the pages
   // were cut from, with the same corners. False when a page can't be read.
   pub full_detail(MeshData* out) flag {
+    Vec<num> picked;
+    picked.init(0);
+    defer picked.free();
+    for i : 0..self.clusters.len() {
+      if self.clusters.get_ptr(i).level == 0 {
+        picked.push(i);
+      }
+    }
+    ret self.gather(&picked, out);
+  }
+
+  // Reads the triangles of the clusters in `picked` into `out`.
+  gather(Vec<num>* picked, MeshData* out) flag {
     out.vertices.clear();
     out.indices.clear();
-    // Each page's clusters of full detail.
+    // Each page's clusters of those.
     Vec<Vec<num>> by_page;
     by_page.init(self.pages.len());
     num p = 0;
@@ -226,13 +278,8 @@ impl VirtualPages {
       }
       by_page.free();
     }
-    num i = 0;
-    for i < self.clusters.len() {
-      Cluster* c = self.clusters.get_ptr(i);
-      if c.level == 0 {
-        by_page.get_ptr(c.page).push(i);
-      }
-      i += 1;
+    for i : *picked {
+      by_page.get_ptr(self.clusters.get_ptr(i).page).push(i);
     }
     Vec<u8> data;
     data.init(0);
@@ -603,4 +650,33 @@ test "the full detail read back from the pages is every triangle of the mesh" {
     assert found, "expected each corner on one of the mesh's vertices";
     t += 7;
   }
+}
+
+test "a mesh read in few triangles is still a whole surface, close to its own" {
+  MeshData m = mesh_sphere(1, 48, 64);
+  defer m.free();
+  VirtualMesh vm = virtual_mesh(&m);
+  defer vm.free();
+  VirtualPages pages = virtual_pages(&vm, &m);
+  defer pages.free();
+  MeshData few = mesh_new();
+  defer few.free();
+  num most = m.indices.len() / 3 / 4;
+  assert pages.at_most(most, &few), "expected every page read";
+  num count = few.indices.len() / 3;
+  assert count > 0 && count <= most, "expected no more than asked for";
+  // A closed surface holds what it goes round: near a unit ball's share.
+  f32 holds = 0;
+  for t : 0..count {
+    Vec3[3] at;
+    for k : 0..3 {
+      num v = few.indices.get(t * 3 + k) as num * MESH_FLOATS;
+      at[k] = vec3(few.vertices.get(v), few.vertices.get(v + 1), few.vertices.get(v + 2));
+      assert abs(at[k].length() - 1) < 0.1, "expected each corner near the ball";
+    }
+    holds += at[0].dot(at[1].cross(at[2])) / 6;
+  }
+  assert abs(holds - 4.0 / 3.0 * PI as f32) < 0.4, "expected the surface closed";
+  assert pages.at_most(m.indices.len(), &few), "expected every page read";
+  assert few.indices.len() == m.indices.len(), "expected all of it where there's room";
 }

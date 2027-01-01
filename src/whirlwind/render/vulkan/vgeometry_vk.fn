@@ -224,6 +224,9 @@ pub compound GpuVirtualMesh {
   // Its bottom level at full detail in the scene's acceleration
   // structures, -1 where rays aren't traced.
   num           blas;
+  // Where they aren't, which of the renderer's meshes holds all of it in
+  // few triangles, for the light and reflection probes to see; or -1.
+  num           light;
 }
 
 // How many of `mesh`'s clusters can be passed over when none is drawn
@@ -310,6 +313,11 @@ pub compound GpuVirtualGeometry {
   // Frames spent so far making way for less.
   num               made_way;
   num               asked_budget;
+  // How many halvings the picture's quality wants, and the corners and
+  // vertices of the pages always loaded, which room is never halved under.
+  num               wished;
+  num               always_corners;
+  num               always_vertices;
   // How many times it's been moved, what pages dropped before then took
   // being nobody's.
   num               moves;
@@ -652,6 +660,9 @@ pub fun gpu_virtual_geometry_new(
   g.vertex_room = c.storage_fits(MAX_VIRTUAL_VERTICES, VERTEX_BYTES);
   g.most_corners = g.corner_room;
   g.most_vertices = g.vertex_room;
+  g.wished = 0;
+  g.always_corners = 0;
+  g.always_vertices = 0;
   g.asked_budget = g.corner_room * 4 + g.vertex_room * VERTEX_BYTES;
   g.corner_slots = ranges(g.corner_room);
   g.vertex_slots = ranges(g.vertex_room);
@@ -905,11 +916,38 @@ fun visibility_pipelines(VkContext* c, GpuVirtualGeometry* g, PipelineDesc* lit)
   ret "";
 }
 
+// How often `corners` and `vertices` of room may be halved, `times` at
+// most, and leave those always loaded within three quarters of it.
+fun halvings(num times, num always_corners, num always_vertices, num corners, num vertices) num {
+  num least = times;
+  for least > 0 &&
+    (always_corners >(corners >> least) / 4 * 3 ||
+    always_vertices >(vertices >> least) / 4 * 3) {
+    least -= 1;
+  }
+  ret least;
+}
+
+test "room is halved no further than what's always loaded leaves some of" {
+  assert halvings(2, 10, 10, 1600, 800) == 2, "expected as often as asked";
+  assert halvings(2, 10, 160, 1600, 800) == 1, "expected the vertices kept room";
+  assert halvings(2, 1000, 10, 1600, 800) == 0, "expected the corners kept room";
+}
+
 impl GpuVirtualGeometry {
   // Has room for as many pages as there can be, halved `times` over, once
-  // those loaded fit: it's moved there with them.
+  // those loaded fit: it's moved there with them. What's always loaded
+  // keeps its room and some to stream into, however often that's halved: a
+  // mesh whose coarsest page had none wouldn't be drawn at all.
   pub halve_room(num times) {
-    self.asked = times;
+    self.wished = times;
+    self.asked = halvings(
+      times,
+      self.always_corners,
+      self.always_vertices,
+      self.most_corners,
+      self.most_vertices
+    );
     self.keep_budget();
   }
 
@@ -1192,6 +1230,10 @@ impl GpuVirtualGeometry {
       self.residency.weigh(out.first_page + p, missing.get(p));
       p += 1;
     }
+    PageInfo coarsest = source.pages.get(source.root_page());
+    self.always_corners += coarsest.corner_count;
+    self.always_vertices += coarsest.vertex_count;
+    self.halve_room(self.wished);
     str up = self.ctx.upload_into(
       &self.clusters,
       (out.first_cluster * sizeof(GpuCluster)) as u64,
@@ -1210,6 +1252,9 @@ impl GpuVirtualGeometry {
   pub unload(GpuVirtualMesh* m) {
     self.drain_loader();
     GpuVirtualMesh gone = *m;
+    PageInfo coarsest = gone.source.pages.get(gone.source.root_page());
+    self.always_corners -= coarsest.corner_count;
+    self.always_vertices -= coarsest.vertex_count;
     Vec<num> dropped;
     dropped.init(4);
     defer dropped.free();

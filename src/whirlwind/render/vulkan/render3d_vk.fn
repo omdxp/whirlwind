@@ -31,6 +31,7 @@ use lens_vk;
 use vk;
 use ....math.vmath;
 use ....geometry.mesh;
+use ....geometry.coarsen;
 use ....assets.model;
 use ....assets.image;
 use ....core.jobs;
@@ -77,8 +78,19 @@ const num MAX_MATERIALS = 1024;
 // emission and sheen.
 pub const num MATERIAL_TEXTURES = 5;
 
-// Instances a frame can draw, across the shadow cascades and the camera.
-pub const num MAX_INSTANCES = 65536;
+// Copies of meshes a frame can draw, each held once however many passes
+// draw it.
+pub const num MAX_INSTANCES   = 65536;
+// The frame set's bindings.
+const num     FRAME_BINDINGS  = 18;
+// The one listing which copies each pass draws.
+const u32     LISTED_BINDING  = 17;
+// What the probes see of a virtual mesh has at most about this many
+// triangles.
+const num     LIGHT_TRIANGLES = 2048;
+// Where it's made of too many loose pieces for that, its vertices are drawn
+// together in cells these shares of its size, the finest that's few enough.
+const f32[3]  LIGHT_CELLS     = [128, 64, 32];
 
 // How far a picture laid over ground may reach, in metres, as `LAID_REACH`
 // in ground.glsl has it.
@@ -89,31 +101,36 @@ const num     LAID_REACH = 4096;
 pub const f32 SUN_ANGULAR_RADIUS = 0.004654;
 
 // Point lights a frame can have.
-pub const num MAX_LIGHTS        = 1024;
+pub const num MAX_LIGHTS      = 1024;
 // The most threads decoding a model's images beside the one uploading it.
-const num     IMAGE_DECODERS    = 15;
+const num     IMAGE_DECODERS  = 15;
 // How many images are held as pixels at once while models upload.
-const num     IMAGES_AT_ONCE    = 48;
+const num     IMAGES_AT_ONCE  = 48;
 // Images made smaller in one frame, and the seconds of one those made
 // larger may take.
-const num     SHRINKS           = 32;
-const f64     TAKES_FOR         = 0.006;
+const num     SHRINKS         = 32;
+const f64     TAKES_FOR       = 0.006;
 // Added to a copy's `params.w` when it moved since last frame, above its
 // cutoff and whether it has a normal texture.
-const f32     MOVED_FLAG        = 1024.0;
+const f32     MOVED_FLAG      = 1024.0;
 // And when it has moved since it was first drawn.
-const f32     ROAMS_FLAG        = 2048.0;
+const f32     ROAMS_FLAG      = 2048.0;
 // The fewest pixels across a mesh's bounds may cover and still be drawn.
-const f32     SMALLEST_DRAWN    = 2.0;
+const f32     SMALLEST_DRAWN  = 2.0;
 // The rows a virtual mesh's clusters are chosen to a pixel's error for.
-const f32     DETAIL_ROWS       = 1080.0;
+const f32     DETAIL_ROWS     = 1080.0;
 // The same for a mesh whose material alpha cuts.
-const f32     SMALLEST_MASKED   = 1.5;
+const f32     SMALLEST_MASKED = 1.5;
 // How far off someone out of view must be not to be bent: farther than
 // their shadow or reflection reaches into it.
-const f32     BENT_UNSEEN       = 30.0;
+const f32     BENT_UNSEEN     = 30.0;
 // How far off a small mesh out of view must be to be left out.
-const f32     FAR_UNSEEN        = 60.0;
+const f32     FAR_UNSEEN      = 60.0;
+
+// Every how many frames each shadow cascade's moving things are drawn into
+// it again: far off, none's seen to lag.
+const num[CASCADES] SHADOWS_EVERY = [1, 1, 3];
+
 // Light probes: how many along x, y and z, how many are captured a frame,
 // and how many texels across each of a capture's six faces is.
 const num     PROBES_X          = 16;
@@ -150,6 +167,11 @@ pub const num PROBE_FACE        = 16;
 // probe's six.
 const num     LIGHT_PROBE_FACES = 24;
 const num     PROBE_FACES       = 30;
+// Copies a frame's passes can list: every one in each, so none drawn first
+// leaves no room for those after.
+const num     MAX_LISTED        = MAX_INSTANCES * (1 + CASCADES + PROBE_FACES);
+// The frame set's buffers written once.
+const num     FRAME_BUFFERS     = 8;
 // Reflection probes at most, and the size of each face they capture, in
 // texels; `surface.glsl` reads them as these.
 pub const num MAX_REFLECTIONS   = 4;
@@ -297,7 +319,7 @@ compound MotionPush {
 
 // Skinned draws a frame may bend.
 const num MAX_BENT_DRAWS = MAX_TRACED_BENT;
-// How many of the frame's own pixels a lighter version of a skinned mesh
+// How many of the frame's own pixels a lighter version of a mesh
 // may stray from it by and still be drawn in its place.
 const f32 LIGHTER_PIXELS = 0.8;
 
@@ -375,6 +397,8 @@ compound VirtualDraw {
 // One queued draw, and the sphere holding it in the world.
 compound MeshDraw {
   GpuMesh*     mesh;
+  // The lightest version of it, for the probes; nil for itself.
+  GpuMesh*     lightest;
   u64          set;
   // Its material's textures as rays read them: the first of its slots in
   // the array path tracing reads, its normal map's scale, 1 when it has
@@ -397,6 +421,103 @@ compound MeshDraw {
   // nothing where its material's alpha falls below the cutoff, which is 0
   // for a material alpha doesn't cut.
   flag         masked;
+  // Where its data was written this frame, one past it, 0 for not yet.
+  num          written;
+}
+
+// Queued draws, and the order passes draw them in, found once a frame:
+// those alpha cuts last, then by material and mesh.
+compound DrawList {
+  Vec<MeshDraw> draws;
+  Vec<num>      order;
+}
+
+fun draw_list() DrawList {
+  DrawList l;
+  l.draws.init(256);
+  l.order.init(256);
+  ret l;
+}
+
+impl DrawList {
+  clear() {
+    self.draws.clear();
+    self.order.clear();
+  }
+
+  // Puts the draws in order, unless they are.
+  sort() {
+    if self.order.len() == self.draws.len() {
+      ret;
+    }
+    self.order.clear();
+    for i : 0..self.draws.len() {
+      self.order.push(i);
+    }
+    Vec<MeshDraw>* draws = &self.draws;
+    self.order.sort_by(fun(num a, num b) num {
+      MeshDraw* da = draws.get_ptr(a);
+      MeshDraw* db = draws.get_ptr(b);
+      if da.masked != db.masked {
+        ret da.masked ? 1 : -1;
+      }
+      if da.set != db.set {
+        ret da.set < db.set ? -1 : 1;
+      }
+      num ma = da.mesh as num;
+      num mb = db.mesh as num;
+      if ma != mb {
+        ret ma < mb ? -1 : 1;
+      }
+      ret a - b;
+    });
+  }
+
+  free() {
+    self.draws.free();
+    self.order.free();
+  }
+}
+
+// The smallest thing a pass can show, by the radius of the sphere holding
+// it: so much wherever it is, and so much a metre it's off `from`.
+compound Smallest {
+  Vec3 from;
+  f32  radius;
+  f32  a_metre;
+}
+
+// The lightest version of `g`'s mesh `whole` straying less than `stray`.
+fun light_enough(GpuModel* g, num whole, f32 stray) num {
+  num at = whole;
+  for at < g.lighter.len() && g.lighter.get(at).mesh >= 0 && g.lighter.get(at).off < stray {
+    at = g.lighter.get(at).mesh;
+  }
+  ret at;
+}
+
+// The lightest version there is of `g`'s mesh `whole`.
+fun lightest_of(GpuModel* g, num whole) num {
+  num at = whole;
+  for at < g.lighter.len() && g.lighter.get(at).mesh >= 0 {
+    at = g.lighter.get(at).mesh;
+  }
+  ret at;
+}
+
+fun same_view(Mat4* a, Mat4* b) flag {
+  for k : 0..16 {
+    if a.at(k % 4, k / 4) != b.at(k % 4, k / 4) {
+      ret false;
+    }
+  }
+  ret true;
+}
+
+// What's a texel across on a face of a cube seen from `from`, `texels`
+// wide.
+fun smallest_on_face(Vec3 from, num texels) Smallest {
+  ret Smallest{from = from, radius = 0, a_metre = 1 / (texels as f32)};
 }
 
 // Copies of one mesh, with one material, written to the instance buffer
@@ -486,9 +607,14 @@ pub compound Render3D {
   GpuBuffer[2]            frames;
   u64[2]                  frame_sets;
   // Each frame slot's instance buffer, and how many instances this frame
-  // has written to it.
+  // has written to it; then which of them each pass draws, and how many
+  // are listed.
   GpuBuffer[2]            instance_buffers;
   num                     instance_count;
+  GpuBuffer[2]            listed_buffers;
+  num                     listed_count;
+  // Whether copies past a frame's room were told of.
+  flag                    told_full;
   // Each frame slot's point lights, and the cluster lists shared by all.
   GpuBuffer[2]            light_buffers;
   Vec<PointLightData>     lights;
@@ -675,6 +801,10 @@ pub compound Render3D {
   // draws again.
   CascadeAnchors          anchors;
   Mat4[3]                 kept_cascades;
+  // What each cascade saw when what moves was last drawn into it, and the
+  // map that was.
+  Mat4[CASCADES]          shadow_cascades;
+  u64                     shadow_image;
   num                     kept_draws;
   u64                     kept_image;
   num                     redraw;
@@ -686,7 +816,7 @@ pub compound Render3D {
   // How far shadows reach, or 0 for the whole view.
   f32                     shadow_reach;
   FrameBlock              block;
-  Vec<MeshDraw>           draws;
+  DrawList                draws;
   // What `MeshId` and `ModelId` handles index: each mesh and model where it
   // stays put while frames queue draws of it, nil once unloaded.
   Vec<GpuMesh*>           meshes;
@@ -699,6 +829,9 @@ pub compound Render3D {
   // this frame, and what `VirtualId` handles index, nil once unloaded.
   GpuVirtualGeometry*     virtual_geometry;
   Vec<VirtualDraw>        virtual_draws;
+  // What the probes see of those, where they're drawn and not traced.
+  DrawList                light_draws;
+  Vec<GpuMesh>            light_meshes;
   // Frames whose draws have been queued so far.
   num                     queued_frames;
   Vec<GpuVirtualMesh*>    virtual_meshes;
@@ -729,8 +862,8 @@ fun frame_descriptors(VkContext* c, Render3D* r) flag {
   // in it, the sky the atmosphere gives, the noise its clouds are made of,
   // the clouds as the camera sees them, where rays are traced every
   // material's textures, for what their rays meet, last frame, and the
-  // reflection probes' faces.
-  u32[17] kinds = [
+  // reflection probes' faces, and the copies each pass draws.
+  u32[FRAME_BINDINGS] kinds = [
     VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER,
     VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER,
     VK_DESCRIPTOR_TYPE_STORAGE_BUFFER,
@@ -748,11 +881,12 @@ fun frame_descriptors(VkContext* c, Render3D* r) flag {
     VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER,
     VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER,
     VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER,
+    VK_DESCRIPTOR_TYPE_STORAGE_BUFFER,
   ];
   u32 lit = VK_SHADER_STAGE_FRAGMENT_BIT | VK_SHADER_STAGE_COMPUTE_BIT;
   // The shadow maps and probes are read by the fog volume's compute pass
   // too.
-  u32[17] stages = [
+  u32[FRAME_BINDINGS] stages = [
     c.vertex_stages() | lit,
     lit,
     // Instances are read when shading from the visibility buffer too.
@@ -772,12 +906,13 @@ fun frame_descriptors(VkContext* c, Render3D* r) flag {
     lit,
     lit,
     lit,
+    VK_SHADER_STAGE_VERTEX_BIT,
   ];
   // Every binding but the three only tracing uses.
-  VkDescriptorSetLayoutBinding[17] bindings;
+  VkDescriptorSetLayoutBinding[FRAME_BINDINGS] bindings;
   u32 binding_count = 0;
   u32 b = 0;
-  for b < 17 {
+  for b < FRAME_BINDINGS {
     if c.traces() || (b != 8 && b != 9 && b != TRACED_TEXTURES_BINDING) {
       u32 count = 1;
       if b == 7 {
@@ -816,7 +951,7 @@ fun frame_descriptors(VkContext* c, Render3D* r) flag {
     },
     VkDescriptorPoolSize{
       kind            = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER,
-      descriptorCount = (sets * 7) as u32,
+      descriptorCount = (sets * 8) as u32,
     },
     VkDescriptorPoolSize{
       kind            = VK_DESCRIPTOR_TYPE_ACCELERATION_STRUCTURE_KHR,
@@ -890,6 +1025,11 @@ fun frame_descriptors(VkContext* c, Render3D* r) flag {
       ret false;
     }
     r.instance_buffers[f] = instances.unwrap();
+    let listed = c.host_buffer((MAX_LISTED * 4) as u64, VK_BUFFER_USAGE_STORAGE_BUFFER_BIT);
+    if listed.is_err() {
+      ret false;
+    }
+    r.listed_buffers[f] = listed.unwrap();
     let light_buffer = c.host_buffer(
       (MAX_LIGHTS * sizeof(PointLightData)) as u64,
       VK_BUFFER_USAGE_STORAGE_BUFFER_BIT
@@ -930,11 +1070,11 @@ fun frame_descriptors(VkContext* c, Render3D* r) flag {
 }
 
 // Points `set`'s buffers at uniform buffer `block` and frame slot `f`'s
-// instances and lights, the cluster lists, the light probes, the sky, its
-// clouds' noise, and the clouds the camera sees.
+// instances, lists of them and lights, the cluster lists, the light
+// probes, the sky, its clouds' noise, and the clouds the camera sees.
 fun write_frame_buffers(VkContext* c, Render3D* r, u64 set, u64 block, num f, u32* kinds) flag {
-  u32[7] slots = [0, 2, 3, 4, 5, 10, 13];
-  u64[7] buffers = [
+  u32[FRAME_BUFFERS] slots = [0, 2, 3, 4, 5, 10, 13, LISTED_BINDING];
+  u64[FRAME_BUFFERS] buffers = [
     block,
     r.instance_buffers[f].buffer,
     r.light_buffers[f].buffer,
@@ -942,11 +1082,12 @@ fun write_frame_buffers(VkContext* c, Render3D* r, u64 set, u64 block, num f, u3
     r.cluster_lists.buffer,
     r.sky.view_buffer(),
     r.cloud_view.buffer,
+    r.listed_buffers[f].buffer,
   ];
-  VkDescriptorBufferInfo[7] infos;
-  VkWriteDescriptorSet[10] writes;
+  VkDescriptorBufferInfo[FRAME_BUFFERS] infos;
+  VkWriteDescriptorSet[FRAME_BUFFERS + 3] writes;
   num w = 0;
-  for w < 7 {
+  for w < FRAME_BUFFERS {
     infos[w] = VkDescriptorBufferInfo{
       buffer = buffers[w],
       offset = 0,
@@ -972,7 +1113,7 @@ fun write_frame_buffers(VkContext* c, Render3D* r, u64 set, u64 block, num f, u3
     };
     v += 1;
   }
-  writes[7] = VkWriteDescriptorSet{
+  writes[FRAME_BUFFERS] = VkWriteDescriptorSet{
     sType           = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET,
     dstSet          = set,
     dstBinding      = 7,
@@ -988,7 +1129,7 @@ fun write_frame_buffers(VkContext* c, Render3D* r, u64 set, u64 block, num f, u3
       imageView   = noise[n],
       imageLayout = VK_IMAGE_LAYOUT_GENERAL,
     };
-    writes[8 + n] = VkWriteDescriptorSet{
+    writes[FRAME_BUFFERS + 1 + n] = VkWriteDescriptorSet{
       sType           = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET,
       dstSet          = set,
       dstBinding      = (11 + n) as u32,
@@ -998,7 +1139,7 @@ fun write_frame_buffers(VkContext* c, Render3D* r, u64 set, u64 block, num f, u3
     };
     v += 1;
   }
-  c.vk.UpdateDescriptorSets(c.device, 10, &writes[0], 0, nil);
+  c.vk.UpdateDescriptorSets(c.device, (FRAME_BUFFERS + 3) as u32, &writes[0], 0, nil);
   ret true;
 }
 
@@ -1473,16 +1614,19 @@ pub fun render3d_new(VkContext* c) Result<Render3D*, str> {
   r.crisper = 0;
   r.cut = false;
   r.look_graded = grade_none();
-  r.draws.init(64);
+  r.draws = draw_list();
   r.meshes.init(16);
   r.models.init(4);
   r.lights.init(16);
   r.virtual_draws.init(16);
+  r.light_draws = draw_list();
+  r.light_meshes.init(16);
   r.queued_frames = 0;
   r.virtual_meshes.init(4);
   r.focal = 1;
   r.anchors = cascade_anchors();
   r.redraw = 7;
+  r.shadow_image = 0;
   let sky = sky_new(c);
   if sky.is_err() {
     r.free();
@@ -2946,9 +3090,7 @@ impl Render3D {
         memcpy(self.probe_frames[slot * PROBE_FACES + k].mapped, &face, sizeof(FrameBlock));
         u64 set = self.probe_sets[slot * PROBE_FACES + k];
         c.set_viewport_area((k * PROBE_FACE) as u32, 0, PROBE_FACE as u32, PROBE_FACE as u32);
-        Vec<DrawRun> runs = self.runs(frustum_of(vp), true);
-        _ = self.draw_runs(&self.probe_pipe, &self.masked_pipe, set, &runs);
-        runs.free();
+        self.draw_for_probe(vp, at, PROBE_FACE, set);
         self.sky_pipe.bind(c);
         self.sky_pipe.bind_set_at(c, 0, set);
         c.vk.CmdDraw(c.cmd(), 3, 1, 0, 0);
@@ -3207,7 +3349,7 @@ impl Render3D {
     }
   }
 
-  // Samples `moving` as the shadow map drawn every frame, and `kept` as
+  // Samples `moving` as the shadow map of what may move, and `kept` as
   // the one kept from frame to frame, from this frame on.
   pub use_shadow_maps(u64 moving, u64 kept) {
     num slot = self.ctx.slot();
@@ -3267,15 +3409,7 @@ impl Render3D {
       self.virtual_geometry.placed_count() > 0;
     num i = 0;
     for i < CASCADES {
-      flag moved = false;
-      num k = 0;
-      for k < 16 {
-        if self.cascades.view_proj[i].at(k % 4, k / 4) != self.kept_cascades[i].at(k % 4, k / 4) {
-          moved = true;
-        }
-        k += 1;
-      }
-      if all || moved {
+      if all || !same_view(&self.cascades.view_proj[i], &self.kept_cascades[i]) {
         self.redraw = self.redraw | (1 << i);
       }
       self.kept_cascades[i] = self.cascades.view_proj[i];
@@ -3320,9 +3454,11 @@ impl Render3D {
     self.bent_count = 0;
     self.draws.clear();
     self.virtual_draws.clear();
+    self.light_draws.clear();
     self.queued_frames += 1;
     self.virtual_geometry.begin_frame();
     self.instance_count = 0;
+    self.listed_count = 0;
     self.lights.clear();
     self.ocean_drawn = false;
     self.river_drawn = false;
@@ -3717,7 +3853,7 @@ impl Render3D {
     // without changing what's seen.
     block.trace[1] = 0;
     memset(&block.prev_view_proj[0], 0, 64);
-    num draw_bytes = (self.draws.len() + self.virtual_draws.len()) * sizeof(InstanceData);
+    num draw_bytes = (self.draws.draws.len() + self.virtual_draws.len()) * sizeof(InstanceData);
     num light_bytes = self.lights.len() * sizeof(PointLightData);
     num n = sizeof(FrameBlock) + sizeof(Vec3) + 16 + draw_bytes + light_bytes;
     u8* now = malloc(n);
@@ -3729,7 +3865,7 @@ impl Render3D {
     f32[4] sea = self.ocean_drawn ? self.sea : [0, 0, 0, 0];
     memcpy(&now[at], &sea[0], 16);
     at += 16;
-    for d : self.draws {
+    for d : self.draws.draws {
       memcpy(&now[at], &d.data, sizeof(InstanceData));
       at += sizeof(InstanceData);
     }
@@ -3860,9 +3996,7 @@ impl Render3D {
         REFLECTION_FACE as u32,
         REFLECTION_FACE as u32
       );
-      Vec<DrawRun> runs = self.runs(frustum_of(vp), true);
-      _ = self.draw_runs(&self.probe_pipe, &self.masked_pipe, set, &runs);
-      runs.free();
+      self.draw_for_probe(vp, b.at, REFLECTION_FACE, set);
       self.sky_pipe.bind(c);
       self.sky_pipe.bind_set_at(c, 0, set);
       c.vk.CmdDraw(c.cmd(), 3, 1, 0, 0);
@@ -3978,8 +4112,10 @@ impl Render3D {
   }
 
   // Queues `d`, `mesh` placed by `model`, with the sphere holding it in
-  // the world.
-  queue(MeshDraw d, GpuMesh* mesh, Mat4 model) {
+  // the world. `whole` is the mesh it's a lighter version of, by which its
+  // copies are told apart, nil for itself.
+  queue(MeshDraw d, GpuMesh* mesh, Mat4 model, GpuMesh* whole = nil) {
+    MotionHistory* motion = whole != nil ? whole.motion : mesh.motion;
     // A bent copy's vertices change with its pose, whatever its matrix.
     flag bent = mesh.skin_first >= 0 && mesh.vertices.buffer == self.skinning.bent_buffer().buffer;
     Vec3 middle = model.transform_point(vec3(mesh.bounds[0], mesh.bounds[1], mesh.bounds[2]));
@@ -3987,14 +4123,14 @@ impl Render3D {
     // Bent copies are always queued, their order being their slot in what
     // rays trace.
     if !bent && self.left_out(middle, radius, d.masked) {
-      self.note_unseen(mesh, model);
+      self.note_unseen(whole != nil ? whole : mesh, model);
       ret;
     }
     MeshDraw q = d;
     q.mesh = mesh;
     model.store(&q.data.model[0]);
     num bent_at = bent ? mesh.vertex_offset as num : -1;
-    MotionEntry was = mesh.motion.note(self.motion_frame, &q.data.model[0], bent_at);
+    MotionEntry was = motion.note(self.motion_frame, &q.data.model[0], bent_at);
     memcpy(&q.prev_model[0], &was.model[0], 64);
     q.prev_bent = was.bent;
     q.moved = was.bent >= 0 || memcmp(&q.prev_model[0], &q.data.model[0], 64) != 0;
@@ -4006,7 +4142,7 @@ impl Render3D {
     }
     q.center = middle;
     q.radius = radius;
-    self.draws.push(q);
+    self.draws.draws.push(q);
   }
 
   // Queues a copy of virtual mesh `mesh` placed by `model` in plain sRGB
@@ -4084,7 +4220,7 @@ impl Render3D {
     VkContext* c = self.ctx;
     InstanceData* slots = self.instance_buffers[c.slot()].mapped as InstanceData*;
     for d : self.virtual_draws {
-      if self.instance_count >= MAX_INSTANCES {
+      if self.full() {
         break;
       }
       slots[self.instance_count] = d.data;
@@ -4097,6 +4233,31 @@ impl Render3D {
         max(d.data.look[1], 1)
       );
       self.instance_count += 1;
+    }
+    if self.accel == nil && (self.gi || self.reflections_on()) {
+      self.queue_for_light();
+    }
+  }
+
+  // Queues what the probes see of each virtual copy: all of it in few
+  // triangles, in its textures' mean colours.
+  queue_for_light() {
+    for v : self.virtual_draws {
+      if v.mesh.light < 0 {
+        continue;
+      }
+      TraceSurface s = trace_surface(&v.data, v.textures, v.mean, v.glow_mean);
+      MeshDraw d = MeshDraw{
+        mesh   = self.light_meshes.get_ptr(v.mesh.light),
+        set    = self.plain_set,
+        center = v.center,
+        radius = v.radius
+      };
+      d.data.model = v.data.model;
+      d.data.base = [s.albedo[0], s.albedo[1], s.albedo[2], 1];
+      d.data.emissive = [s.glow[0], s.glow[1], s.glow[2], Look.Plain.shader()];
+      d.data.params = [s.albedo[3], s.emissive[3], 1, 0];
+      self.light_draws.draws.push(d);
     }
   }
 
@@ -4209,6 +4370,17 @@ impl Render3D {
     ret d;
   }
 
+  away_from_eye(Vec3 at) f32 {
+    ret (at - vec3(self.block.eye[0], self.block.eye[1], self.block.eye[2])).length();
+  }
+
+  // How far a surface `away` from the eye may stray without being seen to,
+  // about a pixel's width there.
+  may_stray(f32 away) f32 {
+    ret max(away, 0) * 2 / (self.focal * max(self.block.screen[1], 1)) * LIGHTER_PIXELS *
+      self.quality_now.coarser();
+  }
+
   // Queues every part of model `g`, the model placed by `world`. As a
   // plant, `share` of it is drawn and it gives to the wind by `give`.
   draw_gpu_model(GpuModel* g, Mat4 world, f32 share = 1, f32 give = 0) {
@@ -4244,7 +4416,14 @@ impl Render3D {
         if give > 0 {
           d.data.look[3] = give;
         }
-        self.queue(d, mesh, placed);
+        f32 near = self.away_from_eye(middle) - mesh.bounds[3] * placed.max_scale();
+        num drawn = light_enough(
+          g,
+          part.mesh,
+          self.may_stray(near) / max(placed.max_scale(), 1e-6)
+        );
+        d.lightest = g.meshes.get_ptr(lightest_of(g, drawn));
+        self.queue(d, g.meshes.get_ptr(drawn), placed, mesh);
       } else {
         self.note_unseen(mesh, placed);
       }
@@ -4315,8 +4494,7 @@ impl Render3D {
       ret;
     }
     // How far a surface may stray at its distance, a pixel's width there.
-    f32 stray = max(away, 0) * 2 / (self.focal * max(self.block.screen[1], 1)) * LIGHTER_PIXELS *
-      self.skinning.coarser * self.quality_now.coarser();
+    f32 stray = self.may_stray(away) * self.skinning.coarser;
     // A shaped model with no joints is moved wholly by one standing where
     // each part's node places it.
     num base = count > 0 ? self.skinning.put_joints(joints, count) : -1;
@@ -4327,11 +4505,7 @@ impl Render3D {
       &weights_used
     ) : 0;
     for part : g.parts {
-      num drawn = part.mesh;
-      for drawn < g.lighter.len() && g.lighter.get(drawn).mesh >= 0 &&
-        g.lighter.get(drawn).off < stray {
-        drawn = g.lighter.get(drawn).mesh;
-      }
+      num drawn = light_enough(g, part.mesh, stray);
       self.skinning.want(g.meshes.get_ptr(drawn).vertex_count as num);
       // As much of its detail as this frame has room left to bend.
       for drawn < g.lighter.len() && g.lighter.get(drawn).mesh >= 0 &&
@@ -4432,6 +4606,29 @@ impl Render3D {
     );
   }
 
+  // The virtual mesh cut into `pages` in few triangles, for the probes, as
+  // one of `light_meshes`; -1 when it can't be read.
+  virtual_light(VirtualPages* pages) num {
+    MeshData few = mesh_new();
+    defer few.free();
+    if !pages.at_most(LIGHT_TRIANGLES, &few) {
+      ret -1;
+    }
+    for share : LIGHT_CELLS {
+      if few.indices.len() / 3 > LIGHT_TRIANGLES {
+        MeshData drawn_together = mesh_coarsened(&few, pages.radius / share);
+        few.free();
+        few = drawn_together;
+      }
+    }
+    let up = self.upload_gpu(&few);
+    if up.is_err() {
+      ret -1;
+    }
+    self.light_meshes.push(up.unwrap());
+    ret self.light_meshes.len() - 1;
+  }
+
   // Whether shadows are traced through the scene's acceleration structures
   // rather than drawn into shadow maps.
   pub traces() flag {
@@ -4451,7 +4648,7 @@ impl Render3D {
     }
     VkContext* c = self.ctx;
     u64 bent_buffer = self.skinning.bent_buffer().buffer;
-    for d : self.draws {
+    for d : self.draws.draws {
       GpuMesh* m = d.mesh;
       // Once broad leaves are all down, most rays would still meet them
       // whole, as they weigh nothing alpha cuts: none do.
@@ -4570,50 +4767,41 @@ impl Render3D {
     ret self.skinning.bent_buffer().buffer;
   }
 
-  // The queued draws `f` sees, grouped into runs of one mesh (and, with
-  // `by_material`, one material), their instances written to this frame
-  // slot's instance buffer after what's already there.
-  runs(Frustum f, flag by_material) Vec<DrawRun> {
-    Vec<num> seen;
-    seen.init(self.draws.len());
-    defer seen.free();
-    num i = 0;
-    for i < self.draws.len() {
-      MeshDraw* d = self.draws.get_ptr(i);
-      if f.sees_sphere(d.center, d.radius) {
-        seen.push(i);
-      }
-      i += 1;
-    }
-    Render3D* me = self;
-    flag material = by_material;
-    seen.sort_by(fun(num a, num b) num {
-      MeshDraw* da = me.draws.get_ptr(a);
-      MeshDraw* db = me.draws.get_ptr(b);
-      if da.masked != db.masked {
-        ret da.masked ? 1 : -1;
-      }
-      if (material || da.masked) && da.set != db.set {
-        ret da.set < db.set ? -1 : 1;
-      }
-      num ma = da.mesh as num;
-      num mb = db.mesh as num;
-      if ma != mb {
-        ret ma < mb ? -1 : 1;
-      }
-      ret a < b ? -1 : (a > b ? 1 : 0);
-    });
+  // The draws of `list` seen by `f` and no smaller than `least`, grouped
+  // into runs of one mesh (and, with `by_material`, one material), listed
+  // after what's already there; with `lightest`, in their lightest
+  // versions. Each one's data is written the first time a pass draws it.
+  runs(
+    DrawList* list,
+    Frustum   f,
+    Smallest  least,
+    flag      by_material,
+    flag      lightest = false
+  ) Vec<DrawRun> {
+    list.sort();
     Vec<DrawRun> out;
     out.init(16);
-    InstanceData* slots = self.instance_buffers[self.ctx.slot()].mapped as InstanceData*;
-    for at : seen {
-      if self.instance_count >= MAX_INSTANCES {
-        break;
+    num slot = self.ctx.slot();
+    InstanceData* copies = self.instance_buffers[slot].mapped as InstanceData*;
+    u32* listed = self.listed_buffers[slot].mapped as u32*;
+    for at : list.order {
+      MeshDraw* d = list.draws.get_ptr(at);
+      f32 smallest = least.radius + (d.center - least.from).length() * least.a_metre;
+      if d.radius < smallest || !f.sees_sphere(d.center, d.radius) {
+        continue;
       }
-      MeshDraw* d = self.draws.get_ptr(at);
-      slots[self.instance_count] = d.data;
+      if d.written == 0 {
+        if self.full() {
+          continue;
+        }
+        copies[self.instance_count] = d.data;
+        self.instance_count += 1;
+        d.written = self.instance_count;
+      }
+      listed[self.listed_count] = (d.written - 1) as u32;
+      GpuMesh* mesh = lightest && d.lightest != nil ? d.lightest : d.mesh;
       num last = out.len() - 1;
-      flag joins = last >= 0 && out.get(last).mesh == d.mesh &&
+      flag joins = last >= 0 && out.get(last).mesh == mesh &&
         out.get(last).masked == d.masked &&
         ((!by_material && !d.masked) || out.get(last).set == d.set);
       if joins {
@@ -4621,17 +4809,45 @@ impl Render3D {
       } else {
         out.push(
           DrawRun{
-            mesh   = d.mesh,
+            mesh   = mesh,
             set    = d.set,
-            first  = self.instance_count as u32,
+            first  = self.listed_count as u32,
             count  = 1,
             masked = d.masked
           }
         );
       }
-      self.instance_count += 1;
+      self.listed_count += 1;
     }
     ret out;
+  }
+
+  // Whether this frame has no room for another copy, told of once.
+  full() flag {
+    if self.instance_count < MAX_INSTANCES {
+      ret false;
+    }
+    if !self.told_full {
+      log_now(
+        logs_for("whirlwind").warn_r("copies of meshes past a frame's room are left out")
+        .num_field("room", MAX_INSTANCES)
+        .num_field("queued", self.draws.draws.len() + self.virtual_draws.len())
+      );
+      self.told_full = true;
+    }
+    ret true;
+  }
+
+  // Draws what's seen through `vp` from a probe at `from` on a face
+  // `texels` wide, with frame set `set`: the queued draws, and all virtual
+  // meshes in few triangles.
+  draw_for_probe(Mat4 vp, Vec3 from, num texels, u64 set) {
+    Smallest least = smallest_on_face(from, texels);
+    for list : [&self.draws, &self.light_draws] {
+      Vec<DrawRun> runs = self.runs(list, frustum_of(vp), least, true, true);
+      _ = self.draw_runs(&self.probe_pipe, &self.masked_pipe, set, &runs);
+      runs.free();
+    }
   }
 
   // Records the queued draws' depth from the sun into each cascade's part
@@ -4641,21 +4857,28 @@ impl Render3D {
   pub record_shadows() {
     VkContext* c = self.ctx;
     raw* cmd = c.cmd();
-    num i = 0;
-    for i < CASCADES {
+    u64 image = self.shadow_views[c.slot()];
+    for i : 0..CASCADES {
+      flag due = self.motion_frame % SHADOWS_EVERY[i] == 0;
+      if !due && image == self.shadow_image &&
+        same_view(&self.cascades.view_proj[i], &self.shadow_cascades[i]) {
+        continue;
+      }
+      self.shadow_cascades[i] = self.cascades.view_proj[i];
+      self.clear_cascade(i);
       self.shadow_pipe.bind(c);
       self.shadow_pipe.bind_set(c, self.frame_sets[c.slot()]);
-      c.set_viewport_area(
-        (i * SHADOW_SIZE) as u32,
-        0,
-        SHADOW_SIZE as u32,
-        SHADOW_SIZE as u32
-      );
       Mat4 light = self.cascades.view_proj[i];
       f32[16] light_cols;
       light.store(&light_cols[0]);
       self.shadow_pipe.push(c, &light_cols[0]);
-      Vec<DrawRun> runs = self.runs(frustum_of(light), false);
+      // What's under a texel or two across leaves no shadow worth drawing.
+      Smallest least = Smallest{
+        from    = vec3_splat(0),
+        radius  = self.anchors.radius[i] * 2 / (SHADOW_SIZE as f32),
+        a_metre = 0
+      };
+      Vec<DrawRun> runs = self.runs(&self.draws, frustum_of(light), least, false);
       flag cutting = false;
       u64 bound = 0;
       for run : runs {
@@ -4676,8 +4899,26 @@ impl Render3D {
         c.vk.CmdDrawIndexed(cmd, run.mesh.index_count, run.count, 0, 0, run.first);
       }
       runs.free();
-      i += 1;
     }
+    self.shadow_image = image;
+  }
+
+  // Sets the area drawn to cascade `i`'s part of the shadow map being drawn
+  // to, and clears it.
+  clear_cascade(num i) {
+    VkContext* c = self.ctx;
+    VkRect2D area = VkRect2D{
+      offset = VkOffset2D{x = (i * SHADOW_SIZE) as i32, y = 0},
+      extent = VkExtent2D{width = SHADOW_SIZE as u32, height = SHADOW_SIZE as u32},
+    };
+    c.set_viewport_area(area.offset.x as u32, 0, SHADOW_SIZE as u32, SHADOW_SIZE as u32);
+    VkClearAttachment far = VkClearAttachment{
+      aspectMask      = VK_IMAGE_ASPECT_DEPTH_BIT,
+      colorAttachment = 0,
+      clearValue      = [1, 0, 0, 0],
+    };
+    VkClearRect rect = VkClearRect{rect = area, baseArrayLayer = 0, layerCount = 1};
+    c.vk.CmdClearAttachments(c.cmd(), 1, &far, 1, &rect);
   }
 
   // Records, into the kept shadow map's pass being recorded, the virtual
@@ -4689,18 +4930,7 @@ impl Render3D {
     num i = 0;
     for i < CASCADES {
       if (self.redraw & (1 << i)) != 0 {
-        VkRect2D area = VkRect2D{
-          offset = VkOffset2D{x = (i * SHADOW_SIZE) as i32, y = 0},
-          extent = VkExtent2D{width = SHADOW_SIZE as u32, height = SHADOW_SIZE as u32},
-        };
-        c.set_viewport_area(area.offset.x as u32, 0, SHADOW_SIZE as u32, SHADOW_SIZE as u32);
-        VkClearAttachment far = VkClearAttachment{
-          aspectMask      = VK_IMAGE_ASPECT_DEPTH_BIT,
-          colorAttachment = 0,
-          clearValue      = [1, 0, 0, 0],
-        };
-        VkClearRect rect = VkClearRect{rect = area, baseArrayLayer = 0, layerCount = 1};
-        c.vk.CmdClearAttachments(c.cmd(), 1, &far, 1, &rect);
+        self.clear_cascade(i);
         self.virtual_geometry.record_shadow_draw(
           self.frame_sets[c.slot()],
           i,
@@ -4733,7 +4963,8 @@ impl Render3D {
     raw* cmd = c.cmd();
     num slot = c.slot();
     self.upload_frame();
-    Vec<DrawRun> runs = self.runs(frustum_of(self.view_proj), true);
+    Smallest any = Smallest{from = vec3_splat(0), radius = 0, a_metre = 0};
+    Vec<DrawRun> runs = self.runs(&self.draws, frustum_of(self.view_proj), any, true);
     defer runs.free();
     self.calls = runs.len();
     _ = self.draw_runs(&self.depth_pipe, &self.depth_masked_pipe, self.frame_sets[slot], &runs);
@@ -4880,7 +5111,7 @@ impl Render3D {
     self.motion_pipe.bind(c);
     self.motion_pipe.bind_set_at(c, 0, self.frame_sets[slot]);
     num drawn = 0;
-    for d : self.draws {
+    for d : self.draws.draws {
       if !d.moved || !view.sees_sphere(d.center, d.radius) {
         continue;
       }
@@ -4998,6 +5229,7 @@ impl Render3D {
     for f < FRAMES_IN_FLIGHT {
       c.free_buffer(&self.frames[f]);
       c.free_buffer(&self.instance_buffers[f]);
+      c.free_buffer(&self.listed_buffers[f]);
       c.free_buffer(&self.light_buffers[f]);
       f += 1;
     }
@@ -5122,6 +5354,8 @@ impl Render3D {
     }
     self.draws.free();
     self.virtual_draws.free();
+    self.light_draws.free();
+    self.light_meshes.free();
     self.virtual_meshes.free();
     self.meshes.free();
     self.models.free();
@@ -5213,6 +5447,7 @@ impl Render3D as Scene3D {
     if self.accel != nil {
       kept.blas = self.virtual_blas(pages);
     }
+    kept.light = self.accel == nil ? self.virtual_light(pages) : -1;
     self.virtual_meshes.push(kept);
     ret .Ok(VirtualId{id = (self.virtual_meshes.len() - 1) as u32});
   }
@@ -5225,6 +5460,9 @@ impl Render3D as Scene3D {
     self.virtual_meshes.set(mesh.id as num, nil);
     if self.accel != nil && gone.blas >= 0 {
       self.accel.remove(gone.blas);
+    }
+    if gone.light >= 0 {
+      self.unload_gpu(self.light_meshes.get(gone.light));
     }
     self.virtual_geometry.unload(gone);
     self.ctx.later(fun() {

@@ -257,9 +257,19 @@ void main() {
   vec3 body = RIVER_SCATTER * (sun * inside + around);
   // The bed is lit through the water: dimmed on the way down, gathered
   // into moving lines.
-  float lod = clamp(log2(max(away, 1.0) / 14.0), 0.0, 6.0);
+  // Waves bend neighbouring pixels' looks to places far apart on it: the
+  // lines are read as blurred as that, or each would catch a bright point
+  // of its own.
+  vec2 apart = max(abs(dFdx(floor_at.xz)), abs(dFdy(floor_at.xz)));
+  float texels = max(apart.x, apart.y) * float(textureSize(river_tile, 0).x) / RIVER_TILE;
+  float lod = clamp(log2(max(max(away, 1.0) / 14.0, texels)), 0.0, 6.0);
   float gathered = mix(1.0, river_caustics(floor_at, v, lod), 0.5 * sunlit * exp(-lod * 0.35));
-  vec3 bed = seen.rgb * gathered * exp(-RIVER_ABSORB * below / max(-sun_down.y, 0.4));
+  // What's seen there was lit as in air, where wet stones glint; under
+  // water none does, so nothing's brighter than pale stone would be.
+  const vec3 LUMA = vec3(0.2126, 0.7152, 0.0722);
+  float pale = 0.45 * dot(sun / 3.14159265 + around, LUMA);
+  vec3 dull = seen.rgb * min(1.0, pale / max(dot(seen.rgb, LUMA), 1e-4));
+  vec3 bed = dull * gathered * exp(-RIVER_ABSORB * below / max(-sun_down.y, 0.4));
   vec3 through = bed * exp(-RIVER_ABSORB * path) + body * (1.0 - exp(-RIVER_ABSORB * 1.7 * path)) / (RIVER_ABSORB * 1.7) * 0.42;
 
   float nv = max(dot(n, -look), 0.0);
