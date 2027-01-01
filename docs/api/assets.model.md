@@ -413,9 +413,10 @@ cut however small it is.
 pub lighten() flag
 ```
 
-Makes lighter versions of its skinned meshes, each a quarter of the
-one before, for drawing it from farther off: a crowd bends every
-vertex of everyone in it each frame. Whether it made any.
+Makes lighter versions of its meshes, each a quarter of the one
+before, for drawing it from farther off: a crowd bends every vertex of
+everyone in it each frame, and a garden has every leaf of every plant.
+Whether it made any.
 
 ### Model.save
 

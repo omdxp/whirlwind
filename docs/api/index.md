@@ -55,9 +55,11 @@
 - [game.settings](game.settings.md): A game's settings: what a player may choose, each said once with what it's called, what it does and what it is to begin with, so one menu shows them all and one file keeps them.
 - [game.tuning](game.tuning.md): What a machine's given to draw before its player says: how good a picture for the GPU it has, and how much of the window is drawn, less where frames come late and more where there's time to spare.
 - [geometry.cluster](geometry.cluster.md): Cutting a mesh into clusters: patches of at most `CLUSTER_TRIANGLES` triangles over at most `CLUSTER_VERTICES` vertices, each with a bounding sphere and a cone of its normals.
+- [geometry.coarsen](geometry.coarsen.md): A mesh made coarser by drawing its vertices together: those in one cell of a grid become one, at their middle, and triangles left with no area go.
 - [geometry.fracture](geometry.fracture.md): Something solid cut into the pieces it breaks into: a box split into Voronoi cells around points scattered inside it, the same points for the same seed, so every program cuts it alike.
 - [geometry.mesh](geometry.mesh.md): Triangle meshes on the CPU: positions, normals and texture coordinates, eight floats per vertex, and triangles as index triples wound counter-clockwise seen from outside.
 - [geometry.movers](geometry.movers.md): What's solid and on the move: cars, people, boats, each a box with its edges rounded off, at any turn, put in afresh as they go.
+- [geometry.pieces](geometry.pieces.md): The loose pieces a mesh is made of, those no triangle joins: a bush's leaves, above all.
 - [geometry.simplify](geometry.simplify.md): Simplifying a mesh: taking out vertices one edge at a time, each folded into a neighbour, choosing the folds that change the surface least, until few enough triangles are left.
 - [geometry.solids](geometry.solids.md): What a small round thing bumps into: the triangles of any meshes, and upright pillars such as trunks and posts, in a grid seen from above so that only those near it are looked at.
 - [geometry.triangle_set](geometry.triangle_set.md): Some of a mesh's triangles, renumbered over just the vertices they use, with which triangles use each vertex: what working on part of a mesh (cutting it into clusters, simplifying it) needs, sized to the part and not to the whole mesh.

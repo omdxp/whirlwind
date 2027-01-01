@@ -125,6 +125,9 @@ pub compound GpuVirtualMesh {
   // Its bottom level at full detail in the scene's acceleration
   // structures, -1 where rays aren't traced.
   num           blas;
+  // Where they aren't, which of the renderer's meshes holds all of it in
+  // few triangles, for the light and reflection probes to see; or -1.
+  num           light;
 }
 ```
 
@@ -176,6 +179,11 @@ pub compound GpuVirtualGeometry {
   // Frames spent so far making way for less.
   num               made_way;
   num               asked_budget;
+  // How many halvings the picture's quality wants, and the corners and
+  // vertices of the pages always loaded, which room is never halved under.
+  num               wished;
+  num               always_corners;
+  num               always_vertices;
   // How many times it's been moved, what pages dropped before then took
   // being nobody's.
   num               moves;
@@ -289,7 +297,9 @@ pub halve_room(num times)
 ```
 
 Has room for as many pages as there can be, halved `times` over, once
-those loaded fit: it's moved there with them.
+those loaded fit: it's moved there with them. What's always loaded
+keeps its room and some to stream into, however often that's halved: a
+mesh whose coarsest page had none wouldn't be drawn at all.
 
 ### GpuVirtualGeometry.upload
 

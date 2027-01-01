@@ -27,10 +27,11 @@ emission and sheen.
 ## MAX_INSTANCES
 
 ```fun
-pub const num MAX_INSTANCES = 65536;
+pub const num MAX_INSTANCES   = 65536;
 ```
 
-Instances a frame can draw, across the shadow cascades and the camera.
+Copies of meshes a frame can draw, each held once however many passes
+draw it.
 
 ## SUN_ANGULAR_RADIUS
 
@@ -45,7 +46,7 @@ their penumbrae widen with distance from what casts them.
 ## MAX_LIGHTS
 
 ```fun
-pub const num MAX_LIGHTS        = 1024;
+pub const num MAX_LIGHTS      = 1024;
 ```
 
 Point lights a frame can have.
@@ -199,9 +200,14 @@ pub compound Render3D {
   GpuBuffer[2]            frames;
   u64[2]                  frame_sets;
   // Each frame slot's instance buffer, and how many instances this frame
-  // has written to it.
+  // has written to it; then which of them each pass draws, and how many
+  // are listed.
   GpuBuffer[2]            instance_buffers;
   num                     instance_count;
+  GpuBuffer[2]            listed_buffers;
+  num                     listed_count;
+  // Whether copies past a frame's room were told of.
+  flag                    told_full;
   // Each frame slot's point lights, and the cluster lists shared by all.
   GpuBuffer[2]            light_buffers;
   Vec<PointLightData>     lights;
@@ -388,6 +394,10 @@ pub compound Render3D {
   // draws again.
   CascadeAnchors          anchors;
   Mat4[3]                 kept_cascades;
+  // What each cascade saw when what moves was last drawn into it, and the
+  // map that was.
+  Mat4[CASCADES]          shadow_cascades;
+  u64                     shadow_image;
   num                     kept_draws;
   u64                     kept_image;
   num                     redraw;
@@ -399,7 +409,7 @@ pub compound Render3D {
   // How far shadows reach, or 0 for the whole view.
   f32                     shadow_reach;
   FrameBlock              block;
-  Vec<MeshDraw>           draws;
+  DrawList                draws;
   // What `MeshId` and `ModelId` handles index: each mesh and model where it
   // stays put while frames queue draws of it, nil once unloaded.
   Vec<GpuMesh*>           meshes;
@@ -412,6 +422,9 @@ pub compound Render3D {
   // this frame, and what `VirtualId` handles index, nil once unloaded.
   GpuVirtualGeometry*     virtual_geometry;
   Vec<VirtualDraw>        virtual_draws;
+  // What the probes see of those, where they're drawn and not traced.
+  DrawList                light_draws;
+  Vec<GpuMesh>            light_meshes;
   // Frames whose draws have been queued so far.
   num                     queued_frames;
   Vec<GpuVirtualMesh*>    virtual_meshes;
@@ -535,7 +548,7 @@ volumes.
 pub use_shadow_maps(u64 moving, u64 kept)
 ```
 
-Samples `moving` as the shadow map drawn every frame, and `kept` as
+Samples `moving` as the shadow map of what may move, and `kept` as
 the one kept from frame to frame, from this frame on.
 
 ### Render3D.begin_frame
