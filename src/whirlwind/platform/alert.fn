@@ -4,15 +4,50 @@
 use pads_sdl;
 use ..core.files;
 use std.dynlib;
+use std.c.term;
 use std.result;
 use std.option;
+use std.string;
 
 // SDL's number for a box about something gone wrong.
 const u32 SDL_MESSAGEBOX_ERROR = 0x00000010;
 
+// Whether somebody started this from a terminal and can read what it says
+// there. Windows opens a terminal for a program started from the desktop
+// too, which closes with it, so it counts only when it's shared with what
+// the program was started from.
+//
+// Asked as `std.term` does: its `Color` and the engine's don't fit in one
+// program.
+fun read_in_terminal() flag {
+  if __fun_term_is_terminal(1) == 0 && __fun_term_is_terminal(2) == 0 {
+    ret false;
+  }
+  if !equals(TARGET_OS, "windows") {
+    ret true;
+  }
+  let opened = library_open("kernel32.dll");
+  if opened.is_err() {
+    ret true;
+  }
+  Library os = opened.unwrap();
+  defer os.close();
+  let found = os.symbol("GetConsoleProcessList");
+  if found.is_none() {
+    ret true;
+  }
+  let sharing = found.unwrap() as fun(raw*, u32) u32;
+  u32 first = 0;
+  ret sharing(&first as raw*, 1) > 1;
+}
+
 // Shows `text` in a box titled `title` until it's dismissed; false where
-// the system has nowhere to show one.
+// the system has nowhere to show one, and for a program started from a
+// terminal, which has said it there: the box would wait behind its window.
 pub fun alert(str title, str text) flag {
+  if read_in_terminal() {
+    ret false;
+  }
   let opened = library_open_shipped(sdl_library());
   if opened.is_err() {
     ret false;

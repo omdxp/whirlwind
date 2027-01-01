@@ -32,6 +32,8 @@ const num        UPLOADED_AT_ONCE = 6;
 // Where a packed valley keeps its models, all of them cooked, so it needs
 // none of the files they were made from.
 const str        PACKED_DIR   = "cooked/valley/";
+// Where scripts/fetch-valley.sh puts a packed valley in a checkout.
+const str        FETCHED_DIR  = "fun-out/valley";
 // How long a packed model's name may be. Windows' own unzip takes no path
 // past 260 letters, the folder it's unzipped into counted.
 const num        LONGEST_NAME = 60;
@@ -130,6 +132,22 @@ pub fun model_there(str path) flag {
   str packed = packed_file(path);
   defer free(packed);
   ret exists(shipped_file(packed)) || exists(shipped_file(path));
+}
+
+// Has the valley read from where scripts/fetch-valley.sh put it, where
+// there's neither what it's made from nor a packed one of its own; why it
+// couldn't, or "".
+pub fun find_valley() str {
+  str land = format("{str}{str}.glb", VALLEY_DIR, GROUNDS[0]);
+  defer free(land);
+  str fetched = shipped_file(FETCHED_DIR);
+  str models = path_join(fetched, PACKED_DIR);
+  defer free(models);
+  if model_there(land) || !is_dir(models) {
+    ret "";
+  }
+  look_first_in(fetched);
+  ret shorten_packed(fetched);
 }
 
 // The model at `path` a packed valley has, or nothing where it isn't one.
@@ -347,7 +365,9 @@ pub fun models_load(Layout* layout, Loading* screen, f32 to) Result<Models, str>
   Vec<str> cast = names_in(cast_path);
   defer cast.free();
   if cast.len() == 0 {
-    ret .Err(format("no people listed in {str}; run scripts/fetch-assets.sh", cast_path));
+    ret .Err(
+      format("no people listed in {str}; {str}", cast_path, how_to_fetch("fetch-valley.sh"))
+    );
   }
   m.people = cast.len();
   for name : cast {
@@ -366,7 +386,7 @@ pub fun models_load(Layout* layout, Loading* screen, f32 to) Result<Models, str>
   m.kinds = car_kinds();
   if m.kinds.len() == 0 {
     ret .Err(
-      format("no cars listed in {str}cars.toml; make them with scripts/blender/cars.py", CARS_DIR)
+      format("no cars listed in {str}cars.toml; {str}", CARS_DIR, how_to_fetch("fetch-valley.sh"))
     );
   }
   for k : m.kinds {
@@ -398,7 +418,7 @@ pub fun models_load(Layout* layout, Loading* screen, f32 to) Result<Models, str>
     flag still = i >= m.first_ground && i < m.first_car && !contains(path, "trees/");
     num at = m.load_once(path, still);
     if at < 0 {
-      ret .Err(format("could not load {str}; run scripts/fetch-assets.sh", path));
+      ret .Err(format("could not load {str}; {str}", path, how_to_fetch("fetch-valley.sh")));
     }
     m.which.push(at);
   }

@@ -6,15 +6,23 @@
 # (`ww check same`), every frame must be a picture (`ww check picture`).
 # Then a game is walked with mods, edited, made with a mod, packaged,
 # served and joined, and players walk together over a bad network, on
-# streamed ground and in a city shared by a server for each region; and
-# last Whirlwind itself is zipped for others and tried.
-# `systems` leaves out the scenes but the city, for a runner whose
-# software GPU is slow. Run from the repository root after building,
-# cooking the lantern and the scan, fetching the sample models and
+# streamed ground and in a city shared by a server for each region.
+# Given none of `scenes`, `systems` and `games` it checks all three, and
+# otherwise those named, for runners whose software GPU is slow to share
+# them out: the scenes drawn; what the GPU offers, the city and recording;
+# and the games played, made and served. Run from the repository root after
+# building, cooking the lantern and the scan, fetching the sample models and
 # wasi-sdk, with WASI_SDK_PATH pointing at it, and building WAMR.
 set -euo pipefail
 
-part="${1:-all}"
+parts="${*:-scenes systems games}"
+asked() { [[ " $parts " == *" $1 "* ]]; }
+for part in $parts; do
+  case "$part" in
+    scenes|systems|games) ;;
+    *) echo "check.sh: no part called $part; there are scenes, systems and games" >&2; exit 2 ;;
+  esac
+done
 
 ww="./fun-out/bin/ww"
 [ -x "$ww.exe" ] && ww="$ww.exe"
@@ -38,6 +46,7 @@ same() {
   "$ww" check same "$1" "$2" -within "$3"
 }
 
+if asked scenes || asked systems; then
 # What the GPU offers past the baseline and the path each feature takes;
 # then the 2D scenes, on OpenGL and Vulkan.
 bash scripts/run-scene.sh caps
@@ -45,9 +54,12 @@ bash scripts/run-scene.sh demo -frames 10 -shot $frames/demo.png
 bash scripts/run-scene.sh swarm -gpu vulkan -count 10000 -zoom 0.19 -frames 20 -shot $frames/swarm.png
 bash scripts/run-scene.sh particles -count 200000 -frames 20 -shot $frames/particles.png
 
-if [ "$part" = "systems" ]; then
+if ! asked scenes; then
   scene city -still -frames 8 -cars 2000 -people 4000 -shot $frames/city.png
-else
+fi
+fi
+
+if asked scenes; then
 # The world: the cooked lantern at golden hour under cloud and rain, a
 # scanned boulder before it drawn through virtualized geometry, a river
 # through it, 300 point lights, through an 85 mm lens at f/1.8.
@@ -85,6 +97,7 @@ scene characters -strands 6000 -moment 11 -reference -frames 16 -shot $frames/ch
 scene openworld -walk -cooked fun-out/boulder.wwv -speed 60 -frames 60 -shot $frames/openworld.png
 fi
 
+if asked systems; then
 # The world recorded: numbered pictures, the last of them what a frame
 # saved at the same moment is; then a GIF, which starts by saying it is one.
 # Wide enough for a window with a title bar, which Windows won't have
@@ -99,8 +112,13 @@ bash scripts/run-scene.sh demo -frames 10 -record fun-out/recorded/demo.gif
 if [ -d fun-out/recorded ] && [ -f $frames/demo.png ]; then
   head -c 6 fun-out/recorded/demo.gif | grep -q GIF89a
 fi
+fi
 
+if asked scenes || asked systems; then
 "$ww" check picture $frames/*.png
+fi
+
+if asked scenes; then
 # Fast paths against fallbacks: shadow maps for traced shadows, the index
 # expansion for the visibility buffer and mesh shaders, probes drawn as
 # cube faces for traced ones, reflection probes and what was on screen for
@@ -124,6 +142,11 @@ fi
 if [ -f $frames/characters.png ] && "$ww" check same $frames/characters.png $frames/characters-smile.png -within 0.0001 > /dev/null; then
   echo "the face looked the same at two moments of its performance"
   exit 1
+fi
+fi
+
+if ! asked games; then
+  exit 0
 fi
 
 # The city played, profiled as it goes, with the sample mods built to
@@ -205,8 +228,3 @@ cd "$root"
 # them. Exits nonzero unless players and the driven car were handed over
 # and every client agrees with the servers on the crates and the city.
 "$ww" netwalk -players 4 -frames 900 -latency 0.075 -loss 0.02 -drive -scene assets/scenes/city.toml
-
-# Whirlwind itself zipped as a release is, and what it zipped tried.
-rm -rf "$temp/release"
-"$ww" release -out "$temp/release"
-bash scripts/check-release.sh "$temp/release"

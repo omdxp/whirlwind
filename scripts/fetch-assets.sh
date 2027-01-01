@@ -70,7 +70,11 @@ fetch SheenCloth/glTF/technicalFabricSmall_sheen_256.png "$C/technicalFabricSmal
 # unchanged, from Whirlwind's sample-assets release, which keeps a copy
 # so a build never waits on where the dataset is hosted.
 M="assets/mocap/100style"
-if [ ! -f "$M/Neutral_TR1.bvh" ]; then
+have=0
+for style in FW FR BW BR SW SR ID TR1; do
+  [ -f "$M/Neutral_$style.bvh" ] && have=$((have + 1))
+done
+if [ $have -lt 8 ]; then
   mkdir -p "$M"
   fetch_from "https://github.com/omdxp/whirlwind/releases/download/sample-assets-1/100style-neutral.zip" "$M/neutral.zip" c8c35a55c7e10e0b598c40c6c42ce7dbe4a9cd41f9a1d8a9b6a7e8949c8c3357
   unpack "$M/neutral.zip" "$M"

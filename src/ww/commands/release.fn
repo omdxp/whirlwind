@@ -2,6 +2,7 @@
 // needs beside it, and the valley to play.
 
 use project;
+use ..home;
 use ..scenes.valley.models;
 use deps.whirlwind.core.files;
 use std.fs;
@@ -68,8 +69,13 @@ fun add_text(ZipWriter* z, str name, str text) str {
   ret why_not(z.add_bytes(name, text as u8*, len(text)));
 }
 
+// The scenes `ww` opens with nothing fetched, and the folders of the models
+// they place and a new game begins with.
+const str[2] SCENES = ["assets/scenes/walk.toml", "assets/scenes/open.toml"];
+const str[2] MODELS = ["assets/models/fox", "assets/models/lamp"];
+
 // Puts `ww` and what it needs into `z`: its libraries where it looks for
-// the engine's, the fox a new game begins with, and the fonts.
+// the engine's, the font, and the scenes and models it ships.
 fun add_ww(ZipWriter* z, str root) str {
   str top = "whirlwind";
   str exe = program_file("ww");
@@ -87,6 +93,9 @@ fun add_ww(ZipWriter* z, str root) str {
   engine_library_licences(root, true, &files);
   files.push(FONT);
   files.push(FONT_LICENCE);
+  for scene : SCENES {
+    files.push(scene);
+  }
   for rel : files {
     if len(why) == 0 {
       why = why_not(z.add_file(format("{str}/{str}", top, rel), path_join(root, rel)));
@@ -99,9 +108,10 @@ fun add_ww(ZipWriter* z, str root) str {
       why = why_not(z.add_file(format("{str}/{str}", top, basename(dll)), dll));
     }
   }
-  str fox = "assets/models/fox";
-  if len(why) == 0 {
-    why = why_not(z.add_tree(path_join(root, fox), format("{str}/{str}", top, fox), 9));
+  for model : MODELS {
+    if len(why) == 0 {
+      why = why_not(z.add_tree(path_join(root, model), format("{str}/{str}", top, model), 9));
+    }
   }
   if len(why) == 0 {
     why = add_notices(z, root, top);
@@ -154,7 +164,7 @@ fun add_valley(ZipWriter* z, str root, str packed) str {
 pub fun release(str packed, str out_dir) num {
   str root = engine_root();
   if !exists("src/ww/main.fn") || len(root) == 0 {
-    println("ww: release zips up Whirlwind itself, in its own checkout");
+    println_fmt("ww: release zips up Whirlwind itself, in a checkout of {str}", REPOSITORY);
     ret 1;
   }
   if len(packed) > 0 && !is_dir(path_join(packed, "cooked")) {

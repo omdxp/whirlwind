@@ -3,6 +3,7 @@
 // this engine, its scenes under scenes/, its source models under assets/
 // and their cooked forms under cooked/.
 
+use ..home;
 use deps.whirlwind.assets.model;
 use deps.whirlwind.assets.gltf;
 use deps.whirlwind.core.files;
@@ -29,25 +30,8 @@ use std.math;
 use std.zip;
 use std.c.mem;
 
-// The engine's default font and its licence, which every game ships.
-pub const str FONT         = "assets/fonts/whirlwind/Whirlwind-Regular.ttf";
-pub const str FONT_LICENCE = "assets/fonts/whirlwind/OFL.txt";
-
-// `path` with `/` between its parts, as TOML strings and Fun paths take it.
-fun forward_slashes(str path) str {
-  ret replace_char(path, '\\', '/');
-}
-
-// The engine as a package, from its checkout and in its repository, and
-// where that is.
+// The engine as a package, in its checkout and its repository.
 const str ENGINE_PACKAGE = "src/whirlwind";
-const str ENGINE_GIT     = "https://github.com/omdxp/whirlwind";
-
-// Whether `dir` holds the engine's own files: a checkout, or a released
-// `ww` with what it ships beside it.
-fun is_engine_root(str dir) flag {
-  ret exists(path_join(dir, FONT)) && is_dir(path_join(dir, "vendor"));
-}
 
 // What a game made with the engine at `root` depends on: its package in a
 // checkout, or in the repository, at this `ww`'s own version, for a
@@ -59,30 +43,10 @@ fun engine_dependency(str root) str {
   }
   ret format(
     "{ git = \"{str}\", path = \"{str}\", tag = \"v{str}\" }",
-    ENGINE_GIT,
+    REPOSITORY,
     ENGINE_PACKAGE,
     PACKAGE_VERSION
   );
-}
-
-// Where the engine's own files are: `WW_HOME` when set, else beside this
-// `ww` or up from it, as a checkout builds it in fun-out/bin. "" when
-// neither holds them.
-pub fun engine_root() str {
-  str home = env_or("WW_HOME", "");
-  if len(home) > 0 && is_engine_root(home) {
-    ret forward_slashes(home);
-  }
-  str dir = exe_dir();
-  num up = 0;
-  for up < 3 && len(dir) > 0 {
-    if is_engine_root(dir) {
-      ret forward_slashes(dir);
-    }
-    dir = dirname(dir);
-    up += 1;
-  }
-  ret "";
 }
 
 // Why `name` can't name a game, or "": it names its package and program,
@@ -1092,12 +1056,17 @@ fun run_through(Vec<str>* argv) num {
 pub fun run_project(Vec<str>* args, flag server) num {
   str program = project_program(server);
   if len(program) == 0 {
-    if server {
+    if !exists("fun.toml") {
+      println_fmt(
+        "ww: {str} the game in this directory, and there's no fun.toml here naming one",
+        server ? "serve serves" : "run plays"
+      );
+    } elif server {
       println(
         "ww: serve runs the game's server, and this game's fun.toml names no program ending _server"
       );
     } else {
-      println("ww: run plays the game in this directory, and there's no fun.toml here naming one");
+      println("ww: run plays the game in this directory, and its fun.toml names no program");
     }
     ret 1;
   }

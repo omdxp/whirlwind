@@ -116,7 +116,8 @@ fun print_usage() {
     `      -season holds it in spring, summer, autumn or winter; -set begins with
     `      settings from the options menu, as upscaling=3,shadows=1;
     `      -pack puts all it reads into DIR instead, for ``ww release`` to ship.
-    `      Needs scripts/fetch-assets.sh
+    `      Needs scripts/fetch-valley.sh run first, 1.29 GB; Windows and Linux
+    `      have it ready to play at https://github.com/omdxp/whirlwind/releases
     `  characters [-time HOUR] [-strands N] [-moment SECONDS] [-reference] [-profile]
     `      [-frames N] [-uncapped] [-shot FILE]
     `      a scanned head lit as skin, N hairs (70000) grown over it, a pair of eyes,
@@ -242,6 +243,10 @@ fun print_usage() {
     `  help
     `      show this message
     `
+    `scripts/, mods/ and the scenes that need them are in Whirlwind's
+    `repository, https://github.com/omdxp/whirlwind, where docs/building.md
+    `says how to build it
+    `
     `every command takes -paths FEATURE=PATH,... to force a feature's path,
     `fast, fallback or auto, for draw-count, visibility-buffer, compute-raster,
     `ray-query, mesh-shaders or packed-textures, -size to open its window at a size, WIDTHxHEIGHT
@@ -365,6 +370,12 @@ fun run_command(str[] args) num {
   }
   if cli.has("no-hud") {
     hud_hide();
+  }
+  // A download has the scenes that need nothing fetched.
+  str scene = cli.get_or("scene", "");
+  if starts_with(scene, "assets/scenes/") && !exists(shipped_file(scene)) {
+    println_fmt("ww: no scene at {str}; Whirlwind's others are in {str}", scene, REPOSITORY);
+    ret 1;
   }
   if equals(command, "check") {
     Vec<str> files;
@@ -906,7 +917,9 @@ fun run_command(str[] args) num {
     // In a game's directory the editor opens the game's scene and plays
     // the game; elsewhere it opens the walk's level and plays the walk.
     flag project = exists("fun.toml") && exists("scenes/main.toml");
-    str scene_path = cli.get_or("scene", project ? "scenes/main.toml" : "assets/scenes/walk.toml");
+    str scene_path = shipped_file(
+      cli.get_or("scene", project ? "scenes/main.toml" : "assets/scenes/walk.toml")
+    );
     EditOptions o = edit_options(scene_path);
     defer o.play.free();
     o.play.push(exe_path());
@@ -1012,6 +1025,10 @@ fun run_command(str[] args) num {
     str unbuilt = build_mods("mods", cli.get_or("out", "fun-out/mods"), &made);
     if len(unbuilt) > 0 {
       println_fmt("ww: {str}", unbuilt);
+      ret 1;
+    }
+    if made.len() == 0 {
+      println("ww: mods builds the mods under mods/, and there are none here");
       ret 1;
     }
     for module : made {
