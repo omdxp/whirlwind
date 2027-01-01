@@ -1,5 +1,13 @@
-// Height fog: thickest low down, thinning exponentially going up, its
-// colour the sky behind it, so distant ground fades into the horizon.
+// Height fog: thickest low down, thinning exponentially going up, lit as
+// the fog's volume is but with no shadows in it: by the sky, the ground
+// and the sun through it where the world is lit by light probes, and
+// otherwise the colour of the sky behind it, so distant ground fades into
+// the horizon.
+#include "haze.glsl"
+
+// How much of the sun's light goes on forward, as `FOG_FORWARD` in
+// fog_vk.fn has it.
+const float HAZE_FORWARD = 0.2;
 
 // How much of what's seen at `world` from the eye the fog hides, 0 to 1:
 // the fog's thickness integrated exactly along the ray.
@@ -25,6 +33,10 @@ vec3 fogged(vec3 color, vec3 world) {
     return color;
   }
   vec3 d = normalize(world - frame.eye.xyz);
-  vec3 toward = normalize(vec3(d.x, max(d.y, 0.0), d.z) + vec3(0.0, 1e-4, 0.0));
-  return mix(color, sky_color(toward), amount);
+  if (frame.gi_grid.w == 0) {
+    return mix(color, haze_behind(d), amount);
+  }
+  vec3 around = 0.5 * (sky_irradiance(vec3(0.0, 1.0, 0.0)) + sky_irradiance(vec3(0.0, -1.0, 0.0)));
+  float forward = henyey_greenstein(dot(d, normalize(-frame.light_dir.xyz)), HAZE_FORWARD);
+  return mix(color, around + frame.light_color.rgb * forward * cloud_shadow(world), amount);
 }
