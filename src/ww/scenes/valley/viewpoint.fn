@@ -139,7 +139,7 @@ impl Viewpoint {
     if self.flying {
       self.fov = play.fov;
     }
-    self.look(gfx, r);
+    self.look(gfx, r, play);
     ret self.playing() ? self.into() : -1;
   }
 
@@ -170,7 +170,7 @@ impl Viewpoint {
         self.follow_flight(r, into, weather);
       }
     }
-    self.look(gfx, r);
+    self.look(gfx, r, play);
     ret into;
   }
 
@@ -190,15 +190,17 @@ impl Viewpoint {
     r.wet_lens(self.sank ? 0 : self.wet, self.clock);
   }
 
-  look(Gfx gfx, SceneRenderer* r) {
+  look(Gfx gfx, SceneRenderer* r, Playground* play) {
     // High up, the near plane moves out with the far, keeping depth's
-    // precision for the land below.
+    // precision for the land below, but never into what's close by.
     f32 up = max(self.cam.position.y(), 0);
+    f32 aspect = gfx.width() / gfx.height();
+    f32 within = near_within(play.room(self.cam.position) * 0.9, self.fov, aspect);
     r.look(
       self.cam.view(),
       self.fov,
-      gfx.width() / gfx.height(),
-      clamp(up / 40, 0.05, 20),
+      aspect,
+      clamp(min(up / 40, within), 0.05, 20),
       SEEN_TO,
       self.cam.position
     );

@@ -107,6 +107,22 @@ impl Movers {
     self.all.push(m);
   }
 
+  // How far `at` is from the nearest of them, 0 inside one, or `within`
+  // where none's as near as that.
+  pub clear_of(Vec3 at, f32 within) f32 {
+    f32 nearest = within;
+    for i : 0..self.all.len() {
+      MovingBox* m = self.all.get_ptr(i);
+      f32 near = m.reach() + nearest;
+      Vec3 between = at - m.at;
+      if between.dot(between) < near * near {
+        Vec3 way = vec3_splat(0);
+        nearest = min(nearest, max(m.off(at, &way), 0));
+      }
+    }
+    ret nearest;
+  }
+
   // Where something round, `radius` across its half, ends up for being at
   // `at`: moved out of whatever it's in. `away` is which way that was, of
   // length 1, or nothing where it touched nothing, and `carried` how fast
@@ -181,6 +197,8 @@ test "a ball is put out of someone by their side, and over their head it's clear
   Vec3 carried = vec3_splat(0);
   Vec3 to = m.push_out(vec3(0.2, 3, 0), 0.3, &away, &carried);
   assert abs(to.x() - 0.55) < 0.001 && abs(to.y() - 3) < 0.001, "expected it beside them";
+  assert abs(m.clear_of(vec3(0.65, 3, 0), 4) - 0.4) < 0.001, "expected the way to their side";
+  assert m.clear_of(vec3(0, 3, 0), 4) == 0 && m.clear_of(vec3(9, 3, 0), 4) == 4, "expected none inside them, and nothing far off";
   _ = m.push_out(vec3(0, 4.15, 0), 0.3, &away, &carried);
   assert away.length() == 0, "expected it clear over their head";
   m.clear();

@@ -26,6 +26,15 @@ pub fun cam3d(Vec3 position, f32 yaw, f32 pitch) Cam3D {
   ret Cam3D{position = position, yaw = yaw, pitch = pitch, speed = 12, turn_speed = 1.6};
 }
 
+// How far out the near plane may be, seen `fov` radians up and down and
+// `aspect` times that across, for nothing as far as `clear` from the camera
+// to be cut open: its corners are further off than its middle.
+pub fun near_within(f32 clear, f32 fov, f32 aspect) f32 {
+  f32 up = tan_f32(fov * 0.5);
+  f32 across = up * aspect;
+  ret clear / sqrt_f32(1 + up * up + across * across);
+}
+
 // What a frame's held keys ask of the camera, each -1 to 1.
 pub compound Cam3DInput {
   f32 forward;
@@ -70,6 +79,14 @@ impl Cam3D {
     Vec3 up = vec3(0, cos_f32(self.roll), 0) + self.right().scale(sin_f32(self.roll));
     ret mat4_look_at(self.position, self.position + self.forward(), up);
   }
+}
+
+test "the near plane's corners are no further off than what's clear" {
+  f32 near = near_within(0.32, PI as f32 / 2, 1);
+  assert abs(near - 0.32 / sqrt_f32(3)) < 0.0001, "expected the corner of a cube";
+  // At the near plane, half a right angle up and across.
+  Vec3 at = vec3(near, near, near);
+  assert abs(at.length() - 0.32) < 0.001, "expected the picture's corner where it was asked";
 }
 
 test "a camera with no yaw or pitch faces -z, its right +x" {
