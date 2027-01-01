@@ -25,6 +25,9 @@ mkdir -p $frames
 scene() { bash scripts/run-scene.sh "$@" -size 320x180 -no-hud; }
 fallbacks="-paths draw-count=fallback,visibility-buffer=fallback,compute-raster=fallback,ray-query=fallback,mesh-shaders=fallback,packed-textures=fallback"
 
+# What a log says without its colours, for looking things up in it.
+plain() { sed $'s/\x1b\\[[0-9;]*m//g' "$1"; }
+
 # `same A B WITHIN`: A and B agree within WITHIN, skipped with a notice
 # when a scene was skipped because the GPU lacks what it needs.
 same() {
@@ -129,7 +132,8 @@ fi
 # the beacon is heard, and the rogue is kept from the scene's file and
 # stopped for looping forever while the game drives on.
 "$ww" mods
-scene walk -scene assets/scenes/city.toml -drive -mods fun-out/mods -frames 90 -profile -trace fun-out/walk-trace.json -shot $frames/walk.png | tee fun-out/walk.txt
+scene walk -scene assets/scenes/city.toml -drive -mods fun-out/mods -frames 90 -profile -trace fun-out/walk-trace.json -shot $frames/walk.png | tee fun-out/walk-log.txt
+plain fun-out/walk-log.txt > fun-out/walk.txt
 if grep -q "ended at" fun-out/walk.txt; then
   grep -q "lit at .* mod=beacon" fun-out/walk.txt
   grep -q "can't read the scene mod=rogue" fun-out/walk.txt
@@ -182,8 +186,8 @@ if [ "${RUNNER_OS:-}" != "macOS" ]; then
   cd elsewhere
   WW="$exe" bash "$root/scripts/run-scene.sh" -join 127.0.0.1:4071 -frames 60 -size 320x180 -shot "$root/$frames/hop.png" | tee ../game.log
   cd ..
-  grep -q "players joined=1" server.log
-  grep -q "lit at .* mod=beacon" game.log
+  plain server.log | grep "players joined=1" > /dev/null
+  plain game.log | grep "lit at .* mod=beacon" > /dev/null
   "$root/$ww" check picture "$root/$frames/hop.png" "$root/$frames/walk.png" "$root/$frames/edit.png"
 fi
 kill "$server" 2> /dev/null || true
