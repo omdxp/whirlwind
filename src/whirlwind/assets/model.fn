@@ -12,6 +12,7 @@ use ..geometry.mesh;
 use ..geometry.virtual_mesh;
 use ..geometry.virtual_pages;
 use ..geometry.simplify;
+use ..geometry.pieces;
 use image;
 use png;
 use jpeg;
@@ -24,6 +25,7 @@ use std.math;
 use std.c.mem;
 use std.string;
 use std.path;
+use std.range;
 
 // "WWMB", the first four bytes of a cooked model; one cooked before
 // clusters knew how far off full detail they are is made again.
@@ -203,12 +205,13 @@ pub compound Lighter {
   f32 off;
 }
 
-// How many triangles each lighter version of a skinned mesh keeps, as a
-// share of the one before it, how many versions there are, and how few
-// triangles aren't worth making lighter.
+// How many triangles each lighter version of a mesh keeps, as a share of
+// the one before it, how many versions there are, and how few triangles
+// aren't worth making lighter, in one that's bent and one that isn't.
 const f32 LIGHTER_SHARE  = 0.25;
 const num LIGHTER_LEVELS = 3;
 const num LIGHTEST       = 48;
+const num LIGHTEST_STIFF = 512;
 
 // Every mesh of a model drawn with one material, placed in the model and
 // cut into clusters at every level of detail, drawn only as finely as
@@ -587,9 +590,10 @@ impl Model {
     ret true;
   }
 
-  // Makes lighter versions of its skinned meshes, each a quarter of the
-  // one before, for drawing it from farther off: a crowd bends every
-  // vertex of everyone in it each frame. Whether it made any.
+  // Makes lighter versions of its meshes, each a quarter of the one
+  // before, for drawing it from farther off: a crowd bends every vertex of
+  // everyone in it each frame, and a garden has every leaf of every plant.
+  // Whether it made any.
   pub lighten() flag {
     if self.lighter.len() > 0 {
       ret false;
@@ -603,7 +607,7 @@ impl Model {
     i = 0;
     for i < own {
       MeshData whole = self.meshes.get(i);
-      if whole.skinned() && whole.indices.len() / 3 > LIGHTEST {
+      if whole.indices.len() / 3 >(whole.skinned() ? LIGHTEST : LIGHTEST_STIFF) {
         self.lighten_mesh(i);
       }
       i += 1;
@@ -631,8 +635,10 @@ impl Model {
     for level < LIGHTER_LEVELS {
       num target = max(((from.len() / 3) as f32 * LIGHTER_SHARE) as num, LIGHTEST);
       off += simplify(&whole, &weld, &from, &locked, target, 1, &left, true);
-      // One hardly lighter isn't worth its room.
+      // One hardly lighter isn't worth its room; but leaves that can't be
+      // made of fewer triangles can be fewer leaves.
       if left.len() < 3 || left.len() * 10 > from.len() * 8 {
+        self.thin_leaves(which, before, off, LIGHTER_LEVELS - level);
         ret;
       }
       self.meshes.push(whole.only(&left));
@@ -642,6 +648,37 @@ impl Model {
       from.clear();
       from.push_many(left.data, left.len());
       level += 1;
+    }
+  }
+
+  // Makes up to `levels` versions of mesh `before`, itself straying `off`
+  // from mesh `which`, with ever fewer and larger leaves, when it's leaves.
+  thin_leaves(num which, num before, f32 off, num levels) {
+    flag leaves = false;
+    for part : self.parts {
+      leaves = leaves || part.mesh == which && part.material >= 0 &&
+        self.materials.get(part.material).look == .Leaf;
+    }
+    if !leaves || self.meshes.get(which).skinned() {
+      ret;
+    }
+    num from = before;
+    f32 strays = off;
+    for k : 0..levels {
+      if self.meshes.get(from).indices.len() / 3 <= LIGHTEST_STIFF / 4 {
+        ret;
+      }
+      f32 reach = 0;
+      MeshData few = mesh_thinned(self.meshes.get_ptr(from), &reach);
+      if few.indices.len() == 0 {
+        few.free();
+        ret;
+      }
+      strays += reach;
+      self.meshes.push(few);
+      self.lighter.push(Lighter{mesh = -1, off = 0});
+      self.lighter.set(from, Lighter{mesh = self.meshes.len() - 1, off = strays});
+      from = self.meshes.len() - 1;
     }
   }
 

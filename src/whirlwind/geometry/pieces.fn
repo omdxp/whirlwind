@@ -1,0 +1,174 @@
+// The loose pieces a mesh is made of, those no triangle joins: a bush's
+// leaves, above all. Where they're too small to be told apart, fewer and
+// larger ones look the same.
+
+use mesh;
+use ..math.vmath;
+use std.math;
+use std.range;
+use std.vec;
+
+// One in this many is kept, each made larger by its root to cover as much.
+const num ONE_IN       = 4;
+// Fewer than this many would each be missed.
+const num PIECES_LEAST = 64;
+
+// A piece: how much of the mesh's corners are its, their sum, and how far
+// from their middle they reach.
+compound Piece {
+  num  count;
+  Vec3 sum;
+  f32  reach;
+}
+
+// Which piece each of `m`'s vertices is in, and how many there are.
+pub fun mesh_pieces(MeshData* m, num* count) Vec<num> {
+  // Each vertex leads to the one its piece is known by.
+  Vec<num> root = mesh_weld(m);
+  defer root.free();
+  for t : 0..m.indices.len() / 3 {
+    num a = top(&root, m.indices.get(t * 3) as num);
+    for k : 1..3 {
+      num b = top(&root, m.indices.get(t * 3 + k) as num);
+      root.set(max(a, b), min(a, b));
+      a = min(a, b);
+    }
+  }
+  // Numbered in the order they're met.
+  Vec<num> named;
+  named.init(0);
+  defer named.free();
+  named.resize(m.vertex_count(), -1);
+  Vec<num> piece;
+  piece.init(m.vertex_count());
+  *count = 0;
+  for v : 0..m.vertex_count() {
+    num r = top(&root, v);
+    if named.get(r) < 0 {
+      named.set(r, *count);
+      *count += 1;
+    }
+    piece.push(named.get(r));
+  }
+  ret piece;
+}
+
+fun top(Vec<num>* root, num v) num {
+  num at = v;
+  for root.get(at) != at {
+    root.set(at, root.get(root.get(at)));
+    at = root.get(at);
+  }
+  ret at;
+}
+
+// `m` with a quarter of its pieces, each twice the size about its middle,
+// and in `off` how far one reaches past where it did; with no triangles
+// when it has too few to spare any.
+pub fun mesh_thinned(MeshData* m, f32* off) MeshData {
+  MeshData out = mesh_new();
+  *off = 0;
+  num count = 0;
+  Vec<num> piece = mesh_pieces(m, &count);
+  defer piece.free();
+  if count < PIECES_LEAST {
+    ret out;
+  }
+  Vec<Piece> pieces;
+  pieces.init(0);
+  defer pieces.free();
+  pieces.resize(count, Piece{count = 0, sum = vec3_splat(0), reach = 0});
+  for v : 0..m.vertex_count() {
+    Piece* p = pieces.get_ptr(piece.get(v));
+    p.sum = p.sum + m.position(v);
+    p.count += 1;
+  }
+  f32 larger = sqrt_f32(ONE_IN as f32);
+  // Where each vertex kept went.
+  Vec<num> moved;
+  moved.init(m.vertex_count());
+  defer moved.free();
+  for v : 0..m.vertex_count() {
+    num which = piece.get(v);
+    if !kept(which) {
+      moved.push(-1);
+      continue;
+    }
+    Piece* p = pieces.get_ptr(which);
+    Vec3 middle = p.sum.scale(1 / (p.count as f32));
+    Vec3 away = (m.position(v) - middle).scale(larger);
+    p.reach = max(p.reach, away.length());
+    f32* was = &m.vertices.data[v * MESH_FLOATS];
+    moved.push(out.vertex(middle + away, vec3(was[3], was[4], was[5]), was[6], was[7]) as num);
+  }
+  for i : m.indices {
+    if moved.get(i as num) >= 0 {
+      out.indices.push(moved.get(i as num) as u32);
+    }
+  }
+  num left = 0;
+  for p : pieces {
+    *off += p.reach;
+    left += p.reach > 0 ? 1 : 0;
+  }
+  *off *= (1 - 1 / larger) / (max(left, 1) as f32);
+  ret out;
+}
+
+// Whether piece `which` is one of those kept: one in so many, but with no
+// pattern to it.
+fun kept(num which) flag {
+  ret ((which * 2654435761) >> 7) % ONE_IN == 0;
+}
+
+test "two boxes are two pieces, whatever seams each has" {
+  MeshData m = mesh_new();
+  defer m.free();
+  m.box(vec3(0, 0, 0), vec3(1, 1, 1), 1);
+  m.box(vec3(2, 0, 0), vec3(3, 1, 1), 1);
+  num count = 0;
+  Vec<num> piece = mesh_pieces(&m, &count);
+  defer piece.free();
+  assert count == 2, "expected two";
+  for v : 0..m.vertex_count() {
+    assert piece.get(v) == (m.position(v).x() > 1.5 ? 1 : 0), "expected each vertex in its own box";
+  }
+}
+
+test "a quarter of many leaves covers about what all of them did" {
+  MeshData m = mesh_new();
+  defer m.free();
+  num leaves = 2000;
+  for i : 0..leaves {
+    f32 x = (i % 50) as f32;
+    f32 y = (i / 50) as f32;
+    m.quad(
+      vec3(x, y, 0),
+      vec3(x + 0.5, y, 0),
+      vec3(x + 0.5, y + 0.5, 0),
+      vec3(x, y + 0.5, 0),
+      vec3(0, 0, 1),
+      1
+    );
+  }
+  f32 off = 0;
+  MeshData few = mesh_thinned(&m, &off);
+  defer few.free();
+  num left = few.indices.len() / 6;
+  assert left > leaves / 5 && left < leaves * 3 / 10, "expected about a quarter of them";
+  f32 covers = 0;
+  for t : 0..few.indices.len() / 3 {
+    Vec3 a = few.position(few.indices.get(t * 3) as num);
+    Vec3 b = few.position(few.indices.get(t * 3 + 1) as num);
+    Vec3 c = few.position(few.indices.get(t * 3 + 2) as num);
+    covers += (b - a).cross(c - a).length() / 2;
+  }
+  f32 covered = leaves as f32 * 0.25;
+  assert abs(covers - covered) < covered * 0.2, "expected as much covered";
+  assert abs(off - 0.3536) < 0.01, "expected how much further each reaches";
+  MeshData one = mesh_cube(1);
+  defer one.free();
+  MeshData none = mesh_thinned(&one, &off);
+  defer none.free();
+  assert none.indices.len() == 0, "expected nothing to spare of a cube";
+}
