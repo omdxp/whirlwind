@@ -74,6 +74,15 @@ pub ready()
 
 Lays the grid over everything added.
 
+### Solids.clear_of
+
+```fun
+pub clear_of(Vec3 at, f32 within) f32
+```
+
+How far `at` is from the nearest thing, or `within` where nothing's as
+near as that.
+
 ### Solids.push_out
 
 ```fun

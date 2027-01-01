@@ -291,6 +291,7 @@ pub compound Car {
   f32  ts;
   Vec3 color;
   f32  owed;
+  f32  waited;
   flag away;
   flag gone;
 }
@@ -298,8 +299,9 @@ pub compound Car {
 
 A car: the lane it's on and how far along, how fast it goes and would
 like to; the lane it takes at the next crossing, and while it turns
-there, how far through the turn; its colour; and the steps it has
-missed far from any viewer, and the time they held. Where servers share
+there, how far through the turn; its colour; the steps it has missed far
+from any viewer, and the time they held; and how long it has waited for
+room past the crossing. Where servers share
 the city, a car another server moves is `away`, kept for the cars
 behind it to follow, and `gone` once nothing's said of it lately.
 
