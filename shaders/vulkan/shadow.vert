@@ -12,6 +12,7 @@ layout(location = 0) out vec2 v_uv;
 layout(location = 1) flat out vec2 v_cut;
 #endif
 
+#define LISTED
 #include "instances.glsl"
 #ifdef MASKED
 #include "frame.glsl"
@@ -24,18 +25,19 @@ layout(push_constant) uniform Push {
 } pc;
 
 void main() {
+  uint copy = listed[gl_InstanceIndex];
 #ifdef MASKED
   v_uv = uv;
-  vec4 params = instances[gl_InstanceIndex].params;
-  v_cut = vec2(mod(floor(params.w * 0.5), 256.0) / 255.0, abs(instances[gl_InstanceIndex].base.a) < 0.5 ? 0.0 : 1.0);
+  vec4 params = instances[copy].params;
+  v_cut = vec2(mod(floor(params.w * 0.5), 256.0) / 255.0, abs(instances[copy].base.a) < 0.5 ? 0.0 : 1.0);
 #endif
-  gl_Position = pc.light_vp * instances[gl_InstanceIndex].model * vec4(pos, 1.0);
+  gl_Position = pc.light_vp * instances[copy].model * vec4(pos, 1.0);
   // The light's projection maps depth to 0..1; halved toward the middle,
   // a caster between the light and the cascade's near plane still casts
   // rather than being clipped. Shading reads it back the same way.
   gl_Position.z = 0.5 * (gl_Position.z + gl_Position.w);
 #ifdef MASKED
-  if (abs(instances[gl_InstanceIndex].emissive.w - 10.0) < 0.5 && leaf_fallen(instances[gl_InstanceIndex].look, uv)) {
+  if (abs(instances[copy].emissive.w - 10.0) < 0.5 && leaf_fallen(instances[copy].look, uv)) {
     gl_Position = vec4(2.0, 2.0, 2.0, 1.0);
   }
 #endif

@@ -8,6 +8,7 @@ layout(location = 2) in vec2 uv;
 
 #include "frame.glsl"
 
+#define LISTED
 #include "instances.glsl"
 
 const float PI = 3.14159265359;
@@ -26,7 +27,7 @@ layout(location = 6) flat out vec4 v_look;
 invariant gl_Position;
 
 void main() {
-  Instance inst = instances[gl_InstanceIndex];
+  Instance inst = instances[listed[gl_InstanceIndex]];
   vec4 world = inst.model * vec4(pos, 1.0);
   // A plant's look says how far it gives to the wind; nothing else drawn
   // here, plain or a leaf, has one.
