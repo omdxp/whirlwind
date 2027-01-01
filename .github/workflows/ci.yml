@@ -11,18 +11,21 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
-  # Linux has no GPU, and a software one takes its time over the scenes, so
-  # they're drawn on a runner of their own.
+  # Linux and Windows have no GPU, and a software one takes its time, so the
+  # parts of scripts/check.sh are shared out between runners. `main` needs the
+  # jobs named `build` by these names to pass.
   build:
     strategy:
       fail-fast: false
       matrix:
         include:
-          - { os: ubuntu-24.04, part: systems }
-          - { os: ubuntu-24.04, part: scenes }
-          - { os: macos-latest, part: all }
-          - { os: windows-latest, part: systems }
-    name: build (${{ matrix.os }}, ${{ matrix.part }})
+          - { job: build, os: ubuntu-24.04, tests: true, parts: systems games }
+          - { job: scenes, os: ubuntu-24.04, parts: scenes }
+          - { job: build, os: macos-latest, tests: true, parts: scenes systems games }
+          - { job: build, os: windows-latest, tests: true }
+          - { job: systems, os: windows-latest, parts: systems }
+          - { job: games, os: windows-latest, parts: games }
+    name: ${{ matrix.job }} (${{ matrix.os }})
     runs-on: ${{ matrix.os }}
     defaults:
       run:
@@ -78,22 +81,23 @@ jobs:
         run: fun build
 
       - name: Lint
-        if: matrix.part != 'scenes'
+        if: matrix.tests
         run: fun lint .
 
       # docs/api is written from the source's doc comments; it fails here
       # when a page no longer says what the source does. Once is enough.
       - name: Check the API reference is current
-        if: runner.os == 'Linux' && matrix.part != 'scenes'
+        if: runner.os == 'Linux' && matrix.tests
         run: fun doc src/whirlwind -out docs/api -check
 
       - name: Test
-        if: matrix.part != 'scenes'
+        if: matrix.tests
         run: fun test .
 
       # A textured glTF model cooked, for the world to stand in its middle,
       # and the scan cut into virtual geometry where scenes find it cooked.
       - name: Cook the lantern and the scan
+        if: matrix.parts
         run: |
           ./fun-out/bin/ww cook assets/models/lantern/Lantern.gltf fun-out/lantern.wwm
           ./fun-out/bin/ww cook assets/models/coast-rocks/coast_rocks_05.gltf cooked/models/coast-rocks/coast_rocks_05.wwm
@@ -101,18 +105,19 @@ jobs:
       # The scenes drawn on every path and against the path tracer, then a
       # game walked, edited, packaged, served, joined and played together.
       # Windows' software GPU is the same lavapipe Linux draws the scenes
-      # on, several times slower there, so Windows checks the systems and
+      # on, several times slower there, so Windows leaves the scenes out and
       # draws the city alone. See scripts/check.sh.
       # Given twice what it takes, so one that hangs says so soon.
       - name: Check everything
-        timeout-minutes: 25
-        run: bash scripts/check.sh ${{ matrix.part }}
+        if: matrix.parts
+        timeout-minutes: 20
+        run: bash scripts/check.sh ${{ matrix.parts }}
 
       - name: Upload the last frames
-        if: always()
+        if: always() && matrix.parts
         uses: actions/upload-artifact@v7
         with:
-          name: frames-${{ matrix.os }}-${{ matrix.part }}
+          name: frames-${{ matrix.os }}-${{ matrix.job }}
           path: fun-out/frames/*.png
           if-no-files-found: ignore
 

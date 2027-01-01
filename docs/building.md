@@ -89,9 +89,9 @@ what CI runs after building and testing: a few scenes drawn on the GPU's
 fast paths, again with every fallback forced, and path traced, each frame
 checked to be a picture and to agree with the others; then the
 tutorial's game made, packaged, served and joined; and players walking
-together over a simulated bad network. `scripts/check.sh scenes` and
-`scripts/check.sh systems` are its halves. Run it from the repository root
-after `fun build`, `fun test .` and cooking the samples as CI does:
+together over a simulated bad network. `scripts/check.sh scenes`, `systems`
+and `games` are its parts, one or more at a time. Run it from the repository
+root after `fun build`, `fun test .` and cooking the samples as CI does:
 
 ```sh
 ./fun-out/bin/ww cook assets/models/lantern/Lantern.gltf fun-out/lantern.wwm
