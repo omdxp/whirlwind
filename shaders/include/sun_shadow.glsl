@@ -229,7 +229,7 @@ float sun_lit_at(vec2 uv, float depth) {
 float sunlight(vec3 world, vec3 n, float nl, float beyond) {
   vec2 uv;
   float depth;
-  if (!sun_shadow_at(world, n, 1.5 * (1.0 - nl * 0.5), uv, depth)) {
+  if (frame.quality.x <= 0.0 || !sun_shadow_at(world, n, 1.5 * (1.0 - nl * 0.5), uv, depth)) {
     return beyond * cloud_shadow(world);
   }
   vec2 texel = 1.0 / vec2(textureSize(shadow_map, 0));
@@ -250,7 +250,7 @@ float sunlight(vec3 world, vec3 n, float nl, float beyond) {
 float sun_reaches(vec3 world) {
   vec2 uv;
   float depth;
-  if (!sun_shadow_at(world, vec3(0.0), 0.0, uv, depth)) {
+  if (frame.quality.x <= 0.0 || !sun_shadow_at(world, vec3(0.0), 0.0, uv, depth)) {
     return cloud_shadow(world);
   }
   return sun_lit_at(uv, depth) * cloud_shadow(world);
