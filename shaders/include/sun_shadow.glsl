@@ -145,8 +145,9 @@ vec2 pixel_noise(vec2 pixel, float frame_index, int bounce) {
 // disc, a different one each frame and pixel, which anti-aliasing's blend
 // of frames turns into the penumbra the sun's size casts. The ray starts
 // off the surface by about a pixel's width there, as far as a virtual
-// mesh's detail drawn may be from the full detail traced.
-float sunlight(vec3 world, vec3 n, float nl) {
+// mesh's detail drawn may be from the full detail traced. Rays find what's in
+// the way however far off `world` is, so `beyond` goes unused.
+float sunlight(vec3 world, vec3 n, float nl, float beyond) {
   if (frame.quality.x <= 0.0) {
     return cloud_shadow(world);
   }
@@ -223,12 +224,13 @@ float sun_lit_at(vec2 uv, float depth) {
 // How much of the sun reaches `world`, with surface normal `n` and facing
 // the sun by `nl`, 0 to 1, filtered over nine texels. Looked up a little
 // off the surface, along its normal, more so where the sun grazes it, so
-// a surface doesn't shadow itself.
-float sunlight(vec3 world, vec3 n, float nl) {
+// a surface doesn't shadow itself. Further off than the maps hold, `beyond`
+// of it does, eased into over the last of their reach.
+float sunlight(vec3 world, vec3 n, float nl, float beyond) {
   vec2 uv;
   float depth;
   if (!sun_shadow_at(world, n, 1.5 * (1.0 - nl * 0.5), uv, depth)) {
-    return cloud_shadow(world);
+    return beyond * cloud_shadow(world);
   }
   vec2 texel = 1.0 / vec2(textureSize(shadow_map, 0));
   float lit = 0.0;
@@ -237,7 +239,8 @@ float sunlight(vec3 world, vec3 n, float nl) {
       lit += sun_lit_at(uv + vec2(x, y) * texel, depth);
     }
   }
-  return lit / 9.0 * cloud_shadow(world);
+  float off = dot(world - frame.eye.xyz, frame.view_dir.xyz);
+  return mix(lit / 9.0, beyond, smoothstep(0.8, 1.0, off / frame.cascade_ends.z)) * cloud_shadow(world);
 }
 
 #endif

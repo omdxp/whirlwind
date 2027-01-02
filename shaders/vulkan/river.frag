@@ -201,7 +201,7 @@ void main() {
 
   vec3 sun_down = river_sun_down();
   vec3 sun = frame.light_color.rgb * max(-normalize(frame.light_dir.xyz).y, 0.0);
-  float sunlit = sunlight(v_world, vec3(0.0, 1.0, 0.0), 1.0);
+  float sunlit = sunlight(v_world, vec3(0.0, 1.0, 0.0), 1.0, 1.0);
   vec3 around = sky_irradiance(vec3(0.0, 1.0, 0.0));
   if (frame.gi_grid.w != 0) {
     around = probes_light(v_world, vec3(0.0, 1.0, 0.0), around);

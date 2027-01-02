@@ -32,6 +32,9 @@ const float MIRROR_TO = 0.05;
 const float MIRROR_NOT = 0.15;
 // How rough brushed metal looks turning, as a wheel does.
 const float SPUN_ROUGH = 0.6;
+// How much of the sun the leaves round a leaf leave it, where no shadow map
+// reaches it.
+const float LEAF_SUNLIT = 0.5;
 
 #ifdef RAY_QUERY
 #include "reflections.glsl"
@@ -592,7 +595,7 @@ vec4 shade_surface(Surface s) {
   // their shadows are looked up as though they faced the sun.
   float shadow_nl = look_is(kind, LOOK_HAIR) || look_is(kind, LOOK_SKIN) || look_is(kind, LOOK_LEAF) ? 1.0 : nl;
   // One facing away from the sun gets none of it, whatever's in the way.
-  vec3 direct = shadow_nl > 0.0 ? material_light(m, n, v, l) * frame.light_color.rgb * sunlight(s.world, geometric, shadow_nl) : vec3(0.0);
+  vec3 direct = shadow_nl > 0.0 ? material_light(m, n, v, l) * frame.light_color.rgb * sunlight(s.world, geometric, shadow_nl, look_is(kind, LOOK_LEAF) ? LEAF_SUNLIT : 1.0) : vec3(0.0);
   // Karis's fit of the split-sum environment BRDF.
   vec4 rr = rough * vec4(-1.0, -0.0275, -0.572, 0.022) + vec4(1.0, 0.0425, 1.04, -0.04);
   float a004 = min(rr.x * rr.x, exp2(-9.28 * nv)) * rr.x + rr.y;

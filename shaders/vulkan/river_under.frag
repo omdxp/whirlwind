@@ -112,7 +112,7 @@ float sun_over(vec3 p, int k, float start) {
   way.y = max(way.y, 0.001);
   return sky_visible(p, normalize(way), 0.0) * cloud_shadow(p);
 #else
-  return sunlight(p, vec3(0.0, 1.0, 0.0), 1.0);
+  return sunlight(p, vec3(0.0, 1.0, 0.0), 1.0, 1.0);
 #endif
 }
 
