@@ -112,6 +112,13 @@ Contributors.
 `wasm_export.h` and `lib_export.h`, the Apache License 2.0 with LLVM
 Exceptions, Copyright (C) 2019 Intel Corporation.
 
+### OpenSSL
+
+What's built on macOS has [OpenSSL](https://openssl-library.org) 3 in it, from
+Homebrew, which encrypts games on a network: the Apache License 2.0, kept in
+`src/whirlwind/net/LICENSE.openssl`, Copyright (c) 1998-2026 The OpenSSL
+Project Authors. Linux uses the system's, and Windows its own.
+
 ## Downloaded when building
 
 These aren't kept in the repository; the scripts named fetch them, and

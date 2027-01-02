@@ -68,7 +68,8 @@ from. It can also be downloaded ready to play from the
 
 ## Per platform
 
-- **macOS**: CMake for Jolt. Vulkan runs through the MoltenVK
+- **macOS**: CMake for Jolt, and OpenSSL for networking,
+  `brew install cmake openssl@3`. Vulkan runs through the MoltenVK
   `fetch-moltenvk.sh` puts in `vendor/moltenvk`, or without it through
   Homebrew's or the LunarG Vulkan SDK's.
 - **Linux**: GLFW is built from source, which needs cmake and the X11
