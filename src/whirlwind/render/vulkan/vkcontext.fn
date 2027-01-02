@@ -104,6 +104,8 @@ pub compound VkContext {
   flag                          readable;
   u64                           pool;
   raw*[2]                       cmds;
+  // What's recorded to in their place, or nil (see `record_to`).
+  raw*                          aside;
   u64[2]                        image_ready;
   // Counts the GPU's finished submits: every submit signals the next
   // value, so a value reached means everything up to that submit is done.
@@ -945,7 +947,13 @@ impl VkContext {
 
   // The command buffer of the frame being recorded.
   pub cmd() raw* {
-    ret self.cmds[self.frame % FRAMES_IN_FLIGHT];
+    ret self.aside != nil ? self.aside : self.cmds[self.frame % FRAMES_IN_FLIGHT];
+  }
+
+  // Has what's recorded go to `cmd`, one from `run_once_begin`, rather than
+  // the frame's, until called with nil.
+  pub record_to(raw* cmd) {
+    self.aside = cmd;
   }
 
   // Whether frames wait for the screen, from the next on.

@@ -16,6 +16,7 @@ use std.vec;
 use std.result;
 use std.c.mem;
 use std.math;
+use std.range;
 
 // As `river.glsl` has them.
 const num TILE_N       = 512;
@@ -32,10 +33,17 @@ const f32 PATCH_CELL   = 0.02;
 // Drops of spray in the air at once, at most.
 const num MAX_DROPS    = 24576;
 const num DROP_BYTES   = 32;
-// A new river runs this many frames ahead of itself, this many steps a
-// frame, so it's drawn already parting round what stands in it.
-const num WARM_FRAMES  = 60;
-const num WARM_STEPS   = 16;
+// A new river is run on for this many seconds as it's made, so it's drawn
+// already parting round what stands in it, so many steps given to the GPU
+// at a time that none of it holds the GPU up for long.
+const num WARM_SECONDS = 10;
+const num WARM_STEPS   = 20;
+const f32 WARM_STEP    = 1.0 / 60;
+// How far from the water the camera can still tell the patch's ripples,
+// metres.
+const f32 PATCH_SEEN   = 40;
+// Where the patch is put when nobody can see it.
+const f32 NOWHERE      = 1000000;
 
 // `river_flow.comp`'s modes.
 const u32 INIT  = 0;
@@ -103,12 +111,8 @@ pub compound River {
   num          patch_x;
   num          patch_z;
   flag         placed;
-  num          warm;
-  flag         started;
   f32          seconds;
   f32          last_seconds;
-  // Seconds it went on for while it warmed and nothing else moved.
-  f32          ahead;
   num          splash_count;
   num          hull_count;
   num          emitter_count;
@@ -311,8 +315,6 @@ pub fun river_new(
   r.ctx = c;
   r.nx = bed.nx;
   r.nz = bed.nz;
-  r.warm = WARM_FRAMES;
-  r.ahead = 0;
   r.block.region = [bed.x, bed.z, bed.cell, bed.level];
   r.block.grid = [bed.nx as u32, bed.nz as u32, PATCH_N as u32, 0];
   r.block.time = [0, 0, bed.speed, MAX_DROPS as f32];
@@ -361,6 +363,7 @@ pub fun river_new(
     r.free();
     ret .Err("could not build the river's passes");
   }
+  r.warm_up();
   ret .Ok(r);
 }
 
@@ -649,6 +652,44 @@ impl River {
     self.flow(SHOW, dt);
   }
 
+  // Starts the flow and runs it on, before any frame draws it.
+  warm_up() {
+    VkContext* c = self.ctx;
+    num left = WARM_SECONDS * 60;
+    self.block.time[1] = WARM_STEP;
+    memcpy(self.blocks[0].mapped, &self.block, sizeof(RiverBlock));
+    flag started = false;
+    for left > 0 {
+      raw* cmd = c.run_once_begin();
+      c.record_to(cmd);
+      self.flow_pipe.bind(c);
+      self.flow_pipe.bind_set_at(c, 0, self.sets[0]);
+      if !started {
+        self.flow(INIT, 0);
+        started = true;
+      }
+      for _ : 0..min(left, WARM_STEPS) {
+        self.flow_on(WARM_STEP);
+      }
+      left -= WARM_STEPS;
+      c.record_to(nil);
+      c.run_once_end(cmd);
+    }
+  }
+
+  // Whether the ripples the patch holds could be made out from `eye`.
+  patch_seen(Vec3 eye) flag {
+    f32 x = self.block.region[0];
+    f32 z = self.block.region[1];
+    f32 cell = self.block.region[2];
+    Vec3 near = vec3(
+      clamp(eye.x(), x, x + self.nx as f32 * cell),
+      self.block.region[3],
+      clamp(eye.z(), z, z + self.nz as f32 * cell)
+    );
+    ret (eye - near).length() < PATCH_SEEN;
+  }
+
   // Every level of the tile below the top made from the one above it.
   smaller_levels() {
     VkContext* c = self.ctx;
@@ -739,16 +780,22 @@ impl River {
     VkContext* c = self.ctx;
     raw* cmd = c.cmd();
     num slot = c.slot();
-    self.place_patch(eye, ahead);
+    flag patched = self.patch_seen(eye);
+    if patched {
+      self.place_patch(eye, ahead);
+    } else {
+      // Placed afresh once it's seen again, it has nothing to bring along.
+      self.patch_x = NOWHERE as num;
+      self.patch_z = NOWHERE as num;
+      self.placed = true;
+      self.block.shift = [0, 0, self.emitter_count as i32, self.over(eye) ? 1 : 0];
+      self.block.patch_at[0] = NOWHERE;
+      self.block.patch_at[1] = NOWHERE;
+      self.block.patch_at[2] = PATCH_CELL;
+    }
     f32 dt = clamp(self.seconds - self.last_seconds, 0, 1.0 / 30);
     self.last_seconds = self.seconds;
-    if self.warm > 0 {
-      // What stirs it goes by the time, and would push the same way step
-      // after step, piling it up, if that stood still.
-      self.ahead += dt > 0 ? 0 : 1.0 / 60;
-      dt = 1.0 / 60;
-    }
-    self.block.time[0] = self.seconds + self.ahead;
+    self.block.time[0] = self.seconds;
     self.block.time[1] = dt;
     self.block.grid[3] = self.splash_count as u32;
     self.splash_count = 0;
@@ -758,31 +805,23 @@ impl River {
     u64 set = self.sets[slot];
     self.flow_pipe.bind(c);
     self.flow_pipe.bind_set_at(c, 0, set);
-    if !self.started {
-      self.flow(INIT, 0);
-      self.started = true;
-    }
     if dt > 0 {
-      num frames = self.warm > 0 ? WARM_STEPS : 1;
-      num f = 0;
-      for f < frames {
-        self.flow_on(dt);
-        f += 1;
-      }
-      self.warm = max(self.warm - 1, 0);
+      self.flow_on(dt);
     }
     self.ripple_pipe.bind(c);
     self.ripple_pipe.bind_set_at(c, 0, set);
     RiverPush push = RiverPush{mode = 0, dt = dt * 0.5};
     self.ripple_pipe.push(c, &push);
     c.vk.CmdDispatch(cmd, (TILE_N / 8) as u32, (TILE_N / 8) as u32, 1);
-    if dt > 0 {
+    if dt > 0 && patched {
       for mode : [1, 2] {
         push.mode = mode as u32;
         self.ripple_pipe.push(c, &push);
         c.vk.CmdDispatch(cmd, (PATCH_N / 8) as u32, (PATCH_N / 8) as u32, 1);
         self.wait_between();
       }
+    }
+    if dt > 0 {
       self.spray_pipe.bind(c);
       self.spray_pipe.bind_set_at(c, 0, set);
       self.spray_pipe.push(c, &push);
