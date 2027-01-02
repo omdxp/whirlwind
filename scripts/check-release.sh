@@ -40,10 +40,25 @@ short() {
   [ -z "$long" ] || fail "too long to unzip on Windows: $long"
 }
 
+# On macOS what's shipped runs from macOS 12 on, and needs nothing that
+# only this machine has.
+mac_ready() {
+  [ "$(uname -s)" = "Darwin" ] || return 0
+  find "$1" -type f \( -perm -u+x -o -name '*.dylib' \) | while read -r made; do
+    file -b "$made" | grep -q "Mach-O" || continue
+    newest="$(otool -l "$made" | awk '/minos|^ *version [0-9]/ { print int($2) }' | sort -n | tail -1)"
+    [ "${newest:-0}" -le 12 ] || fail "$made needs macOS $newest"
+    ! otool -L "$made" | tail -n +2 | grep -E "/opt/|/usr/local/" || fail "$made needs a library only this machine has"
+  done
+  [ -n "$(find "$1" -name libMoltenVK.dylib)" ] || fail "$1 has no MoltenVK"
+  echo "ok: $1 is for macOS 12 and later, and needs nothing beside it"
+}
+
 for zip in "$dist"/whirlwind-[0-9]*.zip; do
   unpack "$zip"
 done
 short
+mac_ready "$temp/whirlwind"
 export WW="$temp/whirlwind/ww"
 "$WW" version
 
@@ -176,6 +191,7 @@ for zip in "$dist"/whirlwind-valley-*.zip; do
   [ -f "$zip" ] || continue
   unpack "$zip"
   short
+  mac_ready "$temp/Whirlwind Valley"
   game="$temp/Whirlwind Valley/Whirlwind Valley"
   # Nothing of the player's is read or written.
   (cd "$temp" && APPDATA="$temp" XDG_CONFIG_HOME="$temp" WW="$game" \

@@ -11,8 +11,9 @@ folder holding:
 
 - the game and its server, `NAME` and `NAME_server`;
 - Jolt's library beside them, WAMR's too when the game has
-  [mods](mods.md), and on Windows the Visual C++ runtime they were built
-  against, OpenAL Soft for its sound, and FSR when the engine has it;
+  [mods](mods.md), on macOS MoltenVK, which draws Vulkan with Metal, and on
+  Windows the Visual C++ runtime they were built against, OpenAL Soft for
+  its sound, and FSR when the engine has it;
 - the game's mods, built, in `mods/`;
 - the engine's font, the game's scenes, its cooked models and its
   [icon](games.md#the-icon), which on Windows is put into the programs too;
@@ -20,9 +21,13 @@ folder holding:
   `licences/`;
 - a short README saying how to play it, host it and serve it.
 
-Unzipped anywhere, it runs on a machine with nothing installed but a
-Vulkan driver, wherever it's started from: the game finds its files
+Unzipped anywhere, it runs on a machine with nothing installed but, on
+Linux and Windows, a Vulkan driver, wherever it's started from: the game finds its files
 beside its executable first, then where it runs.
+
+macOS holds back a downloaded game that Apple hasn't checked. Until yours is
+signed and notarized, its players let it start from Terminal with
+`xattr -dr com.apple.quarantine` and the game's folder.
 
 On Windows the game opens no console beside its window; its server keeps
 one. Why a game couldn't start is said in a box over the desktop.
@@ -47,8 +52,7 @@ too, as `whirlwind-valley-VERSION-OS-ARCH.zip`, from where
 Publishing a release on GitHub, tagged `v` and the version in `fun.toml`,
 runs `.github/workflows/release.yml`: it builds and zips on each system,
 unzips what it made somewhere else and tries it
-(`scripts/check-release.sh`), then attaches it to the release. macOS gets
-`ww` alone.
+(`scripts/check-release.sh`), then attaches it to the release.
 
 `scripts/check-release.sh DIR` makes a game with the `ww` zipped in `DIR`,
 builds it, plays it and packages it, and runs every command `ww help`

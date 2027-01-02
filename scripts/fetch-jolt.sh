@@ -11,6 +11,9 @@ JOLTC_REPO="https://github.com/amerkoleci/joltc.git"
 JOLTC_REV="2bbcf73b1bec261e0351814662922f1b4784454c"
 DEST="vendor/joltc"
 
+# Made here for macOS 12 and later, as the rest of what a game ships is.
+export MACOSX_DEPLOYMENT_TARGET="12.0"
+
 case "$(uname -s)" in
   Darwin) LIB="libjoltc.dylib" ;;
   Linux) LIB="libjoltc.so" ;;
