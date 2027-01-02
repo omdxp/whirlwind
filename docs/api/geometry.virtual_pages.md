@@ -68,7 +68,7 @@ pub compound VirtualPages {
   // `data_start` on when opened from one, and where it starts in the file
   // at `path`.
   Vec<u8>       data;
-  File          file;
+  SharedFile*   file;
   num           data_start;
   str           path;
   num           offset;
@@ -127,7 +127,7 @@ pub copy() Result<VirtualPages, Error>
 ```
 
 A copy of its own, its pages held as these are, or read from the
-same file through a handle of its own.
+same file.
 
 ### VirtualPages.free
 
@@ -168,8 +168,8 @@ pub fun virtual_pages_open(str path) Result<VirtualPages, Error>
 ```
 
 Opens the cooked virtual mesh at `path`: its header read now, its
-pages read from the file as they're wanted, the file kept open until
-`free`.
+pages read from the file as they're wanted, the file shared with
+whatever else is read from it until `free`.
 
 ## virtual_pages_open_at
 
