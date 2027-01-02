@@ -45,8 +45,10 @@ const f32         FIXED      = 0.35;
 // drawn, and how much of a frame's time it may then take.
 const num         SPARED     = 3;
 const f32         FILLS      = 0.85;
-// A frame longer than this was held up by something else, seconds.
+// A frame longer than this was held up by something else, seconds, unless
+// this many are in a row: then it's what a frame takes here.
 const f32         HELD_UP    = 0.2;
+const num         HELD_ON    = 3;
 
 // The preset a machine with `g` starts from.
 pub fun preset_for(Gpu g) Preset {
@@ -74,6 +76,8 @@ pub compound Governor {
   num spared;
   // How many times running frames came late with a coarse picture.
   num strains;
+  // How many frames running were as long as one that's held up.
+  num held;
   // The window's rows.
   f32 rows;
 }
@@ -88,6 +92,7 @@ pub fun governor(f32 rows, f32 most) Governor {
     since   = SETTLES - OPENS,
     spared  = 0,
     strains = 0,
+    held    = 0,
     rows    = rows
   };
   for g.at < SHARES - 1 && rows * SHARE[g.at] > most {
@@ -158,7 +163,8 @@ impl Governor {
   // frames come late.
   pub step(f32 frame, f32 gpu, f32 rate, f32 hoped) flag {
     self.since += frame;
-    if self.since < SETTLES || frame > HELD_UP || gpu > HELD_UP {
+    self.held = frame > HELD_UP || gpu > HELD_UP ? self.held + 1 : 0;
+    if self.since < SETTLES || (self.held > 0 && self.held < HELD_ON) {
       ret false;
     }
     self.frames += 1;
@@ -231,6 +237,17 @@ test "less is drawn till frames come on time, and more again once there's time" 
   assert g.share() == found, "expected it to stay";
   played(&g, 0.008, 0.002, 40);
   assert g.share() == 1, "expected all of it again";
+}
+
+test "a machine far too slow is given less to draw, and one frame held up isn't" {
+  Governor g = governor(1440, 4000);
+  played(&g, 0.6, 0.25, 30);
+  assert g.at == g.last(), "expected as little as there is";
+  Governor quick = governor(1440, 4000);
+  played(&quick, 0.01, 0.003, 6);
+  flag late = quick.step(0.5, 0.01, 60, 60) || quick.step(0.5, 0.01, 60, 60);
+  played(&quick, 0.01, 0.003, 6);
+  assert !late && quick.share() == 1, "expected it let go by";
 }
 
 test "a fast screen's kept up with while the picture stays sharp, and no further" {
