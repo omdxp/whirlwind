@@ -65,6 +65,16 @@ pub fun how_to_fetch(str script) str
 What to do for files `script`, one of the engine's under scripts/,
 fetches: run it, in the engine's repository where this isn't that.
 
+## kept_out
+
+```fun
+pub fun kept_out() str
+```
+
+Why the program can't read the files it ships with, or "". macOS keeps
+programs out of Downloads, Desktop and Documents until they're let in,
+and what's there then looks missing, the program's own file too.
+
 ## player_dir
 
 ```fun
