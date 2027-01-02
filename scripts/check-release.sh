@@ -25,6 +25,11 @@ trap 'rm -rf "$temp"' EXIT
 
 fail() { echo "check-release: $*" >&2; exit 1; }
 
+# A program started from a Mac's desktop may have only 256 files open.
+case "$(uname -s)" in
+  Darwin|Linux) ulimit -Sn 256 ;;
+esac
+
 unpack() {
   if [ -x "${SYSTEMROOT:-}/System32/tar.exe" ]; then
     "$SYSTEMROOT/System32/tar.exe" -xf "$(cygpath -w "$1")" -C "$(cygpath -w "$temp")"
