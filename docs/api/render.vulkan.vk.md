@@ -3103,6 +3103,14 @@ pub load_ray(raw* dev) num
 Looks up the functions building and tracing acceleration structures,
 for a device made with ray queries. Returns how many were missing.
 
+## moltenvk_library
+
+```fun
+pub fun moltenvk_library() str
+```
+
+Where MoltenVK is, from the engine's own directory. Only macOS needs it.
+
 ## vk_load
 
 ```fun

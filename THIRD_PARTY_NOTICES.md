@@ -131,6 +131,9 @@ copy each one's license next to it under `vendor/`.
   the WebAssembly Micro Runtime that runs mods, by `scripts/fetch-wamr.sh`:
   the Apache License 2.0 with LLVM Exceptions, Copyright (C) 2019 Intel
   Corporation.
+- [MoltenVK](https://github.com/KhronosGroup/MoltenVK) 1.4.2, which draws
+  Vulkan with Metal on macOS, by `scripts/fetch-moltenvk.sh`: the Apache
+  License 2.0, Copyright (c) 2015-2026 The Brenwill Workshop Ltd.
 - [AMD FidelityFX SDK](https://github.com/GPUOpen-LibrariesAndSDKs/FidelityFX-SDK)
   1.1.4, for FidelityFX Super Resolution 3.1, by `scripts/fetch-fsr.sh`:
   the MIT License, Copyright (C) 2024 Advanced Micro Devices, Inc.

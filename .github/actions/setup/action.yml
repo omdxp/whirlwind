@@ -30,11 +30,6 @@ runs:
         sudo apt-get update -y
         sudo apt-get install -y xvfb libx11-dev libxrandr-dev libxinerama-dev libxcursor-dev libxi-dev libgl1-mesa-dri mesa-vulkan-drivers libvulkan1 libopenal1
 
-    - name: Install Vulkan on macOS
-      if: runner.os == 'macOS'
-      shell: bash
-      run: brew install vulkan-loader molten-vk
-
     # Hosted Windows runners have no OpenGL driver, so this installs
     # Mesa's software one for the demo to draw with.
     - name: Install a software OpenGL driver on Windows
@@ -62,6 +57,12 @@ runs:
         if (-not (Test-Path $key)) { New-Item -Path $key -Force | Out-Null }
         New-ItemProperty -Path $key -Name $icd -Value 0 -PropertyType DWord -Force | Out-Null
 
+    # What's built runs on macOS 12 and later, not the runner's alone.
+    - name: Build for older macOS too
+      if: runner.os == 'macOS'
+      shell: bash
+      run: echo "MACOSX_DEPLOYMENT_TARGET=12.0" >> "$GITHUB_ENV"
+
     - name: Fetch GLFW
       if: inputs.libraries == 'true'
       shell: bash
@@ -80,6 +81,12 @@ runs:
       if: inputs.libraries == 'true'
       shell: bash
       run: bash scripts/fetch-sdl.sh
+
+    # Draws Vulkan on macOS, which has none of its own.
+    - name: Fetch MoltenVK
+      if: inputs.libraries == 'true'
+      shell: bash
+      run: bash scripts/fetch-moltenvk.sh
 
     # Upscales on Windows; elsewhere the engine's own does.
     - name: Fetch FSR

@@ -6,9 +6,12 @@
 // Dispatchable handles (instance, physical device, device, queue, command
 // buffer) are pointers, `raw*`; every other handle is a 64-bit value, `u64`.
 
+use ....core.files;
 use std.dynlib;
 use std.option;
 use std.result;
+use std.string;
+use std.sys;
 
 pub const u32 VK_SUCCESS        = 0;
 pub const i32 VK_SUBOPTIMAL_KHR = 1000001003;
@@ -1384,28 +1387,46 @@ pub compound Vk {
   fun(raw*, u64, u32, raw**) void FreeCommandBuffers;
 }
 
+const num LOADER_PATHS = 8;
+
+// Where MoltenVK is, from the engine's own directory. Only macOS needs it.
+pub fun moltenvk_library() str {
+  ret library_file("moltenvk", "MoltenVK", "libMoltenVK", "libMoltenVK");
+}
+
 // Where the Vulkan loader lives: on macOS from the LunarG SDK or Homebrew,
 // or MoltenVK on its own, which answers the same calls.
 fun loader_paths() str[] {
-  str[] p = malloc(9 * 8);
+  str[] p = malloc(LOADER_PATHS * 8);
   p[0] = "libvulkan.so.1";
   p[1] = "vulkan-1.dll";
   p[2] = "libvulkan.1.dylib";
   p[3] = "/usr/local/lib/libvulkan.1.dylib";
   p[4] = "/opt/homebrew/lib/libvulkan.1.dylib";
-  p[5] = "libMoltenVK.dylib";
-  p[6] = "/usr/local/lib/libMoltenVK.dylib";
-  p[7] = "/opt/homebrew/lib/libMoltenVK.dylib";
-  p[8] = "libvulkan.so";
+  p[5] = "/usr/local/lib/libMoltenVK.dylib";
+  p[6] = "/opt/homebrew/lib/libMoltenVK.dylib";
+  p[7] = "libvulkan.so";
   ret p;
+}
+
+// Opens the library Vulkan is called through: on macOS the MoltenVK that
+// comes with the program or the engine, and otherwise the system's loader.
+fun open_loader() Result<Library, str> {
+  if equals(TARGET_OS, "macos") {
+    let shipped = library_open_shipped(moltenvk_library());
+    if shipped.is_ok() {
+      ret shipped;
+    }
+  }
+  str[] paths = loader_paths();
+  defer free(paths);
+  ret library_open_any(paths, LOADER_PATHS);
 }
 
 // Opens the Vulkan loader and looks up the functions that need no
 // instance. Fails with a message when there is no Vulkan on this machine.
 pub fun vk_load(Vk* vk) Result<flag, str> {
-  str[] paths = loader_paths();
-  defer free(paths);
-  let lib = library_open_any(paths, 9);
+  let lib = open_loader();
   if lib.is_err() {
     ret .Err("no Vulkan loader found");
   }

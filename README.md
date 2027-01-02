@@ -26,6 +26,7 @@ bash scripts/fetch-glfw.sh
 bash scripts/fetch-sdl.sh
 bash scripts/fetch-jolt.sh
 bash scripts/fetch-wamr.sh
+bash scripts/fetch-moltenvk.sh
 bash scripts/fetch-fsr.sh
 bash scripts/fetch-openal.sh
 bash scripts/fetch-assets.sh
@@ -34,7 +35,7 @@ fun build
 ```
 
 [Building](docs/building.md) says what to install on each system, and how
-to play [the valley](docs/building.md#the-valley), a 1.29 GB download.
+to play [the valley](docs/building.md#the-valley), a 1.37 GB download.
 
 ## Making a game
 
