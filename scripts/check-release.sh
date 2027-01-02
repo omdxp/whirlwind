@@ -52,7 +52,8 @@ mac_ready() {
     [ -n "$newest" ] || fail "$made doesn't say which macOS it needs"
     [ "$newest" -le 12 ] || fail "$made needs macOS $newest"
     echo "$(basename "$made") is for macOS $newest and later"
-    ! otool -L "$made" | tail -n +2 | grep -E "/opt/|/usr/local/" || fail "$made needs a library only this machine has"
+    # A library names itself there too.
+    ! otool -L "$made" | tail -n +2 | grep -vF "/$(basename "$made") " | grep -E "/opt/|/usr/local/" || fail "$made needs a library only this machine has"
   done
   [ -n "$(find "$1" -name libMoltenVK.dylib)" ] || fail "$1 has no MoltenVK"
   echo "ok: $1 is for macOS 12 and later, and needs nothing beside it"
