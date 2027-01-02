@@ -128,6 +128,14 @@ pub refresh()
 pub listings() Vec<ServerListing>*
 ```
 
+### DirectoryMatchmaker.forget
+
+```fun
+pub forget()
+```
+
+Forgets what was found, so what's found next is what's listed now.
+
 ### DirectoryMatchmaker.update
 
 ```fun
