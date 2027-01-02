@@ -9,6 +9,7 @@ use ..platform.controls;
 use ..platform.input;
 use ..platform.pads;
 use ..render.gfx;
+use ..render.gfx_dry;
 use prompts;
 use std.math;
 use std.option;
@@ -20,6 +21,8 @@ const f32 HELD_FOR   = 0.38;
 const f32 THEN_EVERY = 0.075;
 // Rows are this many times the writing's height apart.
 const f32 APART      = 2.1;
+// How much of a row's height, from its foot, is its ticks' to click.
+const f32 TICK_REACH = 0.45;
 // How fast the rows slide to where the chosen one shows, a second.
 const f32 SLIDES     = 14;
 const f32 WHEEL_ROWS = 2;
@@ -331,19 +334,23 @@ impl Menu {
 
   // One of `count` values to go through, the one at `place`, written
   // `value`: how many steps on it's asked to go, or back. There's a tick
-  // under it for each.
-  pub value(str label, str value, num place, num count, str help) num {
+  // under it for each, which goes straight there when clicked, and says what
+  // it is, by `names`, as the mouse goes over it.
+  pub value(str label, str value, num place, num count, str help, Vec<str>* names = nil) num {
     num n = 0;
     flag shows = false;
     Rectangle r = self.next(&n, &shows);
     flag chosen = n == self.at;
     f32 wide = self.value_wide();
     f32 left = r.x + r.width - wide;
+    num over = chosen ? self.tick_under(left, wide, r, count) : -1;
     if shows {
       self.back_row(r, label, chosen, help);
-      f32 w = self.gfx.text_width(value, self.size);
-      self.write(value, left + (wide - w) / 2, r, chosen ? 255 : 190);
-      self.ticks(left, wide, r.y + r.height, place, count, chosen);
+      flag told = over >= 0 && over != place && names != nil && over < names.len();
+      str says = told ? names.get(over) : value;
+      f32 w = self.gfx.text_width(says, self.size);
+      self.write(says, left + (wide - w) / 2, r, chosen && !told ? 255 : 190);
+      self.ticks(left, wide, r.y + r.height, place, over, count, chosen);
       if chosen {
         self.gfx.text("<", left, r.y + (r.height - self.size) / 2, self.size, self.accent);
         self.gfx.text(
@@ -363,34 +370,61 @@ impl Menu {
       by = 1;
     }
     if self.pressed_on(r) && self.keys.x >= left {
-      by = self.keys.x < left + wide / 2 ? -1 : 1;
+      by = over >= 0 ? over - place : (self.keys.x < left + wide / 2 ? -1 : 1);
     }
     self.ticked = self.ticked || by != 0;
     ret by;
   }
 
-  // A tick for each of `count` values, the one at `place` lit, between the
-  // arrows of a row that ends at `foot`.
-  ticks(f32 left, f32 wide, f32 foot, num place, num count, flag chosen) {
+  // How wide each of `count` ticks is, with the gap beside it, in a row
+  // `wide` across.
+  tick_wide(f32 wide, num count) f32 {
+    ret min((wide - self.size * 3.4) / (count as f32), self.size * 1.1);
+  }
+
+  // Which of `count` ticks the mouse is over in the row `r`, or -1. They're
+  // thin, so what's just above one is its too.
+  tick_under(f32 left, f32 wide, Rectangle r, num count) num {
+    if count < 2 {
+      ret -1;
+    }
+    f32 each = self.tick_wide(wide, count);
+    f32 all = each * (count as f32);
+    Rectangle low = Rectangle{
+      x      = left + (wide - all) / 2,
+      y      = r.y + r.height * (1 - TICK_REACH),
+      width  = all,
+      height = r.height * TICK_REACH
+    };
+    if !inside(low, self.keys.x, self.keys.y) {
+      ret -1;
+    }
+    ret clamp(floor_f32((self.keys.x - low.x) / each) as num, 0, count - 1);
+  }
+
+  // A tick for each of `count` values, the one at `place` lit and the one
+  // at `over` standing out, between the arrows of a row that ends at `foot`.
+  ticks(f32 left, f32 wide, f32 foot, num place, num over, num count, flag chosen) {
     if count < 2 {
       ret;
     }
-    f32 each = min((wide - self.size * 3.4) / (count as f32), self.size * 1.1);
+    f32 each = self.tick_wide(wide, count);
     f32 thick = max(self.size * 0.13, 2);
     f32 x = left + (wide - each * (count as f32)) / 2;
     for i : 0..count {
+      f32 tall = i == over ? thick * 2 : thick;
       self.gfx.rect(
         Rectangle{
           x      = x + each * (i as f32) + each * 0.12,
-          y      = foot - thick * 1.6,
+          y      = foot - thick * 0.6 - tall,
           width  = max(each * 0.76, 1),
-          height = thick
+          height = tall
         },
         i == place ? (chosen ? self.accent : rgba(255, 255, 255, 220)) : rgba(
           255,
           255,
           255,
-          chosen ? 90 : 50
+          i == over ? 200 : (chosen ? 90 : 50)
         )
       );
     }
@@ -522,4 +556,35 @@ test "a way held is one step, then after a while many" {
   assert then > 15 && then < 26, "expected one every little while";
   assert steps_held(false, &since, 0.016) == 0 && since == 0, "expected none once let go";
   assert steps_held(true, &since, 0.016) == 1, "expected a step again";
+}
+
+test "clicking a tick goes straight to it, and beside them a step on or back" {
+  DryGfx dry = dry_gfx(1280, 720);
+  defer dry.free();
+  Menu m = menu_new(&dry);
+  Rectangle area = Rectangle{x = 100, y = 100, width = 600, height = 400};
+  f32 size = 20;
+  f32 foot = 100 + size * APART * 0.92;
+  f32 wide = 600 * 0.42;
+  f32 middle = 700 - wide / 2;
+  MenuKeys keys = MenuKeys{x = middle, y = foot - 4, moved = true, clicked = true, held = true};
+  // Ten ticks: its sixth begins at the middle, and each is this wide.
+  f32 each = (wide - size * 3.4) / 10;
+  num place = 1;
+  for k : [5, 9, 0] {
+    keys.x = middle + (k as f32 - 5 + 0.5) * each;
+    m.begin(keys, area, size, 0.016);
+    place += m.value("Resolution", "some", place, 10, "");
+    m.end();
+    assert place == k, "expected it at the tick clicked";
+  }
+  keys.y = 100 + size * 0.5;
+  keys.x = 690;
+  m.begin(keys, area, size, 0.016);
+  assert m.value("Resolution", "some", place, 10, "") == 1, "expected a step on";
+  m.end();
+  keys.x = 700 - wide + 5;
+  m.begin(keys, area, size, 0.016);
+  assert m.value("Resolution", "some", place, 10, "") == -1, "expected a step back";
+  m.end();
 }
