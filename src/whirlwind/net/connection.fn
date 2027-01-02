@@ -1125,17 +1125,24 @@ impl NetServer {
     ret l.up && l.queue(data, len);
   }
 
+  // Tells client `peer` goodbye and lets go of it. It may connect again.
+  pub let_go(num peer) {
+    if peer < 0 || peer >= self.clients.len() {
+      ret;
+    }
+    Link* l = self.clients.get_ptr(peer);
+    if l.up {
+      l.header(&self.out, .Disconnect, monotonic_seconds());
+      _ = l.transmit(&self.transport, &self.out);
+    }
+    l.drop();
+  }
+
   // Tells every client goodbye and closes the port.
   pub close() {
-    f64 now = monotonic_seconds();
     num i = 0;
     for i < self.clients.len() {
-      Link* l = self.clients.get_ptr(i);
-      if l.up {
-        l.header(&self.out, .Disconnect, now);
-        _ = l.transmit(&self.transport, &self.out);
-      }
-      l.drop();
+      self.let_go(i);
       i += 1;
     }
     self.clients.free();
@@ -1262,6 +1269,11 @@ impl NetClient {
   // True once the server has let this client in, until it leaves.
   pub connected() flag {
     ret self.server.up;
+  }
+
+  // True once the server has gone, or never let this client in.
+  pub lost() flag {
+    ret !self.server.up && !self.joining;
   }
 
   // The server's identity's public value, 32 bytes: the one pinned, or

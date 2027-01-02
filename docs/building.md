@@ -10,6 +10,7 @@ bash scripts/fetch-sdl.sh
 bash scripts/fetch-jolt.sh
 bash scripts/fetch-wamr.sh
 bash scripts/fetch-wasi-sdk.sh
+bash scripts/fetch-moltenvk.sh
 bash scripts/fetch-fsr.sh
 bash scripts/fetch-openal.sh
 bash scripts/fetch-assets.sh
@@ -33,6 +34,8 @@ fun build
 - `fetch-wasi-sdk.sh` downloads wasi-sdk into `vendor/wasi-sdk`, which
   `fun build` compiles mods to WebAssembly with; point `WASI_SDK_PATH` at
   it. Only mods need it, and only to build them.
+- `fetch-moltenvk.sh` puts MoltenVK, which draws Vulkan with Metal, in
+  `vendor/moltenvk`, on macOS; elsewhere it does nothing. Games ship it.
 - `fetch-fsr.sh` puts AMD's own build of FidelityFX Super Resolution 3.1
   in `vendor/fsr`, on Windows; elsewhere it does nothing. Without it the
   engine's own upscaling does its work.
@@ -49,7 +52,7 @@ The scripts are safe to run again; they skip what's already there.
 ## The valley
 
 The valley's models, pictures and sounds are a download of their own,
-1.29 GB, that nothing else needs:
+1.37 GB, that nothing else needs:
 
 ```sh
 bash scripts/fetch-valley.sh
@@ -58,16 +61,17 @@ fun build
 ```
 
 `./fun-out/bin/valley` plays the same valley as its own program.
-`fetch-valley.sh` unpacks it, 1.5 GB, into `fun-out/valley`, and the valley
+`fetch-valley.sh` unpacks it, 1.7 GB, into `fun-out/valley`, and the valley
 is read from there unless `assets/models/valley` has the models it's made
-from. Windows and Linux can download it ready to play from the
-[releases](https://github.com/omdxp/whirlwind/releases) instead.
+from. It can also be downloaded ready to play from the
+[releases](https://github.com/omdxp/whirlwind/releases).
 
 ## Per platform
 
-- **macOS**: nothing else to install for OpenGL. Vulkan runs through
-  MoltenVK: `brew install vulkan-loader molten-vk`, or the LunarG Vulkan
-  SDK.
+- **macOS**: CMake for Jolt, and OpenSSL for networking,
+  `brew install cmake openssl@3`. Vulkan runs through the MoltenVK
+  `fetch-moltenvk.sh` puts in `vendor/moltenvk`, or without it through
+  Homebrew's or the LunarG Vulkan SDK's.
 - **Linux**: GLFW is built from source, which needs cmake and the X11
   headers; on Ubuntu, `sudo apt-get install cmake libx11-dev libxrandr-dev
   libxinerama-dev libxcursor-dev libxi-dev`. `libopenal1` adds sound, and

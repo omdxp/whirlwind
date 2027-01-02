@@ -112,6 +112,13 @@ Contributors.
 `wasm_export.h` and `lib_export.h`, the Apache License 2.0 with LLVM
 Exceptions, Copyright (C) 2019 Intel Corporation.
 
+### OpenSSL
+
+What's built on macOS has [OpenSSL](https://openssl-library.org) 3 in it, from
+Homebrew, which encrypts games on a network: the Apache License 2.0, kept in
+`src/whirlwind/net/LICENSE.openssl`, Copyright (c) 1998-2026 The OpenSSL
+Project Authors. Linux uses the system's, and Windows its own.
+
 ## Downloaded when building
 
 These aren't kept in the repository; the scripts named fetch them, and
@@ -131,6 +138,9 @@ copy each one's license next to it under `vendor/`.
   the WebAssembly Micro Runtime that runs mods, by `scripts/fetch-wamr.sh`:
   the Apache License 2.0 with LLVM Exceptions, Copyright (C) 2019 Intel
   Corporation.
+- [MoltenVK](https://github.com/KhronosGroup/MoltenVK) 1.4.2, which draws
+  Vulkan with Metal on macOS, by `scripts/fetch-moltenvk.sh`: the Apache
+  License 2.0, Copyright (c) 2015-2026 The Brenwill Workshop Ltd.
 - [AMD FidelityFX SDK](https://github.com/GPUOpen-LibrariesAndSDKs/FidelityFX-SDK)
   1.1.4, for FidelityFX Super Resolution 3.1, by `scripts/fetch-fsr.sh`:
   the MIT License, Copyright (C) 2024 Advanced Micro Devices, Inc.

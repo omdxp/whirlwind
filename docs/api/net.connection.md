@@ -342,6 +342,14 @@ Queues the `len` bytes at `data` for client `peer`, to arrive once
 and in order however many packets are lost; false when `peer` isn't
 connected, too many are waiting, or it's too big for a packet.
 
+### NetServer.let_go
+
+```fun
+pub let_go(num peer)
+```
+
+Tells client `peer` goodbye and lets go of it. It may connect again.
+
 ### NetServer.close
 
 ```fun
@@ -414,6 +422,14 @@ pub connected() flag
 ```
 
 True once the server has let this client in, until it leaves.
+
+### NetClient.lost
+
+```fun
+pub lost() flag
+```
+
+True once the server has gone, or never let this client in.
 
 ### NetClient.server_identity
 

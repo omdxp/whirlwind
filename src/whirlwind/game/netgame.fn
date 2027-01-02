@@ -1564,7 +1564,7 @@ impl GameServer {
 
   // Keeps the links to the other regions' servers: finds them in the
   // directory, connects, introduces itself, and tells players when a
-  // region's server is first found.
+  // region's server is found. One that's lost is looked for again.
   keep_links(ByteWriter* w) {
     if self.regions.count() < 2 {
       ret;
@@ -1584,6 +1584,15 @@ impl GameServer {
           }
         }
         net_events_clear(&l.events);
+        if l.net.lost() && self.mm != nil {
+          l.net.close();
+          free(l.net);
+          l.net = nil;
+          l.known = false;
+          l.introduced = false;
+          // It may come back somewhere else than where it was listed.
+          self.mm.forget();
+        }
       }
       k += 1;
     }
@@ -2729,7 +2738,7 @@ impl GameClient {
       if !r.ok() {
         ret;
       }
-      if known && !place.known {
+      if known {
         place.known = true;
         // No address: the server it came from.
         place.addr = ip == 0 ? NetAddr{ip = v.net.server.addr.ip, port = port} : NetAddr{
@@ -2742,7 +2751,8 @@ impl GameClient {
   }
 
   // Connects to every region whose server is known within `REGION_REACH`
-  // of its player, and lets go of the others well beyond it.
+  // of its player, and lets go of the others well beyond it, and of those
+  // lost, to connect to them again.
   reach() {
     if self.owner < 0 || self.regions.count() < 2 || !self.located {
       ret;
@@ -2766,7 +2776,7 @@ impl GameClient {
     for i >= 0 {
       RegionView* v = self.views.get(i);
       if i != self.owner && v.region >= 0 &&
-        self.regions.distance(v.region, at.x(), at.z()) > REGION_REACH * 1.5 {
+        (v.net.lost() || self.regions.distance(v.region, at.x(), at.z()) > REGION_REACH * 1.5) {
         view_close(v);
         _ = self.views.remove_at(i);
         if self.owner > i {
@@ -3278,6 +3288,10 @@ impl PlayerSlots {
   }
 }
 
+// How long the walk below may take. It takes two seconds, or many more
+// where a busy machine runs its steps late.
+const f64 WALK_PATIENCE = 60;
+
 test "a player walking across a region's line is handed to that region's server, and its client follows" {
   Scene s = scene_new("cut");
   defer s.free();
@@ -3296,7 +3310,7 @@ test "a player walking across a region's line is handed to that region's server,
   NetAddr at = net_addr("127.0.0.1", wh.port()).unwrap();
   assert len(game_client_open(&c, &s, at, net_perfect(), 1)) == 0, "expected the client open";
   defer c.close();
-  f64 until = monotonic_seconds() + 10;
+  f64 until = monotonic_seconds() + WALK_PATIENCE;
   for monotonic_seconds() < until && (c.owner_region() != 1 || c.me().is_none()) {
     wh.serve(&s, 0, false);
     c.update();
@@ -3313,4 +3327,31 @@ test "a player walking across a region's line is handed to that region's server,
   assert c.owner_region() == 1, "expected the client following its player to the second region";
   assert c.me().is_some() && read_position(c.me().unwrap()).x() > 3, "expected the player past the line";
   assert wh.hosts.get(1).server.joined() == 1 && wh.hosts.get(0).server.joined() == 0, "expected the second region moving it, and only that one";
+  // The first region loses the second's server and the client, and each is
+  // found again: the player walks back.
+  GameServer* west = &wh.hosts.get(0).server;
+  GameServer* east = &wh.hosts.get(1).server;
+  num i = 0;
+  for i < east.peers.len() {
+    if east.peers.get(i).role == .Neighbour {
+      east.net.let_go(i);
+    }
+    west.net.let_go(i);
+    i += 1;
+  }
+  flag apart = false;
+  until = monotonic_seconds() + WALK_PATIENCE;
+  for monotonic_seconds() < until && (c.owner_region() != 0 || c.me().is_none()) {
+    wh.serve(&s, 0, false);
+    c.update();
+    apart = apart || !wh.linked();
+    c.send(apart && wh.linked() ? vec3(-1, 0, 0) : vec3_splat(0), false);
+    sleep_ms(16);
+  }
+  assert apart, "expected the servers' links lost";
+  assert wh.handed() == 2, format(
+    "expected the player handed back once the servers were linked again, not handed {num} times",
+    wh.handed()
+  );
+  assert c.owner_region() == 0, "expected the client following its player back";
 }

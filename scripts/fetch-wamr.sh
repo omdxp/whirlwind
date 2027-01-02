@@ -9,6 +9,9 @@ WAMR_REPO="https://github.com/bytecodealliance/wasm-micro-runtime.git"
 WAMR_TAG="WAMR-2.4.6"
 DEST="vendor/wamr"
 
+# Made here for macOS 12 and later, as the rest of what a game ships is.
+export MACOSX_DEPLOYMENT_TARGET="12.0"
+
 case "$(uname -s)" in
   Darwin) PLATFORM="darwin"; LIB="libiwasm.dylib" ;;
   Linux) PLATFORM="linux"; LIB="libiwasm.so" ;;
