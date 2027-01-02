@@ -16,7 +16,7 @@ joined. The game says what makes it itself, in its gameplay. The
 
   ```toml
   [deps]
-  whirlwind = { git = "https://github.com/omdxp/whirlwind", path = "src/whirlwind", tag = "v0.3.0" }
+  whirlwind = { git = "https://github.com/omdxp/whirlwind", path = "src/whirlwind", tag = "v0.3.1" }
   ```
 
   Made by a `ww` built in a checkout, it's the `path` of that checkout's

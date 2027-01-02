@@ -1,0 +1,189 @@
+// Files read a piece at a time, from any thread, for as long as the game
+// runs: one of each path however many read it, and only so many of them open
+// with the system at once. A system lets a program have only so many files
+// open, macOS 256 of them where a game is started from the desktop, and a
+// world's models are more than that in parts. One that had to be closed is
+// opened again when it's next read.
+
+use std.atomic;
+use std.fs;
+use std.io;
+use std.math;
+use std.string;
+use std.sync;
+use std.vec;
+
+// Most files open with the system at once.
+const num OPEN_AT_ONCE = 64;
+
+pub compound SharedFile {
+  str  path;
+  File file;
+  // How many opened it and haven't closed it, and how many are reading it
+  // now.
+  num  users;
+  num  reading;
+  // When it was last read, in reads of any.
+  num  last;
+}
+
+Once shared_files_ready;
+// Every shared file, and how many were read, under the lock.
+Mutex shared_files_lock;
+Vec<SharedFile*> shared_files;
+num shared_reads;
+
+fun shared_files_start() {
+  if shared_files_ready.begin() {
+    shared_files_lock = mutex_new();
+    shared_files.init(16);
+    shared_reads = 0;
+    shared_files_ready.finish();
+  }
+}
+
+// Has `f` open with the system, in place of the one read longest ago when
+// there's no room for it. Called under the lock.
+fun have_open(SharedFile* f) flag {
+  shared_reads += 1;
+  f.last = shared_reads;
+  if f.file.handle != nil {
+    ret true;
+  }
+  num open = 0;
+  SharedFile* oldest = nil;
+  for other : shared_files {
+    if other.file.handle != nil {
+      open += 1;
+      if other.reading == 0 && (oldest == nil || other.last < oldest.last) {
+        oldest = other;
+      }
+    }
+  }
+  if open >= OPEN_AT_ONCE && oldest != nil {
+    oldest.file.close();
+    oldest.file.handle = nil;
+  }
+  f.file = open_read(f.path);
+  ret f.file.handle != nil;
+}
+
+// The file at `path`, to read until it's closed, or nil when it can't be
+// opened.
+pub fun shared_file(str path) SharedFile* {
+  shared_files_start();
+  _ = shared_files_lock.lock();
+  defer shared_files_lock.unlock();
+  for f : shared_files {
+    if equals(f.path, path) {
+      f.users += 1;
+      ret f;
+    }
+  }
+  SharedFile* f = malloc(sizeof(SharedFile));
+  f.path = substr(path, 0, len(path));
+  f.file.handle = nil;
+  f.users = 1;
+  f.reading = 0;
+  if !have_open(f) {
+    free(f.path);
+    free(f);
+    ret nil;
+  }
+  shared_files.push(f);
+  ret f;
+}
+
+impl SharedFile {
+  // Reads up to `length` bytes `offset` bytes into it: how many were read,
+  // fewer than `length` only at its end, or -1. Threads may read at once.
+  pub read_at(num offset, u8* into, num length) num {
+    _ = shared_files_lock.lock();
+    flag open = have_open(self);
+    if open {
+      self.reading += 1;
+    }
+    _ = shared_files_lock.unlock();
+    if !open {
+      ret -1;
+    }
+    num got = self.file.read_at(offset, into, length);
+    _ = shared_files_lock.lock();
+    self.reading -= 1;
+    _ = shared_files_lock.unlock();
+    ret got;
+  }
+
+  // One who opened it is done with it, and the last lets go of it.
+  pub close() {
+    _ = shared_files_lock.lock();
+    defer shared_files_lock.unlock();
+    self.users -= 1;
+    if self.users > 0 {
+      ret;
+    }
+    num i = 0;
+    for i < shared_files.len() && shared_files.get(i) != self {
+      i += 1;
+    }
+    _ = shared_files.remove_at(i);
+    if self.file.handle != nil {
+      self.file.close();
+    }
+    free(self.path);
+    free(self);
+  }
+}
+
+// How many shared files are open with the system now.
+fun open_now() num {
+  num n = 0;
+  for f : shared_files {
+    n += f.file.handle != nil ? 1 : 0;
+  }
+  ret n;
+}
+
+test "more files than may be open at once are all read, each opened once however many share it" {
+  str dir = "fun-out/shared_files_test";
+  assert make_dir_all(dir).is_ok(), dir;
+  num count = OPEN_AT_ONCE * 2;
+  Vec<SharedFile*> files;
+  files.init(count);
+  defer files.free();
+  num i = 0;
+  for i < count {
+    str path = format("{str}/{num}.txt", dir, i);
+    assert write_string(path, format("file {num}", 1000 + i)), path;
+    SharedFile* f = shared_file(path);
+    assert f != nil, path;
+    assert shared_file(path) == f, "expected the one file shared";
+    files.push(f);
+    i += 1;
+  }
+  assert open_now() == OPEN_AT_ONCE, "expected no more open than may be";
+  // Twice over, so each is opened again after it was closed.
+  i = 0;
+  for i < count * 2 {
+    u8[16] got;
+    num n = files.get(i % count).read_at(5, &got[0], 16);
+    got[max(n, 0)] = 0;
+    assert n == 4 && equals(&got[0] as str, format("{num}", 1000 + i % count)), "expected the file's own text";
+    i += 1;
+  }
+  assert open_now() == OPEN_AT_ONCE, "expected no more open than may be after reading";
+  for f : files {
+    f.close();
+  }
+  assert open_now() > 0, "expected a file kept for the others who have it";
+  for f : files {
+    f.close();
+  }
+  assert open_now() == 0 && shared_files.is_empty(), "expected every file let go of";
+  i = 0;
+  for i < count {
+    _ = remove_file(format("{str}/{num}.txt", dir, i));
+    i += 1;
+  }
+  assert shared_file(format("{str}/0.txt", dir)) == nil, "expected no file where there's none";
+}

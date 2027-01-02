@@ -16,9 +16,9 @@
 use mesh;
 use cluster;
 use virtual_mesh;
+use ..core.shared_files;
 use ..math.vmath;
 use std.vec;
-use std.io;
 use std.bytes;
 use std.fs;
 use std.error;
@@ -76,7 +76,7 @@ pub compound VirtualPages {
   // `data_start` on when opened from one, and where it starts in the file
   // at `path`.
   Vec<u8>       data;
-  File          file;
+  SharedFile*   file;
   num           data_start;
   str           path;
   num           offset;
@@ -89,7 +89,7 @@ pub fun virtual_pages(VirtualMesh* vm, MeshData* m) VirtualPages {
   out.page_corners.init(vm.set.clusters.len());
   out.pages.init(vm.page_count);
   out.data.init(1024);
-  out.file.handle = nil;
+  out.file = nil;
   out.data_start = 0;
   out.path = "";
   out.offset = 0;
@@ -200,7 +200,7 @@ impl VirtualPages {
   pub read_page(num page, Vec<u8>* out) flag {
     PageInfo info = self.pages.get(page);
     out.clear();
-    if self.file.handle == nil {
+    if self.file == nil {
       out.push_many(&self.data.data[info.offset], info.bytes());
       ret true;
     }
@@ -316,9 +316,9 @@ impl VirtualPages {
   }
 
   // A copy of its own, its pages held as these are, or read from the
-  // same file through a handle of its own.
+  // same file.
   pub copy() Result<VirtualPages, Error> {
-    if self.file.handle != nil {
+    if self.file != nil {
       ret virtual_pages_open_at(self.path, self.offset);
     }
     VirtualPages out = *self;
@@ -346,7 +346,7 @@ impl VirtualPages {
     self.page_corners.free();
     self.pages.free();
     self.data.free();
-    if self.file.handle != nil {
+    if self.file != nil {
       self.file.close();
       free(self.path);
     }
@@ -420,7 +420,7 @@ pub fun virtual_pages_write(VirtualPages* pages, ByteWriter* w) flag {
   w.put_u32(WWV_MAGIC);
   w.put_u64(h.len());
   w.put_bytes(h.ptr() as raw*, h.len());
-  if pages.file.handle == nil {
+  if pages.file == nil {
     w.put_bytes(pages.data.data as raw*, pages.data.len());
     ret true;
   }
@@ -449,8 +449,8 @@ pub fun virtual_pages_save(VirtualPages* pages, str path) Result<flag, Error> {
 }
 
 // Opens the cooked virtual mesh at `path`: its header read now, its
-// pages read from the file as they're wanted, the file kept open until
-// `free`.
+// pages read from the file as they're wanted, the file shared with
+// whatever else is read from it until `free`.
 pub fun virtual_pages_open(str path) Result<VirtualPages, Error> {
   ret virtual_pages_open_at(path, 0);
 }
@@ -466,8 +466,8 @@ pub fun virtual_pages_open_at(str path, num offset) Result<VirtualPages, Error> 
   out.data.init(0);
   out.path = "";
   out.offset = offset;
-  out.file = open_read(path);
-  if out.file.handle == nil {
+  out.file = shared_file(path);
+  if out.file == nil {
     ret err_kind(.Io, format("could not open {str}", path), out);
   }
   out.path = substr(path, 0, len(path));
