@@ -29,6 +29,10 @@ macOS holds back a downloaded game that Apple hasn't checked. Until yours is
 signed and notarized, its players let it start from Terminal with
 `xattr -dr com.apple.quarantine` and the game's folder.
 
+On macOS a game runs on the version it's built on and later ones. For older
+ones too, back to macOS 12, set `MACOSX_DEPLOYMENT_TARGET=12.0` when you
+package it.
+
 On Windows the game opens no console beside its window; its server keeps
 one. Why a game couldn't start is said in a box over the desktop.
 
