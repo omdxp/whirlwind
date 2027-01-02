@@ -10,14 +10,17 @@ pub enum Level {
 }
 
 pub compound Quality {
-  // How far the sun's shadows are looked for: off for none.
+  // How far the sun's shadows are looked for, or its maps reach: off for
+  // none.
   Level shadows;
-  // What surfaces reflect, where rays are traced: off, the sky and the
+  // What surfaces reflect. Without rays: off, the sky and the light round
+  // them alone, otherwise what's on screen too. With them: off, the sky and the
   // light round them alone; low, that and what's there in smooth ones;
   // medium, in all; high, lit in turn by a ray of its own.
   Level reflections;
   // The light close things throw on each other: off, only what the light
-  // probes hold; and more rays for it the higher.
+  // probes hold; and more rays for it the higher, or, without rays, more
+  // probes brought up to date a frame.
   Level bounces;
   // How fine what's far off is drawn.
   Level detail;
@@ -52,6 +55,11 @@ pub fun quality_full() Quality {
 
 // How far shadows are looked for at each level, in metres.
 const f32[4] SHADOW_REACH = [0, 60, 250, 1000000];
+// Where rays aren't, the share of a scene's own reach its shadow maps cover,
+// drawn sooner and finer the less it is.
+const f32[4] MAPPED       = [0, 0.6, 0.8, 1];
+// Light probes drawn a frame where they aren't traced.
+const num[4] CAPTURED     = [2, 2, 3, 4];
 // The roughest surface that traces what it reflects at each level.
 const f32[4] MIRRORS_TO   = [-1, 0.25, 2, 2];
 // How far a surface may stray from its finest, against the usual.
@@ -68,6 +76,16 @@ impl Quality {
     four[3] = (self.bounces as num) as f32;
   }
 
+  // The share of a scene's reach its shadow maps cover.
+  pub mapped() f32 {
+    ret MAPPED[self.shadows as num];
+  }
+
+  // How many light probes are drawn a frame.
+  pub captured() num {
+    ret CAPTURED[self.bounces as num];
+  }
+
   pub coarser() f32 {
     ret COARSER[self.detail as num];
   }
@@ -78,8 +96,12 @@ test "less detail strays further, and nothing's held back at full" {
   f32[4] four;
   q.for_shaders(&four[0]);
   assert q.coarser() == 1 && four[2] == 1, "full";
+  assert q.mapped() == 1 && q.captured() == 4, "full without rays";
   q.detail = .Low;
   q.reflections = .Off;
   q.for_shaders(&four[0]);
   assert q.coarser() > 2 && four[1] < 0, "low";
+  q.shadows = .Off;
+  q.bounces = .Off;
+  assert q.mapped() == 0 && q.captured() > 0, "low without rays";
 }

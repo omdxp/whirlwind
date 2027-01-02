@@ -2978,7 +2978,8 @@ impl Render3D {
       fov,
       aspect,
       near,
-      self.shadow_reach > 0 ? min(far, self.shadow_reach) : far,
+      (self.shadow_reach > 0 ? min(far, self.shadow_reach) : far) *
+        max(self.quality_now.mapped(), 0.1),
       self.sun,
       SHADOW_SIZE,
       &self.anchors
@@ -3011,7 +3012,10 @@ impl Render3D {
   pick_probes(Vec3 eye, Vec3 forward) {
     self.picked.clear();
     flag traced = self.accel != nil;
-    num all = traced ? PROBES_TRACED_PER_FRAME : PROBES_PER_FRAME;
+    num all = traced ? PROBES_TRACED_PER_FRAME : min(
+      PROBES_PER_FRAME,
+      self.quality_now.captured()
+    );
     num far = traced ? PROBES_FAR_TRACED_PER_FRAME : PROBES_FAR_PER_FRAME;
     Vec<num> at;
     at.init(all * (traced ? HURRIED : 1) * 3);
@@ -3407,6 +3411,11 @@ impl Render3D {
   // frame: those whose view moved, all of them when the virtual meshes'
   // draws changed, new pages arrived, or the map itself is new.
   decide_redraw(u64 kept) {
+    if self.quality_now.mapped() <= 0 {
+      self.redraw = 0;
+      self.kept_image = 0;
+      ret;
+    }
     // The draws, as one number: their meshes and where each is.
     num h = 1469598103934665603;
     for d : self.virtual_draws {
@@ -3912,7 +3921,7 @@ impl Render3D {
   // into.
   point_at_last_frame(num slot) {
     u64 view = self.last_frame != 0 ? self.last_frame : self.white.view;
-    self.block.trace[3] = self.last_frame != 0 ? 1 : 0;
+    self.block.trace[3] = self.last_frame != 0 && self.quality_now.reflections != .Off ? 1 : 0;
     if self.last_frame_written[slot] != view {
       self.point_sets_at(slot, LAST_FRAME_BINDING, view, PROBE_FACES);
       self.last_frame_written[slot] = view;
@@ -4872,6 +4881,10 @@ impl Render3D {
     VkContext* c = self.ctx;
     raw* cmd = c.cmd();
     u64 image = self.shadow_views[c.slot()];
+    if self.quality_now.mapped() <= 0 {
+      self.shadow_image = 0;
+      ret;
+    }
     for i : 0..CASCADES {
       flag due = self.motion_frame % SHADOWS_EVERY[i] == 0;
       if !due && image == self.shadow_image &&

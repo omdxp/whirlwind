@@ -62,8 +62,12 @@ fun top(Vec<num>* root, num v) num {
   ret at;
 }
 
+// How much of a piece's reaching further is seen: most of them are among
+// others, and only at the edge of them all does one show.
+const f32 SEEN_OF_IT = 0.5;
+
 // `m` with a quarter of its pieces, each twice the size about its middle,
-// and in `off` how far one reaches past where it did; with no triangles
+// and in `off` how far one's seen to reach past where it did; with no triangles
 // when it has too few to spare any.
 pub fun mesh_thinned(MeshData* m, f32* off) MeshData {
   MeshData out = mesh_new();
@@ -111,7 +115,7 @@ pub fun mesh_thinned(MeshData* m, f32* off) MeshData {
     *off += p.reach;
     left += p.reach > 0 ? 1 : 0;
   }
-  *off *= (1 - 1 / larger) / (max(left, 1) as f32);
+  *off *= (1 - 1 / larger) * SEEN_OF_IT / (max(left, 1) as f32);
   ret out;
 }
 
@@ -165,7 +169,7 @@ test "a quarter of many leaves covers about what all of them did" {
   }
   f32 covered = leaves as f32 * 0.25;
   assert abs(covers - covered) < covered * 0.2, "expected as much covered";
-  assert abs(off - 0.3536) < 0.01, "expected how much further each reaches";
+  assert abs(off - 0.1768) < 0.01, "expected how much further each is seen to reach";
   MeshData one = mesh_cube(1);
   defer one.free();
   MeshData none = mesh_thinned(&one, &off);

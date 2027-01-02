@@ -9,8 +9,8 @@
 # here.
 set -euo pipefail
 
-TAG="assets-valley-3"
-SHA256="f6474ea6a80210949a201f3dbe758aa9b5184230fbe734e26f3441b915633659"
+TAG="assets-valley-4"
+SHA256="5cb728a8ba7f6180919aa6a925a2bd5a098c053cf90c90b26e4476cfc2a74b27"
 DEST="fun-out/valley"
 # Beside it, so it isn't shipped.
 HAVE="fun-out/valley.version"
