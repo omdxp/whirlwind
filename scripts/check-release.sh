@@ -46,8 +46,12 @@ mac_ready() {
   [ "$(uname -s)" = "Darwin" ] || return 0
   find "$1" -type f \( -perm -u+x -o -name '*.dylib' \) | while read -r made; do
     file -b "$made" | grep -q "Mach-O" || continue
-    newest="$(otool -l "$made" | awk '/minos|^ *version [0-9]/ { print int($2) }' | sort -n | tail -1)"
-    [ "${newest:-0}" -le 12 ] || fail "$made needs macOS $newest"
+    newest="$(otool -l "$made" | awk '
+      $1 == "cmd" { old = $2 == "LC_VERSION_MIN_MACOSX" }
+      $1 == "minos" || (old && $1 == "version") { print int($2) }' | sort -n | tail -1)"
+    [ -n "$newest" ] || fail "$made doesn't say which macOS it needs"
+    [ "$newest" -le 12 ] || fail "$made needs macOS $newest"
+    echo "$(basename "$made") is for macOS $newest and later"
     ! otool -L "$made" | tail -n +2 | grep -E "/opt/|/usr/local/" || fail "$made needs a library only this machine has"
   done
   [ -n "$(find "$1" -name libMoltenVK.dylib)" ] || fail "$1 has no MoltenVK"
