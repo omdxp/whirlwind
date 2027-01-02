@@ -133,12 +133,13 @@ little room beside the label.
 ### Menu.value
 
 ```fun
-pub value(str label, str value, num place, num count, str help) num
+pub value(str label, str value, num place, num count, str help, Vec<str>* names = nil) num
 ```
 
 One of `count` values to go through, the one at `place`, written
 `value`: how many steps on it's asked to go, or back. There's a tick
-under it for each.
+under it for each, which goes straight there when clicked, and says what
+it is, by `names`, as the mouse goes over it.
 
 ### Menu.slider
 

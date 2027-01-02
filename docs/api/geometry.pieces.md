@@ -21,5 +21,5 @@ pub fun mesh_thinned(MeshData* m, f32* off) MeshData
 ```
 
 `m` with a quarter of its pieces, each twice the size about its middle,
-and in `off` how far one reaches past where it did; with no triangles
+and in `off` how far one's seen to reach past where it did; with no triangles
 when it has too few to spare any.

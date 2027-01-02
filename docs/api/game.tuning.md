@@ -43,6 +43,8 @@ pub compound Governor {
   num spared;
   // How many times running frames came late with a coarse picture.
   num strains;
+  // How many frames running were as long as one that's held up.
+  num held;
   // The window's rows.
   f32 rows;
 }

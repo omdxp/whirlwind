@@ -21,14 +21,17 @@ pub enum Level {
 
 ```fun
 pub compound Quality {
-  // How far the sun's shadows are looked for: off for none.
+  // How far the sun's shadows are looked for, or its maps reach: off for
+  // none.
   Level shadows;
-  // What surfaces reflect, where rays are traced: off, the sky and the
+  // What surfaces reflect. Without rays: off, the sky and the light round
+  // them alone, otherwise what's on screen too. With them: off, the sky and the
   // light round them alone; low, that and what's there in smooth ones;
   // medium, in all; high, lit in turn by a ray of its own.
   Level reflections;
   // The light close things throw on each other: off, only what the light
-  // probes hold; and more rays for it the higher.
+  // probes hold; and more rays for it the higher, or, without rays, more
+  // probes brought up to date a frame.
   Level bounces;
   // How fine what's far off is drawn.
   Level detail;
@@ -54,6 +57,22 @@ pub for_shaders(f32* four)
 What shaders read of it: how far shadows reach, the roughest surface
 reflecting by rays, 1 for what those meet to be lit by a ray too, and
 the level of light bouncing close by.
+
+### Quality.mapped
+
+```fun
+pub mapped() f32
+```
+
+The share of a scene's reach its shadow maps cover.
+
+### Quality.captured
+
+```fun
+pub captured() num
+```
+
+How many light probes are drawn a frame.
 
 ### Quality.coarser
 
